@@ -229,7 +229,7 @@ def _verdict(check: StoredCheck) -> str:
             f"{_num(now.value)} on {_day(now.read_at)}" + tail)
 
 
-def shown_lines(checks: Iterable[StoredCheck], *, shown_run_id: str = "") -> list[str]:
+def shown_lines(checks: Iterable[StoredCheck], *, shown_run_id: str = "", answer_shown: bool = True) -> list[str]:
     """What the live checks on this question say now. Nothing when there are none. The answer shown above can be a
     newer draft with no evidence; checks left on another answer say so."""
     checks = list(checks)
@@ -238,7 +238,8 @@ def shown_lines(checks: Iterable[StoredCheck], *, shown_run_id: str = "") -> lis
     lines = [f"  CHECKS YOU LEFT ({len(checks)}). Code reran each query. Dates are UTC."]
     for c in checks:
         if c.run_id != shown_run_id:
-            lines.append(f"    (left on an earlier answer to this question, run {c.run_id}, not the one above)")
+            other = "not the one above" if answer_shown else "not the last one"
+            lines.append(f"    (left on an earlier answer to this question, run {c.run_id}, {other})")
         lines += [
             f'    - "{_clip(c.claim, CLAIM_CAP) or "(no claim written)"}"',
             f"        {verdict(c)}",

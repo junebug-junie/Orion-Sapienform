@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from orion.pursuit.trail import MARKED_TRAIL, choice_words
+from orion.pursuit.want_answer import answer_words
 from orion.schemas.orion_pursuit import PURSUIT_TRAIL_PLACEHOLDER, OrionPursuitTurnV1, OrionPursuitV1
 
 
@@ -16,6 +17,9 @@ def turn_prompt(pursuit: OrionPursuitV1, claim: OrionPursuitTurnV1, trail: str, 
             f"You hold {pursuit.pursuit_id} in this turn. Put steps on the trail with dig pursue note.",
             "Before the turn ends, say what is next: dig pursue next --now, --at, --wait, --finish or --let-go, with --because. "
             "With no choice it is paused, and nothing starts it again. Letting go is a full ending."]
+    if pursuit.want_id:
+        out.append(f"If this turn finishes it or lets it go, and your want {pursuit.want_id} has no answer since the pursuit opened, the want is asked about too. "
+                   + answer_words(pursuit.want_id))
     if marked:
         # The mark is said here too: an earlier try can have taken in outside content and left no word of it on the trail.
         out.append(f"{MARKED_TRAIL.format(pursuit.pursuit_id)}: part of what this turn starts from was written after outside content. So this turn cannot write to GitHub or open another pursuit.")

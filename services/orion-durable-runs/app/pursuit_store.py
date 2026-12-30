@@ -35,6 +35,7 @@ from orion.grammar.publish import GRAMMAR_EVENT_CHANNEL
 from orion.pursuit.acts import act_events, act_id_for, files_an_act
 from orion.pursuit.promises import PROMISE_KIND, TurnPromises, act_ids, ended_turns, firm, parse_step_ref, turn_promises
 from orion.pursuit.trail import marked_turns, open_question, second_hand_turns, trail_text
+from orion.pursuit.want_answer import answer_words
 from orion.schemas.intention import INTENTION_CARRY_WORKFLOW
 from orion.schemas.orion_pursuit import (
     ENDED_STATES, LIVE_STATES, MAX_OPEN, RESTING_STATES, WAIT_RECORD_PREFIX, OrionPursuitMomentV1, OrionPursuitStepV1, OrionPursuitV1,
@@ -44,7 +45,7 @@ from orion.schemas.orion_pursuit import (
 )
 from orion.schemas.orion_want import WAIT_NEXT_TOUCH
 from orion.schemas.said import speaker_is_juniper_sql
-from orion.wants.story import held_wants
+from orion.wants.story import answered_since, held_wants
 
 logger = logging.getLogger("orion-durable-runs.pursuit")
 
@@ -259,7 +260,7 @@ class Pursuits:
                             p=p.pursuit_id, t=turn)
         if again and (m := OrionPursuitMomentV1.model_validate(again[0])).verdict == verdict and m.because == req.because and (
                 ending or (m.next_kind, None if req.next == "now" else m.wake_at, m.wait_ref) == (req.next, req.at, req.wait_ref)):
-            return self._stored(p, "That choice is already stored.", moment_id=m.moment_id)
+            return self._stored(p, "That choice is already stored." + (await self._ask_about_the_want(conn, p) if ending else ""), moment_id=m.moment_id)
         self._refuse_ended(p)
         if p.active_turn_id is not None and p.active_turn_id != turn:
             raise Refused("another turn is working on it now")
@@ -271,7 +272,8 @@ class Pursuits:
                                 due_seen_at=None, left_refs=[x.model_dump() for x in left])
             m = await self._moment(conn, p, ending, "orion", filed, because=req.because, turn_id=turn, at=now, left_refs=left)
             said = "Finished." if ending == "finished" else "Let go."
-            return self._stored(p, said + ("" if left else " Nothing on record was named as left behind, so it is shown as told only."), moment_id=m.moment_id)
+            return self._stored(p, said + ("" if left else " Nothing on record was named as left behind, so it is shown as told only.")
+                                + await self._ask_about_the_want(conn, p), moment_id=m.moment_id)
         if req.at is not None and req.at <= now:
             raise Refused(f"that time has passed (it is {now:%Y-%m-%d %H:%M} UTC)")
         if req.wait_ref == WAIT_NEXT_TOUCH:
@@ -287,6 +289,20 @@ class Pursuits:
         later = "" if self.turns_start() else (" It is stored, but turns do not start by themselves now: that is switched off, or its loop has stopped. "
                                                "Until it runs, a later turn can pick this up.")
         return self._stored(p, f"Stored: {req.next}.{later}", moment_id=m.moment_id)
+
+    async def _want_answered(self, conn: Any, p: OrionPursuitV1) -> Optional[bool]:
+        """Whether Orion answered the pursuit's want since it opened. None: that could not be read."""
+        events = await self._rows_or_none(conn, WANT_EVENTS_SQL, want_id=p.want_id)
+        return None if events is None else answered_since(events, p.opened_at)
+
+    async def _ask_about_the_want(self, conn: Any, p: OrionPursuitV1) -> str:
+        """Added to the reply when a pursuit with a want ends and the want has no answer. The ending is stored either way."""
+        answered = await self._want_answered(conn, p) if p.want_id else True
+        if answered:
+            return ""
+        lead = (f" Your want {p.want_id} has no answer since this pursuit opened." if answered is False
+                else f" Whether your want {p.want_id} has an answer since this pursuit opened could not be read just now.")
+        return f"{lead} {answer_words(str(p.want_id))}"
 
     async def _stop(self, conn: Any, req: PursuitActRequestV1, filed: list) -> PursuitAnswerV1:
         now, p = self.now(), await self._get(conn, str(req.pursuit_id))
@@ -393,7 +409,8 @@ class Pursuits:
             else:
                 await conn.execute(TRAIL_READ_SQL_BASE, (turn_id, p.pursuit_id, took_in or bool(marked), self.now()))
         owed = await self._promises(conn, moments, steps)
-        text = trail_text(p, moments, steps, left_now=left_now, promises=owed, **({"limit": 10**9} if whole else {}))
+        answered = await self._want_answered(conn, p) if p.want_id and p.state in ENDED_STATES else True
+        text = trail_text(p, moments, steps, left_now=left_now, promises=owed, want_answered=answered, **({"limit": 10**9} if whole else {}))
         return PursuitTrailV1(pursuit=p, moments=moments, steps=steps, marked_turns=marked, second_hand_turns=sh_turns, left_now=left_now, text=text,
                               promises=PursuitPromisesV1(owed=[PursuitOwedPromiseV1(**asdict(x)) for x in owed.owed], unlisted=list(owed.unlisted), read=owed.read))
 

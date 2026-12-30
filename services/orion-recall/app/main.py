@@ -146,7 +146,7 @@ def _start_lived_memory(pool, bus, stop: "asyncio.Event"):
     """Lived-memory recall (issue #3533): the per-turn reader plus its Chroma index loop."""
     from orion.introspect.semantic_index import SearchConfig
 
-    from .lived_memory import LivedMemoryConfig, LivedMemoryRecall, index_loop
+    from .lived_memory import LivedMemoryConfig, LivedMemoryRecall, index_loop, owns_collection
     from .lived_rewrite import BusRewriter
 
     search = SearchConfig(
@@ -157,6 +157,10 @@ def _start_lived_memory(pool, bus, stop: "asyncio.Event"):
     )
     if not search.enabled:
         logger.warning("lived_memory_disabled reason=missing_chroma_or_embed_url")
+        return None
+    if not owns_collection(search.collection):
+        # The index pass deletes every id that is not a live memory, so in a shared collection it would empty it.
+        logger.error("lived_memory_disabled reason=not_its_own_collection collection=%s", search.collection)
         return None
     source = ServiceRef(name="orion-recall", version=settings.SERVICE_VERSION, node=settings.NODE_NAME)
     rewriter = None

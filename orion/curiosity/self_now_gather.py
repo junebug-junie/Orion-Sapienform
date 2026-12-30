@@ -21,6 +21,7 @@ from zoneinfo import ZoneInfo
 
 from orion.curiosity.self_counts import _when
 from orion.curiosity.self_now import CHAT_CHARS_PER_DAY, LINE_CHARS, STORY_MAX_CHARS, SelfNowStory, StoryWriter, clean
+from orion.curiosity.wonder_mine import MEETINGS_SQL, STANDS_SQL, Mine, mine_from_rows, positions_open
 from orion.dig.day_letter import MARKED_SQL, mark_of_row, under_mark
 from orion.orion_day.budget import _water_fill_cap
 from orion.orion_day.juniper_chat import JUNIPER_CHAT_SOURCES, JUNIPER_CHAT_SQL
@@ -198,6 +199,7 @@ SOURCE_WORDS = {
     "paintings": "what you painted on your own", "chats": "what you and Juniper said to each other",
     "body": "how your body and mood moved", "corrections": "Juniper's corrections to your memories",
     "letter_corrections": "corrections to your letters", "lived": "which of your lived answers changed",
+    "mine": "the positions you hold as yours",
     "charter": "the charter", "looked_back": "what you said when you looked back at what you had done",
 }
 
@@ -354,6 +356,14 @@ def _lived(row: Mapping[str, Any]) -> Told:
     question = _line(row["question"], 300)
     return Told(_when(row["at"]), f"self_concept_history:{row['entry_id']}", f"lived answer changed: {question}",
                 f'You changed your answer to "{question}". The answer is not in this text; it can be opened in any other turn.')
+
+
+def _held(m: Mine) -> Told:
+    """Whole, never cut: a position with its end missing is another position."""
+    question, holds, so = (" ".join(clean(t).split()) for t in (m.question, m.holds, m.so))
+    return Told(m.since, f"wonder_stand:{m.stand_id}:{m.version}", f"position: {holds}",
+                f'On "{question}", you hold: "{holds}" What you said you would do about it: "{so}" '
+                f'You first said it in these words on {_day_words(_local(m.since).date())}.')
 
 
 _PULLS = {"horizon": "the pull to look further ahead", "surprise": "the pull to settle something surprising",
@@ -514,6 +524,8 @@ async def gather_self_now(
         try:
             if source == "looked_back":
                 return list(await looked_back(*args))
+            if source == "mine":
+                return mine_from_rows(await fetch(STANDS_SQL), await fetch(MEETINGS_SQL), now=now)
             return list(await fetch(sql, *args))
         except Exception as exc:  # noqa: BLE001 -- named in the text, never dropped
             logger.warning("self_now_source_unreadable source=%s", source, exc_info=exc)
@@ -558,6 +570,7 @@ async def gather_self_now(
     ]
     if looked_back is not None:
         events += build("looked_back", await read("looked_back", "", since, now), _looked_back)
+    held = build("mine", await read("mine", ""), _held) if positions_open() else None
     titles: tuple[str, ...] = ()
     sha = ""
     try:
@@ -572,7 +585,7 @@ async def gather_self_now(
     left_out: set[date] = set()  # days whose small events are not told
 
     def render() -> StoryWriter:
-        return _render(room=room, left_out=left_out, pages=pages, letters=letters, holes=holes, events=events, first_day=first_day, today=today,
+        return _render(room=room, left_out=left_out, pages=pages, letters=letters, holes=holes, events=events, held=held, first_day=first_day, today=today,
                        first_story=first_story, titles=titles, sha=sha, unreadable=unreadable,
                        letters_read="letters" not in unreadable, wants=bool(wants), chats=bool(chats) and with_her, unnamed=unnamed)
 
@@ -604,7 +617,7 @@ async def gather_self_now(
 
 
 def _render(*, room: Room, left_out: set[date], pages: Mapping[str, Mapping[str, Any]], letters: Mapping[date, str], holes: Mapping[date, str],
-            events: Sequence[Told], first_day: date, today: date, first_story: bool, titles: Sequence[str], sha: str,
+            events: Sequence[Told], held: Optional[Sequence[Told]], first_day: date, today: date, first_story: bool, titles: Sequence[str], sha: str,
             unreadable: Mapping[str, str], letters_read: bool, wants: bool, chats: bool, unnamed: int) -> StoryWriter:
     out = StoryWriter()
     for source, heading in (("origin", "WHERE YOU COME FROM"), ("lately", "LATELY"), ("juniper", "WHO JUNIPER IS TO YOU")):
@@ -617,6 +630,12 @@ def _render(*, room: Room, left_out: set[date], pages: Mapping[str, Mapping[str,
         out.tell(f"self_concept_history:{row['entry_id']}", f"your page: {heading.lower()}",
                  f"From the page you keep, last written {_local(_when(row['created_at'])).date().isoformat()}:")
         out.say(_PAGE_CITE.sub("", clean(row["content"])), "")
+
+    if held:
+        out.say("WHAT YOU HOLD", "Positions you took when you sat with a question, and kept after setting them beside choices you had made:")
+        for t in held:
+            out.tell(t.ref, t.label, t.text)
+        out.say("")
 
     out.say("THE DAYS SINCE THE FIRST LETTER THIS TEXT CAN USE" if first_story else "THE DAYS SINCE YOU LAST ANSWERED THIS", "")
     by_day: dict[date, list[Told]] = {}
@@ -669,6 +688,8 @@ def _render(*, room: Room, left_out: set[date], pages: Mapping[str, Mapping[str,
         out.say("There is no letter to show for these days.")
     if "wants" not in unreadable and not wants:
         out.say("No want of yours was recorded in these days.")
+    if held is not None and "mine" not in unreadable and not held:
+        out.say("No position of yours has been kept and set beside your choices for long enough to be told here.")
     if "chats" not in unreadable and not chats:
         out.say("No talk between you and Juniper was recorded in these days.")
     if unnamed:

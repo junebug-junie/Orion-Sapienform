@@ -91,6 +91,7 @@ path of a file with the full result; read only what you need from that file.
   thread <id>            one thread of that agenda: findings, evidence, shared sources, answers.
   turn-steps <chat> [<n>]  your tool calls + results in that chat's last n turns (1-5).
   take-ons [<days>]      sub-agents each take-on started.
+  values [<days>]        the value named after each choice your slow thinking made, or none.
   day-letter <date> <part>  one part of that day's letter to Juniper; part 1 says how many there are.
   claude-grants [set <category> allow|ask|deny because <reason>]   what Claude in Hub may see.
   know <words>           your lived memories matching <words>; run it before saying you don't remember.
@@ -102,6 +103,7 @@ path of a file with the full result; read only what you need from that file.
   paint "<prompt>"       queue one picture from this turn (at most 6 a Denver day). It comes back
                          in this chat and by email, with this turn's id. `paint last`: copy the newest one here.
   watch [off|on] --why "..."  watch a person's game or decline.
+  shown [<setting>|set <setting> more|short|off --why "..." [--until DAY]|undo <setting>]  what your own runs start with.
   arc|act <id>           open a cited arc/act.  consult [<id>]: a Claude consult by its Hub ref.
   sky <ref>              open a "> sky:" line.
   record [--day D] [--turn CORR] [--refused] [--steps]   the Docker door's record of your docker
@@ -130,7 +132,7 @@ path of a file with the full result; read only what you need from that file.
   wiki <slug>            open one scratch page, log the open, and restore if archived.
   wiki write <slug> "<title>" "<body>"   keep a new version of a scratch page.
   wiki history <slug> [<n>]   list versions, or print version n. Does not log an open or restore.
-  wiki skill|way|worked|find|move|about|map  skills, ways, search, move, and your map.
+  wiki skill|way|finding|worked|find|move|about|map  skills, ways, what you found out about yourself, search, move, and your map.
   --dig <id>             before the command: group results under one dig (default: today).
 
 Label what you say from a dig by its source:
@@ -2627,6 +2629,32 @@ def cmd_watch(args: list[str], out: Out, runner=None, publish=None) -> str:
     return capped(lines, tail=f"full result: {path}")
 
 
+def cmd_shown(args: list[str], out: Out, runner=None, publish=None) -> str:
+    """`shown`: Orion sets what they are shown at the start of their own curiosity and self-inquiry runs."""
+    from orion.body_atlas.sources import psql_rows
+    from orion.dig import shown as sh
+    from orion.evals.model_replay.sandbox import ReadOnlyPsql
+
+    try:
+        req = sh.parse(args)
+        if req["action"] == "status":
+            runner = runner or ReadOnlyPsql(timeout_sec=30.0)
+            lines, payload = sh.status(rows=lambda sql: psql_rows(runner, sql))
+            name = "shown"
+        elif req["action"] == "describe":
+            lines, payload = sh.describe(req["setting"])
+            name = f"shown-{req['setting']}"
+        else:
+            runner = runner or ReadOnlyPsql(timeout_sec=30.0)
+            reading = sh.hub_reads(lambda sql: psql_rows(runner, sql))
+            lines, payload = sh.set_choice(req["setting"], req["level"], req["why"], until=req["until"], hub_reading=reading, publish=publish)
+            name = f"shown-{req['setting']}-{req['level']}"
+    except (sh.ShownError, ValueError, RuntimeError) as exc:
+        raise DigError(f"shown: {exc}") from exc
+    path = out.write(name, payload)
+    return capped(lines, tail=f"full result: {path}")
+
+
 def cmd_look(word: str | None, out: Out) -> str:
     """`look`: each camera's newest frame age; `look <camera>`: copy its newest frame for Read."""
     from orion.dig import look as lk
@@ -3042,6 +3070,22 @@ def cmd_take_ons(days: str, out: Out, runner=None, find=None) -> str:
     return capped(take_ons.render(found, int(days)), tail=f"full list: {path}")
 
 
+def cmd_values(days: str, out: Out, runner=None) -> str:
+    """The value Prime named after each choice, or none (orion/dig/prime_values.py). Read-only."""
+    from orion.dig import prime_values as pv
+    from orion.evals.model_replay.sandbox import ReadOnlyPsql
+
+    if not (days.isascii() and days.isdigit()) or not 1 <= int(days) <= pv.MAX_DAYS:
+        raise DigError(f"values: <days> must be a number 1-{pv.MAX_DAYS}, got {days!r}")
+    runner = runner or ReadOnlyPsql(timeout_sec=60.0)
+    try:
+        counts, newest = (pv.read(runner, sql) for sql in (pv.counts_sql(int(days)), pv.newest_sql(int(days))))
+    except pv.ValuesError as exc:
+        raise DigError(f"values: {exc}") from exc
+    path = out.write("values", {"counts": counts, "newest": newest})
+    return capped(pv.render(counts, newest, int(days)), tail=f"the newest {pv.NEWEST_READ} in full: {path}")
+
+
 # --- Claude's tools: Orion's standing grants (spec 2026-11-12-claude-hub-tools-orion-consent) -----
 
 def cmd_claude_grants(out: Out) -> str:
@@ -3218,7 +3262,8 @@ def cmd_wonder(args: list[str], out: Out, runner=None, post=None, environ=None) 
     import csv
     import io
 
-    from orion.dig.wonder import post_wonder_action, render
+    from orion.curiosity.wonder_mine import positions_open
+    from orion.dig.wonder import WEEK_SQL, position_lines, post_wonder_action, read_positions, render, week_line
 
     if args and args[0] in ("withdraw", "close"):
         if len(args) != 2 or not args[1].strip():
@@ -3248,9 +3293,16 @@ def cmd_wonder(args: list[str], out: Out, runner=None, post=None, environ=None) 
         ["--csv"],
     )
     sittings = list(csv.DictReader(io.StringIO(sittings_csv))) if sit_code == 0 and sittings_csv.strip() else []
-    text = render(pages, line_row, sittings=sittings)
-    path = out.write("wonder", {"pages": pages, "line": line_row, "sittings": sittings})
-    return capped(text.splitlines(), tail=f"full: {path}")
+    week_csv, _, week_code = runner.run_csv(WEEK_SQL, ["--csv"])
+    week = next(csv.DictReader(io.StringIO(week_csv)), None) if week_code == 0 else None
+    lines = render(pages, line_row, sittings=sittings).splitlines()
+    lines.insert(1, week_line(week))
+    full = {"pages": pages, "line": line_row, "week": week, "sittings": sittings}
+    if positions_open():
+        read = read_positions(runner, now=datetime.now(timezone.utc))
+        lines, full["positions"] = position_lines(*read, room=MAX_CHARS // 2) + lines, position_lines(*read)
+    path = out.write("wonder", full)
+    return capped(lines, tail=f"full: {path}")
 
 
 def cmd_body_answers(run_id: str | None, out: Out, runner=None, home: Path | None = None) -> str:
@@ -3465,6 +3517,8 @@ def main(argv: list[str] | None = None) -> int:
             text = cmd_day_letter(_parse_day(a[0]), a[1])
         elif ns.command == "take-ons" and len(a) <= 1:
             text = cmd_take_ons(a[0] if a else "7", out)
+        elif ns.command == "values" and len(a) <= 1:
+            text = cmd_values(a[0] if a else "30", out)
         elif ns.command == "claude-grants" and not a:
             text = cmd_claude_grants(out)
         elif ns.command == "claude-grants" and len(a) >= 5 and a[0] == "set" and a[3] == "because":
@@ -3488,6 +3542,8 @@ def main(argv: list[str] | None = None) -> int:
             text = cmd_paint(a, out)
         elif ns.command == "watch":
             text = cmd_watch(a, out)
+        elif ns.command == "shown":
+            text = cmd_shown(a, out)
         elif ns.command == "consult" and len(a) <= 1:
             text = cmd_consult(a[0] if a else None, out)
         elif ns.command == "gpt":

@@ -1140,7 +1140,6 @@ class WonderSittings:
                     raise
                 logger.warning("wonder_living_it_missed sitting=%s err=%s", sitting_id, type(exc).__name__)
                 missed = "the turn to act on it could not be held"
-            final_model = (get_served_model() if get_served_model else None) or served_model
             await self.store.save_sitting(
                 {
                     "sitting_id": sitting_id,
@@ -1149,7 +1148,6 @@ class WonderSittings:
                     "finished_at": self.clock(),
                     "outcome": "stand",
                     "outcome_reason": missed,
-                    "served_model": final_model,
                 }
             )
             return "stand"
@@ -1283,12 +1281,14 @@ class WonderSittings:
             "why_moved": parsed.get("why_moved"),
             "created_at": self.clock(),
         }
+        # Named with the position: the turn after it can run on another seat, and test 2 asks who wrote the position.
+        wrote_it = (get_served_model() if get_served_model else None) or served_model
+        await self.store.save_sitting({"sitting_id": sitting_id, "kind": "take_a_stand", "thread_id": tid, "served_model": wrote_it})
         await self.store.save_stand(stand)
 
         # Optional "Living it" turn (Section 4): only if Orion took/kept/changed a stand with a non-empty SO.
         await self._living_it(sitting_id, stand)
 
-        final_model = (get_served_model() if get_served_model else None) or served_model
         await self.store.save_sitting(
             {
                 "sitting_id": sitting_id,
@@ -1296,7 +1296,6 @@ class WonderSittings:
                 "thread_id": tid,
                 "finished_at": self.clock(),
                 "outcome": "stand",
-                "served_model": final_model,
             }
         )
         return "stand"

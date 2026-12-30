@@ -101,7 +101,7 @@ def test_hop_count_and_mean_latency() -> None:
     assert event.message_count == 0
 
 
-def _steady(acc: TrafficRollupAccumulator, start: float, end: float, step: float = 10.0) -> None:
+def _steady(acc: TrafficRollupAccumulator, start: float, end: float, step: float = 2.0) -> None:
     t = start
     while t < end:
         acc.observe_message("orion:system:health", t)
@@ -132,7 +132,7 @@ def test_slow_first_connect_flags_the_first_bucket_partial() -> None:
 
 def test_silence_gap_flags_both_sides_and_skips_blind_buckets() -> None:
     acc = _acc(started_at_epoch=T0)
-    _steady(acc, T0, T0 + 200)          # bucket T0 healthy until 190 s
+    _steady(acc, T0, T0 + 200)          # bucket T0 healthy until 198 s
     _steady(acc, T0 + 1000, T0 + 1500)  # resubscribed at 1000 s (bucket T0+900)
     events = acc.flush_closed(T0 + 1500)
     assert [(e.bucket_start.timestamp(), e.partial) for e in events] == [
@@ -140,12 +140,67 @@ def test_silence_gap_flags_both_sides_and_skips_blind_buckets() -> None:
     ]
 
 
-def test_short_silence_is_not_a_gap() -> None:
+def test_the_longest_healthy_silence_is_not_a_gap() -> None:
     acc = _acc(started_at_epoch=T0)
-    acc.observe_message("orion:a", T0 + 1)
-    acc.observe_message("orion:a", T0 + 29)
+    _steady(acc, T0 + 1, T0 + 100)
+    _steady(acc, T0 + 103, T0 + 300)  # measured healthy maximum: 2.1 s
     [event] = acc.flush_closed(T0 + 300)
     assert event.partial is False
+
+
+def test_a_silence_well_under_30_s_is_a_gap() -> None:
+    acc = _acc(started_at_epoch=T0)
+    _steady(acc, T0, T0 + 100)
+    _steady(acc, T0 + 108, T0 + 600)
+    events = acc.flush_closed(T0 + 600)
+    assert [e.partial for e in events] == [True, False]
+
+
+def test_a_gap_across_the_boundary_flags_the_bucket_published_during_it() -> None:
+    # Last heard at 290 s, bucket published at 305 s, next message at 320 s: when the
+    # first bucket is published, no message has come yet to close the gap.
+    acc = _acc(started_at_epoch=T0)
+    _steady(acc, T0, T0 + 292)
+    [first] = acc.flush_closed(T0 + 305, grace_sec=5.0)
+    _steady(acc, T0 + 320, T0 + 900)
+    second, third = acc.flush_closed(T0 + 900)
+    assert (first.partial, second.partial, third.partial) == (True, True, False)
+
+
+def test_a_silence_that_begins_after_the_bucket_ended_does_not_flag_it() -> None:
+    acc = _acc(started_at_epoch=T0)
+    _steady(acc, T0, T0 + 303)  # heard until 302 s
+    [event] = acc.flush_closed(T0 + 308, grace_sec=5.0)
+    assert event.partial is False
+
+
+def test_mark_gap_flags_a_loss_too_short_to_hear_as_silence() -> None:
+    acc = _acc(started_at_epoch=T0)
+    _steady(acc, T0, T0 + 300)
+    acc.mark_gap(T0 + 300.5)  # dropped at 298 s, back at 300.5 s
+    _steady(acc, T0 + 300.5, T0 + 900)
+    events = acc.flush_closed(T0 + 900)
+    assert [e.partial for e in events] == [True, True, False]
+
+
+def test_a_dropped_write_counts_in_the_bucket_of_its_message() -> None:
+    acc = TrafficRollupAccumulator(node="athena")
+    for now, dropped in ((T0 + 299, 2), (T0 + 301, 1)):
+        acc.observe_message("orion:a", now)
+        acc.add_writes_dropped(dropped, now)
+    acc.add_writes_dropped(0, T0 + 900)  # nothing dropped makes no bucket
+    first, second = acc.flush_closed(T0 + 1200)
+    assert (first.writes_dropped, first.message_count, first.partial) == (2, 1, False)  # heard, not saved
+    assert second.writes_dropped == 1
+
+
+def test_a_drop_for_a_bucket_already_sent_goes_to_the_open_one() -> None:
+    acc = TrafficRollupAccumulator(node="athena")
+    acc.observe_message("orion:a", T0 + 10)
+    assert len(acc.flush_closed(T0 + 300)) == 1
+    acc.add_writes_dropped(1, T0 + 299)  # the clock stepped back
+    [event] = acc.flush_closed(T0 + 600)
+    assert (event.bucket_start.timestamp(), event.writes_dropped) == (T0 + 300, 1)
 
 
 def test_grace_holds_a_just_closed_bucket() -> None:
@@ -156,8 +211,8 @@ def test_grace_holds_a_just_closed_bucket() -> None:
 
 
 def test_late_message_after_flush_goes_to_the_next_open_bucket() -> None:
-    # The mirror stamps `now` before its SQLite commit await; if the flush ran in
-    # between, the message must not recreate the published bucket (duplicate rollup_id
+    # If the clock steps back over a flush, the message must not recreate the published
+    # bucket (duplicate rollup_id
     # -> dropped by the sql-writer -> message lost).
     acc = _acc()
     acc.observe_message("orion:a", T0 + 10)

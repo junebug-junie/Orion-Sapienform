@@ -112,6 +112,7 @@ from orion.prime.state import (NeedDampV1, NeedFiredV1, PrimeNeedsStateV1, Prime
                                is_promise_concern)
 from orion.prime.wants import (NEED_FAMILY, NEED_REF, WANT_FAMILY, WANT_REF, is_need_offer, is_offer_of, need_brought, need_of, offer_of, plan_came_due,
                                want_id_of)
+from orion.prime.wants_menu import MOVE_KIND as TAKE_UP_WANT
 from orion.schemas.orion_pursuit import PURSUIT_ACTOR, PURSUIT_FAMILY
 from orion.schemas.temporal_self import sql_model_cite
 
@@ -804,6 +805,8 @@ def silences_acted_on(state: PrimeStateV1, answer: Any, woke_ref: Optional[str])
     """The silence offers a message in this answer comes from. None when it picks or acts on a concern that is not from a silence: the
     words are then about that, and in doubt they go. A drop or an add counts only when nothing was picked or acted on, and nothing else
     was dropped or added. A bare keep never counts, or a held concern would stand in the way of every other word to her."""
+    if getattr(answer.move, "kind", None) == TAKE_UP_WANT:      # a want no silence brought (orion/prime/wants_menu.py)
+        return []
     silences = state.needs.silence_offers
     of = {c.concern_id: c.event_ref for c in (*state.concerns, *state.waiting)}
     added = [a.event_id for a in answer.concerns.add]

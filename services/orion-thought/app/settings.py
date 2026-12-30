@@ -599,6 +599,11 @@ class ThoughtSettings(BaseSettings):
     # and a false promise shown to stance would steer Orion. true = render the block.
     open_promises_cue_enabled: bool = Field(False, alias="THOUGHT_OPEN_PROMISES_CUE_ENABLED")
 
+    # --- What Orion set for the start of their own runs (app/shown_choice_cue.py; design 2026-12-30) ---
+    # One line of record for stance_react on Juniper's own turns, only while something is changed. Ships OFF
+    # with Hub's HUB_CURIOSITY_SHOWN_CHOICE_ENABLED; false = the stance prompt as before.
+    shown_choice_cue_enabled: bool = Field(False, alias="SHOWN_CHOICE_CUE_ENABLED")
+
     # --- Understanding Step 2: Intent's head start (app/intent_head_start.py) ---
     # On Juniper's own turns the stance starts from Orion's standing picture and Prime's block, and the message does not wait for a
     # Mind run. No picture, one older than the limit, or no fresh Prime block: Mind runs as before, and the row says why. Ships OFF.

@@ -515,7 +515,22 @@ def cooling(st: PrimeIntentionsStateV1, concern: PrimeConcernV1,
     if adapter_for(concern.event_ref) is not FALLBACK:
         return None
     ref = _same_ref(_same_again_key(carry_ref(concern), concern.concern_id, concern.text))
-    same = [d for d in st.done if d.carry_ref is not None and _same_ref(d.carry_ref) == ref]
+    return _still_counts([d for d in st.done if d.carry_ref is not None and _same_ref(d.carry_ref) == ref], now)
+
+
+def cooling_goals(st: PrimeIntentionsStateV1, now: datetime) -> set[str]:
+    """The wants (``want:<id>``) whose last take-on is open or still counts, by any offer of them. For what no event brings back
+    (orion/prime/wants_menu.py): a new touch is news and goes by its own offer, a list that is read each thought is not."""
+    ended: dict[str, list[PrimeIntentionDoneV1]] = {}
+    for d in st.done:
+        if goal := goal_ref_of(d.carry_ref):
+            ended.setdefault(goal, []).append(d)
+    return ({g for o in st.open if (g := goal_ref_of(o.event_ref))}
+            | {goal for goal, same in ended.items() if _still_counts(same, now) is not None})
+
+
+def _still_counts(same: list[PrimeIntentionDoneV1], now: datetime) -> Optional[tuple[PrimeIntentionDoneV1, float, str]]:
+    """``cooling``'s answer for the ended take-ons about one thing, oldest first."""
     if not same:
         return None
     last = same[-1]
@@ -675,7 +690,7 @@ def frame_lines(st: PrimeIntentionsStateV1, now: datetime) -> list[str]:
 __all__ = [
     "ACT_GRACE_SEC", "ADAPTERS", "FALLBACK", "WAITING_PREFIX", "WAITS_ITS_TURN", "general_wait", "may_have_started", "same_thing_open", "ONE_AT_A_TIME", "OFFERED_ONE_AT_A_TIME", "CHECK_INTERVAL_SEC", "INTENTIONS_KEY", "INTENTION_COMPONENT", "MAKE_BASIS", "MAX_DONE",
     "RETAKE_SEC", "MAX_UNREAD_READS", "MIN_RUN_ROOM_SEC", "OBJECT_PREFIX", "PrimeIntentionDoneV1", "PrimeIntentionOpenV1", "PrimeIntentionsStateV1",
-    "CARRY_SUBAGENT_HINT", "CARRY_SUBAGENT_TYPES", "act_horizon_sec", "adapter_for", "age_out", "can_take_on", "carry_prompt", "carry_ref", "cooling", "CANCEL_404_FINAL_SEC", "RETAKE_FAILED_SEC", "stopping", "stopping_same_kind", "owed_cancels", "no_run_is_final", "with_unused_reply", "update_done", "find_open", "finish", "frame_lines", "latest_for", "open_same_kind",
+    "CARRY_SUBAGENT_HINT", "CARRY_SUBAGENT_TYPES", "act_horizon_sec", "adapter_for", "age_out", "can_take_on", "carry_prompt", "carry_ref", "cooling", "cooling_goals", "CANCEL_404_FINAL_SEC", "RETAKE_FAILED_SEC", "stopping", "stopping_same_kind", "owed_cancels", "no_run_is_final", "with_unused_reply", "update_done", "find_open", "finish", "frame_lines", "latest_for", "open_same_kind",
     "horizon_for", "order_horizon_for", "turn_timeout_sec", "keep_taken_on", "make_act", "no_take_on_ids", "open_ids", "order_due", "parse_not_before", "past_horizon", "run_may_live", "run_terminal",
     "source_refusal",
     "take_on", "take_on_refusal", "update_open",

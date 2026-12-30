@@ -29,6 +29,7 @@ Orion (they / them) is a digital mind project: one persistent mind with memory, 
 | open or finish a pull request | `pull-requests.md`, `pull-request-brief.md` |
 | find something you will not fix now, or file a ticket | `tickets.md` |
 | launch a subagent | `subagent-preamble.md` |
+| say which terminals Juniper last touched, or are orphaned | `juniper.md` (`scripts/universe touched`) |
 | run graphify | `graphify.md` |
 
 ## Talking to Juniper

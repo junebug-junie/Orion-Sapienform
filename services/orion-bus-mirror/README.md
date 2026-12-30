@@ -31,8 +31,9 @@ happen, not *whether* it could.
 
 **Fixed**: `MIRROR_SQLITE_RETENTION_HOURS` (default 24) + `MIRROR_SQLITE_PRUNE_INTERVAL_SEC`
 (default 3600) -- rows older than the retention window are deleted by a loop that waits
-that interval *after* each prune. A prune takes about 45 minutes at today's size, so prunes come about 1.5 to 1.8 h
-apart, and a row lives 24 h to about 26.5 h (an estimate; oldest row seen 2026-12-25: 25 h 33 min). Nothing is pruned while the
+that interval *after* each prune. A prune took about 45 minutes on 2026-12-25 and 2 h 46 min on 2026-12-30 (537,900 rows). A row lives 24 h plus
+at most one pause and one prune, so up to about 28 h at that speed. That prune deleted 54 rows a second while up to 48 new
+ones a second came in. If deletes ever fall behind, prunes get longer each time and rows live longer than this says. Nothing is pruned while the
 service is stopped. That is how long a query finds a row. Its bytes can stay longer, see "How long a message really stays" below
 (`app/main.py::_prune_old_bus_events`/`_run_sqlite_retention_loop`). This bounds
 row *growth* going forward. It does **not** shrink the already-bloated file on
@@ -55,7 +56,7 @@ shrink.
 **One exception:** what the body car saw, and which place it was. Orion can forget or refuse a place, so those messages
 are recorded without it (`app/private_payloads.py` names the channels and the fields that stay).
 
-- **As a row:** 24 h to about 26.5 h, as above.
+- **As a row:** 24 h to about 28 h, as above.
 - **In the free pages of the main file:** the pages are zeroed when a row is deleted. Of 3,000 free pages drawn at random on
   2026-12-25, 12 were not zeros, and all 12 had been taken for new rows by the time the list was read again. That comes
   from how this image's SQLite is built (`PRAGMA secure_delete` is 1 there, from the compile option `SECURE_DELETE`).
@@ -253,8 +254,8 @@ design doc, scoped but not implemented (same doc as above, Idea 2.2).
 trusted envelope metadata and wall-clock timestamps), `extract_verb_step_facts` reads
 arbitrary nested payload content, so it guards against two things Phase 1 never had
 to: `steps[]` is capped at `MIRROR_GRAPH_MAX_VERB_STEPS` (default 200, truncated not
-errored) so a buggy/adversarial producer sending a huge array can't stall the mirror's
-message loop, and non-finite `latency_ms` (`NaN`/`Infinity`) is rejected rather than
+errored) so a buggy/adversarial producer sending a huge array can't hold up the mirror's
+graph queue, and non-finite `latency_ms` (`NaN`/`Infinity`) is rejected rather than
 silently accepted — a single NaN observation would otherwise permanently poison that
 edge's EWMA baseline with no self-healing (verified live in review).
 
@@ -276,8 +277,8 @@ in cognition reads it yet.
 
 What happens:
 
-1. Every message the mirror receives is counted after its SQLite commit, except
-   messages on `orion:bus:tract`. Those stay in the raw log and stay out of
+1. Every message the mirror receives is counted as soon as it is read, before any
+   store is written, except messages on `orion:bus:tract`. Those stay in the raw log and stay out of
    `message_count`. The mirror counts them in `self_published` instead.
    Undecodable messages count too, and also count as `decode_failures`.
 2. The channel name is normalized against `orion/bus/channels.yaml` (dynamic reply
@@ -296,12 +297,24 @@ What happens:
 Honest edges:
 
 - `partial = true` marks a bucket the mirror did not hear in full: the bucket the process
-  started in, and the buckets on both sides of any silence longer than 30 s (the mirror
-  hears its own 10 s heartbeat, so a healthy subscription is never that quiet; a longer
-  silence is a Redis drop and resubscribe, or a slow first connect). Its counts are an
-  undercount, not a traffic dip. Readers exclude partial rows. Buckets wholly inside a
+  started in, and the buckets on both sides of a gap. A gap is any failed subscription,
+  however short, or any silence longer than `MIRROR_SILENCE_GAP_SEC` (5 s; the longest healthy silence measured on
+  2026-12-30 was 2.1 s). Its counts are an undercount, not a traffic dip. Rows from before
+  this rule used 30 s and counted messages late whenever a store was slow (issue #5940), so
+  an old row with `partial = false` can still be wrong. Readers exclude partial rows. Buckets wholly inside a
   gap get no row. The open bucket at shutdown is lost.
-- A bucket is published 5 s after it ends, so a message stamped just before the
+- `writes_dropped` counts the raw-log rows and graph writes the mirror gave up in these five
+  minutes because that store's queue was full, both stores together: one message can count
+  twice. The message itself is still in `message_count`, so a drop does not make a bucket
+  partial. It is a floor. Not in it: what was still waiting when the mirror stopped or
+  crashed, the drops of the five minutes a stop falls in (that bucket is never sent), and
+  everything before PR #6075, where the column reads 0. So after a restart, a partial or
+  missing row next to a 0 means "not known".
+- Every silence over the limit is one log line, `heard nothing for N s; the message that ended it was M s old`.
+  M close to N or larger: messages were waiting and the mirror was deaf. The line ends in
+  `the subscription had dropped, messages are lost`: also deaf, whatever M is. Otherwise, M close
+  to 0: the bus was quiet. The wait between a start and its first message gets no line.
+- A bucket is published 5 s after it ends (or `MIRROR_SILENCE_GAP_SEC`, if that is longer), so a message stamped just before the
   boundary still lands in it. A message observed after its bucket was published is
   counted in the next open bucket, never re-publishing the old one.
 - Publishing is fail-open: a failed publish logs `bus traffic rollup publish failed`
@@ -314,7 +327,48 @@ Honest edges:
   no data (mirror down, or the bucket dropped after an hour of failed publishes), never
   zero traffic.
 
-Config: `MIRROR_TRAFFIC_ROLLUP_ENABLED` (default `true`). Table:
+- The listener never waits for a store. SQLite rows and graph writes each wait in their own
+  queue of 10,000 (about 3.5 minutes at 48 messages a second). A full queue drops the new write, never a
+  count, and logs `bus_mirror <store> queue full: dropped N writes`. On stop, open thought
+  paths are published first, then waiting writes get 5 s, and what is left is logged. A failed
+  SQLite commit is tried again with the same rows, up to 50 times in a row, then the mirror
+  exits for a restart at the next message: about 10 s if commits fail at once, about 4 minutes
+  if each one waits for a lock. Load test: `evals/run_stalled_store_eval.py`.
+- **Holes in the raw log are written into the raw log.** A row on channel `__mirror_hole__` says
+  `reason`, `since`, `until`, and for a full queue how many were `dropped`. The reasons are
+  `sqlite queue full`, `graph queue full` (graph writes lost, not rows), `subscription dropped`,
+  and `mirror restarted`, which every start writes at its first message and which covers rows unsaved at the stop:
+  `SELECT envelope_json FROM bus_events WHERE channel = '__mirror_hole__'`. These rows go with
+  the log after a day. Dropped graph writes are never made up for.
+- If deletes fall behind arrivals, nothing gives way by itself: the raw log grows until the disk
+  is full, then commits fail and the mirror restarts again and again, which costs counts too.
+  There is no switch that turns off the raw log alone.
+
+**Is the prune keeping up?** Each prune ends with one log line, and a long one writes
+`still pruning, ...` every 10 minutes:
+
+```text
+bus_mirror sqlite retention: pruned 558858 rows in 6021 s, 1118 DELETEs, longest 4.10 s, oldest row 25.7 h, file 19.65 GB of which 0.40 GB free
+```
+
+(The numbers are made up to show the shape.) A DELETE here is one batch of 500 with its commit.
+
+- **Behind: `oldest row` over 30 h in a `pruned` line, or a `still pruning` line past 21600 s (6 h).** A prune
+  leaves a row that old only if it ran for 6 h, and with the one-hour pause that means deletes run less than
+  1.17 times as fast as rows arrive. The first prunes after a long stop have a backlog and do not count. Prunes of
+  1.7 to 2.8 h, as on 2026-12-30, leave 25.7 to 26.8 h.
+- **Too slow for the queue: `longest` over 100 s.** That fills half of the row queue. At about 200 s rows are
+  dropped, and `writes_dropped` says so.
+
+```bash
+docker logs --since 24h orion-athena-bus-mirror 2>&1 | grep -E "retention: (pruned|still)|prune failed|heard nothing|queue full"
+```
+
+No `pruned` line in 24 h is a fault too: every hour some rows get too old.
+
+Config: `MIRROR_TRAFFIC_ROLLUP_ENABLED` (default `true`), `MIRROR_SILENCE_GAP_SEC` (default 5). Deploy order for a new
+field: the column, then `orion-sql-writer`, then the mirror. `start_before` in `scripts/service_rebuild_paths.yaml` keeps it. An older
+writer refuses the row and puts it in `bus_fallback_log`, which nothing replays. Table:
 `services/orion-sql-db/manual_migration_bus_traffic_rollup_5m_v1.sql` (also created by
 the sql-writer's boot `create_all`).
 
@@ -360,7 +414,7 @@ BUS=redis://100.92.216.81:6379/0
 ### Run the service
 ```bash
 docker compose up -d orion-bus-mirror
-docker logs -f orion-bus-mirror
+docker logs -f orion-athena-bus-mirror   # the container; orion-bus-mirror is the compose service
 ```
 
 ### Prove it’s mirroring
@@ -412,7 +466,7 @@ Use container logs as the first-line tool:
 
 ```bash
 docker compose up -d orion-bus-mirror
-docker logs -f orion-bus-mirror
+docker logs -f orion-athena-bus-mirror   # the container; orion-bus-mirror is the compose service
 ```
 
 The mirror should log:

@@ -368,3 +368,21 @@ def test_nothing_is_held_by_default_and_the_lists_say_how_to_hold(s):
         assert "None ever is unless you hold it" in text and "want hold <want_id> --about" in text
     hold(s, wid)
     assert f"held now: {wid}" in "\n".join(W.cmd_list([], s, now=T)[0])
+
+
+def test_what_the_carry_turn_is_told_about_a_want_that_is_not_held_is_what_dig_does(s):
+    """orion/prime/wants.py carry_words: trying needs no hold, waiting does, and next-touch needs something it is about."""
+    from orion.prime.wants import carry_words
+
+    before, first, _ = carry_words(wid := say(s))
+    assert "Only a held want can wait" in before and "`next-touch` needs one" in before and "not held too" in first
+    do(s, "try", wid, "--expect", "a page I like", "--because", "to see", minute=1)
+    with pytest.raises(W.WantError, match="not held"):
+        do(s, "wait", wid, "--until", "next-touch", "--because", "x", minute=2)
+    hold(s, wid, minute=3)
+    with pytest.raises(W.WantError, match="names nothing on record"):
+        do(s, "wait", wid, "--until", "next-touch", "--because", "x", minute=4)
+    do(s, "wait", wid, "--until", "juniper-chat", "--because", "x", minute=5)
+    hold(s, wid, "project:town", minute=6)
+    do(s, "wait", wid, "--until", "next-touch", "--because", "x", minute=7)
+    assert s.events[-1]["action"] == "waiting"

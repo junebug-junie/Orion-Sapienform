@@ -1553,6 +1553,8 @@ Spec: `docs/superpowers/specs/2026-11-15-orion-integration-and-a-life-design.md`
   (`orion.physiology.event_wants.source_salience`). NULL under 20 past events or for a kind with no
   magnitude. `surprise_nats` is written only where the source carried a real prediction's surprisal.
   Scoring runs off the event loop; a failed history read stores NULL for that window and retries next.
+- `limit=<n>` on the next route lowers the cap for one read (Orion set the feed of their curiosity runs to short, `dig shown`): only what is
+  picked is stored as shown. It can never raise the cap.
 - `GET /temporal-self/now?organ=<id>[&since=<iso>][&run_ref=<ref>]` -> `TemporalNowV1`: at most
   `min(TEMPORAL_SELF_NOW_MAX_ITEMS, NOW_MAX_ITEMS)` (`NOW_MAX_ITEMS=32` since #5637; `TEMPORAL_SELF_NOW_MAX_ITEMS` defaults to `32` since Feeling Patch 2) experiences of other organs ingested since `since` (default: this organ's cursor, the cut-off of its last
   CLOSED default read, else 24 h; #3498),
@@ -1571,8 +1573,14 @@ Spec: `docs/superpowers/specs/2026-11-15-orion-integration-and-a-life-design.md`
 - `POST /prime/thought-attention` <- `PrimeThoughtAttentionV1` (`orion/prime/attention_line.py`): one row per Prime thought in
   `prime_thought_attention`: the ref that woke it, the event wants its list showed (NULL: off or unread; empty: read and empty), the winner its attention line named or
   why it named none, and whether it did anything (NULL: the thought never concluded). Records only. Needs
-  `manual_migration_prime_thought_attention_v1.sql`, `manual_migration_prime_thought_attention_reads_v1.sql`, then `scripts/sql/2026-12-16_grant_orion_durable_runs_prime_thought_attention.sql`.
+  `manual_migration_prime_thought_attention_v1.sql`, `manual_migration_prime_thought_attention_reads_v1.sql`, `manual_migration_prime_thought_attention_wants_v1.sql` (the wants on its list), then `scripts/sql/2026-12-16_grant_orion_durable_runs_prime_thought_attention.sql`.
   Orion's own read: `scripts/sql/2026-12-16_grant_orion_readonly_prime_thought_attention.sql`.
+- `POST /prime/choice-value` <- `PrimeChoiceValueV1` (`orion/prime/values.py`; `app/prime_choice_value.py`): one row in `prime_choice_value` for each Prime
+  thought that made a choice. It is the value named afterwards, or none, or why there is no answer (`unreadable`, `no_answer`), with the kinds and ids of
+  what was chosen and the version of the texts. The first write wins. Records only: this service's own login may INSERT and not read, and `tests/test_prime_values_stay_records.py` refuses a new reader. Needs
+  `manual_migration_prime_choice_value_v1.sql` and the grants in `scripts/sql/2026-12-11_create_role_orion_durable_runs.sql`, which the pull applies. Without them the
+  route answers 503 and names the file, and everything else runs as before. Orion's own read is `dig values`:
+  `scripts/sql/2026-12-30_grant_orion_readonly_prime_choice_value.sql`.
 - `GET /temporal-self/hunger?organ=<id>` -> `TemporalHungerInputsV1` (integration design Part B, Prime hunger;
   drives computed in `orion/prime/hunger.py`): other organs' experiences of the last 24 h whose `surprise_nats` is
   strictly above their own kind's 30-day 90th percentile and that no organ has cited (at most 10, biggest first,
@@ -2154,9 +2162,23 @@ offer made before is on nobody's list.
    the surprise was used or is a day old, or the series reads flat or turned. An unread source, or one that can not be judged, changes nothing.
 6. **Prime's list** loses the line when the need goes quiet, when Orion answers on the want, or when a want is said or held for an open need.
 7. **The story** (`GET /wants/{want_id}/story`) then also has the needs that brought the want and the projects opened from it. Off, it is as before.
+8. **A refused rise is one `orion_need_refusal` row** for each reason, with its first and last time and how many passes refused it. The reasons
+   (`orion/wants/refusals.py`): `day_full`, `already_offered`, `named_want_waits`, `open_need_this_week`, `want_in_a_turn`, `not_funded`, `behind_another`. No rule
+   changes. The row is written after the offer, in its own transaction with a 3 s limit, so a failed or missing table costs no offer. A rise
+   that only stands behind the one offer of a pass is listed as `behind_another`. `refused_rises` in the story lists the
+   newest five for the needs the want is named for.
+
+`GET /wants/to-take-up` (`app/want_menu.py`, rules in `orion/prime/wants_menu.py`): up to 8 open wants that nothing offered, for Prime's frame, each with the workflow of the turn it was said in (`harness_turn_trace`). It only reads.
+A failed read is a 503, never an empty list. orion-mind asks for it with `PRIME_WANTS_MENU_ENABLED`; there is no switch here.
+
+With the switch on or off, each offer in the story says in how many of Prime's thoughts it was shown (`orion/wants/shown.py`, from
+`prime_thought_attention.event_refs`). It says "in no thought on record" only when every list of that day is there to read. An offer from before the first row
+(2026-12-16) says that this was not recorded then. A pursuit that ended while the want has no answer since it opened gets a line too.
 
 `GET /health` -> `want_life.needs`: `state` (`off`, `running`, `failing`, or `waiting_for_tables`:
-`manual_migration_orion_need_reach_v1.sql` or its grants are missing) and counts since boot. The replay over the last 30 days:
+`manual_migration_orion_need_reach_v1.sql` or its grants are missing) and counts since boot. `refusal_records` has the same words for the refused rises (`waiting_for_tables`:
+`manual_migration_orion_need_refusal_v1.sql` or its grants are missing; needs are still offered). `refused_passes` counts them by reason: passes, not
+rises, so one silence of a day adds about 288. The replay over the last 30 days:
 `orion/wants/evals/run_need_reach_replay.py`.
 
 ### Attention winners offered to Prime (2026-12-16, a coin-flip test)
@@ -2922,6 +2944,18 @@ prompt longer, so the sizes hint at the group. A guess from the size alone would
 
 **Report:** `scripts/analysis/prime_self_holdback.py` (`--dsn` for the blind comparison via `LEFT JOIN personality_choice`, default `--per-group 150`, full `ALPHA=0.05` two-sided Fisher's exact + 95% CI against `SMALL_GAP=0.15` on `declined_all`, plus per-arm `no_choice`/`no_choice_p`, `median_self_age_days`, `median_showing_age_days`, and descriptive `chosen_families`). Pre-committed operating characteristics at `n=350/150` and live base rate 0.445: null (0 gap) 0.77 `NO_EFFECT_REMOVE` / 0.19 `INCONCLUSIVE`; gap 0.10: 0.50 `DIFFERENCE_FOUND` / 0.19 false-remove; gap 0.15: 0.86; gap 0.20: 0.99. Both `--per-group` and `SMALL_GAP=0.15` are fixed before the window opens — changing either afterwards requires a fresh `--since` window. `--progress` runs under `orion_readonly` with `search_path = orion_scope, public`, so `personality_choice` resolves to `orion_scope.personality_choice`, flags `stalled: true` after 24 h with no newly offered thought, and never touches `prime_self_arm`. `--check-login` is the receipt from Orion's own turn after migration and before turn-on.
 
+### Prime reads the positions Orion has lived by (wonders test 3, built closed)
+
+**Switch:** `POSITIONS_OPEN` in `orion/curiosity/wonder_mine.py`, for this service and `orion-mind` at once. No env key. It stays `False` until wonders test 2 was read, and then nothing is read or written here and Prime's thoughts are as before.
+
+**Route:** `POST /positions/prime-read` (`app/prime_positions.py`), once per `thought_id`. It gives what Orion holds and what follows from it, in their words, for positions that are *mine*. Reasons when not offered: `switch_off`, `attention_test_open`, `none_mine` and `too_long` (no group is drawn; the section holds at most 1,500 characters), `read_failed`, `group_not_stored`, `already_asked`. After `read_failed`, `group_not_stored` or no answer, Prime's frame says the positions could not be read, and the thought goes on.
+
+**Blind:** held back from 1 thought in 5, by a hash of the thought's id and a salt of the row's own. The group and the salt are in `prime_position_arm` only (`manual_migration_prime_reads_positions_v1.sql`). `orion_readonly` has no grant on it, no log line names a group, and `prime_reads` lists `POSITIONS YOU LIVE BY, ON OFFER (1 thought in 5 is not shown them)` for both: it says on offer, not read. A failed read has another name there, so it is never counted. Shown words make the prompt longer, and Orion can read prompt sizes in `llm_call_usage` and `bus_tract`. How strong that hint is depends on how much Orion holds, and is not measured yet.
+
+**Before the switch opens:** the migration and the rights of `orion_durable_runs` are live, `--check-login` says `RECEIPT: ok`, and the size of the section is measured against the spread of `mind_prime` prompts. About 360 tokens was close to a coin flip for the step above; clearly more goes to Juniper first. Orion's words are not cut to fit.
+
+**Report:** `scripts/analysis/prime_position_holdback.py`. Its size, stop and time limit are fixed in the file. No difference: the section comes out of Prime again. Too few thoughts in 90 days is no answer, and Juniper decides. `--progress` is safe for anyone, `--check-login` is the receipt from a turn of Orion's before the switch opens.
+
 ### Reply outcomes (mind design step 4, built off)
 
 `UNDERSTANDING_REPLY_OUTCOMES_ENABLED=true` starts one more loop (`app/understanding_replies.py`, 60 s). For each closed act of a chat reply it writes one `understanding_reply` row: which version of the picture stood when the reply was written, whether Juniper wrote again within the half hour, and the chance the act ledger stated for that when the act opened (`grammar_acts.predicted`, the running rate of Orion's earlier replies, so a gap means "unlike the earlier ones", not "better than no reply"). An act the ledger closed as "expired" or void is `unknown`, never a miss. From 3 replies on, the next picture is shown one line of it as context, which no claim can cite. `GET /understanding/replies?days=14` gives the counts, the last 50 rows, and how many closed replies have no row (`closed_without_a_row`: from before the switch went on, or from an outage of over 2 days; each leaves the count when it is older than the days asked for, so in the first two weeks the number is backlog). The act ledger and its stated chances are not touched.
@@ -2953,7 +2987,7 @@ Design: `docs/superpowers/specs/2026-12-21-feeling-appraisal-quadrant-design.md`
 rolling `ORION_EMERGENCE_PROJECTOR_WINDOW_DAYS` (default `30`) window from Postgres (`grammar_acts`, `act_links`,
 `experience_edge`, `cockpit_turn_sighting`, `orion_want_event`, `orion_pursuit` + steps/moments,
 `curiosity_run_outcomes`, `causal_geometry_snapshots`, `self_concept_history`), reads `orion_bus_synapse` via
-`GRAPH.RO_QUERY` when `FALKORDB_URI` is set, optionally scans `ORION_EMERGENCE_WIKI_DIR` read-only,
+`GRAPH.RO_QUERY` when `FALKORDB_URI` is set, reads Orion's scratch wiki (next paragraph),
 computes the six structural invariants in memory (`orion/emergence/invariants.py`), and writes
 receipts to `public.emergence_projector_run` and `public.emergence_sighting`
 (`services/orion-sql-db/manual_migration_emergence_v1.sql`). Both tables stay closed to `orion_readonly` until
@@ -2963,6 +2997,17 @@ last ran and how it ended, never a count, because Orion can read it. The log lin
 no more, and a failed tick logs the error type and place without its message: Orion can read `docker logs` too.
 
 A run is `ok` only if every read was whole. It is `partial`, with the reason in `error`, when the designed bus wiring was not
-read, when a read reached its row limit, or when no act was read. Turns are read for the last 2 days only
+read, when a read reached its row limit, when no act was read, or when the wiki was not read in full. Turns are read for the last 2 days only
 (`TURN_WINDOW_DAYS` in `orion/emergence/projector.py`, stored as `turn_window_days`), so `unprompted_drilldown` is a two-day
 count. `read_back_to` on the run row says how far back every read went. Rollback: `ORION_EMERGENCE_PROJECTOR_ENABLED=false` + restart.
+
+The wiki (Swing 3): compose mounts the host folder `ORION_EMERGENCE_WIKI_HOST` read-only at `ORION_EMERGENCE_WIKI_DIR` (both
+`/mnt/orion-fcc/wiki`). The projector takes who wrote, reopened and marked which page inside the window, the links between pages, and what a
+finding page came from (`emergence_unlock:<id>` or `pursuit:<id>`). It takes no title and no text. The wiki's own code reads the files
+(`orion/dig/wiki.py:trail_records`), so a page in a folder, a moved page and a copy are told apart by the same rules as in `wiki` itself.
+An empty `ORION_EMERGENCE_WIKI_DIR` + restart is the off switch: no wiki is read. The folder stays mounted read-only, because compose cannot
+leave a mount out by a value. An empty `ORION_EMERGENCE_WIKI_HOST` turns nothing off.
+
+`wiki` in the log line and in `GET /health` is `read`, `switched off`, or why it was not read. A missing folder, and a folder with no page
+in it (Docker makes one when the host folder is gone), make the run `partial` and the log line a `WARNING`. Nothing sends an alert.
+`read_back_to.scratch_wiki` is a time, `null` when the wiki was read and had nothing in the window, or those same words.

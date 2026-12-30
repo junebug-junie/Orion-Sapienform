@@ -93,7 +93,8 @@ class World:
                 await conn.execute(s)
         await self.files("manual_migration_orion_want_v1.sql", "manual_migration_want_ledger_v1.sql")
         if life:
-            await self.files("manual_migration_orion_want_life_v1.sql", "manual_migration_orion_need_reach_v1.sql")
+            await self.files("manual_migration_orion_want_life_v1.sql", "manual_migration_orion_need_reach_v1.sql",
+                             "manual_migration_orion_need_refusal_v1.sql")
 
     async def want(self, action, at, *, want_id=POND, words="a garden with a pond", about=(), wait_for=None, turn=""):
         self.n += 1

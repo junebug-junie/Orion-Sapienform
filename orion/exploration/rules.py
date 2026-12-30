@@ -100,20 +100,23 @@ class DebtStart:
 # --- database time a day (EXPLORER_DB_SECONDS_PER_DAY), released evenly --------------------------------------------------------------------
 
 
-def db_time_left(spent: Iterable[tuple[datetime, float]], now: datetime, *, per_day: float, first: float = 0.0) -> float:
-    """Seconds that may be used now. Time is released at ``per_day / 24`` an hour and what is not used carries over, up to one
-    day's worth. The last 24 h never hold more than ``per_day``. With nothing stored yet there is one hour's release, or ``first``
-    if that is more: what one look may take. Less than that and the first look would never start."""
+def db_time_left(spent: Iterable[tuple[datetime, float, float]], now: datetime, *, per_day: float, first: float = 0.0, unbilled: float = 0.0) -> float:
+    """Seconds that may be used now. ``spent``: when a look started, what it read, and what choosing it cost. Choosing is billed to the look
+    in one sum, but it was spent since the look before, so what was released since then pays for it first. ``unbilled``: choosing that no
+    look has been billed for yet. Time is released at ``per_day / 24`` an hour and what is not used carries over, up to one
+    hour's release, or ``first`` if that is more: what the looks at one time may take. Less than that and no look would ever start. With
+    nothing stored yet there is as much. More saved time would only be spent at once: at a day's worth, a restart that raised the budget
+    could start about 1,900 looks in its first hour, and then none until that bill was 24 h old. The last 24 h never hold more than ``per_day``."""
     per_sec, begin = per_day / 86400.0, min(per_day, max(per_day / 24.0, first))
-    rows = sorted((at, float(sec)) for at, sec in spent if at <= now)
+    rows = sorted((at, float(read), float(chose)) for at, read, chose in spent if at <= now)
     if not rows:
-        return begin
+        return begin - unbilled
     left, last = begin, rows[0][0]
-    for at, sec in rows:
-        left = min(per_day, left + (at - last).total_seconds() * per_sec) - sec
+    for at, read, chose in rows:
+        left = min(begin, left + (at - last).total_seconds() * per_sec - chose) - read
         last = at
-    left = min(per_day, left + (now - last).total_seconds() * per_sec)
-    return min(left, per_day - sum(sec for at, sec in rows if at > now - timedelta(days=1)))
+    left = min(begin, left + (now - last).total_seconds() * per_sec - unbilled)
+    return min(left, per_day - unbilled - sum(read + chose for at, read, chose in rows if at > now - timedelta(days=1)))
 
 
 # --- the draw ---------------------------------------------------------------------------------------------------------

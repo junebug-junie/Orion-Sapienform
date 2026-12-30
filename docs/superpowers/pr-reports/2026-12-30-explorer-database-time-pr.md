@@ -19,7 +19,8 @@ The explorers follow what is joined in Orion's records between Prime's thoughts 
 ## What this changes
 
 - The explorers may use 1200 seconds of database time a day, not 600. Juniper said yes on 2026-12-30.
-- While no time is left, they check every 2 minutes, not every 15 seconds. News from Prime still wakes them at once.
+- While no time is left, they check every 2 minutes, not every 15 seconds. News from Prime still wakes them at once. The same goes for the time Prime is OFF.
+- Unused time is saved up for one hour, not for a day. Orion's review asked what a restart would set off, and the answer was a flood.
 
 ## What this does not do
 
@@ -30,11 +31,28 @@ The explorers follow what is joined in Orion's records between Prime's thoughts 
 ## Summary
 
 - `EXPLORER_DB_SECONDS_PER_DAY`: 600 to 1200 in the settings, compose and `.env_example`.
-- `Coordinator.pause_sec`: 8 times the normal pause after a pass that ended with `idle = database_time`.
+- `Coordinator.pause_sec`: 8 times the normal pause after a pass that ended with `idle = database_time`, or that found Prime OFF.
+- `rules.db_time_left`: what carries over stops at one hour's release (50 s), or at what the looks at one time may take if that is more. Choosing is paid by the time it was spent in, also before a look is billed for it.
 
 ## Outcome moved
 
-On 2026-12-29 choosing used 589 s and the looks 29 s. From 14:00Z there was about one look every 2 h. The share of the day spent waiting for database time should fall. To check after the deploy: `/health` `db_seconds_left` and `idle`, and looks per day.
+On 2026-12-29 choosing used 589 s and the looks 29 s. From 14:00Z there was about one look every 2 h. The number to watch is the hours of a day in which no look started. It comes from the ledger, so before and after can be compared:
+
+```text
+day (UTC)     hours without a look   looks   choosing s   looking s
+2026-12-27                       0     563          543          31
+2026-12-28                       0     705          525          44
+2026-12-29                       4     288          589          29
+2026-12-30 (to 23:00)           10     102          503          20
+```
+
+```sql
+WITH d AS (SELECT generate_series(date_trunc('hour', now()) - interval '7 days', date_trunc('hour', now()) - interval '1 hour', '1 hour') h),
+     w AS (SELECT date_trunc('hour', started_at) h, count(*) n, sum(pick_seconds) p, sum(db_seconds) r
+             FROM exploration_work WHERE kind = 'explorer' AND started_at IS NOT NULL GROUP BY 1)
+SELECT h::date, count(*) FILTER (WHERE n IS NULL) AS hours_without, sum(n) AS looks, round(sum(p)::numeric) AS choosing, round(sum(r)::numeric) AS looking
+  FROM d LEFT JOIN w USING (h) GROUP BY 1 ORDER BY 1;
+```
 
 ## Current architecture
 
@@ -48,8 +66,10 @@ Each pass reads and writes the ledger. Its time is billed to the next look. A pa
 
 - `services/orion-explorer/app/coordinator.py`: the longer pause
 - `services/orion-explorer/app/settings.py`, `docker-compose.yml`, `.env_example`: 1200
-- `services/orion-explorer/README.md`, the design, a heading in `orion/exploration/rules.py`: the numbers
-- `services/orion-explorer/tests/test_coordinator.py`: a test
+- `orion/exploration/rules.py`: how much unused time is kept
+- `services/orion-explorer/app/store.py`: reading and choosing are read apart
+- `services/orion-explorer/README.md`, the design: the numbers
+- `services/orion-explorer/tests/test_coordinator.py`, `orion/exploration/tests/test_rules.py`: tests
 
 ## Schema / bus / API changes
 
@@ -62,14 +82,19 @@ Each pass reads and writes the ledger. Its time is billed to the next look. A pa
 ## Tests run
 
 ```text
-services/orion-explorer: pytest tests -> 206 passed, on a private Postgres 16
-With the longer pause taken out, the new test fails.
+pytest services/orion-explorer/tests orion/exploration/tests -> 479 passed, 1 skipped, on a private Postgres 16
+Each of these makes a new test fail: the loop waits the normal pause; Prime OFF does not count; a day's worth is kept;
+the bill for a quiet stretch is not paid by that stretch; choosing that is not billed yet does not count.
 ```
 
 ## Evals run
 
 ```text
-None. No rule about what is found or chosen changed.
+A replay of the budget on the live ledger of the last 3 days, with a start always free (the worst case) and 0.33 s for a look:
+1200 s, a day's worth kept:   1,959 looks in the first hour, about 3,300 a day, 34 of 96 hours with no look
+1200 s, as built:               201 looks in the first hour, then about 142 an hour, no hour without a look
+1200 s, as built, 30 new starts an hour: 30 looks in each of 24 hours
+The busiest hour on record is 216 looks (2026-12-28 05:00Z).
 ```
 
 ## Docker/build/smoke checks
@@ -85,6 +110,15 @@ No image was built.
   - Evidence: `test_out_of_database_time_it_looks_less_often_and_a_nudge_still_wakes_it`
 - Finding: a test's docstring and line 744 of the design still gave the old numbers.
   - Fix: both say what is true now.
+- Finding (second review): with only one hour kept, one large bill for a quiet stretch would have stopped all looks for hours.
+  - Fix: what was released during the stretch pays for it first.
+  - Evidence: `test_the_bill_for_a_quiet_stretch_is_paid_by_that_stretch`
+- Finding (second review): a presence that could not be read counted as OFF and waited 2 minutes.
+  - Fix: it is tried again after the normal pause.
+- Finding (second review): with `EXPLORER_WORKERS` above 1, the second look could hardly start.
+  - Fix: the limit on kept time grows with the number of workers.
+- Finding (second review): a timing test was too tight for a loaded machine.
+  - Fix: wider margins.
 
 ## Restart required
 
@@ -92,7 +126,8 @@ Only orion-explorer, by the normal pull.
 
 ## Risks / concerns
 
-- Severity: low. After the restart the new allowance counts for the past days too, so up to about 600 s can be free at once. Looks run one at a time, so this is a busy hour or more and not a flood.
+- Severity: low. After the restart at most 50 s are free at once, so 100 to 200 looks can come quickly. Two bursts of about 200 looks in 3 minutes are on record already.
+- Severity: low. What is not used in a quiet night is not saved for the morning.
 - Severity: low. Time that comes back is noticed up to 2 minutes late.
 
 ## PR link

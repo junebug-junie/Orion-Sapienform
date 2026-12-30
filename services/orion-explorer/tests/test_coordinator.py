@@ -303,6 +303,44 @@ def test_out_of_database_time_it_looks_less_often_and_a_nudge_still_wakes_it():
     play(go, EXPLORER_DB_SECONDS_PER_DAY=960.0)
 
 
+def test_choosing_that_no_look_was_billed_for_yet_already_counts():
+    async def go(co, world, clock, presence):
+        a_line(world, 2)
+        assert await co.time_left(clock()) > 39
+        co.store.seconds += 20.0
+        assert await co.one_pass() == 0 and co.last["idle"] == "database_time" and co.last["db_seconds_left"] < 20
+    play(go, EXPLORER_DB_SECONDS_PER_DAY=960.0)
+
+
+def test_the_loop_itself_waits_the_longer_pause():
+    """In real time: between two passes nobody asked for, out of database time and while Prime is OFF, 8 x 0.2 s go by. With time left, 0.2 s."""
+    async def go(co, world, clock, presence):
+        real, state = co.one_pass, {"presence": "present", "idle": None}
+
+        async def between_two_passes(**now) -> float:
+            stop, at = asyncio.Event(), []
+
+            async def told():
+                co.last = {**state, **now}
+                at.append(asyncio.get_running_loop().time())
+                stop.set() if len(at) == 2 else None
+                return 0
+            co.one_pass = told
+            await asyncio.wait_for(co.run_forever(stop), 5)
+            return at[1] - at[0]
+
+        assert await between_two_passes(idle="database_time") >= 1.5
+        assert await between_two_passes(presence="off", why="switched_off") >= 1.5
+        assert await between_two_passes(presence="off", why="unread: TimeoutError") < 1.2     # nobody says when it can be read again
+        assert await between_two_passes(idle="agenda_unread: TimeoutError") < 1.2
+        assert await between_two_passes() < 1.2
+        co.one_pass = real
+        presence["state"] = "off"
+        await co.one_pass()
+        assert co.pause_sec() == 8 * co.s.pass_sec
+    play(go, EXPLORER_PASS_SEC=0.2)
+
+
 def test_a_look_stops_at_six_steps_at_its_database_seconds_and_at_its_wall_time(monkeypatch):
     async def go(co, world, clock, presence):
         a_line(world, 20)

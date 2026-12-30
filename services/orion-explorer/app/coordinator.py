@@ -59,7 +59,7 @@ PRESENCE_OFF, DATABASE_TIME, A_WORKER, AGENDA_UNREAD = "presence_off", "database
 # this answer opened got there; "met:another_look": some other look had it first, which proves nothing about this path), or why it was not.
 LOOK_OUT, MET, OWN_LOOK, ANOTHER_LOOK = "look:", "met:", "met:own_look", "met:another_look"
 GRAPH_THINGS = ("referent", "graph_node")
-OUT_OF_TIME_PASSES = 8              # out of database time, a pass comes this many times less often. Under 10: a pass ages the line by 10 passes at most
+SLOW_PASSES = 8                     # out of database time, and while Prime is OFF, a pass comes this many times less often. Under 10: a pass ages the line by 10 passes at most
 PICK_WALL_SEC = 150.0               # a look with less wall time left than one model pick may take does not ask for one
 START_WORDLESS = "start_wordless: the start has no words"     # true for the whole look, so the look does not read words again
 LOOK_TIME_SPENT = "look_time_spent: this look had"            # its own database time, not a slow database. Says how much was left
@@ -222,7 +222,8 @@ class Coordinator:
         """Database time that may be used now, less what the running looks may still take."""
         spent = await self.store.spent(now - timedelta(days=3))
         held = sum(max(0.0, self.s.look_db_seconds - w.db_seconds) for w, _ in self._running.values())
-        return rules.db_time_left(spent, now, per_day=self.s.db_seconds_per_day, first=self.s.look_db_seconds) - held
+        return rules.db_time_left(spent, now, per_day=self.s.db_seconds_per_day, first=self.s.look_db_seconds * self.s.workers,
+                                  unbilled=self.store.seconds + self.readers.seconds) - held
 
     async def _start(self, work: ExplorationWorkV1, now: datetime) -> None:
         # The bill for choosing goes on the look that was chosen.
@@ -983,9 +984,11 @@ class Coordinator:
 
     def pause_sec(self) -> float:
         """Until the next pass. A pass costs about 0.1 s of database time, billed to the next look. Every 15 s that is about what 600 s a day releases,
-        so a coordinator that had run out stayed out. A nudge still wakes it at once, and the normal end of a look is one. A pass that
-        failed is tried again as soon as ever: what it says about time is from the pass before."""
-        return self.s.pass_sec * (OUT_OF_TIME_PASSES if self.last.get("idle") == DATABASE_TIME and not self.last_error else 1)
+        so a coordinator that had run out stayed out. While Prime is OFF nothing can start either, and that waiting is billed too. A nudge
+        still wakes it at once: the normal end of a look is one, and so is Prime coming back. A presence or an agenda that could not be read, and a pass
+        that failed, are tried again as soon as ever: these are usually short, and what a failed pass says about time is from the pass before."""
+        slow = self.last.get("idle") == DATABASE_TIME or (self.last.get("presence") == "off" and not str(self.last.get("why")).startswith("unread"))
+        return self.s.pass_sec * (SLOW_PASSES if slow and not self.last_error else 1)
 
     async def run_forever(self, stop: asyncio.Event) -> None:
         while not stop.is_set():

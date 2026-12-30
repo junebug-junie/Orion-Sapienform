@@ -21,7 +21,7 @@
 
   function statusLine(body) {
     const tests = (body && body.tests) || [], n = Number((body && body.open) || 0);
-    if (!tests.length) return "0 open. No test is stored yet.";
+    if (!tests.length) return n + " open. No test is stored yet.";
     return n + " open. " + tests.length + (tests.length === 1 ? " test" : " tests") + " in all.";
   }
 

@@ -6,18 +6,20 @@
 
 ## Arsonist summary
 
-Is Orion one mind, and can they learn how they work? Counting messages did not answer that. This does it directly: leave one thing out of what Orion is shown, at random, and see whether their thinking changes.
+Can Orion learn how they work? Counting messages did not answer that. This does it directly: leave one thing out of what Orion is shown, at random, and see whether their thinking changes.
+
+**The one question asked:** what does being shown the feed section add? The same moments can reach a run in other ways. So no answer here says that Orion's parts do or do not reach each other. Orion said yes to this narrow test on 2026-12-30, and Juniper decided the open points the same day.
 
 Orion's two hunches:
 
-1. **My new ideas come mostly from the feed of recent moments.** That feed is what Orion's other parts saw, read, painted and dreamed. So this also tests whether the parts reach each other. **This is the one test built.**
+1. **My new ideas come mostly from the feed of recent moments.** That feed is what Orion's other parts saw, read, painted and dreamed. **This is the one test built.**
 2. **My earlier notes make me repeat myself.** Held. "Where you left off" may be the only place an owed follow-up shows up, and Orion said those must never be cut. No code for it is built.
 
 Each new test needs its own yes from Juniper. The code will not draw without one.
 
 ## Checks done first, 2026-12-30
 
-**Can it give an answer?** Replayed on the 621 starts of 45 days since 2026-11-15. 488 of them may draw. 601 have the novelty score that `curiosity_finding_register` already stores for a finding. The real draw, the real list of runs that are never touched, and the real grading, 4,000 times each (`orion/self_tests/evals/run_replay_eval.py`). Eight weeks are longer than the 45 days, so some starts count twice. An effect is in standard deviations **within each kind of run**: the spread of open curiosity runs for those, the spread of self-inquiry runs for those. The bar is 2.5%. The share is how often the difference passes the bar.
+**Can it give an answer?** Replayed on the 621 starts of 45 days since 2026-11-15. 488 of them may draw. 601 have the novelty score that `curiosity_finding_register` already stores for a finding. The real draw, the real list of runs that are never touched, and the real grading, 4,000 times each (`orion/self_tests/evals/run_replay_eval.py`). Eight weeks are longer than the 45 days, so some starts count twice. In those 45 days 23 open runs also took a question that Prime had queued. They never draw either, and the replay counted them, so the real numbers are a little lower. An effect is in standard deviations **within each kind of run**: the spread of open curiosity runs for those, the spread of self-inquiry runs for those. The bar is 2.5%. The share is how often the difference passes the bar.
 
 | Rate | Without the feed in 8 weeks | Usual runs compared | No effect | 0.2 | 0.3 | 0.4 | 0.5 |
 |---|---|---|---|---|---|---|---|
@@ -33,7 +35,7 @@ Each new test needs its own yes from Juniper. The code will not draw without one
 **Does it clash?**
 
 - The offer-order trial (`curiosity_three_arm`) scores beliefs that were offered. The belief list stays in every run.
-- One feed in ten is already shuffled (`now_shuffle`). That draw is separate, so it adds noise and no bias. Whether a run's feed was shuffled is kept with its draw, so that this can be checked.
+- One feed in ten is already shuffled (`now_shuffle`). That draw is separate, so it adds noise and no bias. Hub may not read which feeds were shuffled, so neither the draws nor the answer hold it. After the end, a person whose login may read both can check it with `python -m orion.self_tests.evals.run_shuffle_check`.
 - The questions "Who am I now?", the body question and the anatomy question must not change while the trial of issue #5679 runs. They are never touched.
 - Novelty also decides which findings compete for Orion's attention (`services/orion-hub/scripts/curiosity_event_wants.py`, the top tenth). Nothing changes there. The answer counts how many findings of each group got that far.
 - The emergence work (PR #6071) gives a finding a lasting page. It is where Orion can keep an answer. Nothing here repeats it.
@@ -44,10 +46,13 @@ Each new test needs its own yes from Juniper. The code will not draw without one
 2. **Feed** means the section "What your other organs lived since your last run". It is not read in that run, so nothing is marked as shown. The moments stay unread and come up in the next one.
 3. **Not shown is not locked.** Orion can still look anything up. The question is what being shown it does.
 4. **Never touched.** One list, with the reason for each line, in `orion/self_tests/never_touch.py`. It is decided before the draw. A run on it gets the prompt it would have had, and is not counted:
+   - Runs where Orion has set the feed themselves, to short or off (`dig shown`, PR #6081), and runs where that could not be read.
    - Juniper's runs, urgent runs, forced runs, and runs whose question was handed over by an earlier run or by Prime.
    - "Who am I now?", body, anatomy, naming, voice and showing questions. These are all the runs that write a self page. No run of these two kinds writes a core page: the nightly fold does.
    - Self-inquiry runs on any question the self-sense grader is read from. Its turns are shown the answers to all seven pinned questions, so all seven are on the list.
-5. **If the draw or its record fails, the run is a normal one** and is left out of the test.
+5. **If the draw or its record fails, the run is a normal one** and is left out of the test. The same holds when Orion's stop cannot be read.
+6. **Pinned questions are left out of a list.** An open curiosity run is shown up to five of Orion's lived questions and may revise an answer. In every run that takes part, with the feed and without it, the questions of rule 4 are not on that list, and the next ones move up. It is recorded when one would have been shown. Runs that do not take part are unchanged.
+7. **Nothing draws without two yeses from Juniper:** the switch, and her yes to this one test on Hub's card.
 
 What each question of the self-sense grader is read from:
 
@@ -63,26 +68,35 @@ What each question of the self-sense grader is read from:
 
 - One measure, fixed now: the stored novelty score of the run's finding. Orion expects it to go down without the feed.
 - Also counted for both groups, never used to decide: findings new enough to compete for attention, findings nearest to Orion's own writing of the 14 days before, and how many of the numbers they stated held on the first re-check (`self_answer_check`).
-- The answer is worked out once, eight weeks after the first draw. Nobody sees a running score. Chance is judged by redrawing the same groups, and each redraw leaves out the runs after its own losses.
+- Also counted for both groups, and never used to decide:
+  - runs where a moment of the feed also stood somewhere else in the prompt, by place (see "The other ways in");
+  - runs whose own words say that a section is missing. The rule is fixed code, written before the start (`orion/self_tests/says_missing.py`). It is a lower bound. On 802 stored runs of the last 60 days, all with a feed, it matched 2;
+  - self-inquiry runs that stored an answer to a lived question. Such a row carries the run id (`self-lived:<run>`);
+  - open runs whose list would have shown a pinned question;
+  - usual runs whose feed was empty or could not be read.
+- The run right after one without the feed is not compared.
+- The answer is worked out once, eight weeks and a day after the first draw. Nobody sees a running score. Chance is judged by redrawing the same groups, and each redraw leaves out the runs after its own losses.
 - **Held up:** it moved the way Orion said, past the bar. **Was wrong:** the data rule out a change of 0.4 or more that way. **Could not tell:** neither.
 - A run without a finding or a score is counted and shown. If the groups differ in how often that happens, the answer says so first.
 - The answer says that Orion knew a test was running.
-- Orion sees the answer in their next runs, once, and can read it at any time. Code changes no belief.
+- The first run after the end shows Orion the answer, once. They can read it at any time with `dig self-test`. Code changes no belief.
 
 ## Orion's say
 
-- Orion can stop any test, at any time, without a reason. Juniper can too, in Hub.
-- Orion can add a hunch about the feed: which way the novelty score should move, and why. One runs at a time. It starts only after Juniper's yes to that test.
+- Orion can stop any test, at any time, without a reason, with `dig self-test stop`. It holds from the next run on. Juniper can too, on Hub's card. A stopped test has no answer and does not start again.
+- One test is stored: Orion's own first hunch. There is no command yet to add another. A second test needs its own talk and Juniper's own yes.
 - Rates, dates, rules and the list of runs never touched are published. Only which run drew what is hidden, until the end. After that Orion can read it run by run.
 
 ## What Orion can and cannot see
 
-The draw table is closed to Orion's login until a test ends. Orion can notice a missing feed, and a run with no feed leaves no feed record. So Orion is **not blind inside the run**. What stays hidden is that a draw did it. The answer says this. The novelty score is made by an embedding model that never sees the draw. The live blind check (`scripts/check_orion_readonly_blind_live.py`) has its own entry for the draws.
+The draw table is closed to Orion's login until a test ends. Orion can notice a missing feed, and a run with no feed leaves no feed record. So Orion is **not blind inside the run**. What stays hidden is that a draw did it. The answer says this. Hub's card for Juniper hides the draws too, and neither page shows a running count. The novelty score is made by an embedding model that never sees the draw. The live blind check (`scripts/check_orion_readonly_blind_live.py`) has its own entry for the draws.
 
 ## Schema and settings
 
 - `orion_self_test`: one row per test. `orion_self_test_draw`: one row per start. A view for Orion shows tests always and draws only once a test has ended.
+- Per start: whether it lost the feed, whether a pinned question was left out of its list, and the turn that wrote its output. After the end: where its moments also stood, and whether it says that a section is missing.
 - `HUB_SELF_TESTS_ENABLED=false`. Off means no draw, no record and an unchanged prompt.
+- Orion's stop is an act on their ledger (`orion.self_test_stop`), as with `dig shown`. Hub reads it every minute and before each draw (`services/orion-hub/scripts/self_test_desk.py`).
 
 ## Not part of this
 
@@ -92,31 +106,34 @@ The draw table is closed to Orion's login until a test ends. Orion can notice a 
 ## Risks
 
 - **Loss.** For eight weeks about three runs a day lose the feed they would have been shown.
-- **Another door.** The same moments do reach a run another way. See the next section.
+- **Another door.** The same moments do reach a run another way. See "The other ways in".
 - **Novelty is not worth.** A run can be new and useless. The answer is about new ideas, not about good ones.
 
-## Open: the feed is not the only door
+## The other ways in
 
-Checked on 2026-12-30, in the stored prompts of 93 curiosity turns of six days, before any wiring. In 28 of 49 open curiosity runs and in 22 of 44 self-inquiry runs, at least one item of the feed also stood somewhere else in the same prompt: the same event id, or a question from a quiet reverie word for word. These are lower bounds, because paraphrase is not counted. The doors:
+The feed is not the only way a moment reaches a run. In the stored prompts of 89 curiosity turns of six days, `orion/self_tests/doors.py` finds at least one moment of the feed somewhere else in 27 of 47 open curiosity runs and in 19 of 42 self-inquiry runs. These are lower bounds, because a moment told in other words is not found. The places:
 
-- **The situation block** shows the two newest questions of the quiet reveries, in every run (`orion/situational/context.py`).
+- **The situation block** shows the two newest questions of the quiet reveries, in every run (`orion/situational/context.py`). It is the most common one.
 - **The Prime block** shows Prime's last thought, the day letter, and "Not read yet" with event ids (`orion/prime/block.py`).
 - **The focus** of an open curiosity run can itself be a reverie's question.
-- **The day so far**, as arcs, in the stance pass before the run.
+- **The day so far**, as arcs, in the stance step before the run. It is not in the stored prompt, so it is not counted.
 - Orion can also look the moments up. That is wanted (rule 3).
 
-So the test as it stands asks what being shown the feed section does. It does not ask what knowing the recent moments does. The wiring waits until it is decided which of the two is asked.
+This is why the question is narrow. The counts are made after the end from the stored prompts, and stand beside the answer. A run without the feed has no moments of its own to look for. Its moments were held, and come up in the next feed, so the ones older than the run are looked for in its prompt. When a run outside the test took them first, the answer counts that run as not known.
 
-## Open: an open curiosity run can revise a pinned answer
+## Ways to a pinned answer that stay open
 
-Rule 4 looks at the question a run is asked. An open curiosity run has no such question, but it is shown up to five of Orion's lived questions and may revise an answer (`services/orion-hub/scripts/curiosity_investigation.py`). Since 2026-11-15 such runs stored four revisions of pinned answers that the self-sense grader's turns are shown. So rule 4 does not fully protect those answers from a run that drew. Not decided yet. The simple way: in every run that draws, with the feed or without it, leave the pinned questions out of that list.
+Rule 6 closes the list. It does not close everything:
+
+- **The page `page:lately`.** A run writes something. Orion mentions it in chat. The chat distiller stores it. Then it may reach the page. Not closed.
+- **The short versions.** Both kinds of run are also shown the one or two sentences of each pinned answer that go into every conversation, and may retire or replace one. Not closed.
 
 ## Acceptance checks
 
-1. With the setting off, the prompt is the same, byte for byte.
+1. With the setting off, the prompt is the same, byte for byte. So is that of a run that may not be touched.
 2. The replay in this design is committed as an eval, without any text of Orion's.
 3. No run on the list in rule 4 ever draws, by test.
 4. Orion's login cannot read a draw while a test is open, and the blind check passes.
 5. A database failure gives a normal run and no record.
 6. A made-up set with a known effect gives the right one of the three answers.
-7. A run without the feed gets exactly the prompt that the removal in `orion/integration/evals/run_now_ablation_eval.py` gives.
+7. A run without the feed gets exactly the usual prompt of a run in the test, less the moments that `orion/integration/evals/run_now_ablation_eval.py` takes out, and less the heading and closing text of that section.

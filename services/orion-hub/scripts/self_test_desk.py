@@ -14,6 +14,7 @@ from datetime import datetime, timedelta
 from typing import Any, Callable, Optional
 
 from orion.self_tests import store
+from orion.self_tests.card import card_body
 from orion.self_tests.never_touch import RunFacts
 from orion.self_tests.stop_act import STOPPED_BY_ORION_SQL
 
@@ -122,16 +123,4 @@ class SelfTestDesk:
         return await asyncio.wait_for(store.stop_test(self._pool(), test_id, by="juniper"), self.timeout_sec)
 
 
-def card_body(rows: list[dict]) -> dict[str, Any]:
-    import json
-
-    tests = []
-    for r in rows:
-        state = ("answered" if r["words"] else "stopped") if r["ended_at"] else "running" if r["started_at"] else "waiting" if r["yes_at"] else "asked"
-        tests.append({"test_id": r["test_id"], "state": state, "losses": r["losses"], "of": store.BLOCK, "expects": r["expects"], "because": r["because"],
-                      "added_by": r["added_by"], "stopped_by": r["stopped_by"], "words": json.loads(r["words"]) if r["words"] else [],
-                      **{k: r[k].isoformat() if r[k] else None for k in ("yes_at", "started_at", "ends_at", "ended_at")}})
-    return {"ok": True, "enabled": True, "open": sum(t["state"] in ("asked", "waiting", "running") for t in tests), "tests": tests}
-
-
-__all__ = ["CARD_SQL", "SelfTestDesk", "card_body", "reached_attention"]
+__all__ = ["CARD_SQL", "SelfTestDesk", "reached_attention"]

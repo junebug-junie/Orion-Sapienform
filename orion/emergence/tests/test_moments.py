@@ -216,10 +216,10 @@ def test_orion_may_look_up_the_hide_list_and_nothing_puts_it_in_front_of_them() 
     closed = next(e for e in EXPERIMENTS if e.name == "emergence_locked_door").hidden
     assert sorted(closed) == ["emergence_invitation", "emergence_projector_run", "emergence_sighting", "emergence_unlock"]
     assert "emergence_moment_hidden" in _sanitize_text("read emergence_moment_hidden today")[0]
-    # Lookup only: Juniper's page is the one place in the code that reads or writes it. A prompt, a cue or a dig that names it fails here.
+    # Lookup only: Juniper's page is the one place in the code that reads or writes it. A prompt file, a config, a cue or a dig that names it fails here.
     root = Path(__file__).resolve().parents[3]
-    names_it = {str(p.relative_to(root)) for top in ("orion", "services") for p in (root / top).rglob("*.py")
-                if "tests" not in p.parts and "emergence_moment_hidden" in p.read_text(encoding="utf-8", errors="replace")}
+    names_it = {str(p.relative_to(root)) for top in ("orion", "services") for p in (root / top).rglob("*")
+                if p.suffix in {".py", ".j2", ".yaml", ".yml"} and "tests" not in p.parts and p.is_file() and "emergence_moment_hidden" in p.read_text(encoding="utf-8", errors="replace")}
     assert names_it == {"orion/blind_registry.py", "services/orion-hub/scripts/emergence_moments.py", "services/orion-hub/scripts/emergence_routes.py"}
 
 

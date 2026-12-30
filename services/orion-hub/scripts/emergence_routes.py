@@ -795,7 +795,7 @@ async def juniper_hide_moment(
 ) -> dict[str, Any]:
     """"Not interesting", and its undo. It hides one story on her page. It changes no sighting and no count.
 
-    Nothing tells Orion, but they can look the list up (Juniper, 2026-12-30), so every hide keeps its own row and time."""
+    Nothing tells Orion, but they can look the list up (Juniper, 2026-12-30), so every hide keeps its own time."""
     _her_page_only(request)
     _require_hub_csrf(request, x_requested_with)
     pool = ask_routes._pool(request)
@@ -807,7 +807,7 @@ async def juniper_hide_moment(
             if body.hidden:
                 await conn.execute(
                     "INSERT INTO emergence_moment_hidden (story_key, hidden_at, shown_again_at) SELECT unnest($1::text[]), $2, NULL "
-                    "ON CONFLICT (story_key) WHERE shown_again_at IS NULL DO NOTHING",
+                    "ON CONFLICT DO NOTHING",
                     sorted(set(body.keys)), now,
                 )
             else:

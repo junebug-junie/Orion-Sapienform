@@ -5527,8 +5527,8 @@ ended. It opens with what the page is and what Juniper can do there. It replaces
 - **Not interesting** posts `{"keys": [...], "hidden"}` to `/api/emergence/moments/hide`. It writes `emergence_moment_hidden`
   (`manual_migration_emergence_moment_hidden_v1.sql`), and it can be undone on the page. The page sends every want and pursuit in the story (`hide_as`), because the story's key changes
   when a new pursuit joins. A story with several wants stays hidden only while each is hidden. It hides the story for her only: it changes no count,
-  and nothing puts it in front of Orion. They can look it up as `orion_readonly` (Juniper, 2026-12-30), and the page says so. Each hide is its
-  own row with its own time; showing the story again closes that row. Without the table or its grant the page still loads and says that hiding is not available yet.
+  and nothing puts it in front of Orion. They can look it up as `orion_readonly` (Juniper, 2026-12-30), and the page says so. One press writes
+  one row per name of the story, all with the same `hidden_at`, and a later press adds its own rows; showing the story again closes that row. Without the table or its grant the page still loads and says that hiding is not available yet.
 - **Reads.** `GET /api/emergence/moments` reads by id only what the sightings name, with row limits and an 8 s limit per statement
   (`scripts/emergence_moments.py`). Blind rows are left out, and every stored word goes through the same unblinding as an unlock.
 - Code: `scripts/emergence_routes.py`, `templates/emergence.html`, `static/js/emergence.js`. Tests: `tests/test_emergence_routes.py`,

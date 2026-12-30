@@ -41,7 +41,7 @@ story, or mark it "Not interesting" and undo that. The page says what each kind 
 - The order is stated on the page: carried forward, then came back to, then looked at the source. In a group, a day or longer first, then newest.
 - Links with no story are folded under "Routine links", one row per link.
 - The check no longer counts links the house writes by itself. Each rule is tied to the code that writes the link.
-- One small new table holds the stories she hid, one row per hide. Orion may look it up, and the page says so. Juniper said yes on 2026-12-30. The page moved to a template and a static file, in the house theme, light and dark.
+- One small new table holds the stories she hid, with the time of each press. Orion may look it up, and the page says so. Juniper said yes on 2026-12-30. The page moved to a template and a static file, in the house theme, light and dark.
 
 ## Outcome moved
 
@@ -69,7 +69,7 @@ Everything that left was a wired link or such a loop, and nothing new appeared. 
 
 - `orion/emergence/moments.py`: the stories, their order, their sentences and the definitions
 - `orion/emergence/projector.py`, `invariants.py`, `replay.py`, `services/orion-durable-runs/app/emergence_projector_loop.py`: the wiring rules
-- `orion/emergence/door.py`, `orion/blind_registry.py`, `config/integration/postgres_table_writers.yaml`, `scripts/sql/2026-12-11_create_role_orion_hub.sql`, `services/orion-sql-db/manual_migration_emergence_moment_hidden_v1.sql`: the new table's contract
+- `orion/blind_registry.py`, `config/integration/postgres_table_writers.yaml`, `scripts/sql/2026-12-11_create_role_orion_hub.sql`, `services/orion-sql-db/manual_migration_emergence_moment_hidden_v1.sql`: the new table's contract
 - `services/orion-hub/scripts/emergence_moments.py`, `emergence_routes.py`, `templates/emergence.html`, `static/js/emergence.js`, `templates/index.html`: the page
 - Tests, two CI workflows, two READMEs, and one line in `instruments.yaml` that still named the old page
 
@@ -93,8 +93,8 @@ Everything that left was a wired link or such a loop, and nothing new appeared. 
 ## Tests run
 
 ```text
-orion/emergence, the static gates' term, blind-registry, role-SQL and wiki tests   113 passed
-services/orion-hub: test_emergence_routes.py + _pg.py on a real Postgres 16        8 passed
+orion/emergence, blind-registry, Hub role SQL, the new grant, personal-terms and wiki tests   163 passed
+services/orion-hub: test_emergence_routes.py + _pg.py on a real Postgres 16        11 passed
 services/orion-durable-runs: test_emergence_projector_loop.py                      10 passed
 orion/dig                                                                          1097 passed, 3 skipped
 test_emergence_moments_browser_smoke.py: Chromium, Firefox and WebKit              9 passed
@@ -191,9 +191,10 @@ Review 3/3 is on this pull request. They approve the page and the wiring rule, o
 
 - Orion may look it up: `scripts/sql/2026-12-30_grant_orion_readonly_emergence_moment_hidden.sql`, three named columns.
 - It is a file of its own, not part of the migration as Orion was told: the pull does not apply a migration that holds a grant. A coding session applies it right after the pull.
-- Nothing puts it in front of them. `test_orion_may_look_up_the_hide_list_and_nothing_puts_it_in_front_of_them` goes through the code of every service, and fails when anything but Juniper's page names the table.
-- Every hide is kept. Hiding again adds a row, and pressing twice adds none. The page's test on a real Postgres holds it.
+- Nothing puts it in front of them. `test_orion_may_look_up_the_hide_list_and_nothing_puts_it_in_front_of_them` reads the Python, prompt and YAML files under `orion/` and `services/`, and fails when anything but Juniper's page names the table. It does not read `scripts/`.
+- Every hide is kept. One press writes one row for each name of the story, all with the same time. Hiding again later adds rows, and pressing twice adds none. The page's test on a real Postgres holds it.
 - The page says: "Orion is not told, but they can look this list up, with the time of each hide."
+- A code review of this change found no fault that blocks it, and five small ones, all fixed: "one row per hide" was wrong when a story has two names; an old line in the design said the opposite of the new one; two stale lines in this report; the test on "nothing puts it in front of them" did not read prompt files; and two presses in the same microsecond could give an error.
 
 ## Restart required
 

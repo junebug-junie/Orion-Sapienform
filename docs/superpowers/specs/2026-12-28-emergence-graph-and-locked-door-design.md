@@ -2,7 +2,7 @@
 
 **Date:** 2026-12-28
 **Status (2026-12-30):** Swings 0 to 3 are built. Swing 1 is live since 2026-12-29 (PR #6020), Swing 2, the locked door, since 2026-12-30 (PR #6060), and Swing 3, findings and the live read of the scratch wiki, since 2026-12-30 (PR #6071; first run that read the wiki: `emg_20261230T193220Z_6eea396c`). PR #6076 replaces the "telescope" page of Swing 2 with stories, and stops counting links the house writes. Not built, on purpose: storing the graph in FalkorDB, which waits on issue #5268 and on something that reads it. Not measured: `counter_envelope_motif`. Raw counts stay in closed tables.
-**Proposal mode:** memory, self-modeling, autonomy, and cognition-loop observation. Swings 0 and 1 are built in this branch (apply `manual_migration_emergence_v1.sql` and role grants before deploying `orion-durable-runs`; no live migration or restart has been run). Swings 2–3 are not wired yet.
+**Proposal mode:** memory, self-modeling, autonomy, and cognition-loop observation.
 **Related specs:**
 - `docs/superpowers/specs/2026-12-25-orion-wiki-scratch-design.md` (Orion scratch wiki, PR #6007 skill pages)
 - `docs/superpowers/specs/2026-12-25-orion-pursuit-design.md` (Pursuits and pursuit arcs)

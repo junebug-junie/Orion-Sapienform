@@ -238,7 +238,9 @@ class ConsultTicketFiler:
             if not words.wants_issue(row):
                 return "nothing_to_file", None
             checks = await self._checks()
-            title, body, labels = words.issue_for(row, clean=lambda text: words.scrub(text, **checks))
+            # Off the loop: the guard asks Postgres about words Juniper took back.
+            title, body, labels = await asyncio.to_thread(
+                words.issue_for, row, clean=lambda text: words.scrub(text, **checks))
             made = await self._github.create(title, body, labels)
             return "filed", self._url(made)
         url = self._url(issue)
@@ -299,8 +301,8 @@ class ConsultTicketFiler:
             for asked, change in (("yes", {"decision": "yes", "decided_at": now}),
                                   ("discussion", {"decision": None, "discussion_at": now})):
                 try:
-                    title, body, _ = words.issue_for({**row, **change},
-                                                     clean=lambda text: words.scrub(text, **checks))
+                    title, body, _ = await asyncio.to_thread(words.issue_for, {**row, **change},
+                                                             clean=lambda text: words.scrub(text, **checks))
                     item[asked] = {"left_out": (title + body).count(words.LEFT_OUT),
                                    "generic_title": title.endswith(f"consult {row['consult_id']}")}
                 except words.TicketRefused:

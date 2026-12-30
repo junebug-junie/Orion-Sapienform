@@ -145,3 +145,21 @@ def test_a_pinned_quote_in_the_removed_facts_sentence_blocks_the_fallback_and_th
         f"Juniper uses she/her [S1]. She lives in Millbrook, Vermont [S2]. She says {quote} [S4]."))
     assert tomorrow.tick().decision == "folded"
     assert "cello" not in tomorrow.calls[0] and "cello" not in tomorrow.published[-1][2].content
+
+
+# --- a memory Juniper took back ("Forget this" on a question card, orion/memory/episode/card_answer.py)
+
+TAKEN = "0c0c0c0c-1111-4222-8333-444444444444"
+
+
+def test_a_sentence_built_from_an_answer_she_took_back_is_not_handed_back():
+    gone = {"ref": f"episode_memory:{TAKEN}", "text": "Juniper took this answer back.", "created_at": OLD,
+            "gone_at": NOW - timedelta(hours=1), "corrects": False, "taken_back": True}
+    h, pool, result = _tick([gone], content=(
+        f"Juniper reaches for the tin kettle [episode_memory:{TAKEN}, episode_memory:m-home]. "
+        "She lives in Millbrook [episode_memory:m-home]."))
+    assert result.decision == "folded" and result.removed_fact_sentences_dropped == 1
+    assert "kettle" not in h.calls[0] and "She lives in Millbrook." in h.calls[0]
+    # The guard reads the lost sentence as explained, not as the page going flat.
+    detail = json.loads(pool.guard_rows[-1]["detail"])
+    assert detail["previous"]["claims_missing"] == []

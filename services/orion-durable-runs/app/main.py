@@ -2259,7 +2259,7 @@ async def working_context(at: Optional[str] = None, limit: int = 50):
 
 
 @app.get("/temporal-self/catch-up")
-async def temporal_self_catch_up(run_ref: Optional[str] = None):
+async def temporal_self_catch_up(run_ref: Optional[str] = None, knows: Optional[str] = None):
     """Prime's catch-up (docs/superpowers/specs/2026-12-11-prime-wake-nod-design.md): the finished episodes Prime has
     not been shown, oldest lived first, at most CATCHUP_FRAME_BEATS (12), with the gaps between them and what Orion's
     senses recorded there (orion/temporal_self/catchup.py). Beside GET /temporal-self/now, which it does not change.
@@ -2267,29 +2267,32 @@ async def temporal_self_catch_up(run_ref: Optional[str] = None):
     Without ``run_ref`` this only looks: nothing is stored, ``shown_id`` is null. With it (a thought is about to show
     these) one ``experience_shown`` row holds the listed ids under reader key ``prime_catchup``; POST
     /temporal-self/now/use with its ``shown_id`` closes it, and only a closed row marks its episodes read. It never
-    moves Prime's glance cursor. The first call ever writes the floor: nothing stored before it is offered."""
+    moves Prime's glance cursor. The first call ever writes the floor: nothing stored before it is offered. ``knows``: the
+    newer kinds this reader can read (ASKED_FOR_KINDS); any other of them is held back and stays unread."""
     from datetime import datetime, timedelta, timezone
     from uuid import uuid4
 
     from orion.schemas.temporal_self import CATCHUP_READER_KEY
     from orion.temporal_self.catchup import (
-        EPISODE_KINDS,
         SENSING_KINDS,
         SPLIT_KIND,
         build_catchup,
         gap_spans,
+        kinds_for,
         plan_stretch,
     )
+
+    kinds = kinds_for(knows)
 
     store = _now_store()
     as_of = datetime.now(timezone.utc) - timedelta(seconds=NOW_COMMIT_MARGIN_SEC)
     floor = await _now_read(store.catchup_floor(as_of))
     lo = max(floor.astimezone(timezone.utc), as_of - timedelta(days=NOW_MAX_LOOKBACK_DAYS))
-    rows, lived_shown = await _now_read(store.catchup_rows(lo=lo, as_of=as_of, kinds=EPISODE_KINDS))
+    rows, lived_shown = await _now_read(store.catchup_rows(lo=lo, as_of=as_of, kinds=kinds))
     plan = plan_stretch(rows, lived_shown=lived_shown)
     ids = [str(r["event_id"]) for r in plan.frame]
     full = {str(r["event_id"]): r for r in await _now_read(store.by_id(ids, own_kinds=()))} if ids else {}
-    counts = await _now_read(store.catchup_gaps(gap_spans(plan, as_of), lo=lo, as_of=as_of, episode_kinds=EPISODE_KINDS,
+    counts = await _now_read(store.catchup_gaps(gap_spans(plan, as_of), lo=lo, as_of=as_of, episode_kinds=kinds,
                                                 sensing_kinds=SENSING_KINDS, split_kind=SPLIT_KIND))
     run = (run_ref or "").strip()[:300]
     shown_id = uuid4().hex if run and ids else None
@@ -2898,7 +2901,11 @@ async def body_map_preview(pr_number: int):
     from app.body_map_pool import for_hub
     from app.pr_review_brief_preview import preview_pr, publish_atlas_env
 
-    publish_atlas_env(_settings.falkordb_uri, _settings.falkordb_bus_graph)
+    publish_atlas_env(
+        _settings.falkordb_uri,
+        _settings.falkordb_bus_graph,
+        getattr(_settings, "orion_mesh_edge_pg_dsn", ""),
+    )
     result = await for_hub(
         preview_pr, pr_number, repo=_settings.field_note_github_repo, root=_settings.review_brief_now_root,
         enabled=_settings.review_brief_enabled)

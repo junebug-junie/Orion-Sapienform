@@ -448,6 +448,7 @@ services:
     - public.vision_presence_transition
     - public.vision_scene_inventory
     - public.vision_visit_belief
+    - public.vision_who_told
     - public.want_ledger
     - public.world_pulse_read_seed
     - public.world_pulse_run
@@ -527,6 +528,10 @@ services:
       - service: orion-memory-consolidation
         privileges: [INSERT, UPDATE, SELECT]
         ref: orion/memory/episode/confirmation.py
+      - service: orion-hub
+        # Her answer to one of Orion's own question cards, written where she answers it: no distiller sees a card.
+        privileges: [INSERT, UPDATE, SELECT]
+        ref: orion/memory/episode/card_answer.py
     - name: public.episode_memory_event
       privileges: [INSERT, SELECT]
       ref: orion/memory/episode/store.py
@@ -535,6 +540,10 @@ services:
       - service: orion-memory-consolidation
         privileges: [INSERT, SELECT]
         ref: orion/memory/episode/confirmation.py
+      - service: orion-hub
+        # Her answer to one of Orion's own question cards, written where she answers it: no distiller sees a card.
+        privileges: [INSERT, SELECT]
+        ref: orion/memory/episode/card_answer.py
     - name: public.episode_memory_evidence
       privileges: [INSERT, SELECT]
       ref: orion/memory/episode/store.py
@@ -543,6 +552,10 @@ services:
       - service: orion-memory-consolidation
         privileges: [INSERT, SELECT]
         ref: orion/memory/episode/confirmation.py
+      - service: orion-hub
+        # Her answer to one of Orion's own question cards, written where she answers it: no distiller sees a card.
+        privileges: [INSERT, DELETE, SELECT]
+        ref: orion/memory/episode/card_answer.py
     - name: public.episode_memory_referent
       privileges: [INSERT, UPDATE, SELECT]
       ref: orion/memory/episode/store.py
@@ -1059,7 +1072,7 @@ services:
     current_role: orion_readonly
     read_ref: orion/memory/mesh_edge.py
     reads: [public.self_concept_history, public.episode_memory, public.memory_crystallizations, public.person_fact,
-      public.person]
+      public.person, orion_scope.juniper_card_words]
     dsn_env_keys: [ORION_MESH_EDGE_PG_DSN]
     superuser_dsn: false
   orion-hub:
@@ -1075,7 +1088,7 @@ services:
     # - orion/grammar/query.py (via services/orion-hub/scripts/grammar_atlas_routes.py): grammar_atoms,
     #   grammar_compactions, grammar_edges, grammar_projections, grammar_temporal_hops, grammar_traces
     # - orion/sky_trail/relations.py SCOPED_VIEWS (inner_sky_routes.py and curiosity_investigation.py
-    #   SELF_INQUIRY_GRANTS_SQL): all 28 orion_scope.* views (also grants USAGE ON SCHEMA orion_scope)
+    #   SELF_INQUIRY_GRANTS_SQL): all orion_scope.* views (also grants USAGE ON SCHEMA orion_scope)
     # - orion/curiosity/self_inquiry.py SELF_INQUIRY_PG_TABLES (_read_self_ledger): chat_stance_belief_log,
     #   self_knowledge_items, substrate_reverie_chain, substrate_reverie_thought
     # - orion/prediction/signal_history_sql.py (node_history_introspect_listener.py): substrate_node_signal_history
@@ -1096,6 +1109,8 @@ services:
     - orion_scope.gpu_pool_leases
     - orion_scope.grammar_acts
     - orion_scope.harness_turn_trace
+    - orion_scope.juniper_card_words
+    - orion_scope.juniper_guess
     - orion_scope.memory_concept_relation_decisions
     - orion_scope.memory_crystallizations
     - orion_scope.mind_run_phase
@@ -1556,6 +1571,24 @@ services:
     - name: public.self_now_sitting
       privileges: [INSERT, UPDATE, SELECT]
       ref: services/orion-hub/scripts/self_now_sitting_run.py
+    # Orion's guess of Juniper's answer, the stranger's, her tap, and what Orion took (design of 2026-12-29).
+    - name: public.juniper_guess
+      privileges: [INSERT, UPDATE, SELECT]
+      ref: services/orion-hub/scripts/juniper_guess.py
+    # One-way marks of what she took back and of the questions, the key they are made with, and how often they were asked. No other
+    # login may read any of the four.
+    - name: public.juniper_taken_back_mark
+      privileges: [INSERT, SELECT]
+      ref: services/orion-hub/scripts/juniper_guess.py
+    - name: public.juniper_taken_back_key
+      privileges: [INSERT, SELECT]
+      ref: services/orion-hub/scripts/juniper_guess.py
+    - name: public.juniper_taken_back_question
+      privileges: [INSERT, SELECT]
+      ref: services/orion-hub/scripts/taken_back.py
+    - name: public.juniper_taken_back_ask_day
+      privileges: [INSERT, UPDATE, SELECT]
+      ref: services/orion-hub/scripts/taken_back.py
     - name: public.wonder_thread
       privileges: [INSERT, UPDATE, SELECT]
       ref: orion/curiosity/wonder_sitting.py
@@ -1751,6 +1784,15 @@ services:
         privileges: [DELETE, SELECT]
         ref: services/orion-sql-writer/app/vision_motion_loop.py
     - name: public.vision_name_correction
+      privileges: [INSERT, UPDATE, SELECT]
+      ref: services/orion-hub/scripts/sitting_routes.py
+    - name: public.vision_picture_answer
+      privileges: [INSERT, DELETE, SELECT]
+      ref: services/orion-hub/scripts/sitting_routes.py
+    - name: public.vision_who_card
+      privileges: [INSERT, UPDATE, SELECT]
+      ref: services/orion-hub/scripts/sitting_routes.py
+    - name: public.vision_who_told
       privileges: [INSERT, UPDATE, SELECT]
       ref: services/orion-hub/scripts/sitting_routes.py
     - name: public.world_pulse_read_seed
@@ -2026,7 +2068,9 @@ services:
     - public.vision_belief_check
     - public.vision_motion_story_verdict
     - public.vision_name_correction
+    - public.vision_picture_answer
     - public.vision_presence_transition
+    - public.vision_who_card
     - public.world_pulse_read_seed
     tables:
     - name: public.memory_hold_event

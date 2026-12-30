@@ -57,7 +57,8 @@ from orion.memory.pages.guard_sql import (
     ATTEMPT_INSERT_SQL, ATTEMPTS_TODAY_SQL, VETO_REFUSED_TODAY_SQL, GUARD_UPSERT_SQL, TICK_UPSERT_SQL, VETO_TABLE_MISSING,
     VETO_VALVE_SQL, HISTORY_SQL, PROMPT_QUOTES_SQL, RECORD_SQL, REVIEWED_BEFORE_SQL, REVIEWED_SQL, LAST_ATTEMPT_BEFORE_SQL,
     HER_WORDS_UNREADABLE, REMOVED_FACT_PAGE_ALL_DROPPED, REMOVED_FACT_SENTENCES_DROPPED, VETO_NEWEST_SQL, VETO_SQL,
-    episode_ids, error_counts, error_kinds, facts_to_check, gone_refs, guard_row, history_params, ids_by_kind, prompt_quotes_from_rows,
+    TAKEN_BACK_SQL, episode_ids, error_counts, error_kinds, facts_to_check, gone_refs, guard_row, history_params, ids_by_kind,
+    memories_to_check, prompt_quotes_from_rows,
     records_from_rows, versions_from_rows, vetoes_from_rows, with_prompt_quotes,
 )
 
@@ -614,16 +615,21 @@ class CorePageFolder:
         return kept
 
     async def _gone_facts(self, current: Any, sources: list) -> set[str]:
-        """The person facts the stored page cites that are no longer live (issue #5328). Raises when the
-        database cannot say. The clock is read after the rows: a fact removed since the tick began is
+        """The person facts the stored page cites that are no longer live (issue #5328), and the memories it cites
+        that Juniper took back ("Forget this" on a question card). Raises when the database cannot say. The clock is read after the rows: a fact removed since the tick began is
         missing from ``sources`` and must not count as live."""
         refs = facts_to_check(current.content, sources) if current is not None else []
-        if not refs:
+        memories = memories_to_check(current.content, sources) if current is not None else []
+        if not refs and not memories:
             return set()
+        rows, taken_back = [], []
         async with self.pool.connection() as conn:
-            rows = [dict(r) for r in await (await conn.execute(
-                RECORD_SQL[PERSON_FACT_KIND], {"ids": ids_by_kind(refs)[PERSON_FACT_KIND]})).fetchall()]
-        return gone_refs(refs, rows, self.now())
+            if refs:
+                rows = [dict(r) for r in await (await conn.execute(
+                    RECORD_SQL[PERSON_FACT_KIND], {"ids": ids_by_kind(refs)[PERSON_FACT_KIND]})).fetchall()]
+            if memories:
+                taken_back = [str(r["ref"]) for r in await (await conn.execute(TAKEN_BACK_SQL, {"ids": memories})).fetchall()]
+        return gone_refs(refs, rows, self.now()) | set(taken_back)
 
     async def _with_her_words(self, sources: list, result: FoldResult) -> list:
         """Episode sources with their verified chat_prompt evidence quotes (Juniper's own words), so the

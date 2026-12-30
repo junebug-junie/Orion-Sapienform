@@ -1661,12 +1661,17 @@ def _folder(payload: Dict[str, Any]) -> Optional[str]:
     return own if os.path.isabs(own) else (os.path.normpath(os.path.join(turn, own)) if turn else None)
 
 
+# Claude Code lets a command run when its hook takes too long, so this stands well above the slowest check: the database reads of the
+# filter, and ASK_IN_ALL_SEC for the question to Hub.
+HOOK_TIMEOUT_SEC = 180
+
+
 def hook_entry(python_bin: str, *, gh_read_only: bool = False) -> Dict[str, Any]:
     """The PreToolUse entry for ``--settings`` (every tool that runs a shell command). ``gh_read_only`` adds the flag that
     blocks every GitHub write."""
     parts = [python_bin, str(Path(__file__).resolve())] + ([READ_ONLY_FLAG] if gh_read_only else [])
     cmd = " ".join(shlex.quote(p) for p in parts)
-    return {"matcher": _SHELL_TOOLS, "hooks": [{"type": "command", "command": cmd}]}
+    return {"matcher": _SHELL_TOOLS, "hooks": [{"type": "command", "command": cmd, "timeout": HOOK_TIMEOUT_SEC}]}
 
 
 def _error_path_message(payload: Dict[str, Any], exc: BaseException, *, gh_read_only: bool) -> Optional[str]:

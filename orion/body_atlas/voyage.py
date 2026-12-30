@@ -11,16 +11,24 @@ from __future__ import annotations
 
 from typing import Any
 
-from orion.body_atlas.cache_read import CachedCapacitiesV1
+from orion.body_atlas.cache_read import CachedCapacitiesV1, CachedWordsV1
 from orion.body_atlas.capacities import CapacityReadingV1, read_capacities
 from orion.body_atlas.lenses import (
     CAP_IDS,
     CARRIED_CUTOVER_DATE,
-    JOB_TO_CAP,
     CountV1,
+    DECLARED_ONLY,
+    candidates_of,
+    capacity_holders,
     flow_id,
+    held_by,
     jaccard,
     pick_connected_members,
+    role_rows,
+    stale_rows,
+    unchecked_rows,
+    unworn_rows,
+    word_for,
 )
 from orion.body_atlas.model import BodyAtlasV1, OrganV1, PartV1
 from orion.body_atlas.names import CARRY_MIN_OVERLAP
@@ -90,12 +98,11 @@ def _edge(source: str, target: str, relation: str, weight: float = 1.0) -> dict[
 
 
 def _s2_holder(reading: CapacityReadingV1 | CachedCapacitiesV1, atlas: BodyAtlasV1) -> str | None:
-    rules = [r.part_id for r in reading.roles if r.role == "S2" and r.strength == "rule"]
-    if rules:
-        return rules[0]
-    claimed = [r.part_id for r in reading.roles if r.role == "S2"]
-    if claimed:
-        return claimed[0]
+    s2 = [r for r in role_rows(reading) if r.role == "S2" and r.strength != "candidate"]
+    for strength in ("rule", "confirmed", "claimed"):
+        for r in s2:
+            if r.strength == strength:
+                return r.part_id
     # No S2 holder on this read: walk from the largest organ's hub, still a live id.
     if atlas.organs:
         return max(atlas.organs, key=lambda o: (len(o.members), o.organ_id)).hub
@@ -167,15 +174,6 @@ def _count(what: str, shown: int, total: int, picked_by: str = "") -> dict[str, 
     return CountV1(what=what, shown=shown, total=total, picked_by=picked_by).model_dump()
 
 
-def _holders_by_cap(reading: CapacityReadingV1 | CachedCapacitiesV1) -> dict[str, list[str]]:
-    held: dict[str, list[str]] = {cap: [] for cap in CAP_IDS}
-    for role in reading.roles:
-        cap = JOB_TO_CAP.get(role.role)
-        if cap and role.part_id not in held[cap]:
-            held[cap].append(role.part_id)
-    return held
-
-
 def _host_counts(atlas: BodyAtlasV1, parts: dict[str, PartV1]) -> dict[str, tuple[int, int]]:
     """Return ``host_part_id -> (placed_total, live_placed)`` from ``runs_on`` flows."""
     totals: dict[str, set[str]] = {}
@@ -198,6 +196,7 @@ def build_voyage(
     snapshots: list[dict[str, Any]] | None = None,
     snapshots_total: int | None = None,
     id_space: str = "carried",
+    words: CachedWordsV1 | None = None,
 ) -> dict[str, Any]:
     """Project one live atlas into the eight voyage frames.
 
@@ -216,7 +215,9 @@ def build_voyage(
     holder = _s2_holder(reading, atlas)
     organ = _organ_of(atlas, holder)
     host_part = _runs_on(atlas, holder)
-    holders = _holders_by_cap(reading)
+    holders = capacity_holders(reading)
+    said_by = held_by(reading)
+    maybe = candidates_of(reading)
 
     # 1. Portrait / placement: whole + hosts as rooms. Hosts never join organs.
     portrait_nodes = [_node("whole", kind="whole", rung="portrait",
@@ -246,11 +247,13 @@ def build_voyage(
     cap_edges = []
     for cap in CAP_IDS:
         cap_nodes.append(_node(cap, kind="capacity", rung="capacities", cites=holders[cap],
-                               facts={"job": cap.split(":", 1)[1]}))
+                               facts={"job": cap.split(":", 1)[1],
+                                      **({"candidates": maybe[cap]} if cap in maybe else {})}))
         for part_id in holders[cap]:
             part = parts.get(part_id)
             cap_nodes.append(_node(part_id, kind=part.kind if part else "part",
-                                   status=part.status if part else None, rung="capacities"))
+                                   status=part.status if part else None, rung="capacities",
+                                   facts={"held_by": said_by.get(part_id, "")}))
             cap_edges.append(_edge(part_id, cap, "holds"))
     # unique nodes, keep first
     seen: set[str] = set()
@@ -295,6 +298,10 @@ def build_voyage(
     mem_nodes = []
     mem_edges = []
     mem_counts = []
+    live_hosts = [h for h in hosts if h.status == "live"]
+    # With no live host read, the rooms drawn are only what the config declares: that must not look like quiet machines.
+    hosts_note = "" if live_hosts or not hosts else (
+        f" Hosts are declared, not observed: no source on this read saw any of the {len(hosts)} running.")
     if organ:
         non_hosts = [m for m in organ.members if m in parts and parts[m].kind != "host"]
         ordered = []
@@ -306,9 +313,11 @@ def build_voyage(
             if m not in ordered:
                 ordered.append(m)
         shown = ordered[:6]
+        shown_hosts = live_hosts if live_hosts else hosts
+        hosts_rule = "live ones" if live_hosts else "declared hosts (no host read live)"
         named = ", then the S2 holder" if holder in shown and holder != organ.hub else ""
         mem_counts = [_count("members", len(shown), len(organ.members), f"hub{named}, then strongest first"),
-                      _count("hosts", sum(1 for h in hosts if h.status == "live"), len(hosts), "live ones")]
+                      _count("hosts", len(shown_hosts), len(hosts), hosts_rule)]
         mem_nodes.append(_node(organ.organ_id, kind="organ", rung="organs", cites=list(organ.members),
                                facts={"member_count": len(organ.members), "hub": organ.hub,
                                       "member_hash": organ.member_hash, "holder": holder}))
@@ -317,16 +326,15 @@ def build_voyage(
             mem_nodes.append(_node(mid, kind=p.kind, status=p.status, rung="organs",
                                    facts={"is_hub": mid == organ.hub}))
             mem_edges.append(_edge(organ.organ_id, mid, "member"))
-        for host in hosts:
-            if host.status == "live":
-                mem_nodes.append(_node(portrait_id(host), kind="host", status=host.status,
-                                       rung="organs", facts={"not_a_member": True}))
+        for host in shown_hosts:
+            mem_nodes.append(_node(portrait_id(host), kind="host", status=host.status,
+                                   rung="organs", facts={"not_a_member": True}))
     frames.append(_frame(
         4, "Organ", "organs", "structure", focus_id=organ.organ_id if organ else None,
         nodes=mem_nodes, edges=mem_edges,
-        note="There is no capacity-to-organ cite. The next step is atlas membership.",
+        note="There is no capacity-to-organ cite. The next step is atlas membership." + hosts_note,
         unread=unread,
-        extra={"counts": mem_counts},
+        extra={"counts": mem_counts, "hosts_observed": bool(live_hosts)},
     ))
 
     # 5. Organ members as parts. Transient parts stay off the default lens.
@@ -593,10 +601,34 @@ def build_voyage(
         extra=time_extra,
     ))
 
+    stale_all = stale_rows(words) if words is not None else []
+    unchecked_all = unchecked_rows(words) if words is not None else []
+    if words is not None and words.ledgers_status in ("read", "partial"):
+        for frame in frames:
+            frame_ids = {n["id"] for n in frame["nodes"]}
+            worded = 0
+            for n in frame["nodes"]:
+                said = word_for(words, n["kind"], n["id"])
+                if said:
+                    n["label"] = said
+                    worded += 1
+                    if words.written_at.get(n["id"]):
+                        n["facts"]["written_at"] = words.written_at[n["id"]]
+                    if n["id"] in words.declared_only:
+                        n["facts"]["evidence"] = DECLARED_ONLY
+            frame["stale"] = [s for s in stale_all if s["id"] in frame_ids]
+            frame["unchecked"] = [s for s in unchecked_all if s["id"] in frame_ids]
+            frame["unworn_names"] = unworn_rows(words) if frame["rung"] == "organs" else []
+            frame["words_shown"] = worded
+            frame["wired_words"] = worded > 0  # words are on this frame, not merely switched on
+
     return {
         "schema_version": "body_voyage.v1",
         "atlas_as_of": atlas.as_of,
         "id_space": id_space,
+        "words_status": words.ledgers_status if words is not None else "off",
+        "stale": stale_all,
+        "unchecked": unchecked_all,
         "focus": {
             "capacity": "cap:s2",
             "holder": holder,

@@ -215,8 +215,11 @@ def test_short_never_cuts_the_follow_up_of_a_note():
     assert S.follow_up(NOTE) == FOLLOW_UP                       # its end is far past any cut by length
     assert S.follow_up("A is closed; next step: does B hold. Then C.") == "next step: does B hold. Then C."
     assert S.follow_up("A is closed.\nNext: B. Also open: C.") == "Next: B. Also open: C."
-    assert S.follow_up("Next: B.") == "Next: B."
+    for marked in ("Next: B.", "- Next: B", "(2) Next run: B", "**Next**: B", "**Next:** B", '"Next:" B'):
+        assert S.follow_up(marked) == marked and S.follow_up("A is closed. " + marked) == marked, marked
     for whole in ("Two open ends. (1) who writes A. (2) whether B is read at all.", "Still open: what I read next to A.", "", "A " * 400,
+                  "Pull the heat, that is the follow-up. Next to orion:made_up the log is settled.", "Pull that. Next at 14:30 it runs.",
+                  "A is closed; still open and next: read B. Next: C.",
                   "Follow the heat first. Next to that, the log is settled.", "Pull that thread again. Next time do not read B."):
         assert S.follow_up(whole) == whole, whole               # no such sentence: whole, never a guess
 
@@ -367,7 +370,7 @@ def test_in_force_is_never_told_as_applied_and_the_rest_is_said_with_its_reason(
     text = " ".join(S.what_happened_since(gaps + old + _scored("after", 10, 0.4) + _scored("before", 10, 0.6)))
     assert "10 curiosity runs with it applied" in text and "0 of 10 since, 0 of 10 before" in text      # the gaps are in no count
     assert "in no count here" in text and "0.40 over 10 runs since" in text
-    assert "2 before while an earlier choice was in force, with no record" in text
+    assert "2 before that can have started while an earlier choice was in force, with no record" in text
     # one whose question is not stored is not known, and is never told as "no run has started"
     assert "1 finished with no record" in " ".join(S.what_happened_since(held("no_record", 1, line="self_inquiry")))
     # a trial's sitting with no record is not a gap: no choice could change it

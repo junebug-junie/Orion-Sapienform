@@ -309,7 +309,7 @@ _NOT_COUNTED = {
     "earlier": "still had an earlier choice for this, not this one",
     "late": "started before Hub had it, so they were as usual",
     "unread": "started while Hub could not read the choices, so they were as usual",
-    "no_record": "finished with no record either way: this was switched off in Hub, the record could not be written, or the run started before the choice",
+    "no_record": "finished with no record either way: this was switched off in Hub, the record could not be written, the run started before the choice, or it was an urgent run, which no choice changes",
 }
 
 
@@ -366,7 +366,7 @@ def what_happened_since(rows: Iterable[Mapping[str, Any]], settings: Optional[Se
         if fixed.get(before):
             left.append(f"{fixed[before]} before whose question is never changed or not stored")
         if gaps.get(before):
-            left.append(f"{sum(gaps[before].values())} before while an earlier choice was in force, with no record of whether it was applied")
+            left.append(f"{sum(gaps[before].values())} before that can have started while an earlier choice was in force, with no record of whether it was applied")
         if left:
             out.append("Left out of these counts: " + "; ".join(left) + ".")
         out += apart
@@ -601,15 +601,19 @@ def run_shown(choices: Mapping[str, Choice], since: Mapping[str, Sequence[str]],
                     choices=dict(choices), since=dict(since), settings=settings)
 
 
-# Where a sentence that opens with a label like "Next:" or "Next run:" begins. Only a label: "Next to that, ..." names no follow-up.
-_NEXT = re.compile(r"(?:^|(?<=[.!?;])\s+|\n\s*)(?=[(\[\"'*-]*next(?: \w+){0,2} ?:)", re.IGNORECASE)
+# A label like "Next:" or "Next run:", and what may stand before one that opens a sentence (a list mark, a bracket, a quote).
+# "Next to that, ..." and "Next at 14:30" are no labels: they name no follow-up.
+_NEXT = re.compile(r"\bnext(?: \w+){0,2}[*_\"]* ?:(?=[\s*_\"')\]]|$)", re.IGNORECASE)
+_OPENS = re.compile(r"(?:^|[.!?;]\s+|\n)\s*((?:(?:[-*]|\(?\d+[.)])\s+)?[(\[\"'*_]*)$")
 
 
 def follow_up(note: str) -> str:
     """A note from its first label like "Next:" or "Next run:" to the end. A note with no such label comes back whole: which
-    part of it is the follow-up is then not something code can tell, and a cut would drop it (Orion, 2026-12-30)."""
-    found = _NEXT.search(note)
-    return note[found.end():].strip() if found else note
+    part of it is the follow-up is then not something code can tell, and a cut would drop it (Orion, 2026-12-30). The same for a
+    first label in the middle of a sentence: what stands before it there can be part of it."""
+    label = _NEXT.search(note)
+    opens = _OPENS.search(note[:label.start()]) if label else None
+    return note[opens.start(1):].strip() if opens else note
 
 
 def shown_view(view: Any, shown: Optional[RunShown]) -> Any:

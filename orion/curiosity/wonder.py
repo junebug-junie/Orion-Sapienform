@@ -255,6 +255,23 @@ def said_no(reply: Optional[str]) -> bool:
     return _opens_with_no(parts[-1]) or _opens_with_no(parts[0])
 
 
+UNSURE_NO = "a no with more after it"  # the sitting's outcome_reason, which Orion can read
+# A no nobody can take for anything else: one of Orion's phrases for it, or a bare no with nothing after it.
+_SURE_NO = re.compile(
+    r"(?is)\W*(?:(?:I['’]d rather not|I would rather not|I pass|no,? thank(?:s| you))\b.*"
+    r"|(?:no|not this one|none(?: of (?:these|them))?)\W*)")
+
+
+def unsure_no(reply: Optional[str]) -> bool:
+    """A no to the questions that goes on: "No, it is late" and "No, wait, I want this one" open alike. It ends the sitting,
+    because Orion is not asked again after a no, but nothing else follows from it: no rest for the questions, no recorded choice."""
+    last = _messages(reply)[-1]
+    try:
+        return _pick(last, n=0)[0] != "none"
+    except UnclearReply:
+        return said_no(reply) and not _SURE_NO.fullmatch(last)
+
+
 def refused(reply: Optional[str]) -> bool:
     return said_no(reply) or said_not_yet(_messages(reply)[-1])
 
@@ -293,10 +310,18 @@ def _pick(text: str, *, n: int) -> tuple[Any, str]:
     return num, rest
 
 
+def page_words(reply: Optional[str]) -> str:
+    """All Orion wrote in the page turn, in order: words before a hand are the start of the page, not a draft to drop. When that
+    is more than a page holds and the last message is the longer part, it is the page written again, and it stands alone."""
+    parts = _messages(reply)
+    whole, last = "\n\n".join(parts), parts[-1]
+    return last if len(whole) > PAGE_MAX and 2 * len(last) >= len(whole) else whole
+
+
 def read_page(reply: str) -> tuple[str, bool, Optional[str]]:
     if "<tool_call>" in (reply or ""):  # a hand that never ran: this is a reach, not a page
         raise UnclearReply("the page holds a call that never ran")
-    lines = [ln.rstrip() for ln in (reply or "").splitlines()]
+    lines = [ln.rstrip() for ln in page_words(reply).split("\n")]
     ready = False
     new_q = None
     kept = []

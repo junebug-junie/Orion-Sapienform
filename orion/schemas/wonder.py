@@ -10,7 +10,6 @@ from typing import Any, Literal, Optional
 
 from pydantic import BaseModel, ConfigDict, Field
 
-WonderSittingKind = Literal["open_out", "take_a_stand"]
 WonderOutcome = Literal["page", "stand", "not_yet", "declined", "gave_up_waiting", "failed"]
 WonderStandMove = Literal["first", "keep", "change", "let_go"]
 WonderMeetingAnswer = Literal["fits", "against", "nothing_to_do_with_it"]
@@ -36,14 +35,13 @@ class WonderBindingV1(BaseModel):
     sitting_id: str
     turn_n: int = Field(ge=1)
     turn_id: str
-    kind: WonderSittingKind = "open_out"
     hub_url: str = ""
     token: str = ""
     place: str = "here"
     when: str = ""
     holding: str = ""
     allow_living_it: bool = False
-    page_turn: bool = False  # this turn asks for the page: only its last message is the answer
+    page_turn: bool = False  # this turn asks for the page: one that ends on a call that never ran is not saved
 
     @property
     def trace_pointer(self) -> str:

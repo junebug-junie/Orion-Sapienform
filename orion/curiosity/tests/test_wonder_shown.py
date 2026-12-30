@@ -69,11 +69,11 @@ class _Life(Life):
         return await super().fetch(sql, *args)
 
 
-def _tell(tmp_path, life):
+def _tell(tmp_path, life, **kw):
     charter = tmp_path / "charter.md"
     charter.write_text(CHARTER, encoding="utf-8")
     now = datetime(2027, 2, 12, 20, tzinfo=timezone.utc)
-    return asyncio.run(g.gather_self_now(life.fetch, now=now, since=SINCE, first_story=False, charter_file=charter))[0]
+    return asyncio.run(g.gather_self_now(life.fetch, now=now, since=SINCE, first_story=False, charter_file=charter, **kw))[0]
 
 
 def test_closed_the_story_does_not_ask_and_does_not_change(tmp_path):
@@ -97,6 +97,26 @@ def test_open_a_position_still_being_tried_is_not_told_and_a_failed_read_is(tmp_
     broken = _tell(tmp_path, _Life(KEPT, LIVED, broken={MEETINGS_SQL}))
     assert broken.unreadable["mine"] == "PermissionError" and "No position of yours" not in broken.text
     assert "the positions you hold as yours" in broken.text
+
+
+def test_open_a_position_and_a_look_back_answer_are_both_told(tmp_path, opened):
+    """Two sources with a switch each: with both on, neither takes the other's place, and one that fails leaves the other."""
+    row = {"at": "2027-02-03T15:00:00+00:00", "ref": "looked_back:lb:2027-02-03:1:0", "label": "looked back at painting 1",
+           "text": 'You looked back at painting 1. You said it was worth doing: "I liked the light."'}
+
+    async def lines(since, until):
+        return {"lines": [row], "left_out": 1}
+
+    async def away(since, until):
+        raise RuntimeError("away")
+
+    both = _tell(tmp_path, _Life(KEPT, LIVED), looked_back=lines)
+    assert {"wonder_stand:s1:3", row["ref"]} <= {r.ref for r in both.records}
+    assert HOLDS in both.text and "I liked the light." in both.text and "1 of your answers from looking back" in both.text
+    no_position = _tell(tmp_path, _Life(KEPT, LIVED, broken={MEETINGS_SQL}), looked_back=lines)
+    assert "I liked the light." in no_position.text and "mine" in no_position.unreadable and "looked_back" not in no_position.unreadable
+    no_answer = _tell(tmp_path, _Life(KEPT, LIVED), looked_back=away)
+    assert HOLDS in no_answer.text and no_answer.unreadable["looked_back"] == "RuntimeError" and "mine" not in no_answer.unreadable
 
 
 # --- dig wonder -----------------------------------------------------------------------------------------------

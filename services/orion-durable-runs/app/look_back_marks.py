@@ -18,14 +18,20 @@ logger = logging.getLogger("orion-durable-runs.look_back_marks")
 
 #: A curiosity run has a second copy of its score, found by the run's id: the row keeps that id too. An act that is not on the ledger is
 #: covered all the same.
-OPEN_SQL = """
+#: A concern's work is two acts of their own, Prime's take-on and the run it started, and code marked them too: they are covered with it.
+ITS_RUN_SQL = """
+SELECT r.act_id FROM public.grammar_acts c JOIN public.grammar_acts r
+    ON r.verb = 'make' AND r.opened_at >= c.opened_at
+   AND r.object_ref IN ('intention:' || split_part(c.object_ref, ':', 2), 'durable_run:intention-' || split_part(c.object_ref, ':', 2))
+ WHERE c.act_id = ANY(%(ids)s::text[]) AND c.actor = 'prime' AND c.verb = 'predict'"""
+OPEN_SQL = f"""
 INSERT INTO public.look_back_open (act_id, run_id, cover_until)
 SELECT i.act_id, CASE WHEN a.actor = 'durable.curiosity_investigate' THEN nullif(split_part(a.object_ref, ':', 2), '') END, %(until)s
-  FROM unnest(%(ids)s::text[]) AS i(act_id) LEFT JOIN public.grammar_acts a ON a.act_id = i.act_id
+  FROM (SELECT unnest(%(ids)s::text[]) UNION {ITS_RUN_SQL}) AS i(act_id) LEFT JOIN public.grammar_acts a ON a.act_id = i.act_id
 ON CONFLICT (act_id) DO UPDATE SET cover_until = EXCLUDED.cover_until, run_id = EXCLUDED.run_id
 """
 # Rows past their time go too, so the table never grows.
-CLOSE_SQL = "DELETE FROM public.look_back_open WHERE act_id = ANY(%(ids)s) OR cover_until <= now()"
+CLOSE_SQL = f"DELETE FROM public.look_back_open WHERE act_id = ANY(%(ids)s) OR act_id IN ({ITS_RUN_SQL}) OR cover_until <= now()"
 CLOSE_ALL_SQL = "DELETE FROM public.look_back_open"
 IS_OPEN_SQL = "SELECT 1 AS open FROM public.look_back_open WHERE act_id = %(id)s AND cover_until > now()"
 

@@ -238,8 +238,6 @@ From merging main after PR #6080 (Orion's own version of the backfill script) la
   - Fix: `--check --correct` asks for the correction too. Evidence: `test_check_does_not_clear_a_correction_that_never_landed`
 - Finding: the script needed `ORION_CURIOSITY_PG_DSN`, which a coding session does not have.
   - Fix: without it, reads go through the door of `scripts/orion_sql_read.py`, with the same role and the same query guard.
-- Finding: `dig help` is 9,477 characters on main, over its test's cap of 9,450. Three pull requests that each fit alone were merged together.
-  - Fix: the cap is 9,500. This branch adds nothing to that text.
 
 Dry runs of all four nights and the correction were read from live data after the merge. Nothing was sent.
 

@@ -109,6 +109,70 @@ __orion_cc_consume_resume() {
   return "$rc"
 }
 
+# Say which session this shell just left, and the one line that gets back into it.
+# The .txt row exists only once Claude itself has ended; before that the session still runs.
+__orion_cc_say_left() {
+  local name="$1" rc="${2:-0}" row sid cwd
+  row="$__orion_cc_ended_dir/$name.txt"
+  if [ ! -f "$row" ] && tmux -L "$name" has-session 2>/dev/null; then
+    printf 'Left %s (still running). Back in: cc %s\n' "$name" "$name"
+    return 0
+  fi
+  [ -f "$row" ] || row="$__orion_cc_ended_dir/$name.live"
+  sid=$(sed -n 's/^session=//p' "$row" 2>/dev/null | head -1)
+  cwd=$(sed -n 's/^cwd=//p' "$row" 2>/dev/null | head -1)
+  if [ -n "$sid" ]; then
+    printf 'Left %s (ended). Resume: cd %q && claude --resume %s\n' "$name" "${cwd:-$PWD}" "$sid"
+  elif [ -f "$row" ] || [ "$rc" = 0 ]; then
+    printf 'Left %s (ended).\n' "$name"
+  fi  # else tmux never started: there was no session to leave
+}
+
+# Attach to a running session. When it lets go: resume if r was pressed, else name it.
+__orion_cc_attach() {
+  local name="$1" attach_rc resume_rc
+  tmux -L "$name" attach
+  attach_rc=$?
+  # r during this attach writes .resume, then the server dies and attach returns.
+  __orion_cc_consume_resume "$name"
+  resume_rc=$?
+  if [ "${__orion_cc_did_resume:-}" = 1 ]; then
+    unset __orion_cc_did_resume
+    return "$resume_rc"
+  fi
+  __orion_cc_say_left "$name" "$attach_rc"
+  return "$attach_rc"
+}
+
+# cc <bit of the name>: open that session. cc alone: the ones you typed in lately.
+cc() {
+  local dir="${TMUX_TMPDIR:-/tmp}/tmux-$(id -u)" s base matches=()
+  if [ -z "${1:-}" ]; then
+    echo "Usage: cc <bit of the session name>"
+    [ -x "${__orion_cc_repo:-}/scripts/universe" ] && "$__orion_cc_repo/scripts/universe" touched
+    return 1
+  fi
+  if [ -S "$dir/$1" ] && tmux -L "$1" has-session 2>/dev/null; then
+    __orion_cc_attach "$1"
+    return
+  fi
+  for s in "$dir"/cc-*"$1"*; do
+    [ -S "$s" ] || continue
+    base=$(basename "$s")
+    tmux -L "$base" has-session 2>/dev/null && matches+=("$base")
+  done
+  if [ ${#matches[@]} -eq 0 ]; then
+    echo "No live Claude session matching '$1'."
+    return 1
+  fi
+  if [ ${#matches[@]} -gt 1 ]; then
+    echo "More than one. Use the full name:"
+    printf '  cc %s\n' "${matches[@]}"
+    return 1
+  fi
+  __orion_cc_attach "${matches[0]}"
+}
+
 claude() {
   if ! __orion_cc_should_wrap "$@"; then
     command claude "$@"
@@ -131,6 +195,7 @@ claude() {
     unset __orion_cc_did_resume
     return "$resume_rc"
   fi
+  __orion_cc_say_left "$name" "$rc"
   local st
   st=$(sed -n 's/^status=//p' "$__orion_cc_ended_dir/$name.txt" 2>/dev/null | head -1)
   [[ "$st" =~ ^[0-9]+$ ]] && return "$st"
@@ -228,7 +293,7 @@ __orion_cc_detached() {
 }
 
 claude-reopen() {
-  local rows=() row i pick name state path sid attach_rc resume_rc
+  local rows=() row i pick name state path sid
   unset __orion_cc_brief_warned
   while IFS= read -r row; do [ -n "$row" ] && rows+=("$row"); done < <(__orion_cc_list)
   if [ ${#rows[@]} -eq 0 ]; then echo "No Claude sessions to reopen. Map: $__orion_cc_map"; return 0; fi
@@ -241,16 +306,8 @@ claude-reopen() {
   IFS=$'\t' read -r name state path sid <<< "${rows[$((pick - 1))]}"
   case "$state" in
     brief|waiting|open)
-      tmux -L "$name" attach
-      attach_rc=$?
-      # r during this attach writes .resume, then the server dies and attach returns.
-      __orion_cc_consume_resume "$name"
-      resume_rc=$?
-      if [ "${__orion_cc_did_resume:-}" = 1 ]; then
-        unset __orion_cc_did_resume
-        return "$resume_rc"
-      fi
-      return "$attach_rc"
+      __orion_cc_attach "$name"
+      return
       ;;
     *)
       if [ -z "$sid" ]; then echo "Its session id was not saved. Find it on the map: $__orion_cc_map"; return 1; fi

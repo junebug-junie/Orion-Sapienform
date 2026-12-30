@@ -14,6 +14,7 @@ import os
 import re
 import subprocess
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any, Callable
 
@@ -38,14 +39,18 @@ def tmux_panes(run: Runner = _run, socket_dir: Path | None = None) -> dict[int, 
     d = socket_dir or tmux_socket_dir()
     if not d.is_dir():
         return out
-    for sock in sorted(d.glob("cc-*")):
-        name = sock.name
-        if not TMUX_NAME_RE.match(name):
-            continue
+    names = [s.name for s in sorted(d.glob("cc-*")) if TMUX_NAME_RE.match(s.name)]
+
+    def read(name: str) -> str:
         try:
-            text = run(["tmux", "-L", name, "list-panes", "-a", "-F", "#{pane_pid}\t#{session_attached}"])
+            return run(["tmux", "-L", name, "list-panes", "-a", "-F", "#{pane_pid}\t#{session_attached}"])
         except (OSError, RuntimeError, subprocess.TimeoutExpired):
-            continue
+            return ""
+
+    # One tmux process per server, and there can be hundreds of servers.
+    with ThreadPoolExecutor(max_workers=16) as pool:
+        texts = list(pool.map(read, names))
+    for name, text in zip(names, texts):
         for line in text.splitlines():
             parts = line.split("\t")
             if len(parts) == 2 and parts[0].isdigit():

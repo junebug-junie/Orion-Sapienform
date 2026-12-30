@@ -1,0 +1,131 @@
+"""scripts/universe touched: which open terminals Juniper last typed in, and when."""
+
+from __future__ import annotations
+
+import io
+import json
+
+import pytest
+
+from orion.dev_universe import touched
+from orion.dev_universe.control import cli
+
+NOW = 1_800_000_000.0
+DAY = 86400.0
+
+
+def _history(path, *rows):
+    path.write_text("".join(json.dumps({"display": text, "timestamp": (NOW - days * DAY) * 1000, "sessionId": sid,
+                                        "project": "/r", "pastedContents": {}}) + "\n" for sid, days, text in rows))
+    return path
+
+
+def _world(tmp_path, agents, panes):
+    """A runner that answers `claude agents` and one pane per fake cc-* socket."""
+    socks = tmp_path / "socks"
+    socks.mkdir()
+    for name in panes:
+        (socks / name).touch()
+
+    def run(cmd):
+        if cmd[0] == "claude":
+            if isinstance(agents, Exception):
+                raise agents
+            return json.dumps(agents)
+        return f"{panes[cmd[2]]}\t0\n"
+
+    return run, socks
+
+
+def _agent(sid, pid, status="idle", days=30.0):
+    return {"sessionId": sid, "pid": pid, "kind": "interactive", "status": status, "name": f"title {sid}",
+            "cwd": "/r", "startedAt": (NOW - days * DAY) * 1000}
+
+
+def _report(tmp_path, run, socks, hist, **kw):
+    kw.setdefault("args_of", lambda pid: frozenset())
+    return json.loads(touched.report(tmp_path, kw.pop("days", 5), as_json=True, history=hist, run=run,
+                                     socket_dir=socks, now=NOW, **kw))
+
+
+def _names(groups):
+    return {k: [r["tmux"] for r in groups[k]] for k in ("recent", "old", "never")}
+
+
+def test_open_terminals_are_grouped_by_her_last_prompt(tmp_path):
+    run, socks = _world(tmp_path, [_agent("a", 1), _agent("b", 2), _agent("c", 3), _agent("d", 4)],
+                        {"cc-a": 1, "cc-b": 2, "cc-c": 3, "cc-d": 4})
+    hist = _history(tmp_path / "h", ("a", 9, "old one"), ("a", 4.9, "yes"), ("b", 5.1, "yes"), ("c", 1, "go"),
+                    ("gone", 1, "a session with no terminal"))
+    got = _report(tmp_path, run, socks, hist)
+    assert _names(got) == {"recent": ["cc-c", "cc-a"], "old": ["cc-b"], "never": ["cc-d"]}
+    assert got["recent"][1]["last_text"] == "yes"
+    assert _names(_report(tmp_path, run, socks, hist, days=6))["recent"] == ["cc-c", "cc-a", "cc-b"]
+
+
+def test_text_a_machine_typed_is_not_a_touch(tmp_path):
+    run, socks = _world(tmp_path, [_agent("a", 1), _agent("b", 2)], {"cc-a": 1, "cc-b": 2})
+    hist = _history(tmp_path / "h", ("a", 8, "yes"), ("a", 1, "[from prime, command x] merged"),
+                    ("b", 1, "You are continuing lineage 1234 after a handoff."))
+    assert _names(_report(tmp_path, run, socks, hist)) == {"recent": [], "old": ["cc-a"], "never": ["cc-b"]}
+
+
+def test_a_prompt_from_the_command_line_is_not_a_touch(tmp_path):
+    brief = "Juniper asked for this session.\nRead the brief."
+    run, socks = _world(tmp_path, [_agent("a", 1), _agent("b", 2)], {"cc-a": 1, "cc-b": 2})
+    hist = _history(tmp_path / "h", ("a", 1, brief), ("b", 2, brief), ("b", 1, "ok go"))
+    got = _report(tmp_path, run, socks, hist, args_of=lambda pid: frozenset(["claude", "--", brief]))
+    assert _names(got) == {"recent": ["cc-b"], "old": [], "never": ["cc-a"]}
+
+
+def test_launch_args_reads_a_real_process_and_survives_a_dead_one():
+    import os
+    assert any("pytest" in a or "python" in a for a in touched.launch_args(os.getpid()))
+    assert touched.launch_args(2**30) == frozenset()
+
+
+def test_a_terminal_whose_claude_ended_is_still_listed(tmp_path):
+    run, socks = _world(tmp_path, [], {"cc-a": 1})
+    (tmp_path / "ended").mkdir()
+    (tmp_path / "ended" / "cc-a.txt").write_text("ended_at=x\nstatus=0\nsession=a\ncwd=/r\n")
+    got = _report(tmp_path, run, socks, _history(tmp_path / "h", ("a", 7, "exit")))
+    assert _names(got)["old"] == ["cc-a"] and got["old"][0]["state"] == "ended"
+
+
+def test_without_claudes_live_list_the_saved_id_is_used_and_the_gap_is_said(tmp_path):
+    run, socks = _world(tmp_path, RuntimeError("no claude"), {"cc-a": 1})
+    (tmp_path / "ended").mkdir()
+    (tmp_path / "ended" / "cc-a.live").write_text("session=a\ncwd=/r\n")
+    hist = _history(tmp_path / "h", ("a", 1, "yes"))
+    out = touched.report(tmp_path, 5, history=hist, run=run, socket_dir=socks, now=NOW)
+    assert "no claude" in out and "unknown  cc cc-a" in out
+
+
+def test_a_half_written_line_is_skipped_but_a_missing_ledger_is_an_error(tmp_path):
+    hist = _history(tmp_path / "h", ("a", 1, "yes"))
+    hist.write_text(hist.read_text() + '{"display": "cut of')
+    assert set(touched.last_touches(hist)) == {"a"}
+    with pytest.raises(OSError):  # an empty answer would call every terminal an orphan
+        touched.last_touches(tmp_path / "missing")
+
+
+def test_the_text_names_the_command_that_opens_each_one(tmp_path):
+    run, socks = _world(tmp_path, [_agent("a", 1), _agent("b", 2, "busy", days=2)], {"cc-a": 1, "cc-b": 2})
+    hist = _history(tmp_path / "h", ("a", 1, "line one\nline\x1b[31m two"))
+    kw = dict(history=hist, run=run, socket_dir=socks, args_of=lambda pid: frozenset(), now=NOW)
+    out = touched.report(tmp_path, 5, **kw)
+    assert "1.0d  idle     cc cc-a  title a" in out and "line one line[31m two" in out
+    assert "cc cc-b" not in out and "1 you never typed in" in out and "--orphans" in out
+    orphans = touched.report(tmp_path, 5, orphans=True, **kw)
+    assert "started 2.0d  busy     cc cc-b" in orphans and "cc cc-a" not in orphans
+
+
+def test_cli_needs_no_session_and_no_control_plane(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("ORION_DEV_UNIVERSE_STATE", str(tmp_path))
+    seen = {}
+    monkeypatch.setattr(touched, "report", lambda state, days, **kw: seen.update(state=state, days=days, **kw) or "LIST")
+    out = io.StringIO()
+    assert cli.run(["touched", "--days", "2", "--orphans"], env={}, out=out) == 0
+    assert out.getvalue() == "LIST\n" and seen["days"] == 2 and seen["orphans"] and seen["state"] == tmp_path
+    assert cli.run(["touched", "--days", "0"], env={}, out=out) == 1
+    assert "more than 0" in capsys.readouterr().err

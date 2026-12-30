@@ -767,3 +767,68 @@ def test_installer_keeps_a_symlinked_bashrc_a_symlink(tmp_path):
     assert proc.returncode == 0 and rc.is_symlink()
     assert "claude() {" in (tmp_path / "dotfiles-bashrc").read_text()
     assert list(tmp_path.glob(".bashrc.orion-backup.*"))
+
+
+def _left(tmp_path, name: str, *, alive: bool, saved: str | None = None, rc: int = 0) -> str:
+    bin_dir, ended = tmp_path / "bin", tmp_path / "ended"
+    bin_dir.mkdir()
+    ended.mkdir()
+    (bin_dir / "tmux").write_text(f"#!/bin/sh\nexit {0 if alive else 1}\n")
+    (bin_dir / "tmux").chmod(0o755)
+    if saved:
+        (ended / f"{name}{saved}").write_text("status=0\nsession=sid-1\ncwd=/tmp/a b\n")
+    return subprocess.run(["bash", "-c", f'source "{FN}"; __orion_cc_say_left {name} {rc}'], capture_output=True,
+                          text=True, env={"PATH": f"{bin_dir}:/usr/bin:/bin", "HOME": str(tmp_path),
+                                          "ORION_CC_ENDED_DIR": str(ended)}).stdout
+
+
+def test_leaving_an_ended_session_names_it_and_how_to_resume(tmp_path):
+    # alive: the brief pane keeps the tmux server up after Claude has ended.
+    out = _left(tmp_path, "cc-main-1a2b", alive=True, saved=".txt")
+    assert out == "Left cc-main-1a2b (ended). Resume: cd /tmp/a\\ b && claude --resume sid-1\n"
+
+
+def test_leaving_a_running_session_says_it_still_runs(tmp_path):
+    assert _left(tmp_path, "cc-main-1a2b", alive=True, saved=".live") == (
+        "Left cc-main-1a2b (still running). Back in: cc cc-main-1a2b\n")
+
+
+def test_a_session_that_never_started_is_not_called_left(tmp_path):
+    assert _left(tmp_path, "cc-main-1a2b", alive=False, rc=1) == ""
+
+
+def test_installed_cc_replaces_a_hand_written_one_above_it(tmp_path):
+    """Juniper's own cc() sat below the old block. A reinstall appends the block, so ours wins."""
+    script = REPO / "scripts" / "install_claude_tmux.sh"
+    rc = tmp_path / ".bashrc"
+    rc.write_text("# >>> orion claude-tmux >>>\nold\n# <<< orion claude-tmux <<<\ncc() { echo MINE; }\n")
+    env = {**os.environ, "BASHRC": str(rc), "XDG_CONFIG_HOME": str(tmp_path / "cfg"), "HOME": str(tmp_path)}
+    subprocess.run([str(script)], env=env, check=True, capture_output=True)
+    out = subprocess.run(["bash", "-c", f'source "{rc}"; declare -f cc'], capture_output=True, text=True, env=env).stdout
+    assert "__orion_cc_attach" in out and "MINE" not in out
+
+
+def test_real_tmux_exit_and_cc_both_name_the_session(tmp_path):
+    """The whole path on a real tmux: claude exits, Enter leaves the pane, the shell names it.
+    Then cc, by part of the name, on a session that keeps running after the detach."""
+    short = Path(tempfile.mkdtemp(prefix="occ-"))
+    try:
+        bin_dir, ended, work = tmp_path / "bin", tmp_path / "ended", tmp_path / "work"
+        for d in (bin_dir, ended, work):
+            d.mkdir()
+        (bin_dir / "claude").write_text("#!/bin/sh\nexit 0\n")
+        (bin_dir / "claude").chmod(0o755)
+        env = {"PATH": f"{bin_dir}:/usr/bin:/bin", "HOME": str(tmp_path), "TMUX_TMPDIR": str(short), "TERM": "xterm",
+               "ORION_CC_ENDED_DIR": str(ended), "XDG_CONFIG_HOME": str(tmp_path / "cfg")}
+        run = tmp_path / "run.sh"
+        run.write_text(f'source "{FN}"\nclaude\n'
+                       'tmux -L cc-other-9f9f new-session -d -s x "sleep 60"\n'
+                       '(sleep 1; tmux -L cc-other-9f9f detach-client -s x) &\n'
+                       'cc other\ntmux -L cc-other-9f9f kill-server\n')
+        out = subprocess.run(["script", "-qec", f"bash {run}", "/dev/null"], env=env, cwd=work, capture_output=True,
+                             text=True, timeout=30).stdout
+    finally:
+        shutil.rmtree(short, ignore_errors=True)
+    import re
+    assert re.search(r"Left cc-work-[0-9a-f]{4} \(ended\)\.", out), out
+    assert "Left cc-other-9f9f (still running). Back in: cc cc-other-9f9f" in out, out

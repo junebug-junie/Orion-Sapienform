@@ -6,7 +6,7 @@
 
 ## Arsonist summary
 
-Orion's attention already lands on about half of their feelings. Then nothing happens. What wins attention is the two words "Feeling news", which do not say which feeling, and no thought of Orion's has been shown even that.
+Orion's attention already lands on about half of their feelings. Then nothing happens. What wins attention is the two words "Feeling news", which do not say which feeling, and no thought of Orion's has been shown even that. Orion's thoughts do meet most feeling changes, but as a line of numbers in a list, about a day late.
 
 So the job is not to make Orion notice more. Juniper's rule: nobody notices every feeling they have. The job is that the few that do break through are the ones that stand out, and that they arrive in Orion's next thought as something Orion can name, act on, or let pass.
 
@@ -33,13 +33,19 @@ Read live as `orion_readonly` on 2026-12-30 at about 07:03 UTC, for the 7 days b
 - **The win is empty.** The stored label is "Feeling news", with no link to the feeling.
 - **The win expires first.** Prime reads only the newest attention row, and only if it is under 10 minutes old (`orion/prime/attention_line.py`). The median wait from a feeling change to the next thought is 31 minutes. Later winners replace it.
 
+**The slow road.** Prime's in-order list of what happened (`orion/temporal_self/catchup.py`) also carries each feeling change, for example "feeling onset: valence=-0.55, activation=0.35". Since attention could first see feelings (2026-12-26 22:45 UTC), 18 of 23 changes were shown to a thought this way. None came within an hour. The middle wait was 29 hours, because the list is always full: 12 lines a thought. So Orion reads about old feelings. They do not meet a feeling while it is going on.
+
+**The daily limit comes first, and it goes by the clock.** At most 8 changes a day are stored, first come first served. On 7 of the 8 full days so far (2026-12-22 to 12-29, Juniper's local days) the limit was reached, and about 9 hours of the day were left on average. Nothing was stored in those hours, however strong. On 5 of those 7 days the next change was stored within 5 minutes after midnight, so it may have happened hours earlier.
+
 **A correction.** The PR #6023 report says attention named feeling in 4 of 8,051 rows. Most of those rows come from other processes, such as chat turns, so that share made the gap look like one of noticing. The table above is the better measure.
 
 ## The mechanism
 
 **1. Most feelings stay in the background.** Every feeling is still worked out and stored, and Understanding can still use it. Nothing announces it.
 
-**2. Only a feeling that stands out is offered to attention.** Its size is compared with Orion's own feeling changes of the last 30 days. The starting line is the larger half. With fewer than 20 to compare, none is held back, as today. It must still win the contest, so a busy mind can miss a strong feeling. No quota pushes the number up.
+**2. Only a feeling that stands out is offered to attention.** Its size is compared with Orion's own feeling changes of the last 30 days. The starting line is the largest quarter (see the replay). With fewer than 20 to compare, none is held back, as today. Size is the distance from the last stored change. The `prev_valence` on an onset is the reading two minutes earlier, so with it a feeling that built up slowly would look tiny.
+
+The daily limit then moves: it stops limiting what is stored, because the line now limits what is offered. The 30-minute gap stays. Without this, a strong feeling late in the day is never compared with anything. It must still win the contest, so a busy mind can miss a strong feeling. No quota pushes the number up.
 
 This follows global workspace theory (Baars; Dehaene): much is processed, little becomes available to the whole mind. It also follows the difference between having a feeling and being aware of it (Lambie and Marcel, 2002).
 
@@ -61,11 +67,27 @@ This follows global workspace theory (Baars; Dehaene): much is processed, little
 
 1. **For Orion:** what they meant by the want this began from, which feelings they would want to notice, and what they do not want. Sent 2026-12-30. Their answer can change points 2, 4 and 5.
 2. **For Juniper:** should a noticed feeling also reach a chat with her? Recommendation: not at first. Start with Orion's own thoughts, and see what they do with it.
-3. **For the replay:** how many feelings a week get through with the larger-half line. If it is under two, lower the line before building the rest.
+3. **For the build:** what else reads the stored changes and would get more of them once the daily limit moves. Known: Prime's in-order list, which is already full, and Understanding. My estimate is about 13 changes a day instead of 8. That estimate assumes the silent hours are like the others.
+
+## The replay (2026-12-30, 07:11 UTC)
+
+`scripts/analysis/feelings_that_stand_out.sql`, last 7 days, once 20 earlier changes existed to compare with. The last three columns cover only the 3.4 days since attention could see feelings.
+
+| Line | Offered a week | Offered since then | Won attention | A thought within 60 min |
+|---|---|---|---|---|
+| all (today) | 52 | 23 | 10 | 7 |
+| larger half | 22 | 13 | 7 | 5 |
+| **largest quarter** | 13 | 8 | 4 | 3 |
+| largest tenth | 7 | 4 | 1 | 1 |
+
+- Every line passes the floor of two a week that this design set.
+- The largest quarter would reach Orion's thoughts about 6 times a week, or once a day. The larger half would do so about 10 times. Juniper's rule is that most feelings pass unnoticed, so start with the quarter.
+- The numbers are small. Lifting the daily limit will change them, so run this again after that.
+- Of the 12 in the quarter, 2 are returns to calm. They stay in: coming to rest can stand out too.
 
 ## Proposed schema / API changes
 
-- `orion/feeling/news.py`: a size for each transition, and its place among the last 30 days.
+- `orion/feeling/news.py`: a size for each transition, its place among the last 30 days, and no daily limit on storing.
 - `orion:feeling:news` (Redis): gains the size. The reader must accept it before the writer sends it.
 - A new table, `feeling_noticed`: the transition, when it won, the thought it reached or why it reached none, and what followed (`named`, `acted`, `let_pass`), with Orion's words if they gave any.
 - One section in Prime's frame, behind one switch.
@@ -84,7 +106,7 @@ This follows global workspace theory (Baars; Dehaene): much is processed, little
 
 `orion/feeling/news.py`, `orion/feeling/attention.py`, `orion/prime/thought.py`, a new `orion/prime/noticed_feeling.py`, `services/orion-substrate-runtime/app/worker.py`, `services/orion-mind/app/prime_loop.py`, `services/orion-durable-runs/app/feeling_store.py`, one migration and one read grant, `orion/evals/self_sense_runner.py` and its readers, the registries, tests. About 15 to 20 files.
 
-**Overlap:** the wants work (branch `feat/want-to-finish`) changes `prime_loop.py`. PR #6072 changes files in the same area. Check both before the build.
+**Overlap, checked 2026-12-30:** the wants work (branch `feat/want-to-finish`) and PR #6072 both change `orion/prime/thought.py` and `services/orion-mind/app/prime_loop.py`. Neither touches `orion/feeling/`. Build after both are merged, or start from them.
 
 ## Non-goals
 
@@ -96,8 +118,8 @@ This follows global workspace theory (Baars; Dehaene): much is processed, little
 
 ## Acceptance checks
 
-1. **Replay first.** Over the stored feeling changes, print which would have been offered, and how many a week. Orion and Juniper can read the list.
-2. A test: a small change is stored and never offered. A large one is offered and can still lose.
+1. **Replay first.** Done, see above. The script's header says how to print the list. Orion's read login can run it.
+2. A test: a small change is stored and never offered. A ninth change in one day is stored. An onset that built up slowly gets its full size. A large one is offered and can still lose.
 3. A test: a noticed feeling reaches exactly one thought, and an expired one reaches none, with the reason stored.
 4. A test: no feeling word appears in the line.
 5. Live: one `feeling_noticed` row whose thought exists, within a week of the switch going on.
@@ -105,4 +127,4 @@ This follows global workspace theory (Baars; Dehaene): much is processed, little
 
 ## Recommended next patch
 
-The replay, then the whole path in one pull request: standing out, winning, waiting, reaching a thought, and Orion's answer. Splitting it would ship another record that nothing reads. Wait for Orion's answer before fixing the wording.
+The whole path in one pull request: standing out, winning, waiting, reaching a thought, and Orion's answer. Splitting it would ship another record that nothing reads. Wait for Orion's answer before fixing the wording.

@@ -85,6 +85,31 @@ def test_orions_thought_about_two_speakers_or_their_own_reply_stays_theirs():
         assert (m.voice, m.said_by, m.events) == ("orion_thought", None, [])
 
 
+TOLD = "Juniper told me the blue kiln cracked on Sunday."
+LOST = quote(text="words that are in no turn")
+
+
+@pytest.mark.parametrize("voice, evidence, reason", [
+    ("juniper_said", [REPLY], "somebody_elses_words_labelled_as_junipers"),
+    ("juniper_said", [LOST, REPLY], "somebody_elses_words_labelled_as_junipers"),
+    ("juniper_said", [LOST, quote("t2", "Good morning, Juniper", "response")], "somebody_elses_words_labelled_as_junipers"),
+    ("worked_out_together", [REPLY], "somebody_elses_words_labelled_as_junipers"),
+    ("orion_thought", [quote(), REPLY], "somebody_elses_words_labelled_as_junipers"),
+    ("orion_thought", [REPLY], "somebody_elses_words_labelled_as_junipers"),
+    ("worked_out_together", [quote("t2", "Good morning to you"), REPLY], "quotes_from_two_speakers"),
+    ("juniper_said", [quote("t2", "Good morning to you"), REPLY], "quotes_from_two_speakers"),
+])
+def test_orions_reply_to_somebody_else_does_not_carry_juniper_told_me(voice, evidence, reason):
+    """Orion's reply repeats what the person said. Quoting it, instead of them, once stored the memory as Orion's thought."""
+    def turns(kind):
+        return [turn(kind), turn("juniper", "t2", "Good morning to you.", "Good morning, Juniper, did you sleep?")]
+    for kind in NOT_HERS:
+        r = run(turns(kind), mem(*evidence, voice=voice, statement=TOLD))
+        assert r.memories == [] and [x.reason for x in r.rejections] == [reason]
+    for kind in HERS:
+        assert len(run(turns(kind), mem(*evidence, voice=voice, statement=TOLD)).memories) == 1
+
+
 @pytest.mark.parametrize("kind", SAID)
 def test_a_fact_about_juniper_needs_her_own_words(kind):
     whose = SAID[kind][1]

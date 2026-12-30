@@ -46,6 +46,15 @@ JUNIPER_IDLE_MINUTES_SQL = (
 )
 
 
+# Juniper's own messages to Orion: user turns outside Orion's own sessions (orion_journal, ...).
+# Checked 2026-11-10: chat_history_log's non-empty prompts agree with this to within 1 of 121 rows.
+# chat_message has no speaker, so a turn that chat_history_log says somebody else spoke is taken out. chat_history_log is not
+# read for the times: its row can come minutes later, and crosses the hour for about 1 message in 27 (30 days to 2026-12-30).
+JUNIPER_MESSAGE_SQL = (
+    "role = 'user' AND coalesce(session_id, '') NOT LIKE 'orion\\_%%' AND NOT EXISTS (SELECT 1 FROM chat_history_log h "
+    f"WHERE h.correlation_id = chat_message.correlation_id AND NOT {speaker_is_juniper_sql('h')})")
+
+
 # When a Juniper turn STARTED, for readers that ask "did she speak by time T". chat_history_log
 # is written only after Orion finishes answering (live 2026-10-16: 1 to 41 minutes after she sent
 # the turn), and never for a turn that errored, so its created_at is the wrong clock for that
@@ -100,5 +109,5 @@ def is_juniper_turn(payload: Mapping[str, Any] | None) -> bool:
     return not (unsolicited is True or str(unsolicited).lower() == "true")
 
 
-__all__ = ["GUEST_SOURCE", "JUNIPER_IDLE_MINUTES_SQL", "JUNIPER_INGRESS_PREDICATE", "SMOKE_SURFACE", "JUNIPER_TURN_PREDICATE", "is_browser_surface_turn",
+__all__ = ["GUEST_SOURCE", "JUNIPER_IDLE_MINUTES_SQL", "JUNIPER_INGRESS_PREDICATE", "JUNIPER_MESSAGE_SQL", "SMOKE_SURFACE", "JUNIPER_TURN_PREDICATE", "is_browser_surface_turn",
            "is_juniper_turn", "juniper_turn_predicate"]

@@ -385,21 +385,30 @@ def _supported_voice(voice: str, has_prompt: bool, has_response: bool) -> Option
     return voice  # orion_thought: any verified quote supports it
 
 
-def _voice_and_speaker(voice: str, speakers: set[Optional[str]], has_response: bool) -> tuple[Optional[str], Optional[str], str]:
+def _voice_and_speaker(voice: str, speakers: set[Optional[str]], has_response: bool, *, replied_to: Iterable[Optional[str]] = (),
+                       cited: Iterable[Optional[str]] = (), names_juniper: bool = False) -> tuple[Optional[str], Optional[str], str]:
     """(voice, said_by, reject reason). ``speakers``: whose prompts the verified quotes are from, None = Juniper.
+    ``replied_to``: whose messages the quoted replies answer. ``cited``: who opened any cited turn, its quote found or not.
 
     One voice over quotes from two people would be wrong about one of them. "Juniper told me" or "I think" over
     somebody else's words would be wrong in the statement itself, which a new voice does not rewrite. Both are
-    rejected. A thought of Orion's that also quotes their own reply, or Juniper, stays their thought."""
+    rejected. A thought of Orion's that also quotes their own reply, or Juniper, stays their thought.
+
+    Orion's reply to somebody else repeats what that person said, so it cannot carry "Juniper told me" either: not under
+    her voice, and not as a thought that names her while no words of hers are quoted."""
     others = speakers - {None}
+    met = (speakers | set(replied_to)) - {None}
     if voice == SOMEONE_VOICE and not others:
         return None, None, "someone_said_without_their_quote"
-    if others and voice in HEARD_VOICES and len(speakers) > 1:
+    if voice in HEARD_VOICES and ((others and len(speakers) > 1) or len(met) > 1
+                                  or (voice in JUNIPER_VOICES and None in speakers and met)):
         return None, None, "quotes_from_two_speakers"
     if voice == SOMEONE_VOICE:
         return voice, next(iter(others)), ""
     if others and (voice in JUNIPER_VOICES or (voice == OWN_THOUGHT_VOICE and not has_response and None not in speakers)):
         return None, None, "somebody_elses_words_labelled_as_" + ("orions" if voice == OWN_THOUGHT_VOICE else "junipers")
+    if None not in speakers and ((voice in JUNIPER_VOICES and set(cited) - {None}) or (met and names_juniper)):
+        return None, None, "somebody_elses_words_labelled_as_junipers"
     return _supported_voice(voice, None in speakers, has_response), None, "voice_unsupported_by_evidence"
 
 
@@ -515,7 +524,10 @@ def validate_distillation(
         # A prompt nobody spoke (the car's timer) counts like Orion's own reply.
         speakers = {ev.said_by for ev, _, fld in verified if fld == "prompt"} - {SPEAKER_ORION}
         has_response = any(fld == "response" or ev.said_by == SPEAKER_ORION for ev, _, fld in verified)
-        voice, said_by, why_not = _voice_and_speaker(cand.voice, speakers, has_response)
+        replied_to = {turn.said_by for _, turn, fld in verified if turn is not None and fld == "response"} - {SPEAKER_ORION}
+        cited = {turn.said_by for _, turn, _ in checked if turn is not None} - {SPEAKER_ORION}
+        voice, said_by, why_not = _voice_and_speaker(cand.voice, speakers, has_response, replied_to=replied_to, cited=cited,
+                                                     names_juniper=_contains_word(fold_text(statement), "juniper"))
         if voice is None:
             rejections.append(Rejection("memory", idx, why_not, raw))
             continue

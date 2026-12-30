@@ -2,10 +2,17 @@
 
 from __future__ import annotations
 
+import asyncio
+from contextlib import nullcontext
 from datetime import datetime, timezone
+from types import SimpleNamespace
 from uuid import uuid4
 
+import pytest
+
 from orion.core.bus.bus_schemas import BaseEnvelope, ServiceRef
+from orion.schemas.chat_history import ChatHistoryTurnV1
+from orion.spark.concept_induction.bus_worker import ConceptWorker
 from orion.spark.concept_induction.identity import RELATIONSHIP_SUBJECT, SELF_SUBJECT, resolve_subject_identity
 
 
@@ -40,3 +47,37 @@ def test_orion_in_non_hub_source_still_self_for_legacy_envelopes() -> None:
 def test_explicit_subject_wins() -> None:
     env = _env({"subject": "orion", "prompt": "a", "response": "b"}, source_name="orion-hub")
     assert resolve_subject_identity(env, "orion:chat:history:turn") == "orion"
+
+
+def _turn(**said) -> dict:
+    return ChatHistoryTurnV1(source="hub_orion", prompt="hello", response="hi there", session_id="s1", **said).model_dump(mode="json")
+
+
+def test_a_hub_turn_that_says_who_spoke_is_still_about_the_relationship() -> None:
+    env = _env(_turn(speaker="juniper", speaker_basis="assumed", door="hub"))
+    assert resolve_subject_identity(env, "orion:chat:history:turn") == RELATIONSHIP_SUBJECT
+    # an event that is not a chat turn may still be about its speaker
+    assert resolve_subject_identity(_env({"content": "a note", "speaker": "juniper"}), "orion:journal") == "juniper"
+    worker = ConceptWorker.__new__(ConceptWorker)
+    worker.cfg = SimpleNamespace(subjects=["orion", "juniper", "relationship"])
+    before = worker._select_trigger_subjects(_env(_turn()), "orion:chat:history:turn", "chat_turn", "hello\nhi there")
+    assert worker._select_trigger_subjects(env, "orion:chat:history:turn", "chat_turn", "hello\nhi there") == before == ["relationship"]
+
+
+@pytest.mark.parametrize("said, kept", [
+    ({}, True), ({"speaker": "juniper", "speaker_basis": "assumed", "door": "hub"}, True),
+    ({"speaker": "orion", "speaker_basis": "none", "door": "hub"}, True),
+    ({"speaker": "unknown", "speaker_basis": "none", "door": "game"}, False),
+    ({"speaker": "juniper", "speaker_basis": "assumed", "door": "car"}, False)])
+def test_somebody_elses_turn_does_not_reach_the_profiles(said, kept) -> None:
+    worker = ConceptWorker.__new__(ConceptWorker)
+    seen = []
+
+    def text(env):
+        seen.append(env)
+        raise LookupError("reached")
+
+    worker._extract_text = text
+    with pytest.raises(LookupError) if kept else nullcontext():
+        asyncio.run(worker.handle_envelope(_env(_turn(**said)), "orion:chat:history:turn"))
+    assert bool(seen) == kept

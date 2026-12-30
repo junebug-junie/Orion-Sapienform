@@ -17,6 +17,7 @@ from app import mind_expectations as mx
 from app.reachable import SETTLE_GRACE
 from orion.expecting import menu as menus
 from orion.expecting.ids import expectation_id
+from orion.expecting.past import read_past
 from orion.expecting.score import stated_chance
 from orion.schemas.expecting import ExpectationMenuItemV1, MindExpectationResultV1, MindExpectationV1
 
@@ -532,3 +533,6 @@ def test_only_a_message_that_may_be_hers_counts_as_juniper():
             q("INSERT INTO chat_message VALUES (%s, 's', %s, 'user', %s)", corr, corr, NOW - (4 - i) * H)
         q("INSERT INTO chat_history_log VALUES ('none', NULL), ('juniper', 'juniper'), ('unknown', 'unknown')")
         assert minds.store.juniper_messages(NOW - D, NOW) == [NOW - 4 * H, NOW - 3 * H, NOW - H]
+        with minds.store.pool.connection() as conn:   # the menu's base rate counts the messages that can settle the guess
+            past = read_past(lambda sql, params: conn.execute(sql, params).fetchall(), {}, since=NOW - D)
+        assert past.messages == [NOW - 4 * H, NOW - 3 * H, NOW - H]

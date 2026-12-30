@@ -50,7 +50,7 @@ def db():
     cur.execute("CREATE TABLE cockpit_turn_sighting (correlation_id text, seq int, ts timestamptz, stage text, "
                 "visor_line text, status text, summary jsonb, raw jsonb, producer text, created_at timestamptz)")
     cur.execute("CREATE TABLE chat_history_log (id varchar primary key, correlation_id text, session_id text, "
-                "prompt text, response text, created_at timestamp default now())")
+                "prompt text, response text, created_at timestamp default now(), speaker text, speaker_basis text, door text)")
     engine = create_engine(PG)
     HarnessTurnTraceSQL.__table__.create(engine)
     cur.execute("ALTER TABLE harness_turn_trace DROP COLUMN chat_correlation_id")    # as it is live before the migration
@@ -153,8 +153,7 @@ def test_the_readers_find_the_chat_of_a_saved_attempt(db):
     for turn in (t1, t2):
         _attempt(sess, turn, m1, reflection={"promises_made": [PROMISE]})
     _attempt(sess, "live-turn", reflection={"promises_made": [PROMISE]})
-    cur.execute("ALTER TABLE chat_history_log ADD COLUMN client_meta jsonb, ADD COLUMN source text, ADD COLUMN speaker text, "
-                "ADD COLUMN speaker_basis text, ADD COLUMN door text")
+    cur.execute("ALTER TABLE chat_history_log ADD COLUMN client_meta jsonb, ADD COLUMN source text")
     cur.execute("INSERT INTO chat_history_log (id, correlation_id, session_id, prompt, response, reply_turn_id, source) "
                 "VALUES (%s, %s, 's1', 'read it?', 'yes', %s, 'hub_orion'), "
                 "('live-turn', 'live-turn', 's2', 'and this?', 'yes', NULL, 'hub_orion')",

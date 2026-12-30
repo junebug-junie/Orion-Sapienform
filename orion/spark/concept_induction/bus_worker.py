@@ -17,6 +17,7 @@ from orion.core.bus.resilience import run_subscription, subscription_health
 from orion.core.bus.work_queue import RedisStreamWorkQueue
 from orion.core.schemas.concept_induction import ConceptProfile, ConceptProfileDelta
 from orion.core.schemas.drives import GraphReadyArtifact, TurnDossierV1
+from orion.schemas.said import somebody_elses_words
 from orion.schemas.vector.schemas import VectorWriteRequest
 
 from .dossier import build_evidence_items, build_source_event_ref, build_turn_dossier, extract_trace_id, extract_turn_id
@@ -37,6 +38,7 @@ from .identity import (
     entity_id_for_subject,
     model_layer_for_subject,
     resolve_subject_identity,
+    stored_speaker,
 )
 from .inducer import ConceptInducer, WindowEvent
 from .settings import ConceptSettings
@@ -319,7 +321,7 @@ class ConceptWorker:
         if detected in {"orion", "juniper", "relationship"}:
             selected.add(detected)
         role = str(payload.get("role") or "").strip().lower()
-        user = str(payload.get("user") or payload.get("speaker") or "").strip().lower()
+        user = str(payload.get("user") or stored_speaker(payload) or "").strip().lower()
         lowered_text = (text or "").lower()
 
         if source_kind in {"metacog_tick", "self_review_result", "cognition_trace"}:
@@ -570,6 +572,8 @@ class ConceptWorker:
     async def handle_envelope(self, env: BaseEnvelope, intake_channel: str) -> None:
         if "cognition:trace" in intake_channel and is_autopilot_verb(self._payload_dict(env).get("verb")):
             return    # a line said on autopilot is no event of Orion's
+        if somebody_elses_words(self._payload_dict(env)):
+            return    # the profiles here are Orion's, Juniper's and theirs together, and nobody else's
         text = self._extract_text(env)
 
         if env.kind == "action.outcome.emit.v1":

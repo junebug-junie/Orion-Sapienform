@@ -64,6 +64,13 @@ def words_are_junipers(*, speaker: Optional[str], speaker_basis: Optional[str], 
     return speaker_is_juniper(speaker) and not (door == "car" and speaker_basis in (None, "assumed", "none"))
 
 
+def somebody_elses_words(turn: Mapping[str, Any]) -> bool:
+    """Did somebody not known to be Juniper say this chat turn's prompt? ``turn``: the event's payload. An event without
+    ``speaker_basis`` is an old turn, or no chat turn at all."""
+    return bool(turn.get("speaker_basis")) and turn.get("speaker") != SPEAKER_ORION and not words_are_junipers(
+        speaker=turn.get("speaker"), speaker_basis=turn.get("speaker_basis"), door=turn.get("door"))
+
+
 def speaker_is_juniper_sql(alias: str = "") -> str:
     """``speaker_is_juniper`` over chat_history_log. ``alias``: the table's alias in the query, without the dot."""
     p = f"{alias}." if alias else ""
@@ -78,5 +85,5 @@ def words_are_junipers_sql(alias: str = "") -> str:
 
 
 __all__ = ["CAR_CLOCK_ORIGIN", "CAR_VOICE_ORIGIN", "Door", "GAME_GUEST_SOURCE", "SPEAKER_JUNIPER", "SPEAKER_ORION",
-           "SPEAKER_UNKNOWN", "SaidV1", "SpeakerBasis", "said_at_door", "speaker_is_juniper", "speaker_is_juniper_sql",
+           "SPEAKER_UNKNOWN", "SaidV1", "SpeakerBasis", "said_at_door", "somebody_elses_words", "speaker_is_juniper", "speaker_is_juniper_sql",
            "words_are_junipers", "words_are_junipers_sql"]

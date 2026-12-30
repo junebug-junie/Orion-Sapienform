@@ -9,13 +9,11 @@ from datetime import datetime
 from typing import Any, Callable, Mapping, Sequence
 
 from orion.expecting.menu import FINDING, MAX_WINDOW, STREAMS, Forecast, Past
+from orion.regulation.juniper_turns import JUNIPER_MESSAGE_SQL
 
 Query = Callable[[str, Mapping[str, Any]], Sequence[Mapping[str, Any]]]
 
-MESSAGES_SQL = """
-SELECT timestamp AS at FROM chat_message
-WHERE role = 'user' AND coalesce(session_id, '') NOT LIKE 'orion\\_%%' AND timestamp >= %(since)s ORDER BY 1
-"""
+MESSAGES_SQL = f"SELECT timestamp AS at FROM chat_message WHERE {JUNIPER_MESSAGE_SQL} AND timestamp >= %(since)s ORDER BY 1"
 STREAM_SQL = """
 SELECT source_kind, occurred_at AS at, ingested_at AS stored_at FROM temporal_self_event
 WHERE source_kind = ANY(%(kinds)s) AND occurred_at >= %(since)s ORDER BY occurred_at

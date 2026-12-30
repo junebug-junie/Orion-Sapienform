@@ -337,7 +337,7 @@ _TEMPLATES: dict[str, Callable[[Mapping[str, Any]], str]] = {
     "consolidation_window_close": lambda p: f"memory window closed ({p.get('close_reason')})",
     "chat_turn": lambda p: f"chat turn by {p.get('speaker') or 'unknown'}" + _attach_words(p) + _shown_words(p),
     # Used only when a stored row has an empty label, which the adapter never writes. Counts and the end, never a word that was said.
-    "autopilot_turn": lambda p: f"on autopilot beside a chat turn that ended as {p.get('turn_end') or 'unknown'}",
+    "autopilot_turn": lambda p: f"on autopilot beside a chat turn that ended as {'unknown' if p.get('end_inferred') else p.get('turn_end') or 'unknown'}",
     "attention_row": lambda p: f"attention: {p.get('process')} {p.get('reason') or ''}".rstrip(),
     "visual_deferral": lambda p: f"painting deferred ({p.get('reason') or p.get('thermal_state') or 'no reason'})",
     "field_dominance_run": lambda p: f"held attention for {p.get('tick_count')} ticks",

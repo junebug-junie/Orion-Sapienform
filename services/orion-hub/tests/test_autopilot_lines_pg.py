@@ -33,7 +33,8 @@ def engine():
     with engine.begin() as conn:
         conn.exec_driver_sql(DROP)
         conn.exec_driver_sql("CREATE TABLE harness_turn_trace (correlation_id varchar)")
-        conn.exec_driver_sql("CREATE TABLE chat_history_log (correlation_id varchar, session_id varchar, prompt text, response text)")
+        conn.exec_driver_sql("CREATE TABLE chat_history_log (correlation_id varchar, session_id varchar, prompt text, response text, "
+                             "created_at timestamp DEFAULT (now() AT TIME ZONE 'UTC'))")
         for name in ("chat_turn_path_v1", "chat_turn_path_v2", "chat_turn_path_v3"):
             conn.exec_driver_sql((SQL / f"manual_migration_{name}.sql").read_text().replace("%", "%%"))
         for _ in range(2):  # the deploy may run it again
@@ -86,7 +87,7 @@ def test_a_reply_that_settles_the_ack_and_one_that_does_not(world):
     acks = {r[0]: r[3:6] for r in world.rows() if r[1] != "Still in the logs."}
     assert acks == {"kept": ("answered", "kept", "reply"), "left": ("answered", "left", "open"), "no-judge": ("answered", "no-judge", "unknown")}
     assert {r[3:6] for r in world.rows() if r[1] == "Still in the logs."} == {("answered", m, None) for m in acks}
-    assert [(e.line, e.turn_end) for e in world.tell("next")] == [("I will remind you at four.", "answered")], "only the one left standing"
+    assert [(e.turn_end, e.settled) for e in world.tell("next")] == [("answered", "open"), ("answered", "unknown")], "not the settled one"
 
 
 def test_a_stopped_turn_comes_back_once(world):
@@ -128,13 +129,13 @@ def test_a_reply_that_did_not_know_of_the_line_leaves_it_for_the_next_turn(world
     world.lines.answered(["read", "late"], answered_in="read", session_id=S, seen=["read"], settled=True)
     world.lines.answered(["read"], answered_in="read", session_id=S)    # the lane's end, after the save: closed is closed
     assert dict(world.rows("message_id, settled")) == {"late": "unseen", "read": "reply"}
-    assert [(e.line, e.turn_end) for e in world.tell("next")] == [("late", "answered")]
+    assert [(e.line, e.turn_end, e.settled) for e in world.tell("next")] == [("late", "answered", "unseen")]
     world.lines.answered(["next"], answered_in="next", session_id=S, told=1, told_settled=True)
     assert dict(world.rows("message_id, settled"))["late"] == "told_later" and world.tell("after") == []
 
 
 @pytest.mark.parametrize("told, judge, settled, comes_back", [
-    (1, True, "told_later", False), (1, False, "told_open", False), (1, None, "told_unknown", False),
+    (1, True, "told_later", False), (1, False, "told_open", True), (1, None, "told_unknown", True),
     (0, None, None, True),    # an older governor: the motor was never told
 ])
 def test_only_the_judge_says_that_a_later_reply_settled_it(world, told, judge, settled, comes_back):
@@ -145,6 +146,66 @@ def test_only_the_judge_says_that_a_later_reply_settled_it(world, told, judge, s
     world.lines.answered(["m2"], answered_in="m2", session_id=S)    # the lane's end
     assert world.rows("settled") == [(settled,)]
     assert bool(world.tell("m3")) is comes_back
+
+
+@pytest.mark.parametrize("first", [False, None])
+@pytest.mark.parametrize("second, settled", [(True, "told_later"), (False, "told_open"), (None, "told_unknown")])
+def test_a_line_that_is_not_known_to_be_settled_comes_back_one_more_time_and_then_never(world, first, second, settled):
+    """Juniper, 2026-12-30: once more, then never."""
+    world.ack("m1")
+    world.lines.ended("m1", "stopped")
+    assert [e.settled for e in world.tell("m2")] == [None]
+    world.lines.answered(["m2"], answered_in="m2", session_id=S, told=1, told_settled=first)
+    assert world.tell("m2") == [], "a second attempt of an answered message is no new telling"
+    assert [e.settled for e in world.tell("m3")] == ["told_unknown" if first is None else "told_open"]
+    world.lines.ended("m3", "stopped")    # a turn that dies costs no telling
+    assert len(world.tell("m4")) == 1 and world.tell("beside") == []
+    world.lines.answered(["m4"], answered_in="m4", session_id=S, told=1, told_settled=second)
+    assert world.rows("settled, told_in, told_first_in, tellings") == [(settled, "m4", "m2", 2)]
+    world.lines.ended("m4", "failed")
+    world.sweep()
+    assert world.tell("m5") == [] and world.rows("settled, told_in") == [(settled, "m4")]
+
+
+def test_after_a_reply_that_no_judge_checked_it_comes_back_once(world):
+    world.ack("m1")
+    world.lines.answered(["m1"], answered_in="m1", session_id=S, seen=["m1"], settled=None)
+    assert [e.settled for e in world.tell("m2")] == ["unknown"]
+    assert len(world.tell("m2")) == 1
+    world.lines.answered(["m2"], answered_in="m2", session_id=S, told=1, told_settled=False)
+    assert world.rows("settled, told_in, tellings") == [("told_open", "m2", 2)] and world.tell("m3") == []
+
+
+def test_a_late_answer_of_the_judge_does_not_reach_into_the_next_telling(world):
+    world.ack("m1")
+    world.lines.ended("m1", "failed")
+    assert len(world.tell("m2")) == 1
+    world.do("insert into chat_history_log (correlation_id, prompt, response) values ('m2', 'q', 'a')")
+    assert [e.settled for e in world.tell("m3")] == ["told_unknown"], "the sweep saw m2's saved reply"
+    world.lines.answered(["m2"], answered_in="m2", session_id=S, told=1, told_settled=True)
+    assert world.rows("settled, told_in, tellings") == [("told_unknown", "m3", 1)]
+    world.lines.answered(["m3"], answered_in="m3", session_id=S, told=1, told_settled=True)
+    assert world.rows("settled, told_in, tellings") == [("told_later", "m3", 2)]
+
+
+def test_an_end_that_nobody_saw_says_so_and_a_recorded_end_keeps_its_time(world):
+    """Orion's second review: a conclusion of Hub's must not read as an end that somebody saw."""
+    for name in ("seen", "saved", "stopped", "dead", "lost"):
+        world.ack(name, line=name)
+    world.lines.ended("seen", "failed")
+    world.do("update chat_autopilot_line set said_at = now() - interval '5 hours' where message_id <> 'seen'")
+    world.do("insert into chat_history_log (correlation_id, prompt, response, created_at) values "
+             "('saved', 'q', 'a', (now() - interval '4 hours') at time zone 'UTC')")
+    world.do("insert into chat_turn_path (chat_correlation_id, path, session_id, closed_reason, closed_at, unanswered_at) values "
+             "('stopped', 'durable', 's', 'stopped', now() - interval '4 hours', null), ('dead', 'durable', 's', null, null, now() - interval '4 hours')")
+    world.sweep()
+    assert {m: (end, inferred, hours) for m, end, inferred, hours in world.rows(
+        "message_id, turn_end, end_inferred, round(extract(epoch from now() - ended_at) / 3600)::int")} == {
+        "seen": ("failed", False, 0), "saved": ("answered", False, 4), "stopped": ("stopped", False, 4), "dead": ("failed", False, 4),
+        "lost": ("failed", True, 0)}
+    assert [e.line for e in world.tell("next") if e.end_inferred] == ["lost"]
+    world.lines.answered(["lost"], answered_in="lost", session_id=S, seen=["lost"], settled=True)
+    assert ("lost", "answered", False) in world.rows("message_id, turn_end, end_inferred")
 
 
 def test_the_judges_answer_outranks_a_sweep_that_saw_the_reply_first(world):
@@ -182,7 +243,7 @@ def test_after_a_new_start_the_next_message_hears_of_it_within_a_minute_or_two(w
     assert [e.turn_end for e in world.tell("m3")] == ["failed"]
 
 
-@pytest.mark.parametrize("saved, comes_back, settled", [(True, False, "told_unknown"), (False, True, None)])
+@pytest.mark.parametrize("saved, comes_back, settled", [(True, True, "told_unknown"), (False, True, None)])
 def test_a_start_in_the_middle_of_the_turn_that_was_told(world, saved, comes_back, settled):
     world.ack("m1")
     world.lines.ended("m1", "failed")
@@ -192,7 +253,7 @@ def test_a_start_in_the_middle_of_the_turn_that_was_told(world, saved, comes_bac
     world.do("update chat_autopilot_line set told_at = now() - interval '3 minutes'")
     _started(world, timedelta(seconds=90))
     world.sweep()
-    assert world.rows("settled, told_in") == [(settled, "m2" if saved else None)]
+    assert world.rows("settled, told_in, told_first_in, tellings") == [(settled, None, "m2" if saved else None, int(saved))]
     assert bool(world.tell("m3")) is comes_back
 
 
@@ -317,7 +378,7 @@ def test_hub_writes_it_with_its_own_login_and_orion_reads_it(engine, caplog):
         with as_orion.connect() as conn:
             named = [c[0] for c in conn.exec_driver_sql("select column_name from information_schema.columns "
                                                         "where table_name = 'chat_autopilot_line'")]
-            assert len(named) == 14, "every column is in the grant"
+            assert len(named) == 17, "every column is in the grant"
             assert conn.exec_driver_sql("select settled from chat_autopilot_line").scalars().all() == ["told_later"]
         with pytest.raises(sqlalchemy.exc.ProgrammingError, match="permission denied"), as_orion.begin() as conn:
             conn.exec_driver_sql("update chat_autopilot_line set line = 'x'")

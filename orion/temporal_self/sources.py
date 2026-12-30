@@ -231,11 +231,15 @@ AUTOPILOT_ENDS = {"answered": "and the turn answered", "stopped": "and Juniper s
                   "failed": "and the turn failed with no reply", "declined": "and Orion declined",
                   "deferred": "and Orion put the turn off",
                   "dropped": "and the message never got a turn"}
+# Nobody saw the end and no row says it: Hub concluded it, and the time is that of the conclusion.
+AUTOPILOT_NO_END = "and no reply and no end of the turn was found, as Hub noted at this time"
+AUTOPILOT_LEFT = {"open": " and left something of the quick ack unsettled, as the check at the turn's end judged",
+                  "unseen": " and was written without knowing of the quick ack"}
 
 
 def autopilot_turn(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 | None:
     """chat_autopilot_line, one event per chat message of Juniper's that got a line on autopilot: how many lines, how its turn ended,
-    and whether the reply settled the quick ack. Time: when the turn ended. No words of any line, and none of Juniper's.
+    and whether the reply settled the quick ack. Time: when the turn ended, or when Hub concluded it (end_inferred). No words of any line, and none of Juniper's.
 
     A turn that died has no chat row, so this is its only trace here. An end can be corrected: a reply saved after its turn was
     marked failed. Then the same row is offered again and the store rewrites its words (_REVISED)."""
@@ -243,13 +247,14 @@ def autopilot_turn(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 |
     if end not in AUTOPILOT_ENDS or acks + mutters < 1:
         return None
     said = " and ".join(p for p in ("a quick ack" if acks else "", f"{mutters} mutter{'s' if mutters > 1 else ''}" if mutters else "") if p)
-    left = " and left something of the quick ack unsettled" if row.get("settled") in ("open", "unseen") else ""
+    left = AUTOPILOT_LEFT.get(row.get("settled") or "", "")
+    how = AUTOPILOT_NO_END if row.get("end_inferred") else AUTOPILOT_ENDS[end]
     return _event(
         kind="autopilot_turn", table="chat_autopilot_line", ref=row.get("message_id"), at=row.get("ended_at"), tz_name=tz_name,
         correlation_id=row.get("message_id") or None, subject_ref=None,
         related_refs=[str(row["session_id"])] if row.get("session_id") else [], privacy_class="juniper_chat",
-        label=f"on autopilot beside a chat turn: {said}, {AUTOPILOT_ENDS[end]}{left}",
-        payload={"acks": acks, "mutters": mutters, "turn_end": end, "settled": row.get("settled")})
+        label=f"on autopilot beside a chat turn: {said}, {how}{left}",
+        payload={"acks": acks, "mutters": mutters, "turn_end": end, "end_inferred": bool(row.get("end_inferred")), "settled": row.get("settled")})
 
 
 def curiosity_run(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 | None:

@@ -2855,12 +2855,13 @@ every clip, and `{"kind": "tts_finished"}` when no more clips will come, also af
   `docs/superpowers/specs/2026-12-30-quick-ack-repair-design.md`). The judge says if anything still stands
   (`settles_first_reply`). Nothing goes into the promise ledger from the ack alone.
 - Every line is one row in `chat_autopilot_line`, written when it is said (`scripts/autopilot_lines.py`, the only writer): the
-  words, how its turn ended, and if it was settled. An ack that did not come is a row with `miss_reason`. It is the only copy:
+  words, how its turn ended (`end_inferred`: nobody saw it, Hub concluded it), and if it was settled. An ack that did not come is a row with `miss_reason`. It is the only copy:
   `client_meta.quick_ack` is only on rows from before this table.
 - When its turn was stopped, put off, failed or never started, when the judge said that something still stands, or when the
   reply was written before the line came (`unseen`), the next turn in that
-  thread is told of the line (`HarnessRunRequestV1.earlier_lines`, at most 5). Once: after a delivered reply it does not come
-  back. A no of Orion's is an answer, so nothing comes back after it. `UnansweredChatLoop` closes the rows of turns that died with
+  thread is told of the line (`HarnessRunRequestV1.earlier_lines`, at most 5). It comes back one more time when that reply
+  is not known to have settled it (`told_open`, `told_unknown`), and once when no judge checked its own reply (`unknown`); then never
+  (`tellings`, at most 2). A no of Orion's is an answer, so nothing comes back after it. `UnansweredChatLoop` closes the rows of turns that died with
   a Hub. The page says under the line that no real answer came (`turn_closed.unanswered`).
 - The page shows it under her message, marked "on autopilot". It is spoken when she spoke. Hub adds it to no chat
   history. A reader of `chat_autopilot_line` must not take it for something Orion weighed.

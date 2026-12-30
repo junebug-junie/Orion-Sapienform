@@ -84,8 +84,8 @@ async def test_a_correction_is_never_the_silent_note(revises, adds):
 
 # ---- a promise on autopilot is not free (2026-12-30-quick-ack-repair-design.md) ----------------------------------------
 
-EARLIER = [HarnessEarlierLineV1(line="I will remind you at four.", said_at="2026-12-30T17:00:00Z", turn_end=end, her_message=her)
-           for end, her in (("stopped", "the bins,\n please"), ("answered", None))]
+EARLIER = [HarnessEarlierLineV1(line="I will remind you at four.", said_at="2026-12-30T17:00:00Z", turn_end=end, her_message=her, settled=settled)
+           for end, her, settled in (("stopped", "the bins,\n please", None), ("answered", None, "open"))]
 
 
 def test_the_motor_is_told_the_rule_for_what_it_said_and_for_what_was_left_from_before():
@@ -93,9 +93,39 @@ def test_the_motor_is_told_the_rule_for_what_it_said_and_for_what_was_left_from_
     assert "do it, take it on in your own words, or take it back. Saying nothing about it is not allowed." in said
     told = _prompt(earlier_lines=EARLIER)
     assert 'to her message "the bins, please", you said: "I will remind you at four." Juniper stopped that turn' in told
-    assert 'You answered, but that answer did not settle this line.' in told
+    assert "You answered. The check of that answer said that something of this line still stands." in told
     assert told.index("which bench?") < told.index("<earlier_lines>") and "Saying nothing about a promise is not allowed" in told
     assert "<earlier_lines>" not in said and _prompt(earlier_lines=[]) == _prompt()
+
+
+@pytest.mark.parametrize("known, says, never", [
+    (dict(turn_end="answered", settled="unseen"), "You answered. That answer was written without knowing of this line.", "still stands"),
+    (dict(turn_end="answered", settled="unknown"), "was not checked", "still stands"),
+    (dict(turn_end="stopped", settled="told_open"), "Juniper stopped that turn, so no answer came. A later reply of yours was told of it, and the check", "You answered"),
+    (dict(turn_end="failed", settled="told_unknown"), "whether that settled it was not checked", "still stands"),
+    (dict(turn_end="failed", end_inferred=True), "how that turn ended is not known", "That turn failed"),
+])
+def test_an_earlier_line_says_only_what_is_known_about_it(known, says, never):
+    """Orion's second review: no sentence about a reply that no judge decided."""
+    from orion.harness.prefix import earlier_lines_text
+    text = earlier_lines_text([HarnessEarlierLineV1(line="I will remind you.", said_at="2026-12-30T17:00:00Z", **known)])
+    assert says in text and never not in text
+
+
+def test_every_copy_of_the_ends_and_of_the_settled_words_agrees_with_the_table():
+    """A declined turn is an answer, so its line never comes back; every other end has words for the motor."""
+    import re
+    from pathlib import Path
+    from typing import get_args
+    from orion.harness.prefix import _EARLIER_LINE_ENDS, _EARLIER_LINE_SETTLED
+    from orion.temporal_self.sources import AUTOPILOT_ENDS
+    ddl = (Path(__file__).resolve().parents[3] / "services/orion-sql-db/manual_migration_chat_autopilot_line_v1.sql").read_text()
+    allowed = {c: set(re.findall(r"'(\w+)'", re.search(rf"check \({c} in \(([^)]*)\)\)", ddl)[1])) for c in ("turn_end", "settled")}
+    fields = HarnessEarlierLineV1.model_fields
+    assert set(AUTOPILOT_ENDS) == allowed["turn_end"]
+    assert set(_EARLIER_LINE_ENDS) == set(get_args(fields["turn_end"].annotation)) == allowed["turn_end"] - {"declined"}
+    words = {w for arg in get_args(fields["settled"].annotation) for w in get_args(arg)}
+    assert set(_EARLIER_LINE_SETTLED) == words == allowed["settled"] - {"reply", "told_later"}
 
 
 def test_the_judge_reads_the_earlier_lines_so_that_taking_one_back_is_grounded():

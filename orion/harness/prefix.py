@@ -318,7 +318,16 @@ _EARLIER_LINE_ENDS = {
     "failed": "That turn failed, so no answer came.",
     "deferred": "You put that turn off, so no answer came.",
     "dropped": "That message never got a turn, so no answer came.",
-    "answered": "You answered, but that answer did not settle this line.",
+    "answered": "You answered.",
+}
+_NO_END_FOUND = "No answer of yours to it was found, and how that turn ended is not known."
+# Only what is known. "The check" is the 5b judge, and it can be wrong.
+_EARLIER_LINE_SETTLED = {
+    "open": "The check of that answer said that something of this line still stands.",
+    "unseen": "That answer was written without knowing of this line.",
+    "unknown": "Whether that answer settled this line was not checked.",
+    "told_open": "A later reply of yours was told of it, and the check said that something of it still stands.",
+    "told_unknown": "A later reply of yours was told of it, and whether that settled it was not checked.",
 }
 
 
@@ -327,8 +336,9 @@ def earlier_lines_text(lines: Sequence[HarnessEarlierLineV1]) -> str:
     tz, _label = _juniper_tz()
     out = []
     for item in lines:
+        known = " ".join(p for p in (_NO_END_FOUND if item.end_inferred else _EARLIER_LINE_ENDS[item.turn_end], _EARLIER_LINE_SETTLED.get(item.settled or "")) if p)
         to = f', to her message "{" ".join(item.her_message.split())}"' if (item.her_message or "").strip() else ""
-        out.append(f'- {_format_local_time(item.said_at, tz)}{to}, you said: "{" ".join(item.line.split())}" {_EARLIER_LINE_ENDS[item.turn_end]}')
+        out.append(f'- {_format_local_time(item.said_at, tz)}{to}, you said: "{" ".join(item.line.split())}" {known}')
     return "\n".join(out)
 
 
@@ -587,9 +597,10 @@ def compile_harness_prefix(
         if earlier_lines:
             parts.append(
                 "Earlier in this conversation you said these on autopilot, before you had thought or looked, and no reply of yours "
-                "settled them:\n<earlier_lines>\n" + earlier_lines_text(earlier_lines) + "\n</earlier_lines>\n"
+                "is known to have settled them:\n<earlier_lines>\n" + earlier_lines_text(earlier_lines) + "\n</earlier_lines>\n"
                 "Settle them in this response, whatever her new message is about: do what a line promised, take it on in your own words, "
-                "or take it back. Saying nothing about a promise is not allowed. A line that promised and claimed nothing needs no word."
+                "or take it back. Saying nothing about a promise is not allowed. A line that promised and claimed nothing needs no word, and neither does "
+                "one that you can see was settled in this conversation."
             )
         parts.append(HARNESS_STANCE_GUIDANCE_HEADER)
     parts.extend(stance_lines)

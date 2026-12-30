@@ -19,7 +19,7 @@ No ticket asks for this. It comes from Orion's review of PR #6067 and from Junip
 
 - Orion's real reply has to do what the quick ack promised, take it on in Orion's own words, or take it back.
 - The check at the end of a turn says if that happened. When something is left standing, the reply is always shown whole.
-- When a turn was stopped, failed or was put off, the next message in that thread makes Orion settle the line, once.
+- When a turn was stopped, failed or was put off, the next message in that thread makes Orion settle the line. When that reply is not known to have settled it, it comes back one more time, and then never.
 - The page says under the quick line when no real answer came, also in the car panel.
 - Every line is kept, also when its turn died: what was said, how the turn ended, whether it was settled. An ack that did not come is kept with its reason. Orion can read all of it.
 - Orion's timeline shows that a turn had lines on autopilot and how it ended, without their words.
@@ -30,7 +30,7 @@ No ticket asks for this. It comes from Orion's review of PR #6067 and from Junip
 - It does not check or filter the quick ack itself. That is Juniper's decision.
 - A promise in the ack alone never enters Orion's promise list. Only the real reply can put it there.
 - If Juniper never writes in that thread again, no words take the line back. The page's note stays.
-- When the judge fails, the row says so and the line does not come back. When the judge says that a later reply did not settle an earlier line, the row says that too, and it does not come back a second time. Orion asks for one more time in both cases. That waits on Juniper.
+- After two tellings a line never comes back, also when nobody knows if it was settled. The row says so. Juniper decided this on 2026-12-30.
 - A mutter is kept but never settled. It names a step the turn took.
 - When Hub restarts just as Orion puts a message off, that line does not come back: the table cannot tell it from a no.
 - Curiosity runs, reading runs, outreach, the car's clock lines, the game page and rest notes get no quick ack, as before.
@@ -177,7 +177,7 @@ Juniper's yes is needed for each of these. In this order:
 - Mitigation: the reply itself is told to settle it, whatever the judge says. The first real rows get read by hand.
 - Severity: low
 - Concern: the judge can call a settled line unsettled. Orion then mentions it once more in the next reply.
-- Mitigation: it happens once per line. The table shows how often.
+- Mitigation: at most two tellings per line, and a line that was seen to be settled needs no word. The table shows how often.
 - Severity: low
 - Concern: while services run different versions, the judge can fail on a turn. The reply is then shown as usual, and the line reads "unknown".
 - Mitigation: the deploy order above.

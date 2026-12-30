@@ -375,6 +375,11 @@ class HarnessEarlierLineV1(BaseModel):
     said_at: datetime
     # How its turn ended. 'answered': its reply left something of the line standing, or did not know of it.
     turn_end: Literal["answered", "stopped", "failed", "deferred", "dropped"]
+    # Nobody saw that end: Hub found no reply and concluded it.
+    end_inferred: bool = False
+    # What is known about the reply or replies that came. 'unseen': its reply was written without knowing of the line. 'unknown': no
+    # judge said. 'told_*': a later reply was told of the line, and the judge said it still stands, or no judge said. None: no reply came.
+    settled: Literal["open", "unseen", "unknown", "told_open", "told_unknown"] | None = None
     # What Juniper had said, short. None when Hub kept no copy.
     her_message: str | None = Field(default=None, max_length=2000)
 

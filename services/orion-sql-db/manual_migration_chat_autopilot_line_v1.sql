@@ -25,17 +25,28 @@ create table if not exists chat_autopilot_line (
     -- NULL while the turn runs. 'dropped': the page went away before the message got a turn. 'declined': Orion said no.
     -- 'deferred': Orion put it off.
     turn_end text check (turn_end in ('answered', 'stopped', 'failed', 'declined', 'deferred', 'dropped')),
+    -- When the turn ended. Hub's own clock when Hub saw it, else the time of the row that says it (saved reply, chat_turn_path).
     ended_at timestamptz,
+    -- true: nobody saw this end and no row says it. Hub looked for one, found none, and wrote 'failed'. ended_at is then the
+    -- time of that conclusion, not of the end.
+    end_inferred boolean not null default false,
     -- The message whose reply answered this one. Another id than message_id when it was read by a turn that already ran.
     answered_in text,
     -- Acks with words only. 'reply': the judge says that the reply settled it. 'open': the judge says that something of it still
     -- stands. 'unseen': the reply was written without knowing of the line. 'unknown': answered, and no judge said. The next
     -- three: a later turn was told of it and answered. 'told_later': the judge says that this reply settled it. 'told_open': the
-    -- judge says that it did not. 'told_unknown': no judge said.
+    -- judge says that it did not. 'told_unknown': no judge said. After 'unknown', 'told_open' and 'told_unknown' the line comes
+    -- back while tellings < 2.
     settled text check (settled in ('reply', 'open', 'unseen', 'unknown', 'told_later', 'told_open', 'told_unknown')),
-    -- The later message whose turn was told of this line, and when. Empty again when that turn dies.
+    -- The later message whose turn was told of this line, and when. Empty again when that turn dies, or when its reply is not
+    -- known to have settled the line and one more turn may be told.
     told_in text,
     told_at timestamptz,
+    -- The first later message whose turn was told of it and answered.
+    told_first_in text,
+    -- How many delivered replies were written after being told of it. At most 2, then it never comes back. When the line comes
+    -- back after 'unknown', its own reply counts as the first: that turn knew of the line.
+    tellings smallint not null default 0,
     created_at timestamptz not null default now(),
     check ((line is null) <> (miss_reason is null)),
     check (kind = 'ack' or line is not null)

@@ -1560,7 +1560,7 @@ Spec: `docs/superpowers/specs/2026-11-15-orion-integration-and-a-life-design.md`
   and an answer from before the grant gets its moment once it is there, up to 14 days later (`LATE_PROBE_OVERRIDES`). Held from the same readers as the two above.
 - **What was said on autopilot** (`autopilot_turn`; table `chat_autopilot_line`, `docs/superpowers/specs/2026-12-30-quick-ack-repair-design.md`).
   One moment per chat message of Juniper's that got a quick ack or a mutter, at the time its turn ended: how many lines, how the turn ended, and
-  if the reply left something of the quick ack unsettled. Never a word of a line. A turn that died has no chat row, so this is its only moment.
+  if the reply left something of the quick ack unsettled or did not know of it. When nobody saw the end, it says so. Never a word of a line. A turn that died has no chat row, so this is its only moment.
   When its reply is saved after it was marked dead, the same row says so and the old words go to `payload.supersedes`. Without the table or its
   grant the rest goes on. Not on Prime's catch-up, and held from `organ=curiosity` while that trial runs.
 - **Salience at insert** (`SalienceBook` in the chronicle): the share of the same kind's events in the

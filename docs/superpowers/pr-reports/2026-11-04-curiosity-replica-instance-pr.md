@@ -146,7 +146,7 @@ final (6 h after its outcome row, because a durable retry can replace it).
 - `docs/superpowers/pr-reports/2026-11-04-curiosity-replica-instance-pr.md`: this report.
 - `orion/curiosity/replica/__init__.py`, `candidates.py`, `plan.py`, `frame.py`, `track_record.py`,
   `state.py`: the replica's pure parts.
-- `orion/curiosity/replica/evals/run_replica_frame_eval.py`, `fixtures/replica_inputs_live_2026-11-04.json`:
+- `orion/curiosity/replica/evals/run_replica_frame_eval.py`, `fixtures/replica_inputs_live_2026-11-04.json` (replaced by `replica_inputs_redacted_2026-12-29.json`):
   the frame eval on live-captured inputs (personal names scrubbed with the repo's own privacy matcher; the
   chat digest's words are not in the fixture, only its lengths and times).
 - `orion/curiosity/tests/test_replica_plan.py`: 27 tests for the pure parts.

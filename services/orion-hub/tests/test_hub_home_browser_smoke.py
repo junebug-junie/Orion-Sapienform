@@ -261,7 +261,7 @@ def test_a_page_left_open_picks_up_the_next_run(browser):
 
 
 def test_every_tile_shows_the_number_of_what_its_card_loaded(browser):
-    """The numbers are read from sentences six other modules write. A reworded sentence must fail here."""
+    """The numbers are read from sentences the other modules write. A reworded sentence must fail here."""
     def rows(n, **same):
         return [{k: v.format(i=i) if isinstance(v, str) else v for k, v in same.items()} for i in range(n)]
 
@@ -271,6 +271,7 @@ def test_every_tile_shows_the_number_of_what_its_card_loaded(browser):
                 "my_order": [1, 2, 3, 4], "prime_order": [1, 2, 3, 4], "orion_overrode": [2]},
         people={"ok": True, "people": rows(3, person_id="p{i}", name="[Person]", status="active") + rows(2, person_id="n{i}", name="[Name]", status="not_a_person")
                 + rows(2, person_id="c{i}", name="[Animal]", status="active", role="animal")},
+        sitting={"ok": True, "open": {"sitting_id": "s1", "total": 51, "answered": 14, "last_answered": None}},
         **{"memory-pages": {"ok": True, "pages": rows(6, slug="s{i}", concept_id="[Page]")}},
         wiki={"ok": True, "wiki_dir_present": True, "pages": [
             {"slug": "draft-a", "title": "[Draft A]", "version": 1, "updated_at": "2026-12-27T01:00:00Z", "archived": False, "stale": False, "opens": 1},
@@ -296,7 +297,7 @@ def test_every_tile_shows_the_number_of_what_its_card_loaded(browser):
                           "no_spec": {"prs": [], "sessions": []}, "unmatched_sessions": [], "cuts": []}},
         pursuits={"live": rows(2, pursuit_id="q{i}", words="[Pursuit]", state="open"), "resting": rows(1, pursuit_id="r{i}", words="[Pursuit]", state="paused"), "ended": [], "turns_start_by_themselves": False},
     )
-    want = {"asks": "2", "chores": "4", "people": "5", "pages": "6", "wiki": "1", "projects": "3", "arcs": "2", "wants": "119", "shown": "1", "selftests": "1", "pursuits": "2"}
+    want = {"asks": "2", "chores": "4", "people": "5", "sitting": "37", "pages": "6", "wiki": "1", "projects": "3", "arcs": "2", "wants": "119", "shown": "1", "selftests": "1", "pursuits": "2"}
     read = "() => Object.fromEntries([...document.querySelectorAll('[data-hub-tile]')].map(t => [t.dataset.hubTile, t.querySelector('[data-hub-tile-count]').textContent]))"
     page.wait_for_timeout(1000)
     assert page.evaluate(read) == want

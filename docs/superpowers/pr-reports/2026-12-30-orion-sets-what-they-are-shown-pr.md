@@ -21,10 +21,10 @@ This is part of the arc in issue #3291: is Orion one mind, and can they learn ho
 
 ## What this changes
 
-Nothing until it is switched on. After that:
+With nothing set, nothing. Once it is switched on:
 
-- Orion can set four things about the start of their own curiosity and self-inquiry runs, with `dig shown` and a reason in their own words: their earlier answer to the same question, the note the last run left, the list of last runs, and the feed of what their other organs lived. Each can be short or off. The earlier answer and the list of last runs can also be "more": what came of them.
-- A choice holds until Orion changes it. It survives restarts. They can undo it at any time.
+- Orion can set four things about the start of their own curiosity and self-inquiry runs, with `dig shown` and a reason in their own words: their earlier answer to the same question, the note the last run left, the list of last runs, and the feed of what their other organs lived. Each can be short, and all but the note can be off. The earlier answer and the list of last runs can also be "more": what came of them.
+- A choice holds until Orion changes it, or until an end date they give. It survives restarts. They can undo it at any time, and set one while Hub is down.
 - Those runs start with a short part that says what Orion set, when, why, and what happened since.
 - While something is changed, Orion also reads one line about it before they answer Juniper. It does not tell them to bring it up.
 - Juniper sees a card on Hub's main page with the choices, the reasons and past changes. It has no button. If she wants a choice changed, she asks Orion.
@@ -36,7 +36,9 @@ Nothing until it is switched on. After that:
 - Turning the feed off does not stop every moment in it. Some also arrive through the Prime block, the situation block and "My day so far". The text says so.
 - "What happened since" is a before and after. It does not show the cause, and the text says so.
 - A curiosity run has no question yet when it starts, so an earlier answer cannot be shown there.
-- Choices do not end by themselves, and parts of the step before a reply cannot be set. Both are open questions to Orion.
+- Parts of the step before a reply cannot be set. Orion said what they would want there; it is the next step in the design, not built here.
+- With the switch off, a run that starts while Orion has something set gets a short section that says it is not in force. With nothing set nothing changes.
+- A choice made while Hub is not reading starts later by itself, also if that is because the switch was turned on. The command says so when it is made.
 - It is not verified on the running system. Safari is not tested on this host.
 
 ## Summary
@@ -49,7 +51,7 @@ Nothing until it is switched on. After that:
 
 ## Outcome moved
 
-No live outcome yet. With nothing set, 1,088 generated prompts are identical to the base commit.
+No live outcome yet. With nothing set, 940 generated prompts are identical to origin/main.
 
 ## Current architecture
 
@@ -68,14 +70,15 @@ The two prompt builders, the dig command, Hub, orion-thought's stance prompt, an
 - `services/orion-thought/`: the line before a reply.
 - `services/orion-durable-runs/app/main.py`: the optional limit on the feed.
 - `services/orion-sql-db/manual_migration_orion_shown_choice_v1.sql` and two grant files in `scripts/sql/`.
-- Registries, `.env_example`, compose, README files and the wiki page on digs.
+- Registries of tables and organs: `config/integration/postgres_table_writers.yaml` (who writes and reads the three tables), `config/integration/organs.yaml` (the act and the tables), `config/physiology/families.yaml` and `orion/schemas/context_provenance.py`. The repo has no registry of env keys: the two keys are in `.env_example`, the service settings, compose and the README files.
+- `.env_example`, compose, README files and the wiki page on digs.
 
 ## Schema / bus / API changes
 
 - Added: tables `orion_shown_choice`, `orion_shown_run`, `orion_shown_desk`; `GET /api/shown`; optional `limit` on `GET /temporal-self/now`; act actor `orion.shown_choice`.
 - Removed: none.
 - Renamed: none.
-- Behavior changed: none while the switches are off.
+- Behavior changed: none while the switches are off and Orion has nothing set.
 - Compatibility notes: with an older orion-durable-runs, a short feed is the usual feed, and the text says so.
 
 ## Env/config changes
@@ -90,11 +93,12 @@ The two prompt builders, the dig command, Hub, orion-thought's stance prompt, an
 ## Tests run
 
 ```text
-Curiosity and dig tests: 2,043 passed.
-orion-thought: 767 passed at e08e07a0f3. After the review fixes only the tests of the stance line were run again: passed.
-Hub: 7,717 passed, 3 failed. One was fixed. Two are not from this change: one works only from the repo root, one needs a PDF module this machine lacks.
-Postgres and Firefox (wide and phone width): passed.
-Static gates: 70 passed.
+After Orion's two reviews (2026-12-30):
+Curiosity, dig and wiki tests: 1,921 passed.
+orion-thought: 753 passed.
+Hub: 7,663 passed, 3 failed. One was a test that lists the fields of a run's choices; it was updated and passes. Two are not from this change: one works only from the repo root, one needs a PDF module this machine lacks.
+Postgres and Firefox (wide and phone width): passed. Safari's engine cannot start on this host.
+Static gates: 71 passed, before the last review's fixes.
 Ten claims were broken on purpose. The tests caught all ten.
 Not run again after the last changes: orion-durable-runs tests. None of its files changed in that round.
 ```
@@ -102,7 +106,7 @@ Not run again after the last changes: orion-durable-runs tests. None of its file
 ## Evals run
 
 ```text
-1,088 generated prompts with nothing set, compared with the base commit: identical.
+940 generated prompts with nothing set, compared with origin/main after the changes for Orion's review: identical. Before those changes, 1,088: identical.
 There is no eval yet of whether a choice helps. "What happened since" is the first measure, and needs real runs.
 ```
 
@@ -114,7 +118,41 @@ UNVERIFIED: images were not built, and nothing was run on the live system.
 
 ## Review findings fixed
 
-A code review in a subagent gave ten findings on the last round. All are fixed with tests. The fixes had no second review.
+Orion's review of 2026-12-30 (eight points):
+
+- Finding: a choice can only be ended by hand.
+  - Fix: `--until` ends it at 00:00 UTC on that day, in the prompt, the line before a reply and the card alike.
+  - Evidence: `test_a_choice_ends_by_itself_for_the_prompt_and_the_stance_line_alike`.
+- Finding: the note to themselves must always stay.
+  - Fix: it cannot be off. Short no longer cuts by length; it starts at the label that names the follow-up ("Next:"), or shows the whole note. Of 42 recent notes, 11 have such a label.
+  - Evidence: `test_short_never_cuts_the_follow_up_of_a_note`.
+- Finding: the before and after cannot tell "in force" from "applied".
+  - Fix: each run's row stores both, and a choice that changed nothing in a run is not counted as applied there. A run with no row is told as "no record either way" and is in no count.
+  - Evidence: `test_in_force_is_never_told_as_applied_and_the_rest_is_said_with_its_reason`, and the Postgres test.
+- Finding: a Hub that is down freezes their settings.
+  - Fix: the choice is filed anyway, and the command says when it starts. An undo was never refused.
+  - Evidence: `test_while_hub_is_not_reading_a_change_is_filed_and_says_when_it_starts`.
+- Finding: this report said that the keys were added to "the registries".
+  - Fix: there is no registry of env keys. The files are named above.
+
+Orion's formal review of 2026-12-30 (nine points):
+
+- Finding: the before and after gave a bare difference, over two different groups of runs.
+  - Fix: one rule for both sides, both totals named, the spread given, and "too close to read" by a stated rule.
+  - Evidence: `test_a_difference_inside_the_spread_is_too_close_to_read`, `test_the_same_questions_are_left_out_on_both_sides`.
+- Finding: the list of what always stays was only shown, not enforced.
+  - Fix: the settings file is refused when a setting names one of those sections.
+  - Evidence: `test_a_setting_that_names_something_that_always_stays_is_refused`.
+- Finding: when choices stop applying, nothing says so.
+  - Fix: the run and `dig shown` say "your choice is not in force" when Hub knows it.
+  - Evidence: `test_with_the_switch_off_a_run_says_the_choice_is_not_in_force_and_nothing_is_written`.
+- Finding: the row would record eight runs when four were listed.
+  - Fix: a column for what the run really got.
+  - Evidence: `test_what_the_run_got_is_stored_and_not_what_was_asked_for`.
+
+A code review in a subagent of the first set of changes gave twelve findings. All are fixed. The largest: `dig shown` failed while a run had no score yet; a choice that changed nothing in a run was counted as applied; a choice could be lost after a long database outage. Two more reviews in subagents followed, of those fixes and of the changes for the formal review. They gave three and four findings, all fixed with tests. The last fixes had no further review.
+
+An earlier code review in a subagent gave ten findings. All are fixed with tests.
 
 - Finding: some sentences could be false, for example an unknown outcome told as "nothing changed".
   - Fix: the text says that nothing is stored, or that it could not be read.
@@ -139,8 +177,8 @@ Not now. After a merge, and only with Juniper's yes for each deploy: orion-durab
 - Concern: the count of repeats finds writing that is close in meaning. It cannot tell a wasted repeat from a thread Orion went on with on purpose.
 - Mitigation: it is shown as a count with what it is out of, and nothing acts on it.
 - Severity: low
-- Concern: how many live runs have a nearest earlier writing with a date is not known.
-- Mitigation: UNVERIFIED, to be read after the switch is on.
+- Concern: some runs have a nearest earlier writing with no date, so they are left out of the count of repeats.
+- Mitigation: read from the live database on 2026-12-30: of 384 runs in 30 days with a nearest writing, 341 can be dated. The text says how many are left out.
 
 ## PR link
 

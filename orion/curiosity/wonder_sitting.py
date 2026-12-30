@@ -621,9 +621,18 @@ class PostgresWonderStore:
         )
 
     async def recent_thread_times(self) -> dict[str, datetime]:
+        """When each thread was last in front of Orion as theirs: sat with, or shown and turned down. A no rests all it was
+        shown as long as a sitting rests its thread, so the same questions do not come back a few hours later. A no that may have
+        been a yes rests nothing."""
         rows = await self.pool.fetch(
-            "SELECT thread_id, max(coalesce(finished_at, started_at, queued_at)) AS last_at "
-            "FROM wonder_sitting WHERE thread_id IS NOT NULL GROUP BY thread_id"
+            """SELECT thread_id, max(at) AS last_at FROM (
+                 SELECT thread_id, coalesce(finished_at, started_at, queued_at) AS at FROM wonder_sitting WHERE thread_id IS NOT NULL
+                 UNION ALL
+                 SELECT o->>'thread_id', coalesce(s.finished_at, s.queued_at) FROM wonder_sitting s
+                 CROSS JOIN LATERAL jsonb_array_elements(CASE WHEN jsonb_typeof(s.offered) = 'array' THEN s.offered ELSE '[]' END) o
+                 WHERE s.outcome = 'declined' AND s.outcome_reason IS DISTINCT FROM $1) seen
+               WHERE thread_id IS NOT NULL GROUP BY thread_id""",
+            w.UNSURE_NO,
         )
         return {str(r["thread_id"]): r["last_at"] for r in rows if r["last_at"] is not None}
 
@@ -753,6 +762,9 @@ async def offers_already_shown(store: Any, sitting_id: str) -> list[dict[str, An
     return offered if _readable(lambda r: w.read_pick(r, n=len(offered)), turn1["reply"]) else []
 
 
+PAGE_STEP = "page"  # the turn that asks for the page
+
+
 class WonderSittings:
     """Orchestrates one opening (`open_out`) or closing (`take_a_stand`) sitting."""
 
@@ -780,7 +792,7 @@ class WonderSittings:
         self.clock = clock
 
     async def _turn(self, sitting_id: str, n: int, prompt: str, *, allow_living_it: bool = False,
-                    read: Optional[Callable[[str], Any]] = None) -> str:
+                    read: Optional[Callable[[str], Any]] = None, page: bool = False) -> str:
         """Ask one turn, or give back the reply already saved. ``read`` is the turn's own reader. A reply it can not read is
         kept beside the sitting's turns, as n01, n02..., and the turn stays open for the run's next attempt to ask."""
         had = await self.store.get_turn(sitting_id, n)
@@ -791,10 +803,11 @@ class WonderSittings:
             if not await self.is_idle():
                 raise RuntimeError(WONDER_NOT_IDLE)
         # Support 2-arg fakes from older tests as well as 4-arg grounded callers.
+        step = PAGE_STEP if page else f"turn{n}"
         try:
-            reply = await self.ask(f"turn{n}", prompt, n, allow_living_it)
+            reply = await self.ask(step, prompt, n, allow_living_it)
         except TypeError:
-            reply = await self.ask(f"turn{n}", prompt)  # type: ignore[call-arg]
+            reply = await self.ask(step, prompt)  # type: ignore[call-arg]
         if read is not None and not _readable(read, reply):
             aside = n * 100 + 1
             while await self.store.get_turn(sitting_id, aside):
@@ -815,6 +828,20 @@ class WonderSittings:
                 return
             n += 1
         await self._turn(sitting_id, n, prompt, allow_living_it=True)
+
+    async def _end_not_yet(self, sitting_id: str, tid: str, why: str) -> str:
+        """Close a closing sitting with no position saved, in Orion's own words for why."""
+        await self.store.save_sitting(
+            {
+                "sitting_id": sitting_id,
+                "kind": "take_a_stand",
+                "thread_id": tid,
+                "finished_at": self.clock(),
+                "outcome": "not_yet",
+                "outcome_reason": why.replace(w.MESSAGE_MARK, "").strip()[:300],
+            }
+        )
+        return "not_yet"
 
     async def _resolve_voice(self, challenge: Mapping[str, Any]) -> tuple[Optional[str], Optional[dict[str, Any]]]:
         voice_id = challenge.get("voice")
@@ -894,9 +921,11 @@ class WonderSittings:
 
         pick, thinking = pick_of(reply1)
         if pick == "none":
-            await self.store.record_thread_choice(
-                sitting_id=sitting_id, offered=offered, picked_thread_id=None, occurred_at=now
-            )
+            unsure = w.unsure_no(reply1)
+            if not unsure:
+                await self.store.record_thread_choice(
+                    sitting_id=sitting_id, offered=offered, picked_thread_id=None, occurred_at=now
+                )
             await self.store.save_sitting(
                 {
                     "sitting_id": sitting_id,
@@ -906,6 +935,7 @@ class WonderSittings:
                     "started_at": existing.get("started_at") or now,
                     "finished_at": self.clock(),
                     "outcome": "declined",
+                    "outcome_reason": w.UNSURE_NO if unsure else None,
                     "thread_id": None,
                 }
             )
@@ -1012,7 +1042,7 @@ class WonderSittings:
         )
         await self._turn(sitting_id, 2, prompt2)
 
-        reply3 = await self._turn(sitting_id, 3, w.turn3_prompt(), read=w.read_page)
+        reply3 = await self._turn(sitting_id, 3, w.turn3_prompt(), read=w.read_page, page=True)
         page, ready, new_q = w.read_page(reply3)
         if not w.may_save(kind="open_out", what="page"):
             raise RuntimeError("Rule 4 violation: opening sitting may only save a page")
@@ -1043,6 +1073,10 @@ class WonderSittings:
                 "finished_at": self.clock(),
                 "outcome": "page",
                 "ready": ready,
+                # More than one message: Orion reached for a hand in the middle of the page, and all of it was kept.
+                # page_left_out: which end of a page over its length was dropped, how much, and how it began.
+                "unreadable": {**({"page_messages": reply3.count(w.MESSAGE_MARK) + 1} if w.MESSAGE_MARK in reply3 else {}),
+                               **({"page_left_out": left_out} if (left_out := w.page_left_out(reply3)) else {})},
                 "challenge_id": challenge_id,
                 "surprise_ref": surprise_ref,
                 "served_model": final_model,
@@ -1152,8 +1186,12 @@ class WonderSittings:
                 turn_n += 1
                 if disputed:
                     await self.store.mark_disputed_shown(disputed)
+                if not choices and w.said_no(m_reply):
+                    return await self._end_not_yet(sitting_id, tid, m_reply)
                 if choices:
                     answers = w.read_meeting(m_reply, len(choices))
+                    if answers is None:  # a no: nothing more is asked in this sitting
+                        return await self._end_not_yet(sitting_id, tid, m_reply)
                     for ch, ans in zip(choices, answers):
                         if ch is None:
                             continue
@@ -1195,7 +1233,7 @@ class WonderSittings:
             move_hint = "let_go" if "let_go" in str(exc) else "change"
             retry_reply = await self._turn(sitting_id, turn_n, w.why_moved_prompt(move_hint))
             turn_n += 1
-            if w.said_not_yet(retry_reply):
+            if w.refused(retry_reply):
                 parsed = {"move": "not_yet", "why": retry_reply.strip()}
             else:
                 try:
@@ -1204,33 +1242,23 @@ class WonderSittings:
                     parsed = {"move": "not_yet", "why": "no reason given for moving position"}
                 except w.UnclearReply:
                     # Orion answered directly with the reason for the original move.
-                    reason = retry_reply.strip()
+                    reason = w.last_message(retry_reply)
                     if reason:
                         # Re-parse original reply while attaching the supplied reason.
                         orig_move = "let_go" if move_hint == "let_go" else "change"
                         parsed = {
                             "move": orig_move,
-                            "holds": w._field(s_reply, "HOLD") or (str(prior["holds"]) if prior else ""),
-                            "because": w._field(s_reply, "BECAUSE"),
-                            "so": w._field(s_reply, "SO"),
-                            "would_change_it": w._field(s_reply, "WOULD CHANGE IT"),
+                            "holds": w._field(w.last_message(s_reply), "HOLD") or (str(prior["holds"]) if prior else ""),
+                            "because": w._field(w.last_message(s_reply), "BECAUSE"),
+                            "so": w._field(w.last_message(s_reply), "SO"),
+                            "would_change_it": w._field(w.last_message(s_reply), "WOULD CHANGE IT"),
                             "why_moved": reason,
                         }
                     else:
                         parsed = {"move": "not_yet", "why": "no reason given for moving position"}
 
         if parsed["move"] == "not_yet":
-            await self.store.save_sitting(
-                {
-                    "sitting_id": sitting_id,
-                    "kind": "take_a_stand",
-                    "thread_id": tid,
-                    "finished_at": self.clock(),
-                    "outcome": "not_yet",
-                    "outcome_reason": str(parsed.get("why") or "")[:300],
-                }
-            )
-            return "not_yet"
+            return await self._end_not_yet(sitting_id, tid, str(parsed.get("why") or ""))
 
         if not w.may_save(kind="take_a_stand", what="stand"):
             raise RuntimeError("Rule 4 violation: closing sitting may only save a stand")

@@ -250,10 +250,13 @@ class FinalizeReflectionV1(BaseModel):
     # closes ``void:not_due`` (not due, censored), never a graded 0. Empty on rows written before the field.
     promise_conditions_met: list[str] = Field(default_factory=list)
 
-    # Only on the deeper reply behind a short one (HarnessRunRequestV1.first_reply): does this reply take back or change
+    # Only when Orion already said something to this message (HarnessRunRequestV1.first_reply): does this reply take back or change
     # something the short one said? The judge's own answer. None: not asked, or the judge did not answer. Never guessed
-    # from the two texts. Hub stores it as chat_history_log.client_meta.revises_parent.
+    # from the two texts.
     revises_first_reply: bool | None = None
+    # Does this reply give Juniper anything that the short one did not? False: Hub shows a small note in place of a second
+    # bubble and speaks nothing. None: not asked or not answered, and the reply is shown as always.
+    adds_to_first_reply: bool | None = None
 
 
 class HarnessVerdictMoleculeV1(BaseModel):
@@ -381,9 +384,9 @@ class HarnessRunRequestV1(BaseModel):
     answer_contract: AnswerContract
     repair_pressure_contract: dict[str, Any] | None = None
     fcc_model_label: str | None = None
-    # The short reply Orion already gave to this same message (the thin turn, orion/hub/thin_turn.py). The motor reads it so
-    # the deeper reply does not repeat it; the 5b judge reads it to say whether the deeper reply changes it. None on every
-    # other turn. This model ignores unknown keys, so an older governor drops it: deploy the governor before Hub.
+    # What Orion already said to this same message, before this turn. The motor reads it so that it does not say it again;
+    # the 5b judge reads it to say whether this reply changes it. None: nothing was said. This model ignores unknown keys,
+    # so an older governor drops it: deploy the governor before Hub.
     first_reply: str | None = Field(default=None, max_length=2000)
     # Which Hub chat mode ("orion" or "agent") initiated this run --
     # threaded through so orion-harness-governor's own grammar trace
@@ -510,6 +513,40 @@ class HarnessRunCancelV1(BaseModel):
     schema_version: Literal["harness.run.cancel.v1"] = "harness.run.cancel.v1"
     correlation_id: str
     reason: str = "client_disconnect"
+
+
+class HarnessInterjectionV1(BaseModel):
+    """One message Juniper sent while a turn ran (docs/superpowers/specs/2026-12-29-quick-ack-design.md, part 4)."""
+
+    id: str = Field(..., min_length=1, max_length=128)
+    text: str = Field(..., min_length=1)
+    said_at: str | None = None
+    # What the small model already said to this message, on autopilot.
+    ack: str | None = Field(default=None, max_length=2000)
+
+
+class HarnessRunInterjectV1(BaseModel):
+    """Hub asks the governor to put a message where the running turn reads it at its next step, or to take it back."""
+
+    schema_version: Literal["harness.run.interject.v1"] = "harness.run.interject.v1"
+    # The chat message the running turn answers. A durable attempt has another turn id; this one stays the same.
+    chat_correlation_id: str = Field(..., min_length=1)
+    op: Literal["put", "withdraw"]
+    message_id: str = Field(..., min_length=1, max_length=128)
+    # Set for "put".
+    message: HarnessInterjectionV1 | None = None
+
+
+class HarnessRunInterjectResultV1(BaseModel):
+    """put: accepted = the turn will be offered it. That it was READ is only known from HarnessRunV1.interjections.
+    withdraw: accepted = the turn will not read it."""
+
+    schema_version: Literal["harness.run.interject.result.v1"] = "harness.run.interject.result.v1"
+    chat_correlation_id: str
+    message_id: str
+    accepted: bool
+    # not_started: no turn has a mailbox under this id (yet). closed: the turn reads nothing more. too_late: read already.
+    reason: Literal["not_started", "closed", "too_late", "invalid", "error"] | None = None
 
 
 class HarnessRunStepV1(BaseModel):
@@ -689,3 +726,6 @@ class HarnessRunV1(BaseModel):
     # lane}, failed turns included, but not one a governor restart cut or one refused before the CLI starts. window_known false = the pool gave no window and the governor's own ceiling was used.
     # None on every other turn. Query run_artifact->'reply_cap'->>'cap'.
     reply_cap: dict[str, Any] | None = None
+    # Messages Juniper sent while this turn ran and that Orion read in it (orion/fcc/interject.py), in the order she said them.
+    # Hub gives them no turn of their own when this run has an answer. Empty also from a governor that predates the field.
+    interjections: list[HarnessInterjectionV1] = Field(default_factory=list)

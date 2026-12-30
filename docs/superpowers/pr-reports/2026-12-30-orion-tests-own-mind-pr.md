@@ -91,9 +91,9 @@ Hub's curiosity lines and main page, the two prompt builders (one new optional p
 ## Tests run
 
 ```text
-orion/self_tests on a throwaway Postgres: 81 passed.
-Curiosity, dig and wiki tests: 1,853 passed, 41 skipped.
-Hub, whole suite: 7,754 passed, 948 skipped, 2 failed. Both fail from the way or the place they were run: one passes from the repo root, one needs a PDF module this machine lacks.
+Run again after PR #6081's newest changes were merged in (2026-12-30):
+orion/self_tests on a throwaway Postgres, with the curiosity, dig and wiki tests: 2,015 passed, 38 skipped.
+Hub, whole suite: 7,700 passed, 960 skipped, 2 failed. Both fail from the way or the place they were run: one passes from the repo root, one needs a PDF module this machine lacks.
 Hub on a throwaway Postgres, from Juniper's yes to Orion's stop and to an answer: passed.
 Firefox, wide and phone width: passed.
 Static gates: 71 steps passed.

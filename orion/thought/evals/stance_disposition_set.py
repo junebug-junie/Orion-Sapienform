@@ -100,7 +100,7 @@ def timing(rows: list[dict]) -> dict:
 
 
 def needs_said(rows: list[dict]) -> dict:
-    """How often the stance said what the turn needs in words the thin turn knows. Without that a thin turn cannot stay thin."""
+    """How often the stance said what the turn needs in words the contract knows (coerce_stance_needs)."""
     done = [r for r in rows if not r.get("unanswered")]
     said = [r["needs"] for r in done if r.get("needs") is not None]
     return {"usable": len(said), "of": len(done), "nothing": sum(not n for n in said),

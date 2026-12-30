@@ -102,7 +102,7 @@ path of a file with the full result; read only what you need from that file.
   paint "<prompt>"       queue one picture from this turn (at most 6 a Denver day). It comes back
                          in this chat and by email, with this turn's id. `paint last`: copy the newest one here.
   watch [off|on] --why "..."  watch a person's game or decline.
-  shown [<setting>|set <setting> more|short|off --why "..."|undo <setting>]  what your own runs start with.
+  shown [<setting>|set <setting> more|short|off --why "..." [--until DAY]|undo <setting>]  what your own runs start with.
   self-test [<test>|stop [<test>]]  tests on your own mind, their answers, and your stop.
   arc|act <id>           open a cited arc/act.  consult [<id>]: a Claude consult by its Hub ref.
   sky <ref>              open a "> sky:" line.
@@ -2647,7 +2647,7 @@ def cmd_shown(args: list[str], out: Out, runner=None, publish=None) -> str:
         else:
             runner = runner or ReadOnlyPsql(timeout_sec=30.0)
             reading = sh.hub_reads(lambda sql: psql_rows(runner, sql))
-            lines, payload = sh.set_choice(req["setting"], req["level"], req["why"], hub_reading=reading, publish=publish)
+            lines, payload = sh.set_choice(req["setting"], req["level"], req["why"], until=req["until"], hub_reading=reading, publish=publish)
             name = f"shown-{req['setting']}-{req['level']}"
     except (sh.ShownError, ValueError, RuntimeError) as exc:
         raise DigError(f"shown: {exc}") from exc

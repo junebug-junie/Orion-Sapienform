@@ -66,7 +66,7 @@ def test_unified_path_emits_turn_started_after_correlation_id() -> None:
     following = source[idx : idx + 900]
     assert '"kind": "turn_started"' in following
     assert '"correlation_id": trace_id' in following
-    assert '"mode": FLUID_MODE if fluid else client_mode' in following
+    assert '"mode": client_mode' in following
     assert "_safe_ws_send_json" in following
     # turn_started must land before run_unified_turn is invoked.
     run_idx = source.index("run_unified_turn(", idx + len(marker))

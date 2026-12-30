@@ -26,7 +26,7 @@ def test_a_choice_comes_back_out_of_its_act_as_the_same_choice(level, why):
     lines, entry = sh.set_choice("feed", level, why, publish=sent.extend, now=T, session_id="c1", hub_reading=True)
     act = _act(sent)
     assert act["actor"] == S.CHOICE_ACTOR and act["verb"] == "regulate"
-    assert S.choice_from_act(act) == (f"act:{entry['act_id']}", "feed", level, why, entry["act_id"], "c1", T)
+    assert S.choice_from_act(act) == (f"act:{entry['act_id']}", "feed", level, why, entry["act_id"], "c1", T, None)
     assert not any("in force" in t for t in lines)
 
 
@@ -43,7 +43,7 @@ def test_what_is_refused():
         with pytest.raises(sh.ShownError):
             sh.parse(args)
     for setting, level, why in (("beliefs", "off", "made up"), ("promises", "off", "made up"), ("feed", "off", None), ("feed", "off", "ab"),
-                                ("feed", "more", "made up"), ("continue_note", "more", "made up"),
+                                ("feed", "more", "made up"), ("continue_note", "more", "made up"), ("continue_note", "off", "made up"),
                                 ("feed", "off", "x" * 201)):
         with pytest.raises(sh.ShownError):
             sh.set_choice(setting, level, why, publish=lambda e: pytest.fail("filed a refused choice"), now=T, session_id="c1", hub_reading=True)
@@ -51,19 +51,62 @@ def test_what_is_refused():
 
 def test_parse_and_undo_needs_no_reason():
     assert sh.parse([]) == {"action": "status"}
-    assert sh.parse(["set", "feed", "off", "--why", "two", "words"]) == {"action": "set", "setting": "feed", "level": "off", "why": "two words"}
-    assert sh.parse(["undo", "feed"]) == {"action": "set", "setting": "feed", "level": "normal", "why": None}
+    assert sh.parse(["set", "feed", "off", "--why", "two", "words"]) == {"action": "set", "setting": "feed", "level": "off", "why": "two words", "until": None}
+    assert sh.parse(["undo", "feed"]) == {"action": "set", "setting": "feed", "level": "normal", "why": None, "until": None}
 
 
-def test_while_hub_is_not_reading_a_change_is_refused_and_going_back_is_not():
-    sent = []
+def test_while_hub_is_not_reading_a_change_is_filed_and_says_when_it_starts():
     for reading, words in ((False, "Hub is not reading"), (None, "could not be checked")):
+        for level, why, until in (("off", "made-up reason", None), ("off", "made-up reason", "2027-01-20"), ("normal", None, None)):
+            sent = []
+            lines, entry = sh.set_choice("feed", level, why, until=until, publish=sent.extend, now=T, session_id="c1", hub_reading=reading)
+            text = "\n".join(lines)
+            assert len(sent) == 2 and entry["act_id"] and S.choice_from_act(_act(sent))[2] == level
+            assert words in text and "Filed on your ledger." in text and "Hub copies this about once a minute" not in text
+            starts = "takes effect by itself with the first run after Hub reads it, also if that is because its switch was turned on later"
+            assert (starts in text) == (level == "off") and ("take it back before then: shown undo feed" in text) == (level == "off")
+            assert ("never if the end date comes first" in text) == (until is not None)
+
+
+def test_an_end_date_goes_with_the_act_and_a_wrong_one_is_refused():
+    req = sh.parse(["set", "feed", "off", "--why", "made up", "--until", "2027-01-20"])
+    assert req == {"action": "set", "setting": "feed", "level": "off", "why": "made up", "until": "2027-01-20"}
+    assert sh.parse(["set", "feed", "off", "--until", "2027-01-20", "--why", "made", "up"]) == {**req, "why": "made up"}
+    sent = []
+    lines, _ = sh.set_choice("feed", "off", "made up", until="2027-01-20", publish=sent.extend, now=T, session_id="c1", hub_reading=True)
+    assert S.choice_from_act(_act(sent))[7] == datetime(2027, 1, 20, tzinfo=timezone.utc)
+    assert "It ends by itself at 2027-01-20 00:00 UTC. A run that starts from then on is as usual." in lines
+    stands, _ = sh.set_choice("feed", "off", "made up", publish=sent.extend, now=T, session_id="c1", hub_reading=True)
+    assert "It has no end date: it stands until you change it." in stands
+    for day, words in (("2026-12-30", "has passed"), ("2026-12-01", "has passed"), ("soon", "takes a date"), ("2027-02-30", "takes a date")):
         with pytest.raises(sh.ShownError, match=words):
-            sh.set_choice("feed", "off", "made-up reason", publish=sent.extend, now=T, session_id="c1", hub_reading=reading)
-        assert sent == []
-        lines, _ = sh.set_choice("feed", "normal", None, publish=sent.extend, now=T, session_id="c1", hub_reading=reading)
-        assert len(sent) == 2 and words in "\n".join(lines) and "Hub copies this about once a minute" not in "\n".join(lines)
-        sent.clear()
+            sh.set_choice("feed", "off", "made up", until=day, publish=lambda e: pytest.fail("filed"), now=T, session_id="c1", hub_reading=True)
+    with pytest.raises(sh.ShownError, match="no end date"):
+        sh.set_choice("feed", "normal", None, until="2027-01-20", publish=lambda e: pytest.fail("filed"), now=T, session_id="c1", hub_reading=True)
+    for args in (["--until", "2027-01-20"], ["feed", "--until", "2027-01-20"], ["set", "feed", "off", "--until"]):
+        with pytest.raises(sh.ShownError):
+            sh.parse(args)
+
+
+def test_status_says_when_a_choice_ends_and_that_it_ended():
+    soon = datetime.now(timezone.utc) + timedelta(days=3)
+    text = "\n".join(sh.status(rows=_rows([{**ROW, "until_at": soon}]))[0])
+    assert f"off since 2026-12-30 12:00, ends {soon:%Y-%m-%d %H:%M} UTC." in text and "feed off until" in text
+    past = [{**ROW, "set_at": T - timedelta(days=60), "until_at": T - timedelta(days=30)}]
+    text = "\n".join(sh.status(rows=_rows(past))[0])
+    assert "normal since 2026-11-30 12:00. off reached the end date you gave." in text
+    waiting = {"act_id": "act_2", "object_ref": "shown:last_runs", "test_before": "shown:short until:2099-01-20", "outcome_note": "", "set_at": T}
+    assert "last_runs short, to end 2099-01-20 00:00 UTC, filed" in "\n".join(sh.status(rows=_rows([], [waiting]))[0])
+    late = {**waiting, "test_before": "shown:short until:2026-01-20"}
+    text = "\n".join(sh.status(rows=_rows([], [late]))[0])
+    assert "never started: last_runs short" in text and "not in force yet" not in text
+
+
+def test_an_undo_is_never_refused_for_its_reason():
+    for why, kept in (("ok", "ok"), ("x" * 300, "x" * S.WHY_MAX), ("  ", None)):
+        sent = []
+        lines, entry = sh.set_choice("feed", "normal", why, publish=sent.extend, now=T, session_id="c1", hub_reading=False)
+        assert entry["why"] == kept and len(sent) == 2 and any("only its start is kept" in t for t in lines) == (len(why) > S.WHY_MAX)
 
 
 def test_more_is_offered_only_where_there_is_more():
@@ -112,7 +155,9 @@ def test_status_says_what_holds_and_what_hub_has_not_copied():
 
 def test_status_while_hub_is_not_reading_says_the_runs_are_as_usual_first():
     lines, _ = sh.status(rows=_rows([ROW], reading=False))
-    assert lines[0] == sh.NOT_READING
+    assert lines[0] == sh.NOT_READING and "YOUR CHOICE IS NOT IN FORCE NOW" in "\n".join(lines)
+    assert "NOT IN FORCE" not in "\n".join(sh.status(rows=_rows([ROW]))[0])
+    assert sh.status(rows=_rows([{**ROW, "level": "normal"}], reading=False))[0].count("NOT IN FORCE") == 0
     assert sh.NOT_READING not in sh.status(rows=_rows([ROW]))[0]
 
 

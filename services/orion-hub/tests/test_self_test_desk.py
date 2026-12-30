@@ -8,6 +8,7 @@ import asyncio
 import logging
 import re
 import sys
+from dataclasses import replace
 from collections import deque
 from datetime import datetime, timezone
 from pathlib import Path
@@ -150,7 +151,9 @@ def test_pinned_questions_are_left_out_of_every_run_in_the_test_and_of_no_other(
 @pytest.mark.parametrize("line", LINES)
 @pytest.mark.parametrize("why,kw", [
     ("feed_set", {"shown": _Shown(_choices(feed="short"))}), ("feed_set", {"shown": _Shown(_choices(feed="off"))}),
-    ("feed_set", {"shown": _Shown(unread=True)}), ("forced", {"force": True}), ("", {"shown": _Shown(_choices(last_runs="off"))}), ("", {})])
+    ("feed_set", {"shown": _Shown(unread=True)}), ("forced", {"force": True}), ("", {"shown": _Shown(_choices(last_runs="off"))}),
+    # set, and Hub's switch is off: this run has the usual feed, so a test may take it
+    ("", {"shown": _Shown(replace(_choices(feed="off"), levels={}, not_in_force="this is switched off in Hub"))}), ("", {})])
 def test_a_run_orion_set_the_feed_for_and_one_somebody_asked_for_never_draw(line, why, kw, monkeypatch):
     desk = _Desk(True)
     text, feed = _run(line, desk, monkeypatch=monkeypatch, **kw)

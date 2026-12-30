@@ -876,7 +876,6 @@ def build_self_inquiry_prompt(
         lines += shown.section("self_inquiry", graph=writable, missing=shown.what_is_missing(
             "self_inquiry", view=as_read, now=now, graph_enabled=graph_enabled))
     lines += self_test_answer
-    opens = shown is None or shown.opens_on_note
     if graph_enabled:
         lines += _continuation_section(view.continuation)
         if family == "lived":
@@ -901,8 +900,8 @@ def build_self_inquiry_prompt(
         writable=writable,
         extra_tables=tuple(granted_tables),
     )
-    lines += _budget_section(writable=writable, opens_on_note=opens)
-    lines += _hops_section(max_hops, writable=writable, opens_on_note=opens)
+    lines += _budget_section(writable=writable)
+    lines += _hops_section(max_hops, writable=writable)
 
     if writable:
         lines += _self_write_section(
@@ -933,7 +932,7 @@ def build_self_inquiry_prompt(
                     "write the answer.",
                 ),
             )
-        lines += _outcome_section(run_id=run_id, opens_on_note=opens)
+        lines += _outcome_section(run_id=run_id)
 
     lines.append(_INSTRUCTION)
     text = "\n".join(lines)

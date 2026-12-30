@@ -12,7 +12,8 @@ from orion.evals.model_replay.fixture import ReplayTaskV1
 from orion.evals.model_replay.scoring import TaskScore
 
 FIDELITY_NOTES = (
-    "Prompts: curiosity briefs, reading prompts and self-sense questions are the real frozen ones. Each "
+    "Prompts: curiosity briefs, reading prompts and self-sense questions are the frozen ones. In the tasks "
+    "marked redacted some text is in brackets, so those are not the extracted prompts word for word. Each "
     "harness task first runs the model's own stance pass (production template, offline-reproducible "
     "inputs only), then builds the harness prompt with production's `build_harness_prompt` over that "
     "stance output.",

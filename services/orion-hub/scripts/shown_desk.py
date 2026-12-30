@@ -39,20 +39,24 @@ ORDER BY a.opened_at
 """
 # The reason comes with the act's close, which can land after the first copy.
 COPY_SQL = """
-INSERT INTO orion_shown_choice (choice_id, setting, level, why, act_id, correlation_id, set_at)
-VALUES ($1, $2, $3, $4, $5, $6, $7)
+INSERT INTO orion_shown_choice (choice_id, setting, level, why, act_id, correlation_id, set_at, until_at)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
 ON CONFLICT (choice_id) DO UPDATE SET why = COALESCE(orion_shown_choice.why, EXCLUDED.why)
 """
 # The stamp that says Hub is reading the choices (S.READING_SQL): dig shown and the stance line go by it.
 STAMP_SQL = "INSERT INTO orion_shown_desk (id, read_at) VALUES (1, now()) ON CONFLICT (id) DO UPDATE SET read_at = now()"
 RUN_SQL = """
-INSERT INTO orion_shown_run (run_id, line, levels, shown_at) VALUES ($1, $2, $3::jsonb, now())
+INSERT INTO orion_shown_run (run_id, line, levels, in_force, delivered, shown_at) VALUES ($1, $2, $3::jsonb, $4::jsonb, $5::jsonb, now())
 ON CONFLICT (run_id) DO NOTHING
 """
 
 
 class ShownDesk:
-    def __init__(self, *, pool_provider: Callable[[], Any], timeout_sec: float = READ_TIMEOUT_SEC) -> None:
+    """``on``: Hub's switch. Off, nothing is copied, stamped, counted or changed: the desk only reads, before each run, whether Orion set
+    something, so that the run can say it is not in force."""
+
+    def __init__(self, *, pool_provider: Callable[[], Any], timeout_sec: float = READ_TIMEOUT_SEC, on: bool = True) -> None:
+        self.on = bool(on)
         self._pool_provider = pool_provider
         self.timeout_sec = float(timeout_sec)
         self._synced_once = False
@@ -74,6 +78,7 @@ class ShownDesk:
             try:
                 await asyncio.wait_for(self._with_conn(self._copy), timeout=self.timeout_sec)
             except Exception as exc:  # noqa: BLE001 -- the next minute tries again, and so does the next run
+                self._synced_once = False      # after an outage the copy reaches back in full: no choice is lost
                 logger.warning("shown_choice_unreadable step=copy err=%s: %s", type(exc).__name__, str(exc)[:200])
             await asyncio.sleep(SYNC_EVERY_SEC)
 
@@ -125,12 +130,31 @@ class ShownDesk:
         try:
             if S.untouched_question(question_id):
                 return None
+            if not self.on:
+                return await self._not_in_force()
             choices = S.choices_in_force(await asyncio.wait_for(self._with_conn(read), timeout=self.timeout_sec))
             return S.run_shown(choices, await self._since(choices))
         except Exception as exc:  # noqa: BLE001
-            self.unread.append(run_id)
+            if self.on:
+                self.unread.append(run_id)
+            self._synced_once = False
             logger.warning("shown_choice_unreadable step=run run=%s err=%s: %s", run_id, type(exc).__name__, str(exc)[:200])
             return None
+
+    async def _not_in_force(self) -> Optional[S.RunShown]:
+        """With the switch off: None when Orion has nothing set, else a usual run that says so. Reads the ledger too, because nothing
+        is copied while the switch is off. It writes nothing."""
+        async def read(conn: Any) -> list[dict]:
+            rows = await self._rows(conn)
+            known = {r["choice_id"] for r in rows}
+            acts = [S.choice_from_act(dict(a)) for a in await conn.fetch(ACTS_SQL, SYNC_FIRST_DAYS)]
+            return rows + [dict(zip(("choice_id", "setting", "level", "why", "act_id", "correlation_id", "set_at", "until_at"), a))
+                           for a in acts if a is not None and a[0] not in known]
+
+        choices = S.choices_in_force(await asyncio.wait_for(self._with_conn(read), timeout=self.timeout_sec))
+        if not any(c.changed for c in choices.values()):
+            return None
+        return S.RunShown(choices=choices, not_in_force="this is switched off in Hub")
 
     async def outcomes(self, run_ids: list[str]) -> Optional[dict[str, tuple[str, str]]]:
         """run id -> (question, what came of it) for earlier runs. None when that could not be read. Never raises."""
@@ -142,17 +166,22 @@ class ShownDesk:
         return {str(r["run_id"]): S.run_outcome(dict(r)) for r in rows}
 
     async def record_run(self, run_id: str, line: str, shown: Optional[S.RunShown]) -> None:
-        """One row for a run that a choice really changed. "Runs since" is counted from these. Never raises."""
+        """One row for a run once Orion ever set anything: what was in force when it started, and what it really changed
+        (``RunShown.really_changed``). They are two columns because they can differ. in_force NULL: Hub could not read the choices, so
+        the run was a usual one, and Hub cannot know whether anything was ever set. No row: not known. Nothing is written when the
+        choices were read and nothing was ever set, or for a question whose run is never changed. Never raises."""
         settings = S.load_settings()
-        applied = {sid: lv for sid, lv in (shown.levels if shown else {}).items() if settings.in_run(sid, line)}
-        if not applied:                 # also a setting of the other kind of run: it changed nothing here
+        if not self.on or (shown is None and run_id not in self.unread):
             return
-        levels = json.dumps(applied, sort_keys=True)
+        applied = {sid: lv for sid, lv in (shown.levels if shown else {}).items() if settings.in_run(sid, line)}
+        levels = json.dumps(applied, sort_keys=True)      # not a setting of the other kind of run: it changed nothing here
+        in_force = None if shown is None else json.dumps({sid: c.level for sid, c in shown.choices.items() if c.changed}, sort_keys=True)
+        got = json.dumps({sid: n for sid, n in (shown.delivered if shown else {}).items() if settings.in_run(sid, line)}, sort_keys=True)
         try:
-            await asyncio.wait_for(self._with_conn(lambda conn: conn.execute(RUN_SQL, run_id, line, levels)),
+            await asyncio.wait_for(self._with_conn(lambda conn: conn.execute(RUN_SQL, run_id, line, levels, in_force, got)),
                                    timeout=self.timeout_sec)
-            logger.info("shown_run run=%s line=%s levels=%s", run_id, line, levels)
-        except Exception as exc:  # noqa: BLE001 -- the choice still holds; this run is missing from the count
+            logger.info("shown_run run=%s line=%s levels=%s in_force=%s delivered=%s", run_id, line, levels, in_force or "unread", got)
+        except Exception as exc:  # noqa: BLE001 -- the choice still holds; this run then reads as "no record"
             logger.warning("shown_run_unrecorded run=%s levels=%s err=%s: %s", run_id, levels, type(exc).__name__, str(exc)[:200])
 
     # --- the card -----------------------------------------------------------------------------------
@@ -173,13 +202,13 @@ def card_body(rows: list[Mapping[str, Any]], choices: Mapping[str, S.Choice], si
               settings: Optional[S.Settings] = None) -> dict[str, Any]:
     settings = settings or S.load_settings()
     current = [{"setting": sid, "label": settings.settings[sid].card_label, "level": c.level, "why": c.why,
-                "since": c.since.isoformat(),
+                "since": c.since.isoformat(), "until": _iso(c.until), "ended": c.ended,
                 "means": settings.settings[sid].card[c.level] if c.changed else "",
                 "since_then": list(since.get(sid, []))}
                for sid, c in sorted(choices.items(), key=lambda kv: not kv[1].changed)]      # what is changed now comes first
     history = [{"choice_id": str(r.get("choice_id") or ""), "setting": str(r.get("setting") or ""),
                 "label": settings.settings[r["setting"]].card_label if r.get("setting") in settings.settings else str(r.get("setting") or ""),
-                "level": str(r.get("level") or ""), "why": r.get("why"), "at": _iso(r.get("set_at"))}
+                "level": str(r.get("level") or ""), "why": r.get("why"), "at": _iso(r.get("set_at")), "until": _iso(r.get("until_at"))}
                for r in reversed(rows)]
     return {"ok": True, "enabled": True, "changed": sum(1 for c in choices.values() if c.changed), "current": current,
             "history": history[:HISTORY_SHOWN], "history_total": len(history),

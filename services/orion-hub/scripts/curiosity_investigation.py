@@ -408,7 +408,6 @@ from orion.curiosity.journal import (  # moved 2026-09-06; names unchanged for c
     format_footprint,
 )
 from orion.hub.chat_turn_idempotency import EFFECT_CHAT_TURN, FACT_SAVED_TURN, chat_turn_effect_done, chat_turn_fact, release_chat_turn_effect
-from orion.hub.turn_depth import deep_parent_of
 from scripts import durable_chat_delivery
 from orion.hub.chat_turn_path import CHAT_PATH_UNREADABLE, REFUSED_CLOSED, begin_durable_turn, shown_reply
 from orion.hub.durable_chat_reply import SavedReply, attempt_run, run_with_text, saved_reply
@@ -1299,7 +1298,8 @@ class CuriosityInvestigation:
         # bare constructions in tests never touch the network; settings ship it on (HUB_CURIOSITY_NOW_ENABLED).
         now_enabled: bool = False,
         # --- What Orion set for the start of their own runs (scripts/shown_desk.py) ---
-        # None (HUB_CURIOSITY_SHOWN_CHOICE_ENABLED=false): no read, and both prompts are the usual ones.
+        # None: no read, and both prompts are the usual ones. HUB_CURIOSITY_SHOWN_CHOICE_ENABLED=false gives a desk that only says
+        # that what Orion set is not in force, and nothing at all while nothing is set.
         shown_desk: Optional[Any] = None,
         # --- Orion's tests on their own mind (scripts/self_test_desk.py) ---
         # None (HUB_SELF_TESTS_ENABLED=false): no draw, no record, and both prompts are the usual ones.
@@ -2091,6 +2091,14 @@ class CuriosityInvestigation:
         if previous_run_id and shown.level("previous_lived") == SHOWN_MORE:
             run_ids.append(previous_run_id)
         return replace(shown, outcomes=await self._shown_desk.outcomes(run_ids)) if run_ids else shown
+
+    def _really_changed(self, shown: Optional[RunShown], *, view: Any, now: Any, previous: Any = None) -> Optional[RunShown]:
+        """For the run's row only: what was in force and changed nothing in this run is not counted as applied."""
+        if shown is None:
+            return None
+        reader = self._now_reader
+        return shown.really_changed(view=view, now=now, previous=previous, graph_enabled=bool(self.graph_enabled),
+                                    feed_on=reader is not None and bool(reader.enabled))
 
     def _record_shown(self, run_id: str, line: str, shown: Optional[RunShown]) -> None:
         """In the background: the run's start does not wait for its row in the count."""
@@ -3812,7 +3820,7 @@ class CuriosityInvestigation:
             shown=shown,
             self_test_answer=await self._read_self_test_answer(run_id, self_test_facts),
         )
-        self._record_shown(run_id, LINE_INVESTIGATE, shown)
+        self._record_shown(run_id, LINE_INVESTIGATE, self._really_changed(shown, view=view, now=now_read))
         logger.info("curiosity_personality_cue run=%s %s", run_id, cue_status(personality_cue))
         if juniper_answers:
             logger.info("curiosity_juniper_answers_shown run=%s asks=%s", run_id,
@@ -5875,7 +5883,7 @@ class CuriosityInvestigation:
             shown=shown,
             self_test_answer=await self._read_self_test_answer(run_id, self_test_facts),
         )
-        self._record_shown(run_id, LINE_SELF_INQUIRY, shown)
+        self._record_shown(run_id, LINE_SELF_INQUIRY, self._really_changed(shown, view=view, now=now_read, previous=previous_lived))
         # The run id the previous-definition section actually rendered.
         rendered_prior = rendered_definition_run_id(
             latest,
@@ -7780,7 +7788,6 @@ class CuriosityInvestigation:
         session_id: str,
         user_message: str,
         correlation_id: str,
-        first_reply_id: str | None = None,
     ) -> list[dict[str, Any]] | None:
         """Rehydrate session history + cross-chat blend for a durable chat turn.
 
@@ -7801,8 +7808,6 @@ class CuriosityInvestigation:
                 session_id=session_id,
                 # A re-sent turn must not read its own saved reply as an earlier turn.
                 exclude_correlation_id=correlation_id,
-                # A deeper reply is told its first reply by itself (first_reply), and its message is the one asked now.
-                exclude_parent_id=first_reply_id or "",
                 max_turns=turns,
                 max_age_hours=max_age_hours,
                 enabled=bool(getattr(hub_settings, "HUB_HISTORY_REHYDRATE_ENABLED", True)),
@@ -8997,7 +9002,6 @@ class CuriosityInvestigation:
                         session_id=request.session_id,
                         user_message=request.chat_user_message or request.prompt,
                         correlation_id=request.chat_correlation_id or request.correlation_id,
-                        first_reply_id=deep_parent_of(request.chat_client_meta),
                     )
                 generate_kwargs: dict[str, Any] = {
                     "source": request.source_tag,

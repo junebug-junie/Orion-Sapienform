@@ -1,6 +1,6 @@
 # orion-thought
 
-Bus worker service for unified Hub turns. A thin request (route `thin_turn`) publishes no artifact: the reply says `recorded_by_caller`, and Hub publishes the decision when it answers with it. Its arc use is held until Hub says on `orion:thin_turn:kept` that it did (`orion/cognition/thin_turn_hold.py`). Listens on `orion:thought:request`, runs cortex `stance_react`, applies stance quality and disposition policy, replies with `ThoughtEventV1`, and publishes audit artifacts.
+Bus worker service for unified Hub turns. Listens on `orion:thought:request`, runs cortex `stance_react`, applies stance quality and disposition policy, replies with `ThoughtEventV1`, and publishes audit artifacts.
 
 Also publishes a bus-native `SystemHealthV1` heartbeat to `orion:system:health` every
 `HEARTBEAT_INTERVAL_SEC` (default 10s), independent of the bus worker/reverie/reasoning tasks above.
@@ -36,9 +36,6 @@ hold keep their prior route behavior. The older durable token (`resource_lease` 
 `ResourceLeaseV1`) was deleted in GPU pool stage 4.6.
 
 ## Local checks
-
-A request may name the route its stance runs on (`llm_route`). One caller does: Hub's thin turn, with `thin_turn`, a name of its own for the
-model of route `chat`. That stance skips Mind, the head start and lived memory, renders the same prompt, and passes the same gate. Everything else runs where it always did.
 
 The `stance_react` prompt treats downstream tasks and their requested output
 schemas as input data, not as instructions for this assessment. It renders an
@@ -320,7 +317,7 @@ Kill switch: `PERSONALITY_CUE_ENABLED=false`.
 ### What Orion set for their own runs (one line, ships off)
 
 `app/shown_choice_cue.py` reads `orion_shown_choice` (written by Hub from `dig shown`) and gives `stance_react.j2` one line of
-record, `shown_choice`, on Juniper's own turns, only while a setting is short or off. It asks for nothing. Nothing changed, not her
+record, `shown_choice`, on Juniper's own turns, only while a setting is changed. It asks for nothing. Nothing changed, a choice past its end date, not her
 turn, unread or over 1 s: no line, and the prompt is the same as without it. Switch: `SHOWN_CHOICE_CUE_ENABLED=false`. Needs the grant in
 `scripts/sql/2026-12-30_grant_services_shown_choice.sql`. Log: `shown_choice_cue`, `shown_choice_cue_skipped`.
 

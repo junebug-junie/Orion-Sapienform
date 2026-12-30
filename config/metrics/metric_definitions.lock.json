@@ -2,14 +2,10 @@
   "_comment": "Definition lock for scripts/check_definition_drift.py. Generated, never hand-edited. Regenerate with --update; the resulting diff IS the definition-change alert. Unlike the *_baseline.json ratchets this tracks current truth in both directions -- a definition change is an event, not a defect.",
   "metric_count": 793,
   "_last_change": {
-    "change_count": 5,
-    "high_severity_count": 2,
+    "change_count": 1,
+    "high_severity_count": 1,
     "changes": [
-      "high   removed metric://bus_channel/orion-hub/orion:thin_turn:kept",
-      "high   removed metric://bus_channel/orion-hub/orion:thought:artifact",
-      "medium added metric://bus_channel/orion-harness-governor/orion:harness:run:interject:result:*",
-      "medium added metric://bus_channel/orion-hub/orion:harness:run:interject",
-      "medium added metric://bus_channel/orion-thought/orion:thought:artifact"
+      "high   semantics_changed metric://field_channel/orion-substrate-runtime/node:substrate.feeling.alarm (meaning: \u2026 1.0 when a budgeted feeling_transition is recorded (onset,\u2026\u2026 -> \u2026 1.0 when a feeling_transition that is offered is recorded:\u2026\u2026)"
     ]
   },
   "definitions": {
@@ -5361,7 +5357,7 @@
       "registry_source": "config/field/field_channel_glossary.v1.yaml"
     },
     "metric://field_channel/orion-substrate-runtime/node:substrate.feeling.alarm": {
-      "meaning": "ALARM (feeling news; orion.feeling.attention): fires 1.0 when a budgeted feeling_transition is recorded (onset, escalation, valence_up, valence_shift, stagnation, recovered; at most 8 per local day, 30 min apart). Continuous valence and activation never compete. FalkorDB node only.",
+      "meaning": "ALARM (feeling news; orion.feeling.attention): fires 1.0 when a feeling_transition that is offered is recorded: an onset, escalation or recovered in the larger half of its own kind over 30 days, and not only about the body; changes are at least 30 min apart, with no daily limit. With FEELING_NOTICED_ENABLED off, every stored change is offered, at most 8 per local day. Continuous valence and activation never compete. FalkorDB node only.",
       "value_kind": "trigger",
       "rest": "0.0 = no feeling news this tick. The continuous Feeling readout is not the value.",
       "rest_range": [

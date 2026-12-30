@@ -4,7 +4,8 @@
 --   transitions      rows stored in the last 7 days, and after FEELING_ATTENTION_ENABLED was on (the node's first reading)
 --   pulsed           a 1.0 was recorded for it within 6 min
 --   missed_warming   no 1.0, and the node had fewer than 200 readings then
---   missed_other     no 1.0 for any other reason: service down, Redis write or read failed, news already stale
+--   missed_other     no 1.0 for any other reason: service down, Redis write or read failed, news already stale. Since
+--                    FEELING_NOTICED_ENABLED: also every stored change that was not offered to Attention, on purpose
 --   missed_unknown   no 1.0, and too few readings are still stored to tell those two apart (they are deleted after 7 days)
 --   met_a_contest    it was eligible in a stored contest within 300 s of the 1.0. The share to read is won / met_a_contest
 --   ranked_first     it was first in the ranking of at least one of them. That is not a win yet: the choice after the

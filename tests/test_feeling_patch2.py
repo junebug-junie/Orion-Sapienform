@@ -77,19 +77,15 @@ def test_understanding_may_cite_a_feeling_transition_with_its_fields():
     assert not hole.readable and hole.reason == "fields_missing"
 
 
-def test_a_win_finds_the_transition_that_fired_not_an_older_one():
-    """The lookup takes the newest row in its look-back. Nothing newer than the row that fired can exist while its 1.0
-    can still win (the minimum gap), and that row is still inside the look-back."""
+def test_one_pulse_is_over_before_the_next_can_fire():
+    """orion-substrate-runtime names a win after the last pulse it wrote. That holds while no two pulses can overlap."""
     from datetime import timedelta
 
     from orion.attention.sustained import EVENT_ORIENTING_WINDOW_SEC
     from orion.feeling.news import MIN_GAP
 
-    win_evidence = (REPO / "services/orion-durable-runs/app/attention_win_evidence.py").read_text()
-    assert "\nLOOK_BACK = timedelta(minutes=30)\n" in win_evidence
     # News up to one window old may fire, and the 1.0 may win for one window more.
-    oldest_win = timedelta(seconds=2 * EVENT_ORIENTING_WINDOW_SEC)
-    assert oldest_win < MIN_GAP and oldest_win < timedelta(minutes=30)
+    assert timedelta(seconds=2 * EVENT_ORIENTING_WINDOW_SEC) < MIN_GAP
 
 
 def test_understanding_holdback_is_half_by_trigger():

@@ -55,7 +55,22 @@ def test_a_changed_room_names_what_is_new_and_gone_and_a_dead_camera_is_not_a_ch
     assert find("node:substrate.perception", SCENE_SQL=[{"recent": True, "labels": ["a"]}, {"recent": False, "labels": ["a"]}]) is None
 
 
-@pytest.mark.parametrize("source", [*ev.SERIES, *ev.JOINT_FAMILY, *ev.LABEL_KIND, "node:substrate.strain", "world:hub",
+def test_a_feeling_win_tells_the_change_that_won_or_nothing():
+    asked = []
+
+    class Rows(Conn):
+        async def execute(self, sql, params):
+            asked.append((sql, params))
+            return await super().execute(sql, params)
+
+    conn = Rows({ev.FEELING_SQL: [{"event_id": "feeling_transition:tx1", "label": "feeling onset: x"}],
+                 ev.LABEL_SQL: [{"event_id": "feeling_transition:small", "label": "a later, small change"}]})
+    got = asyncio.run(ev.find(conn, "node:substrate.feeling", T, "tx1"))
+    assert got.ref == "temporal_self_event:feeling_transition:tx1" and asked[0][1]["transition_id"] == "tx1"
+    assert asyncio.run(ev.find(conn, "node:substrate.feeling", T)) is None and len(asked) == 1  # an old row carries no id
+
+
+@pytest.mark.parametrize("source", [ev.FEELING_NODE_ID, *ev.SERIES, *ev.JOINT_FAMILY, *ev.LABEL_KIND, "node:substrate.strain", "world:hub",
                                     "node:substrate.perception", "node:substrate.perception_walkway", "node:something.new"])
 def test_no_row_means_no_offer_never_a_bare_label(source):
     assert find(source) is None

@@ -461,13 +461,13 @@ channels:
   # >= 30 min apart. Written by worker.py::_strain_attention_tick every 30 s
   # (0.0 when no event, nothing while the regulation reading is unknown).
   # FalkorDB node only. Spec docs/superpowers/specs/2026-10-20-strain-loop-design.md.
-  # Feeling Patch 2: budgeted feeling_transition news. Continuous valence never competes.
+  # Feeling Patch 2: feeling_transition news. Continuous valence never competes.
   - node: "node:substrate.feeling"
     producer: orion-substrate-runtime
     channel: alarm
     level: [node]
     category: physical_substrate
-    meaning: "ALARM (feeling news; orion.feeling.attention): fires 1.0 when a budgeted feeling_transition is recorded (onset, escalation, valence_up, valence_shift, stagnation, recovered; at most 8 per local day, 30 min apart). Continuous valence and activation never compete. FalkorDB node only."
+    meaning: "ALARM (feeling news; orion.feeling.attention): fires 1.0 when a feeling_transition that is offered is recorded: an onset, escalation or recovered in the larger half of its own kind over 30 days, and not only about the body; changes are at least 30 min apart, with no daily limit. With FEELING_NOTICED_ENABLED off, every stored change is offered, at most 8 per local day. Continuous valence and activation never compete. FalkorDB node only."
     trend_source: "substrate_node_signal_history WHERE node_id = 'node:substrate.feeling' (kind alarm)"
     consumers:
       - "orion.attention.world_first:judge_candidate"

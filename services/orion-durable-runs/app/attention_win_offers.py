@@ -286,7 +286,7 @@ class AttentionWinOffers:
                      late: bool = False) -> None:
         failed = False
         try:
-            found = None if late or win.source in wo.OWN_PATH else await ev.find(conn, win.source, win.won_at)
+            found = None if late or win.source in wo.OWN_PATH else await ev.find(conn, win.source, win.won_at, win.transition_id)
         except Exception as exc:  # noqa: BLE001 -- a broken lookup costs this win, not the reader
             self._error("lookup", exc)
             found, failed = None, True

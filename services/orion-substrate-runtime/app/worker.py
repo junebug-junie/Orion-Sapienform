@@ -2624,15 +2624,7 @@ class BiometricsSubstrateWorker:
 
         now = datetime.now(timezone.utc)
         try:
-            client = getattr(self, "_feeling_redis", None)
-            if client is None:
-                import redis
-
-                client = redis.Redis.from_url(
-                    self._settings.orion_bus_url, socket_timeout=2.0, socket_connect_timeout=2.0
-                )
-                self._feeling_redis = client
-            news = parse_news(client.get(FEELING_NEWS_REDIS_KEY))
+            news = parse_news(self._feeling_redis_client().get(FEELING_NEWS_REDIS_KEY))
         except Exception as exc:  # noqa: BLE001
             self._feeling_redis = None
             logger.warning("substrate_feeling_news_read_failed err=%s", exc)
@@ -2646,6 +2638,7 @@ class BiometricsSubstrateWorker:
                 if already_fired(news, self._feeling_last_event_at):
                     # One transition orients once: a restart inside its window must not write a second 1.0.
                     self._feeling_last_seen_id = str(news["transition_id"])
+                    self._feeling_pulse = (news, self._feeling_last_event_at)
             self._feeling_seeded = True
         n = self._store.count_alarm_signal_history(node_id=FEELING_NODE_ID, since=now - WINDOW_7D)
         last_id = getattr(self, "_feeling_last_seen_id", None)
@@ -2656,6 +2649,9 @@ class BiometricsSubstrateWorker:
         warming = n < DEFAULT_MIN_READINGS
         new_event = bool(seen and seen != last_id and value == EVENT_VALUE and not warming)
         if new_event:
+            # Before the write: a contest in another thread can meet the 1.0 the moment it lands. The pulse before this one is
+            # over by now (the minimum gap is longer than the window), so nothing else can win under this name.
+            self._feeling_pulse = (news, now)
             if not self._write_signal_node(
                 node_id=FEELING_NODE_ID, value=EVENT_VALUE, now=now, reducer_key="feeling_news"
             ):
@@ -2678,6 +2674,54 @@ class BiometricsSubstrateWorker:
         self._write_signal_node(
             node_id=FEELING_NODE_ID, value=REST_VALUE, now=now, reducer_key="feeling_news",
         )
+
+    def _feeling_redis_client(self) -> Any:
+        client = getattr(self, "_feeling_redis", None)
+        if client is None:
+            import redis
+
+            client = redis.Redis.from_url(
+                self._settings.orion_bus_url, socket_timeout=2.0, socket_connect_timeout=2.0
+            )
+            self._feeling_redis = client
+        return client
+
+    def _name_the_feeling_that_won(self, projection: Any, now: datetime) -> dict[str, Any] | None:
+        """Attention went to the feeling node: put the id of the change that made its pulse in the contest row, and return
+        that news. None: another loop or none was selected, or the pulse can not be named (never a guess)."""
+        from orion.attention.sustained import EVENT_ORIENTING_WINDOW_SEC
+        from orion.feeling.attention import FEELING_NODE_ID, WON_ID_KEY
+
+        # The SELECTED loop. The ranking's first can still lose to chat, a goal loop or "none".
+        if FEELING_NODE_ID not in (projection.attended_node_ids or ()) or not self._settings.feeling_noticed_enabled:
+            return None
+        news, fired_at = getattr(self, "_feeling_pulse", None) or (None, None)
+        # The node keeps its 1.0 until the first tick after the window.
+        longest = EVENT_ORIENTING_WINDOW_SEC + float(self._settings.feeling_attention_tick_interval_sec)
+        contest = projection.frame.debug.get("world_first")
+        if news is None or (now - fired_at).total_seconds() > longest or not isinstance(contest, dict):
+            logger.warning("substrate_feeling_won_unnamed loop=%s", projection.selected_open_loop_id)
+            return None
+        contest[WON_ID_KEY] = news["transition_id"]
+        return news
+
+    def _hand_on_the_feeling_that_won(self, news: dict[str, Any], won_at: datetime) -> None:
+        """Redis orion:feeling:won, once per transition. A failure is logged and the contest goes on."""
+        import json
+
+        from orion.feeling.attention import FEELING_WON_REDIS_KEY, FEELING_WON_TTL_SEC, parse_news, won_from_news
+
+        try:
+            client = self._feeling_redis_client()
+            # Read back, not remembered: a restart must not hand the same feeling on again. The key outlives the pulse.
+            before = parse_news(client.get(FEELING_WON_REDIS_KEY))
+            if before is not None and before["transition_id"] == news["transition_id"]:
+                return
+            client.set(FEELING_WON_REDIS_KEY, json.dumps(won_from_news(news, won_at)), ex=FEELING_WON_TTL_SEC)
+            logger.info("substrate_feeling_won transition_id=%s", news["transition_id"])
+        except Exception as exc:  # noqa: BLE001
+            self._feeling_redis = None
+            logger.warning("substrate_feeling_won_write_failed transition_id=%s err=%s", news["transition_id"], exc)
 
     async def _feeling_attention_tick_loop(self) -> None:
         interval = float(self._settings.feeling_attention_tick_interval_sec)
@@ -4101,6 +4145,11 @@ class BiometricsSubstrateWorker:
                         asyncio.create_task(self._maybe_trigger_room_arrival_look())
             except Exception:  # noqa: BLE001 -- a counter must not cost the broadcast
                 logger.debug("substrate_street_win_count_failed", exc_info=True)
+            feeling_won = None
+            try:
+                feeling_won = self._name_the_feeling_that_won(projection, tick_now)
+            except Exception:  # noqa: BLE001 -- a name must not cost the broadcast
+                logger.exception("substrate_feeling_won_name_failed")
             include_hold = False
             if bool(getattr(s, "attention_world_body_enabled", True)):
                 try:
@@ -4139,6 +4188,8 @@ class BiometricsSubstrateWorker:
                     )
                     self._contest_row_missing = False
                     acted_unlogged = None
+                    if feeling_won is not None and stored is not False:
+                        self._hand_on_the_feeling_that_won(feeling_won, tick_now)
                 except Exception:
                     logger.exception("substrate_attention_broadcast_history_persist_failed")
             else:

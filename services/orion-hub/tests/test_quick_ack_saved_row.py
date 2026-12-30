@@ -66,8 +66,14 @@ def test_a_reply_that_answers_two_messages_is_one_row_with_both(monkeypatch, dur
     (item,) = meta["interjections"]
     assert item == {"id": LATER.id, "said_at": LATER.said_at, "prompt_start": 14, "prompt_chars": 17}
     assert turn.prompt[item["prompt_start"]:][:item["prompt_chars"]] == "and the blue one?"
-    assert ANSWERED == [([CHAT, LATER.id], {"answered_in": CHAT, "session_id": "sess-1", "settled": None})]
+    assert ANSWERED == [([CHAT, LATER.id], {"answered_in": CHAT, "session_id": "sess-1", "seen": [LATER.id], "settled": None})]
     assert "blue one" not in str(meta), "her words stand in the row, once"
+
+
+@pytest.mark.parametrize("knew, ack, seen", [(True, "Mm, blue.", [CHAT, LATER.id]), (False, "Mm, blue.", [LATER.id]), (True, None, [CHAT])])
+def test_only_a_line_the_turn_knew_of_can_be_settled_by_its_reply(monkeypatch, knew, ack, seen):
+    _save(monkeypatch, _run(LATER.model_copy(update={"ack": ack}), settles=True), knew_first_reply=knew)
+    assert [kw["seen"] for _, kw in ANSWERED] == [seen]
 
 
 def test_a_third_message_is_found_in_the_prompt_too(monkeypatch):

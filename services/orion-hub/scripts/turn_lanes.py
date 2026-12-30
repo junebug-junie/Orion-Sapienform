@@ -85,6 +85,8 @@ class LaneMessage:
     answered: bool = False
     # Orion said no to it, with or without words. That is an answer.
     declined: bool = False
+    # Orion put it off: no answer yet.
+    deferred: bool = False
     # The page went away before it got a turn.
     dropped: bool = False
     # A first reply is on its way to the page: nothing may confirm hearing after it.
@@ -118,7 +120,7 @@ class LaneMessage:
             return "declined"
         if self.answered or self.answered_in:
             return None
-        return "dropped" if self.dropped else "stopped" if self.stopped else "failed"
+        return "dropped" if self.dropped else "stopped" if self.stopped else "deferred" if self.deferred else "failed"
 
 
 @dataclass(eq=False)
@@ -420,7 +422,7 @@ class ConnectionLanes:
                     **({"answered_in": message.answered_in} if message.answered_in else {}),
                     # No real answer came to it: the page says so under what was said on autopilot.
                     **({"unanswered": message.ended_without_reply, "message_id": message.correlation_id or message.turn_id}
-                       if message.ended_without_reply in ("stopped", "failed") else {}),
+                       if message.ended_without_reply in ("stopped", "failed", "deferred") else {}),
                 }
             )
         except Exception:  # noqa: BLE001 -- a page that left does not need telling

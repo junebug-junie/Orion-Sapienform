@@ -27,7 +27,7 @@ def _of(page, kind: str) -> list[dict]:
 @pytest.fixture
 def small(monkeypatch):
     """The small model, and what Orion's motor has done so far."""
-    world = SimpleNamespace(acks=[], mutters=[], hold=None, line="Mm, one sec.", work=(0, []), doing="", spoke=[], kept=[], ends=[])
+    world = SimpleNamespace(acks=[], mutters=[], hold=None, line="Mm, one sec.", work=(0, []), doing="", spoke=[], kept=[], ends=[], closed=[])
 
     async def ack_line(**kw):
         world.acks.append(kw)
@@ -42,7 +42,8 @@ def small(monkeypatch):
     monkeypatch.setattr(wh, "autopilot_lines", SimpleNamespace(
         ack=lambda message_id, **kw: world.kept.append(("ack", message_id, kw)),
         mutter=lambda message_id, **kw: world.kept.append(("mutter", message_id, kw)),
-        ended=lambda message_id, how: world.ends.append((message_id, how))))
+        ended=lambda message_id, how: world.ends.append((message_id, how)),
+        answered=lambda ids, **kw: world.closed.append((ids, kw.get("seen", ()), kw["answered_in"]))))
     monkeypatch.setattr(wh.quick_ack, "ack_line", ack_line)
     monkeypatch.setattr(wh.quick_ack, "mutter_line", mutter_line)
     monkeypatch.setattr(wh, "get_runtime_activity",
@@ -235,6 +236,61 @@ def test_a_no_of_orions_is_an_answer(hub, small, motor, monkeypatch, words):  # 
         await _until(lambda: page.closed() == ["one"])
         await _until(lambda: small.ends)
         assert {how for _, how in small.ends} == {"declined"} and _closed(page) == {"one": (None, None)}
+    hub(scenario)
+
+
+def test_a_message_orion_puts_off_says_so_and_a_failed_stance_does_not(hub, small, motor, monkeypatch):  # noqa: F811
+    import orion.hub.turn_orchestrator as orch
+
+    async def scenario(page, _model):
+        async def later(websocket, *, correlation_id, user_message, **_kw):
+            how = {"disposition": "defer"} if user_message == "one" else {}
+            return [{"type": "turn_deferred", **how, "reason": "x", "correlation_id": correlation_id}]
+
+        monkeypatch.setattr(orch, "run_unified_turn", later)
+        page.send(_msg("one", **SAVES))
+        page.send(_msg("two", **SAVES))
+        await _until(lambda: page.closed() == ["one", "two"])
+        assert {k: how for k, (how, _) in _closed(page).items()} == {"one": "deferred", "two": "failed"}
+        assert {"deferred", "failed"} == {how for _, how in small.ends}
+    hub(scenario)
+
+
+def test_a_claimed_pull_request_is_an_answer_that_no_turn_wrote(hub, small, motor, monkeypatch):  # noqa: F811
+    import scripts.pr_review_claim_chat as claims
+
+    async def claim(prompt, **_kw):
+        return {"ok": True, "text": "claimed"}
+
+    monkeypatch.setattr(claims, "handle_pr_review_claim_chat", claim)
+
+    async def scenario(page, model):
+        page.send(_msg("review PR 12", **SAVES))
+        await _until(lambda: page.closed() == ["review PR 12"])
+        await _until(lambda: small.closed)
+        assert model.started == small.ends == [] and _closed(page) == {"review PR 12": (None, None)}
+        (ids, seen, answered_in), *_ = small.closed
+        assert ids == [answered_in] and seen == (), "nobody settled the ack: the next turn is told"
+    hub(scenario)
+
+
+def test_a_turn_that_ends_while_its_ack_is_handed_over_never_said_it(hub, small, motor, monkeypatch):  # noqa: F811
+    async def scenario(page, model):
+        asked, go = asyncio.Event(), asyncio.Event()
+
+        async def keep_ack(*_a):
+            asked.set()
+            await go.wait()
+
+        monkeypatch.setattr(wh.quick_ack, "keep_ack", keep_ack)
+        page.send(_msg("one", **SAVES))
+        await _until(lambda: asked.is_set() and model.started)
+        model.crash("one")
+        await _until(lambda: page.closed() == ["one"])
+        go.set()
+        await _until(lambda: small.kept)
+        assert small.kept[0][2]["miss_reason"] == "turn_over" and small.kept[0][2]["line"] is None
+        assert _of(page, "quick_ack") == [] and small.ends[-1] == (model.corr["one"], "failed")
     hub(scenario)
 
 

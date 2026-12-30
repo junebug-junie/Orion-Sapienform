@@ -32,32 +32,34 @@ UPDATE chat_autopilot_line SET turn_end = :turn_end, ended_at = now() WHERE mess
 """
 # The turn that was told of an earlier line died too, so nobody settled it: the next one is told.
 _TELL_AGAIN_SQL = """
-UPDATE chat_autopilot_line SET told_in = NULL WHERE told_in = :message_id AND settled IS DISTINCT FROM 'told_later'
+UPDATE chat_autopilot_line SET told_in = NULL, told_at = NULL WHERE told_in = :message_id AND settled IS DISTINCT FROM 'told_later'
 """
 # A reply that is saved outranks an end that was written while it was still on its way.
 _ANSWERED_SQL = """
 UPDATE chat_autopilot_line SET turn_end = 'answered', ended_at = now(), answered_in = :answered_in,
   session_id = coalesce(session_id, :session_id),
-  settled = CASE WHEN kind = 'ack' AND line IS NOT NULL THEN coalesce(settled, :settled) END
+  settled = CASE WHEN kind = 'ack' AND line IS NOT NULL
+    THEN coalesce(settled, CASE WHEN message_id = ANY(CAST(:seen AS text[])) THEN :settled ELSE 'unseen' END) END
 WHERE message_id = ANY(:message_ids) AND turn_end IS DISTINCT FROM 'answered'
 """
 _TOLD_LATER_SQL = "UPDATE chat_autopilot_line SET settled = 'told_later' WHERE told_in = :answered_in"
-# A line comes back when its turn died, or when the judge said that its reply left something of it standing. Not after a no of
-# Orion's (declined): that is an answer.
+# A line comes back when its turn died or was put off, when the judge said that its reply left something of it standing, or when
+# that reply was written without knowing of it. Not after a no of Orion's (declined): that is an answer.
 _TELL_SQL = """
-UPDATE chat_autopilot_line l SET told_in = :message_id
+UPDATE chat_autopilot_line l SET told_in = :message_id, told_at = now()
 WHERE l.line_id IN (
   SELECT o.line_id FROM chat_autopilot_line o
   WHERE o.session_id = :session_id AND o.kind = 'ack' AND o.line IS NOT NULL AND o.message_id <> :message_id
     AND (o.told_in IS NULL OR o.told_in = :message_id)
-    AND (o.settled = 'open' OR (o.settled IS NULL AND o.turn_end IN ('stopped', 'failed', 'dropped')))
+    AND (o.settled IN ('open', 'unseen') OR (o.settled IS NULL AND o.turn_end IN ('stopped', 'failed', 'dropped', 'deferred')))
   ORDER BY o.said_at LIMIT :most FOR UPDATE)
 RETURNING l.line, l.said_at, l.turn_end,
   left(coalesce((SELECT p.message FROM chat_turn_path p WHERE p.chat_correlation_id = l.message_id),
                 (SELECT c.prompt FROM chat_history_log c WHERE c.correlation_id = coalesce(l.answered_in, l.message_id) LIMIT 1)),
        :her_max) AS her_message
 """
-# Lines whose end was never written: Hub died, or the end was lost. A durable message that still runs is left alone.
+# Lines whose end was never written: Hub died, or the end was lost. A durable message that still runs is left alone. After a new
+# start one minute is enough: a live turn died with the old Hub, and only a reply that was on its way can still be saved.
 _SWEEP_SQL = """
 UPDATE chat_autopilot_line a SET turn_end = e.how, ended_at = now(),
   answered_in = CASE WHEN e.how = 'answered' THEN a.message_id END,
@@ -70,12 +72,24 @@ FROM (
     WHEN (p.chat_correlation_id IS NULL OR p.path = 'live') AND l.said_at < :hub_started THEN 'failed'
     WHEN l.said_at < now() - interval '1 day' THEN 'failed' END AS how
   FROM chat_autopilot_line l LEFT JOIN chat_turn_path p ON p.chat_correlation_id = l.message_id
-  WHERE l.turn_end IS NULL AND l.said_at < now() - interval '10 minutes') e
+  WHERE l.turn_end IS NULL AND (l.said_at < now() - interval '10 minutes'
+    OR (l.said_at < :hub_started AND now() > CAST(:hub_started AS timestamptz) + interval '1 minute'))) e
 WHERE a.line_id = e.line_id AND e.how IS NOT NULL
 """
+# The same for the turn that was told of an earlier line. It may have no line of its own, so its own rows alone do not say it.
+_SWEEP_TOLD_LATER_SQL = """
+UPDATE chat_autopilot_line t SET settled = 'told_later' WHERE t.told_in IS NOT NULL AND t.settled IS DISTINCT FROM 'told_later'
+  AND EXISTS (SELECT 1 FROM chat_history_log c WHERE c.correlation_id = t.told_in AND btrim(coalesce(c.response, '')) <> '')
+"""
 _SWEEP_TOLD_SQL = """
-UPDATE chat_autopilot_line t SET told_in = NULL WHERE t.told_in IS NOT NULL AND t.settled IS DISTINCT FROM 'told_later'
-  AND EXISTS (SELECT 1 FROM chat_autopilot_line d WHERE d.message_id = t.told_in AND d.turn_end IN ('stopped', 'failed', 'declined', 'dropped'))
+UPDATE chat_autopilot_line t SET told_in = NULL, told_at = NULL
+WHERE t.told_in IS NOT NULL AND t.settled IS DISTINCT FROM 'told_later' AND (
+  EXISTS (SELECT 1 FROM chat_autopilot_line d WHERE d.message_id = t.told_in AND d.turn_end <> 'answered')
+  OR EXISTS (SELECT 1 FROM chat_turn_path p WHERE p.chat_correlation_id = t.told_in
+             AND (p.closed_reason IN ('stopped', 'declined') OR p.unanswered_at IS NOT NULL))
+  OR (t.told_at < :hub_started AND now() > CAST(:hub_started AS timestamptz) + interval '1 minute'
+      AND NOT EXISTS (SELECT 1 FROM chat_turn_path p WHERE p.chat_correlation_id = t.told_in AND p.path <> 'live'))
+  OR t.told_at < now() - interval '1 day')
 """
 
 
@@ -130,17 +144,23 @@ class AutopilotLines:
         self._thread.submit(self._run, (_ENDED_SQL, {"message_id": message_id, "turn_end": turn_end}),
                             (_TELL_AGAIN_SQL, {"message_id": message_id}))
 
-    def answered(self, message_ids: Sequence[str], *, answered_in: str, session_id: Any, settled: Optional[bool]) -> None:
-        """A reply is saved. ``settled``: the judge's answer, None when no judge gave one."""
+    def give_back(self, message_id: str) -> None:
+        """This message's turn was told of earlier lines and gave no reply: the next turn is told."""
+        self._thread.submit(self._run, (_TELL_AGAIN_SQL, {"message_id": message_id}))
+
+    def answered(self, message_ids: Sequence[str], *, answered_in: str, session_id: Any, seen: Sequence[str] = (),
+                 settled: Optional[bool] = None) -> None:
+        """A reply came. ``seen``: the messages whose quick ack its turn knew of. ``settled``: what the judge said about those, None
+        when no judge gave an answer. A line that is already closed as answered stays as it is."""
         self._thread.submit(self._run, (_ANSWERED_SQL, {
             "message_ids": list(message_ids), "answered_in": answered_in, "session_id": str(session_id) if session_id else None,
-            "settled": "unknown" if settled is None else "reply" if settled else "open"}), (_TOLD_LATER_SQL, {"answered_in": answered_in}))
+            "seen": list(seen), "settled": "unknown" if settled is None else "reply" if settled else "open"}), (_TOLD_LATER_SQL, {"answered_in": answered_in}))
 
     async def to_settle(self, *, session_id: Any, message_id: str) -> list[HarnessEarlierLineV1]:
         """The earlier lines in this thread that no reply settled. From here on they belong to this message's turn."""
         if not session_id:
             return []
-        asked = self._thread.submit(self._run, (_TELL_SQL, {
+        asked = self._thread.submit(self._run, *self._sweeps(), (_TELL_SQL, {
             "session_id": str(session_id), "message_id": message_id, "most": HARNESS_EARLIER_LINES_MAX,
             "her_max": HER_MESSAGE_MAX_CHARS}))
         try:
@@ -151,10 +171,13 @@ class AutopilotLines:
             self._thread.submit(self._run, (_TELL_AGAIN_SQL, {"message_id": message_id}))
             return []
 
+    def _sweeps(self) -> tuple[tuple[str, Mapping[str, Any]], ...]:
+        started = {"hub_started": self._started}
+        return (_SWEEP_SQL, started), (_SWEEP_TOLD_LATER_SQL, {}), (_SWEEP_TOLD_SQL, started)
+
     async def sweep(self) -> None:
-        """Close the lines whose turn is long over and that nobody closed."""
-        await asyncio.wrap_future(self._thread.submit(
-            self._run, (_SWEEP_SQL, {"hub_started": self._started}), (_SWEEP_TOLD_SQL, {})))
+        """Close the lines whose turn is over and that nobody closed."""
+        await asyncio.wrap_future(self._thread.submit(self._run, *self._sweeps()))
 
 
 autopilot_lines = AutopilotLines()

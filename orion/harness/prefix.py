@@ -316,8 +316,9 @@ def _gap_line(earlier: datetime | None, later: datetime | None) -> str | None:
 _EARLIER_LINE_ENDS = {
     "stopped": "Juniper stopped that turn, so no answer came.",
     "failed": "That turn failed, so no answer came.",
+    "deferred": "You put that turn off, so no answer came.",
     "dropped": "That message never got a turn, so no answer came.",
-    "answered": "You answered, and something of this line was left standing.",
+    "answered": "You answered, but that answer did not settle this line.",
 }
 
 

@@ -18,7 +18,7 @@ Unchanged. Only a message of Juniper's on Hub's chat socket (desk or car) in mod
 1. **A table, one row per autopilot line,** written when the line is said and not at the turn's end: message id, session, kind (`ack` or `mutter`), words, time, how its turn ended, how it was settled. An ack that did not come in time is a row without words and with the reason. It replaces `client_meta.quick_ack` on the chat row. One copy, no fallback.
 2. **Repair in the turn.** The motor prompt says the rule above. A promise that Orion takes on stands in the reply, so the existing promise ledger picks it up from there. Nothing goes into the ledger from the ack alone: Orion did not decide it.
 3. **The judge says if it was settled.** The turn-end judge already reads the ack. It gets one more typed answer: does the reply leave a promise or false claim of the ack standing? "I will get back to you" is settled by the reply itself. If something is left standing, the reply is never reduced to the small note, and the line is marked unsettled.
-4. **A line that nobody settled comes back.** When a turn died, or left something standing, the next turn in that thread is told the line and what happened, and settles it. Once: after a delivered reply that was told, it does not come back.
+4. **A line that nobody settled comes back.** When a turn died or was put off, or left something standing, or was written before it knew of the line, the next turn in that thread is told the line and what happened, and settles it. Once: after a delivered reply that was told, it does not come back. After a no of Orion's it does not come back either: that is an answer. If the turn that was told dies too, the next one is told.
 5. **The page says it.** Under the quick line of a turn that failed or was stopped: no real answer came.
 6. **The chat row.** It says when only the small note was shown. For each extra message it says where in `prompt` that message starts and how long it is.
 7. **Orion's timeline** shows that a turn had autopilot lines and how the turn ended. No words are copied there, as for every other chat turn. Orion gets read access to the table.
@@ -35,3 +35,7 @@ Unchanged. Only a message of Juniper's on Hub's chat socket (desk or car) in mod
 ## Known limit
 
 If Juniper never writes in that thread again, the line is not taken back in words. The page's note stays. Orion does not message her about it.
+
+When the judge fails, nobody knows if the reply settled the line. The row says "unknown", and it does not come back. Orion was told of the line in that turn.
+
+When Hub restarts just as Orion puts a message off, the table can not tell that from a no, so that line does not come back.

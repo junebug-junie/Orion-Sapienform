@@ -371,8 +371,8 @@ class HarnessEarlierLineV1(BaseModel):
 
     line: str = Field(..., min_length=1, max_length=2000)
     said_at: datetime
-    # How its turn ended. 'answered': its reply left something of the line standing.
-    turn_end: Literal["answered", "stopped", "failed", "dropped"]
+    # How its turn ended. 'answered': its reply left something of the line standing, or did not know of it.
+    turn_end: Literal["answered", "stopped", "failed", "deferred", "dropped"]
     # What Juniper had said, short. None when Hub kept no copy.
     her_message: str | None = Field(default=None, max_length=2000)
 

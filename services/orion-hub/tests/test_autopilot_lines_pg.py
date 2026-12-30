@@ -82,7 +82,7 @@ def test_a_reply_that_settles_the_ack_and_one_that_does_not(world):
     for message_id, settled in (("kept", True), ("left", False), ("no-judge", None)):
         world.ack(message_id)
         world.lines.mutter(message_id, session_id=S, line="Still in the logs.")
-        world.lines.answered([message_id], answered_in=message_id, session_id=S, settled=settled)
+        world.lines.answered([message_id], answered_in=message_id, session_id=S, seen=[message_id], settled=settled)
     acks = {r[0]: r[3:6] for r in world.rows() if r[1] != "Still in the logs."}
     assert acks == {"kept": ("answered", "kept", "reply"), "left": ("answered", "left", "open"), "no-judge": ("answered", "no-judge", "unknown")}
     assert {r[3:6] for r in world.rows() if r[1] == "Still in the logs."} == {("answered", m, None) for m in acks}
@@ -113,6 +113,63 @@ def test_when_the_turn_that_was_told_dies_too_the_next_one_is_told(world):
     assert len(world.tell("m3")) == 1
 
 
+def test_a_turn_without_a_line_of_its_own_gives_back_what_it_was_told(world):
+    """The page's HTTP way keeps no quick ack, so no row says that its turn died."""
+    world.ack("m1")
+    world.lines.ended("m1", "stopped")
+    assert len(world.tell("by-http")) == 1 and world.tell("m3") == []
+    world.lines.give_back("by-http")
+    assert len(world.tell("m3")) == 1
+
+
+def test_a_reply_that_did_not_know_of_the_line_leaves_it_for_the_next_turn(world):
+    for message_id in ("late", "read"):
+        world.ack(message_id, line=message_id)
+    world.lines.answered(["read", "late"], answered_in="read", session_id=S, seen=["read"], settled=True)
+    world.lines.answered(["read"], answered_in="read", session_id=S)    # the lane's end, after the save: closed is closed
+    assert dict(world.rows("message_id, settled")) == {"late": "unseen", "read": "reply"}
+    assert [(e.line, e.turn_end) for e in world.tell("next")] == [("late", "answered")]
+    world.lines.answered(["next"], answered_in="next", session_id=S)
+    assert dict(world.rows("message_id, settled"))["late"] == "told_later" and world.tell("after") == []
+
+
+def _started(world, ago: timedelta):
+    world.lines._started = datetime.now(timezone.utc) - ago
+
+
+def test_after_a_new_start_the_next_message_hears_of_it_within_a_minute_or_two(world):
+    world.ack("m1")
+    world.do("update chat_autopilot_line set said_at = now() - interval '3 minutes'")
+    _started(world, timedelta(seconds=20))
+    assert world.tell("m2") == [], "its reply can still be on its way to the row"
+    _started(world, timedelta(seconds=90))
+    assert [e.turn_end for e in world.tell("m3")] == ["failed"]
+
+
+@pytest.mark.parametrize("saved, comes_back, settled", [(True, False, "told_later"), (False, True, None)])
+def test_a_start_in_the_middle_of_the_turn_that_was_told(world, saved, comes_back, settled):
+    world.ack("m1")
+    world.lines.ended("m1", "failed")
+    assert len(world.tell("m2")) == 1
+    if saved:
+        world.do("insert into chat_history_log (correlation_id, prompt, response) values ('m2', 'q', 'a')")
+    world.do("update chat_autopilot_line set told_at = now() - interval '3 minutes'")
+    _started(world, timedelta(seconds=90))
+    world.sweep()
+    assert world.rows("settled, told_in") == [(settled, "m2" if saved else None)]
+    assert bool(world.tell("m3")) is comes_back
+
+
+def test_a_durable_turn_that_still_runs_after_a_new_start_keeps_what_it_was_told(world):
+    world.ack("m1")
+    world.lines.ended("m1", "failed")
+    assert len(world.tell("m2")) == 1
+    world.do("insert into chat_turn_path (chat_correlation_id, path, session_id) values ('m2', 'durable', 'thread-1')")
+    world.do("update chat_autopilot_line set told_at = now() - interval '3 minutes'")
+    _started(world, timedelta(seconds=90))
+    assert world.tell("m3") == []
+
+
 def test_at_most_five_at_once_oldest_first_and_the_rest_later(world):
     for n in range(7):
         world.ack(f"m{n}", line=f"line {n}")
@@ -122,7 +179,7 @@ def test_at_most_five_at_once_oldest_first_and_the_rest_later(world):
     assert [e.line for e in world.tell("after")] == ["line 5", "line 6"]
 
 
-@pytest.mark.parametrize("end, comes_back", [("dropped", True), ("declined", False)])
+@pytest.mark.parametrize("end, comes_back", [("dropped", True), ("deferred", True), ("declined", False)])
 def test_a_no_is_an_answer_and_a_message_without_a_turn_is_not(world, end, comes_back):
     world.ack("m1")
     world.lines.ended("m1", end)
@@ -156,14 +213,14 @@ def test_a_miss_is_one_row_with_its_reason_and_never_comes_back(world):
 def test_one_reply_that_answers_two_messages_ends_both(world):
     world.ack("m1", line="one")
     world.ack("m2", line="two")
-    world.lines.answered(["m1", "m2"], answered_in="m1", session_id=S, settled=True)
+    world.lines.answered(["m1", "m2"], answered_in="m1", session_id=S, seen=["m1", "m2"], settled=True)
     assert {r[3:6] for r in world.rows()} == {("answered", "m1", "reply")}
 
 
 def test_a_saved_reply_outranks_an_end_that_came_before_it(world):
     world.ack("m1", session_id=None)
     world.lines.ended("m1", "failed")
-    world.lines.answered(["m1"], answered_in="m1", session_id=S, settled=True)
+    world.lines.answered(["m1"], answered_in="m1", session_id=S, seen=["m1"], settled=True)
     world.lines.ended("m1", "stopped")
     assert world.rows("turn_end, settled, session_id") == [("answered", "reply", S)]
 
@@ -224,7 +281,7 @@ def test_hub_writes_it_with_its_own_login_and_orion_reads_it(engine, caplog):
         with as_orion.connect() as conn:
             named = [c[0] for c in conn.exec_driver_sql("select column_name from information_schema.columns "
                                                         "where table_name = 'chat_autopilot_line'")]
-            assert len(named) == 13, "every column is in the grant"
+            assert len(named) == 14, "every column is in the grant"
             assert conn.exec_driver_sql("select settled from chat_autopilot_line").scalars().all() == ["told_later"]
         with pytest.raises(sqlalchemy.exc.ProgrammingError, match="permission denied"), as_orion.begin() as conn:
             conn.exec_driver_sql("update chat_autopilot_line set line = 'x'")

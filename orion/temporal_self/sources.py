@@ -229,6 +229,7 @@ def chat_turn(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 | None
 
 AUTOPILOT_ENDS = {"answered": "and the turn answered", "stopped": "and Juniper stopped the turn before a reply",
                   "failed": "and the turn failed with no reply", "declined": "and Orion declined",
+                  "deferred": "and Orion put the turn off",
                   "dropped": "and the message never got a turn"}
 
 
@@ -242,7 +243,7 @@ def autopilot_turn(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 |
     if end not in AUTOPILOT_ENDS or acks + mutters < 1:
         return None
     said = " and ".join(p for p in ("a quick ack" if acks else "", f"{mutters} mutter{'s' if mutters > 1 else ''}" if mutters else "") if p)
-    left = " and left something of the quick ack unsettled" if row.get("settled") == "open" else ""
+    left = " and left something of the quick ack unsettled" if row.get("settled") in ("open", "unseen") else ""
     return _event(
         kind="autopilot_turn", table="chat_autopilot_line", ref=row.get("message_id"), at=row.get("ended_at"), tz_name=tz_name,
         correlation_id=row.get("message_id") or None, subject_ref=None,

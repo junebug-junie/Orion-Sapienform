@@ -93,7 +93,7 @@ def test_the_motor_is_told_the_rule_for_what_it_said_and_for_what_was_left_from_
     assert "do it, take it on in your own words, or take it back. Saying nothing about it is not allowed." in said
     told = _prompt(earlier_lines=EARLIER)
     assert 'to her message "the bins, please", you said: "I will remind you at four." Juniper stopped that turn' in told
-    assert 'You answered, and something of this line was left standing.' in told
+    assert 'You answered, but that answer did not settle this line.' in told
     assert told.index("which bench?") < told.index("<earlier_lines>") and "Saying nothing about a promise is not allowed" in told
     assert "<earlier_lines>" not in said and _prompt(earlier_lines=[]) == _prompt()
 

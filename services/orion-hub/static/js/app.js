@@ -3403,6 +3403,9 @@ document.addEventListener("DOMContentLoaded", () => {
     turns.forEach((turn) => {
       if (turn.node) turnsOnPage.add(turn.id);
       if (turn.node && !turn.stopped) turnsLost.set(turn.id, turn);
+      ackedTurns.forEach((acked, corr) => {
+        if (acked === turn) window.OrionQuickAck.noAnswer(conversationDiv, corr, turn.stopped ? 'stopped' : 'lost');
+      });
       if (turn.stopped) {    // Hub took her Stop: its closing frame went to the socket that is gone
         finishTurn(turn, { note: 'stopped', repaint: false });
         return;
@@ -3441,7 +3444,10 @@ document.addEventListener("DOMContentLoaded", () => {
       if (!turn) return;
       const back = (items || []).some((other) => other.correlation_id === item.running);
       ackedTurns.set(item.correlation_id, turn);
-      if (back) turnsMaybeRead.set(turn, item);
+      if (back) {
+        turnsMaybeRead.set(turn, item);
+        window.OrionQuickAck.mayStillCome(conversationDiv, item.correlation_id);
+      }
       noteOnClock(turn, back ? 'maybe read' : 'connection lost', back
         ? 'The connection dropped while this waited. Orion may have read it while working on your message before it. The reply to that one tells: wait for it before you send this again.'
         : 'The connection dropped. Orion may have read this while working on your message before it. That reply is saved, but it will not show up here.');

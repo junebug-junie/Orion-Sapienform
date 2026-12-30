@@ -22,16 +22,19 @@ create table if not exists chat_autopilot_line (
     -- Why there are no words: too_slow, empty, failed, no_bus, turn_over.
     miss_reason text,
     said_at timestamptz not null,
-    -- NULL while the turn runs. 'dropped': the page went away before the message got a turn.
-    turn_end text check (turn_end in ('answered', 'stopped', 'failed', 'declined', 'dropped')),
+    -- NULL while the turn runs. 'dropped': the page went away before the message got a turn. 'declined': Orion said no.
+    -- 'deferred': Orion put it off.
+    turn_end text check (turn_end in ('answered', 'stopped', 'failed', 'declined', 'deferred', 'dropped')),
     ended_at timestamptz,
     -- The message whose reply answered this one. Another id than message_id when it was read by a turn that already ran.
     answered_in text,
     -- Acks with words only. 'reply': the judge says that the reply settled it. 'open': the judge says that something of it still
-    -- stands. 'unknown': answered, and no judge said. 'told_later': a later turn was told of it, and its reply reached her.
-    settled text check (settled in ('reply', 'open', 'unknown', 'told_later')),
-    -- The later message whose turn was told of this line. Empty again when that turn dies.
+    -- stands. 'unseen': the reply was written without knowing of the line. 'unknown': answered, and no judge said. 'told_later': a
+    -- later turn was told of it, and its reply reached her.
+    settled text check (settled in ('reply', 'open', 'unseen', 'unknown', 'told_later')),
+    -- The later message whose turn was told of this line, and when. Empty again when that turn dies.
     told_in text,
+    told_at timestamptz,
     created_at timestamptz not null default now(),
     check ((line is null) <> (miss_reason is null)),
     check (kind = 'ack' or line is not null)
@@ -41,4 +44,5 @@ create index if not exists idx_chat_autopilot_line_message on chat_autopilot_lin
 create index if not exists idx_chat_autopilot_line_session on chat_autopilot_line (session_id, said_at);
 create index if not exists idx_chat_autopilot_line_said_at on chat_autopilot_line (said_at desc);
 create index if not exists idx_chat_autopilot_line_ended_at on chat_autopilot_line (ended_at);
+create index if not exists idx_chat_autopilot_line_running on chat_autopilot_line (said_at) where turn_end is null;
 create index if not exists idx_chat_autopilot_line_told_in on chat_autopilot_line (told_in) where told_in is not null;

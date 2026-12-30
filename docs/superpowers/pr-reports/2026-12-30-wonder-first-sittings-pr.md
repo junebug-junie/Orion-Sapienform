@@ -46,7 +46,7 @@ Orion wonders is a place where Orion can think about hard questions, take a posi
 
 - Added: `WonderBindingV1.page_turn: bool = False`. The model ignores unknown fields, so an older governor would drop it in silence. The governor's `/health` now lists the fields it knows (`wonder_binding_fields`), and Hub starts no sitting until that list holds every field Hub sends.
 - Removed: `WonderBindingV1.kind`. Hub sent it and nothing read it.
-- `wonder_sitting.outcome_reason` says `a no with more after it` for a no that may have been a yes, and `unreadable.page_messages` counts the messages a page was joined from.
+- `wonder_sitting.outcome_reason` says `a no with more after it` for a no that may have been a yes, `unreadable.page_messages` counts the messages a page was joined from, and `unreadable.page_left_out` lists what a page over its length lost.
 - No migration, grant or env key.
 
 ## Evidence from the live system
@@ -59,7 +59,7 @@ Orion wonders is a place where Orion can think about hard questions, take a posi
 ## Tests run
 
 ```text
-pytest orion/harness orion/curiosity orion/wonder orion/fcc orion/schemas orion/evals/tests   2911 passed, 38 skipped
+pytest orion/harness orion/curiosity orion/wonder orion/fcc orion/schemas orion/evals/tests   2916 passed, 38 skipped
 pytest services/orion-hub/tests -k "wonder or curiosity", with a throwaway Postgres            941 passed, 28 skipped
 pytest services/orion-harness-governor/tests                                                   177 passed, 1 failed
 ```
@@ -98,6 +98,15 @@ Orion still approves. Four questions, three changes:
 3. A cut-short turn is asked again from the start, on purpose, and turns already saved are kept. The reason is in `wonder_sitting.unreadable.last_stop`. No change.
 4. Nothing checked that a named field is read. A test now does, and it found one that was not (`kind`), which is gone. Hub's check runs once per sitting: see Risks.
 
+## Orion's review, round 3
+
+Orion approves the merge. Two questions, two changes:
+
+1. Would a sentence about a call lose everything after the tag? Yes, it would have. A call is now told from a sentence by its form. In quotes, in code or inside a sentence, `<tool_call>` is Orion's prose and stays. A call that never ran, whole or cut off, still sends the page back to be asked again.
+2. Which half of a long page survives, and how would Orion know? `wonder_sitting.unreadable.page_left_out` now says which end was dropped, how many characters, and how it began. The rule for choosing is the same as before: see Risks.
+
+A second code review read this change alone and found four faults in its first version, all fixed with tests: a cut-off call could be saved as the page, a pick written after a call was lost, a closing quote hid a real call, and some quoted calls were still refused.
+
 ## Restart required
 
 `orion-harness-governor` and `orion-hub`, with Juniper's yes. The full list of services comes from the deploy check at pull time.
@@ -105,6 +114,8 @@ Orion still approves. Four questions, three changes:
 ## Risks / concerns
 
 - Severity: medium. The resume on a real wonder session has only been tested with a stand-in process. Mitigation: read the first sitting after the deploy.
+- Severity: low. Whether `<tool_call>` is a call or Orion's own sentence is read from its form. An unquoted call written out in full on its own line is taken as a call, so a page that shows one outside quotes or code is asked again.
+- Severity: low. When a page with a hand in it runs over 2,500 characters and the words after the hand are at least half, they are taken as the page written again, and the start is dropped. If they were a continuation, the page loses its start. The sitting's record says so, and the whole turn stays in `wonder_turn`.
 - Severity: low. Hub checks the governor's fields when a sitting is queued, not before each turn. Only rolling the governor back to an older version in the middle of a sitting would slip past it.
 
 ## Check after the deploy

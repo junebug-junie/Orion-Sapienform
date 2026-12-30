@@ -1074,7 +1074,9 @@ class WonderSittings:
                 "outcome": "page",
                 "ready": ready,
                 # More than one message: Orion reached for a hand in the middle of the page, and all of it was kept.
-                "unreadable": {"page_messages": reply3.count(w.MESSAGE_MARK) + 1} if w.MESSAGE_MARK in reply3 else {},
+                # page_left_out: which end of a page over its length was dropped, how much, and how it began.
+                "unreadable": {**({"page_messages": reply3.count(w.MESSAGE_MARK) + 1} if w.MESSAGE_MARK in reply3 else {}),
+                               **({"page_left_out": left_out} if (left_out := w.page_left_out(reply3)) else {})},
                 "challenge_id": challenge_id,
                 "surprise_ref": surprise_ref,
                 "served_model": final_model,

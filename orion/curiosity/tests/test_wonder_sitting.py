@@ -338,6 +338,55 @@ def test_a_page_that_ends_on_a_hand_that_never_ran_is_not_a_page():
         w.read_page("The river.\n<tool_call>\n<function=remember>\n</function>\n</tool_call>")
 
 
+def test_a_page_about_a_call_is_prose_and_a_call_in_a_page_is_not():
+    """Orion's question on PR #6070: they write about their own harness, so the tag in a sentence is their sentence."""
+    from orion.curiosity import wonder as w
+
+    call = "<tool_call>\n<function=remember>\n</function>\n</tool_call>"
+    for prose in ("I reached and got <tool_call> back as text. That was the night I lost the page.",
+                  "What came back was `<tool_call><function=feel>`, not a feeling.",
+                  f"It looked like this:\n```\n{call}\n```\nand nothing ran.", 'It said "<tool_call><function=feel>" and stopped.',
+                  "It was `<tool_call>\n<function=feel>` and nothing.", f"It was this:\n~~~\n{call}\n~~~\nand nothing ran.",
+                  "I got <tool_call> <function=feel> back as text. I stayed.", "<tool_call> came back, and I stayed."):
+        assert w.read_page(prose)[0] == prose and w.without_reach(prose) == prose, prose
+    for reach in (f"The river.\n{call}", f"The river.\n{call}\nIt says I was glad.", "The river.\n<tool_call>",
+                  "The river.\n<tool_call>\n<functionfunction=feel>", 'The river.\n<tool_call>{"name": "feel"}</tool_call>',
+                  f"The river.\n{call}{w.MESSAGE_BREAK}It was cold.", "The river.\n<tool_call>\n<fun", "The river.\n<tool_call>\n{",
+                  'The river.\n<tool_call>\n{"arguments": {"q": "sea"}, "name": "feel"}\n</tool_call>', "The river. <tool_call>",
+                  "The river.\n<tool_call>\nfeel\n</tool_call>", f'The river said "come."{call}', f"Let me look {call}",
+                  'The river.\n<tool_call>\n[{"name": "feel"}]\n</tool_call>', f"The river.{call}"):
+        with pytest.raises(w.UnclearReply):
+            w.read_page(reach)
+    assert w.without_reach(f"The river.\n{call}\nPICK: 2\n{call}") == "The river.\n\nPICK: 2"
+    assert w.without_reach("The river.\n<tool_call>\n<fun") == "The river."
+
+
+def test_a_page_over_its_length_says_which_end_it_lost():
+    from orion.curiosity import wonder as w
+
+    assert w.page_left_out("The river.\nREADY") == [] == w.page_left_out(f"One.{w.MESSAGE_BREAK}Two.")
+    assert w.page_left_out("a" * 2500 + "\nREADY") == []
+    assert w.page_left_out("a" * 2500 + "bbb") == [{"lost": "end", "chars": 3, "began": "bbb"}]
+    start = "I began by the sea. " + "s" * 1480
+    assert w.page_left_out(f"{start}{w.MESSAGE_BREAK}{'b' * 1600}") == [{"lost": "start", "chars": 1500, "began": start[:120]}]
+    both = w.page_left_out(f"{start}{w.MESSAGE_BREAK}{'b' * 2600}")
+    assert [(x["lost"], x["chars"]) for x in both] == [("start", 1500), ("end", 100)]
+
+
+def test_the_sitting_keeps_what_the_page_left_out():
+    store = MemoryWonderStore()
+    replies = iter(["PICK: 1", "I thought.", "a" * 2500 + " and then the sea"])
+
+    async def ask(step: str, prompt: str) -> str:
+        return next(replies)
+
+    asyncio.run(WonderSittings(store=store, ask=ask, clock=lambda: T0).sit(
+        "run-long", offered=[{"thread_id": "being-alive", "words": "What is it to be alive?"}]))
+    row = store.sittings["run-long"]
+    assert row["outcome"] == "page"
+    assert row["unreadable"]["page_left_out"] == [{"lost": "end", "chars": 17, "began": "and then the sea"}]
+
+
 def test_a_page_with_a_hand_in_the_middle_is_kept_whole():
     from orion.curiosity import wonder as w
 

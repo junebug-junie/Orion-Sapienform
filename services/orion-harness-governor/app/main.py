@@ -14,10 +14,12 @@ from orion.core.bus.rpc_health_publish import RpcHealthPublisher
 
 from orion.harness.fcc_warm_pool import WarmPoolConfig, get_warm_pool, start_warm_pool, stop_warm_pool
 from orion.schemas.harness_finalize import HARNESS_RECENT_TURNS_MAX
+from orion.schemas.wonder import WonderBindingV1
 
 from .bus_listener import run_bus_worker
 from .cancel_listener import run_cancel_worker
 from .claude_tools_listener import run_claude_tools_worker
+from .interject_listener import run_interject_worker
 from .sandbox_sync_loop import run_sandbox_sync_loop
 from .settings import settings
 from .wiki_archive_loop import run_wiki_archive_loop
@@ -136,6 +138,8 @@ async def lifespan(app: FastAPI):
     # Own stop flag: this listener stops only after both lanes have finished.
     app.state.cancel_stop_event = asyncio.Event()
     app.state.cancel_task = asyncio.create_task(run_cancel_worker(app.state.cancel_stop_event))
+    # What Juniper says while a turn runs (app/interject_listener.py).
+    app.state.interject_task = asyncio.create_task(run_interject_worker(app.state.cancel_stop_event))
     # Claude's tools in Hub chat (Patch 1b, app/claude_tools_listener.py): its own bus connection and stop flag.
     app.state.claude_tools_stop_event = asyncio.Event()
     app.state.claude_tools_task = asyncio.create_task(run_claude_tools_worker(app.state.claude_tools_stop_event))
@@ -211,6 +215,11 @@ async def lifespan(app: FastAPI):
         cancel_task.cancel()
         with suppress(asyncio.CancelledError):
             await cancel_task
+    interject_task = getattr(app.state, "interject_task", None)
+    if interject_task is not None:
+        interject_task.cancel()
+        with suppress(asyncio.CancelledError, Exception):
+            await interject_task
     warm_task = getattr(app.state, "fcc_warm_pool_task", None)
     if warm_task is not None and not warm_task.done():
         warm_task.cancel()
@@ -302,6 +311,8 @@ async def health() -> JSONResponse:
             "claude_tools_enabled": settings.claude_tools_enabled,
             # Wonder sittings (design section 13): Hub refuses to start a sitting until this is true.
             "wonder_binding": True,
+            # And until this side knows every field Hub sends: the binding drops a field it does not know without a word.
+            "wonder_binding_fields": sorted(WonderBindingV1.model_fields),
         }
     )
 

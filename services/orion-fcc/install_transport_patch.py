@@ -34,10 +34,12 @@ def patch_routes(path):
         "    bind_correlation,\n"
         "    forward_correlation_header,\n"
         "    guard_local_optimizations,\n"
+        "    keep_system_messages_in_place,\n"
         "    prepare_request,\n"
         ")\n\n"
         "guard_local_optimizations()\n"
-        "forward_correlation_header()\n\n"
+        "forward_correlation_header()\n"
+        "keep_system_messages_in_place()\n\n"
         "from . import dependencies",
     )
     text = _replace(

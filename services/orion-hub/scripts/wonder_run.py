@@ -21,7 +21,7 @@ from orion.core.bus.bus_schemas import BaseEnvelope
 from orion.curiosity import wonder as w
 from orion.curiosity import wonder_anchors as wa
 from orion.curiosity import wonder_tension as wt
-from orion.curiosity.wonder_sitting import PostgresWonderStore, WonderSittings, offers_already_shown
+from orion.curiosity.wonder_sitting import PAGE_STEP, PostgresWonderStore, WonderSittings, offers_already_shown
 from orion.durable_runs.turn_identity import wonder_turn_correlation_id
 from orion.dig.day_letter import MARKED_SQL, mark_of_row, under_mark
 from orion.llm.routes import WONDER_ROUTE, WONDER_ROUTE_FCC_MODEL_LABEL
@@ -33,6 +33,7 @@ from orion.schemas.harness_finalize import ContextExecPermissionV1, HarnessRunRe
 from orion.schemas.personality import PERSONALITY_CHOICE_CHANNEL, PERSONALITY_CHOICE_KIND
 from orion.schemas.thought import StanceHarnessSliceV1, ThoughtEventV1
 from orion.schemas.wonder import WONDER_NOT_IDLE, WonderBindingV1
+from orion.harness.cut_short import is_cut_short_reply
 from orion.wonder.hands import scrub
 from scripts.curiosity_ask_juniper import confirm_wonder_answers, release_wonder_answers, take_wonder_answers
 from scripts.harness_governor_client import HarnessGovernorClient
@@ -46,7 +47,8 @@ NOW_READER_ORGAN = "wonder"
 
 
 async def governor_supports_wonder_binding(governor_url: str) -> bool:
-    """Section 13 deploy safety: Hub refuses to start a sitting until the governor reports wonder_binding=true."""
+    """Section 13 deploy safety: Hub refuses to start a sitting until the governor reports wonder_binding=true, and every
+    field this Hub sends. An older governor would drop a new one in silence."""
     url = (governor_url or "").strip().rstrip("/")
     if not url:
         return False
@@ -56,7 +58,8 @@ async def governor_supports_wonder_binding(governor_url: str) -> bool:
         if resp.status_code != 200:
             return False
         data = resp.json()
-        return bool(isinstance(data, dict) and data.get("wonder_binding") is True)
+        return bool(isinstance(data, dict) and data.get("wonder_binding") is True
+                    and set(WonderBindingV1.model_fields) <= set(data.get("wonder_binding_fields") or ()))
     except Exception:  # noqa: BLE001
         return False
 
@@ -226,12 +229,12 @@ async def run_wonder_grounded_turn(
     token: str,
     hub_url: str,
     holding: str,
-    kind: str,
     allow_living_it: bool,
     gpu_lease: Optional[GpuLeaseRefV1],
     timeout_sec: float,
     now: datetime,
     corr: Optional[str] = None,
+    page_turn: bool = False,
 ) -> tuple[str, Optional[str]]:
     """Run one grounded Orion turn through orion-harness-governor with wonder_binding.
 
@@ -243,13 +246,13 @@ async def run_wonder_grounded_turn(
         sitting_id=sitting_id,
         turn_n=turn_n,
         turn_id=corr,
-        kind="take_a_stand" if kind == "take_a_stand" else "open_out",
         hub_url=hub_url,
         token=token,
         place="athena",
         when=now.astimezone(DENVER).strftime("%Y-%m-%d %H:%M %Z"),
         holding=holding,
         allow_living_it=allow_living_it,
+        page_turn=page_turn,
     )
     thought = ThoughtEventV1(
         event_id=f"wonder:{sitting_id}:{turn_n}",
@@ -295,6 +298,8 @@ async def run_wonder_grounded_turn(
     text = str(run.final_text or "").strip()
     if not text:
         raise RuntimeError(f"wonder_turn_empty:{run.grounding_status or run.compliance_verdict}")
+    if is_cut_short_reply(text, run.grounding_status):  # the harness's own words for a turn that stopped, never Orion's
+        raise RuntimeError(f"wonder_turn_cut_short:{run.grounding_status}")
     return text, run.fcc_served_model
 
 
@@ -540,7 +545,6 @@ async def execute_wonder_sitting_run(
         due_thread = next(t for t in await store.list_threads() if t["thread_id"] == saved["thread_id"])
     else:
         due_thread = await store.find_thread_due_for_closing()
-    kind = "take_a_stand" if due_thread is not None else "open_out"
 
     token = register_sitting_token(run_id, allow_living_it=False)
     served_model_holder: dict[str, Optional[str]] = {"model": None}
@@ -555,11 +559,11 @@ async def execute_wonder_sitting_run(
             token=token,
             hub_url=hub_url,
             holding=holding,
-            kind=kind,
             allow_living_it=allow_living_it,
             gpu_lease=gpu_lease,
             timeout_sec=min(float(timeout_sec), 580.0),
             now=datetime.now(timezone.utc),
+            page_turn=step == PAGE_STEP,
             corr=wonder_turn_correlation_id(turn_corr, turn_n) if turn_corr else None,
         )
         if model:
@@ -650,7 +654,9 @@ async def execute_wonder_sitting_run(
             answered_card=answered_card,
             quiet_due_threads=quiet_due,
         )
-        offered = shown_offers or offered
+        # A new draw can come back empty (the small model pairs them). The list Orion was already asked about still stands.
+        earlier = saved.get("offered") or []
+        offered = shown_offers or offered or (json.loads(earlier) if isinstance(earlier, str) else list(earlier))
         if not offered:
             why = "sources_unread" if tensions_unread else "no_tension"
             await release_wonder_answers(pool, sitting_id=run_id)

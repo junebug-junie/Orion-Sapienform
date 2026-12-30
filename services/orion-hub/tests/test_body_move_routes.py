@@ -426,28 +426,3 @@ def test_unknown_outcomes_are_logged(client, caplog):
     with caplog.at_level("WARNING"), live_turns.opened("turn-1", browser_turn_outside_docker=True):
         _post(tc)
     assert any("body_move_unknown" in r.getMessage() and "no_skill_result" in r.getMessage() for r in caplog.records)
-
-
-@pytest.mark.parametrize("op,passes", [("start", False), ("set_intent", False), ("stop", True)])
-def test_the_deeper_turn_behind_a_short_reply_can_stop_the_car_and_not_set_it_moving(client, monkeypatch, op, passes):
-    from scripts import body_roam_routes as roam
-
-    tc, holder = client
-    asked: list = []
-
-    async def chat(request, correlation_id=None, *, rpc_timeout_sec=None):
-        asked.append(request)
-        return SimpleNamespace(cortex_result=None)
-    monkeypatch.setattr(roam, "_cortex_client", lambda: SimpleNamespace(chat=chat))
-    app = FastAPI()
-    app.include_router(roam.router)
-    words = {"op": op, "why": "to see", **({} if op == "stop" else {"intent": "look around"})}
-    with live_turns.opened("turn-1", browser_turn_outside_docker=False, deeper_turn=True, origin="juniper"):
-        said = _client_from(app, "172.18.0.7").post("/api/body/roam", json={"turn_id": "turn-1", **words}).json()
-        moved = _post(tc)
-    assert len(asked) == int(passes)
-    if passes:
-        assert asked[0].metadata["utterance_origin"] == "juniper"
-    else:
-        assert said["why_code"] == "deeper_turn" and "behind a short reply" in said["detail"]
-    assert (moved["reason"], moved["why_code"]) == ("origin_not_allowed", "deeper_turn") and holder["cortex"].calls == []

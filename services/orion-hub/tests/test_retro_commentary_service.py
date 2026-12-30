@@ -270,6 +270,8 @@ def test_a_funded_line_runs_held_at_system_with_frames_and_is_delivered(monkeypa
     assert [a["kind"] for a in kw["attachments"]] == ["percept"] * 4
     assert "kept_at" not in kw["attachments"][0] and kw["attachments"][0]["frames_expire_at"]
     assert "Attached: 4 frames" in prompt and "CHECKABLE" in prompt
+    # the unscripted frame is in the words the turn is given, not only in client_meta after the send
+    assert "Nobody asked you for this line" in prompt
     # the line's own priorities: the hold and the route every held stage attaches with; never interactive
     assert "interactive" not in row["lease_priorities"] and row["lease_priorities"][0] == "system"
     # pushed once to every socket, with the line's keys, and written once as Orion's own row; no notification

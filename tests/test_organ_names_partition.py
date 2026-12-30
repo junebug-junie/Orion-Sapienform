@@ -236,6 +236,25 @@ def test_what_hub_imports_from_the_atlas_opens_no_ledger():
     assert _ledger_imports(ticker) == ["orion.body_atlas.cache"]  # the exception is real, and it is the only one
 
 
+def test_only_the_atlas_dig_durable_runs_and_hub_body_route_read_the_body_lens_cache():
+    """Patch 4 (PR #5952 section 7): ``atlas_latest.json`` now carries Orion's organ names, capacity sentences,
+    and portrait lines, so the cache file and ``cache_read`` join the partition gate as a ledger-class artifact.
+    Only ``orion/body_atlas/``, ``orion/dig/``, the durable-runs writer, and Hub's Body route may touch it."""
+    allowed_cache_readers = (
+        BODY_LENS_WRITER,
+        HUB_BODY_ROUTES,
+        SKEW_WRITER_REGISTRY,
+        "services/orion-durable-runs/app/settings.py",
+        "services/orion-hub/app/settings.py",
+        "services/orion-hub/tests/test_body_voyage_routes.py",
+        "services/orion-durable-runs/tests/test_body_voyage.py",
+    )
+    hits = _readers("atlas_latest.json", "body_atlas.cache_read", "body_atlas import cache_read")
+    assert "orion/body_atlas/cache_read.py" in hits
+    assert HUB_BODY_ROUTES in hits
+    assert [h for h in hits if not h.startswith(ALLOWED) and h not in allowed_cache_readers] == []
+
+
 def test_the_field_note_writer_never_hands_back_note_text():
     """The exception reads records only to answer "is there one" / "is this id a note": every use of a
     record's ``.note`` is an ``is not None`` test, so no note text can leave that module."""

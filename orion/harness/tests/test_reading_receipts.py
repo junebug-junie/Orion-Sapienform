@@ -528,19 +528,20 @@ def test_source_fetches_records_dig_bash_with_named_query():
     from orion.schemas.reading import is_outside_source_fetch
 
     tracker = ReadingReceiptTracker(None, record_internal_reads=True)
-    cmd = "python -P -m orion.dig know arturo"
+    cmd = "python -P -m orion.dig know ruperto"
     tracker.observe(_bash_use("dig-1", cmd))
     tracker.observe(
         _tool_result(
             "dig-1",
-            "know: arturo\n- episode_memory:bf26841e… rename Arturo Sol → el Coco\n",
+            # Example text: made up.
+            "know: ruperto\n- episode_memory:bf26841e… rename Ruperto Luz → el Pomo\n",
         )
     )
 
     (fetch,) = tracker.source_fetches()
     assert fetch.kind == "dig"
     assert fetch.tool_name == "Bash"
-    assert "orion.dig" in fetch.url and "know" in fetch.url and "arturo" in fetch.url
+    assert "orion.dig" in fetch.url and "know" in fetch.url and "ruperto" in fetch.url
     # One Bash output cannot be split by command (Orion r1, PR #4665).
     assert fetch.content_chars == 0
     assert is_outside_source_fetch(fetch) is False
@@ -619,8 +620,8 @@ def test_source_fetches_ignores_heredoc_that_only_mentions_dsn():
 
 def test_internal_reads_never_retain_content_text_even_when_retain_flag_on():
     tracker = ReadingReceiptTracker(None, retain_text=True, record_internal_reads=True)
-    tracker.observe(_bash_use("d-1", "python -P -m orion.dig know arturo"))
-    tracker.observe(_tool_result("d-1", "know: no matches for arturo\n"))
+    tracker.observe(_bash_use("d-1", "python -P -m orion.dig know ruperto"))
+    tracker.observe(_tool_result("d-1", "know: no matches for ruperto\n"))
     (fetch,) = tracker.source_fetches()
     assert fetch.kind == "dig"
     assert fetch.content_text is None
@@ -710,8 +711,8 @@ def test_internal_reads_off_when_env_switch_false(monkeypatch):
 
     monkeypatch.setenv(INTERNAL_SOURCE_FETCHES_ENV, "false")
     tracker = ReadingReceiptTracker(None)  # record_internal_reads=None → env switch
-    tracker.observe(_bash_use("d-1", "python -P -m orion.dig know arturo"))
-    tracker.observe(_tool_result("d-1", "know: arturo\n"))
+    tracker.observe(_bash_use("d-1", "python -P -m orion.dig know ruperto"))
+    tracker.observe(_tool_result("d-1", "know: ruperto\n"))
     assert tracker.source_fetches() == []
 
 
@@ -768,11 +769,11 @@ def test_one_bash_with_dig_and_psql_yields_one_row_per_invocation():
 
 def test_one_bash_with_two_digs_yields_two_dig_rows_with_distinct_identity():
     rows = _internal_rows(
-        "python -P -m orion.dig know arturo && python -P -m orion.dig look office"
+        "python -P -m orion.dig know ruperto && python -P -m orion.dig look office"
     )
     assert [r.kind for r in rows] == ["dig", "dig"]
     assert [r.url for r in rows] == [
-        "python -P -m orion.dig know arturo",
+        "python -P -m orion.dig know ruperto",
         "python -P -m orion.dig look office",
     ]
     assert [(r.tool_use_id, r.invocation_index) for r in rows] == [("inv-1", 0), ("inv-1", 1)]
@@ -781,14 +782,14 @@ def test_one_bash_with_two_digs_yields_two_dig_rows_with_distinct_identity():
 def test_psql_before_dig_keeps_line_order():
     rows = _internal_rows(
         'psql "$ORION_CURIOSITY_PG_DSN" -At -c "SELECT 1"\n'
-        "python -P -m orion.dig know arturo"
+        "python -P -m orion.dig know ruperto"
     )
     assert [r.kind for r in rows] == ["self_model", "dig"]
     assert [r.invocation_index for r in rows] == [0, 1]
 
 
 def test_same_dig_twice_on_one_line_is_two_rows_keyed_by_invocation_index():
-    rows = _internal_rows("python -P -m orion.dig know arturo; python -P -m orion.dig know arturo")
+    rows = _internal_rows("python -P -m orion.dig know ruperto; python -P -m orion.dig know ruperto")
     assert len(rows) == 2
     assert rows[0].url == rows[1].url
     assert {(r.tool_use_id, r.invocation_index) for r in rows} == {("inv-1", 0), ("inv-1", 1)}
@@ -796,17 +797,17 @@ def test_same_dig_twice_on_one_line_is_two_rows_keyed_by_invocation_index():
 
 def test_pipe_between_two_digs_counts_both_and_a_pipe_filter_counts_none():
     rows = _internal_rows(
-        "python -P -m orion.dig know arturo 2>&1 | head -40 | python -P -m orion.dig look office | tail -5"
+        "python -P -m orion.dig know ruperto 2>&1 | head -40 | python -P -m orion.dig look office | tail -5"
     )
     assert [r.url for r in rows] == [
-        "python -P -m orion.dig know arturo",
+        "python -P -m orion.dig know ruperto",
         "python -P -m orion.dig look office",
     ]
 
 
 def test_dig_and_psql_in_a_pipeline_are_two_rows():
     rows = _internal_rows(
-        'psql "$ORION_CURIOSITY_PG_DSN" -At -c "SELECT 1" | python -P -m orion.dig know arturo'
+        'psql "$ORION_CURIOSITY_PG_DSN" -At -c "SELECT 1" | python -P -m orion.dig know ruperto'
     )
     assert [r.kind for r in rows] == ["self_model", "dig"]
 
@@ -814,7 +815,7 @@ def test_dig_and_psql_in_a_pipeline_are_two_rows():
 def test_loop_body_counts_each_invocation_site_once():
     """The line is read, not run: a loop's dig is one invocation site."""
     rows = _internal_rows(
-        "for p in arturo juniper; do python -P -m orion.dig know \"$p\"; done; "
+        "for p in ruperto juniper; do python -P -m orion.dig know \"$p\"; done; "
         'psql "$ORION_CURIOSITY_PG_DSN" -c "SELECT 1"'
     )
     assert [r.kind for r in rows] == ["dig", "self_model"]
@@ -823,10 +824,10 @@ def test_loop_body_counts_each_invocation_site_once():
 
 def test_two_digs_inside_bash_c_are_two_rows():
     rows = _internal_rows(
-        "bash -lc 'python -P -m orion.dig know arturo; python -P -m orion.dig look office'"
+        "bash -lc 'python -P -m orion.dig know ruperto; python -P -m orion.dig look office'"
     )
     assert [r.url for r in rows] == [
-        "python -P -m orion.dig know arturo",
+        "python -P -m orion.dig know ruperto",
         "python -P -m orion.dig look office",
     ]
 

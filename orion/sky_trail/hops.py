@@ -739,7 +739,7 @@ HOPS: dict[str, Hop] = {
 }
 
 # Names experiences give as their source that are no table: built from live state, so their words are in the payload.
-SNAPSHOT_SOURCES = frozenset({"feeling", "hub", "physiology", "prime_look", "regulation", "rest_mode", "self_monitor"})
+SNAPSHOT_SOURCES = frozenset({"feeling", "hub", "physiology", "prime_look", "regulation", "rest_mode", "self_monitor", "wiki_ways"})
 # Tables the Hub's login must not read whole: Orion reads integration_measure by named columns only.
 HUB_LEFT_OUT = frozenset({"integration_measure"})
 _SNAPSHOT = "built from a live state snapshot (no stored source row); same-correlation and arc hops cover it"
@@ -790,6 +790,7 @@ GENERIC_OK: dict[str, str] = {
     "expectation_result": _GENERIC,
     "name_told": "the row itself (temporal_self_event) holds the name, camera, visit and belief id; the corr: hop opens the turn that carried it",
     "name_correction": _GENERIC,
+    "who_told": _GENERIC,
     "orion_want": _GENERIC,  # issue #4693: one act on one of Orion's wants
     "replica_thought": _GENERIC,
     "exploration_finding": "source row is exploration_finding by finding_id (things, evidence_refs, measure); its look is orion_scope.scout_look",
@@ -801,6 +802,7 @@ GENERIC_OK: dict[str, str] = {
     "integration_measure": _GENERIC,
     "wonder_sitting": "the row itself (temporal_self_event) holds the sitting outcome; turns, stands, and meetings stay closed to orion_readonly until test 2 is read",
     "understanding_version": "source row is understanding_version by version_id; its claims are in understanding_claim, each with the events it cites",
+    "way_moment": "file-backed wiki_ways snapshot; the row itself holds the slug, version, verdict, and clean title (redacted when marked)",
     "reverie_chain": "retired kind (history rows only); generic hop",
     "expectation_verdict": "retired kind (history rows only); generic hop",
 }

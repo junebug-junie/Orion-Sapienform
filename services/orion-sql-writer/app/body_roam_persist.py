@@ -12,6 +12,8 @@ Two routes, both idempotent (insert, on conflict do nothing):
 A segment that does not validate is dead-lettered (bus_fallback_log) and acked as rejected {event_id: reason}
 when an id can be read, so the Pi stops retrying and the reject stays visible. A database error is dead-lettered
 and NOT acked: the Pi republishes it later. A decision that does not validate is dead-lettered.
+What a look was of (NEVER_DEAD_LETTERED) never reaches a dead letter or a log: Orion can forget a place, and nothing would
+clear those copies. So a failed decision is logged by its cause alone, never with the row (loggable_error).
 
 Acts (orion/grammar/body_roam_acts.py). In the SAME transaction that stores a segment:
 - a segment of a roam Orion started opens the roam act if it has no row yet;
@@ -26,6 +28,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 from datetime import datetime, timezone
 from typing import Any, Callable, Optional
 
@@ -59,8 +62,12 @@ _SEGMENT_COLUMNS = (
 _DECISION_COLUMNS = (
     "decision_id", "roam_id", "correlation_id", "decided_at", "intent", "look_sha256", "look_taken_at", "caption",
     "place_id", "place_is_new", "options", "chosen_by", "chosen", "probabilities", "kev_latency_ms", "bias", "pace",
-    "outcome", "timings_ms",
+    "outcome", "timings_ms", "look_embedding", "embedding_model", "belief", "place_sure", "route_guess",
+    "place_refused", "map_state",
 )
+# What a look was of, and where. Taken out of a decision before it is dead-lettered, wherever it stands in the message.
+NEVER_DEAD_LETTERED = frozenset({"look_embedding", "look_sha256", "caption", "place_id", "place_is_new", "belief", "route_guess",
+                                 "things", "summary", "novelty", "holds_target"})
 
 
 def segment_event_id(segment_id: Any) -> Optional[str]:
@@ -218,6 +225,30 @@ def _first_error(exc: ValidationError) -> str:
     return str(exc.errors()[0].get("msg")) if exc.errors() else str(exc)
 
 
+def dead_letter_payload(payload: Any) -> Any:
+    """The decision message as a dead letter keeps it: without what the look was of, wherever a bad message put it.
+    A message that is not an object is not kept at all, because nothing can be taken out of it."""
+    def strip(v: Any) -> Any:
+        if isinstance(v, dict):
+            return {k: strip(x) for k, x in v.items() if k not in NEVER_DEAD_LETTERED}
+        return [strip(x) for x in v] if isinstance(v, (list, tuple)) else v
+
+    if not isinstance(payload, dict):
+        return {"not_kept": type(payload).__name__}
+    return {**strip(payload), "look_removed": True}
+
+
+def loggable_error(exc: BaseException) -> str:
+    """What went wrong, without the row. SQLAlchemy adds the parameters to its message, and Postgres a DETAIL or LINE
+    with the row in it. The driver's own first line has neither. A value Postgres quotes there is cut out."""
+    cause = getattr(exc, "orig", None) or exc
+    first = (str(cause).strip().splitlines() or [""])[0]
+    first = re.split(r"\[SQL:|\[parameters:|DETAIL:", first)[0]
+    first = re.sub(r"\[[-\d.,eE\s]{8,}(\]|$)", "[numbers]", first)
+    name = type(exc).__name__ if cause is exc else f"{type(exc).__name__}: {type(cause).__name__}"
+    return f"{name}: {first.strip()[:300]}"
+
+
 async def handle_roam_segment_envelope(
     env: BaseEnvelope,
     *,
@@ -285,20 +316,24 @@ async def handle_roam_decision_envelope(
     payload = env.payload
     corr = str(env.correlation_id or "")
     if not isinstance(payload, dict):
-        await asyncio.to_thread(dead_letter, env.kind, corr, payload, "roam decision rejected: payload_not_object")
+        await asyncio.to_thread(dead_letter, env.kind, corr, dead_letter_payload(payload),
+                                "roam decision rejected: payload_not_object")
         return None
     try:
         dec = BodyRoamDecisionV1.model_validate(payload)
     except ValidationError as exc:
         logger.warning("roam_decision_rejected corr=%s reason=%s", corr, _first_error(exc))
-        await asyncio.to_thread(dead_letter, env.kind, corr, payload,
+        await asyncio.to_thread(dead_letter, env.kind, corr, dead_letter_payload(payload),
                                 f"roam decision rejected: invalid_payload: {_first_error(exc)}")
         return None
     try:
         inserted = await asyncio.to_thread(store_decision, decision_row(dec, now=datetime.now(timezone.utc)))
     except Exception as exc:  # noqa: BLE001
-        logger.exception("roam_decision_write_failed decision_id=%s", dec.decision_id)
-        await asyncio.to_thread(dead_letter, env.kind, corr, payload, f"{DECISION_TABLE} write failed: {exc}")
+        # Not logger.exception: the traceback ends in the message that holds the row.
+        reason = loggable_error(exc)
+        logger.error("roam_decision_write_failed decision_id=%s err=%s", dec.decision_id, reason)
+        await asyncio.to_thread(dead_letter, env.kind, corr, dead_letter_payload(payload),
+                                f"{DECISION_TABLE} write failed: {reason}")
         if mark_failed is not None:
             mark_failed(exc)
         return None

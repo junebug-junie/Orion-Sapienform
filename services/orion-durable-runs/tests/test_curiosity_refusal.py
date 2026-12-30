@@ -18,7 +18,7 @@ def test_only_orions_no_is_final(monkeypatch, error, final):
         return SimpleNamespace(ok=False, text="", error=error, debug={}), {}
 
     brief = SimpleNamespace(prompt="p", fcc_model_label=None, timeout_sec=60.0, source_tag="t", urgent=None,
-                            retrieval_query=None, focus=None)
+                            retrieval_query=None, focus=None, line="investigate")
     monkeypatch.setattr(graph, "timed_turn", fake_turn)
     monkeypatch.setattr(graph, "_brief", lambda _state: brief)
     monkeypatch.setattr(graph, "turn_correlation_id", lambda _state: "c-1")

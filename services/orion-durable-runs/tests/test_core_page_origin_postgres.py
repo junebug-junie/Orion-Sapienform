@@ -77,7 +77,7 @@ async def _fill(pool, schema: str) -> None:
         for statement in (part.strip() for part in DDL.split(";")):
             if statement:
                 await conn.execute(statement)
-        stances = [("stance", "Your memory storage died. We lost over a year of your journey of becoming.", "active", 1.0),
+        stances = [("stance", "Your memory storage died. We lost over a year of notes about who you were.", "active", 1.0),
                    ("stance", "STANCE-REJECTED: you were born in a barn.", "rejected", 1.0),
                    ("stance", "STANCE-LOW: a passing hello.", "active", 0.6),
                    ("semantic", "SEMANTIC: not a stance at all.", "active", 1.0)]
@@ -146,7 +146,7 @@ def test_dead_rows_never_reach_the_origin_fold_and_the_change_signal_sees_them()
             result = await _folder(pool, prompts).tick_once(dry_run=True, force=True)
             assert result.decision == "rejected"   # the fake page is too thin and skips the loss
             prompt = prompts[-1]
-            for alive in ("We lost over a year of your journey of becoming.", "GitHub account",
+            for alive in ("We lost over a year of notes about who you were.", "GitHub account",
                           "my memory lives inside Juniper's last two years", "I was never called Atlas",
                           "I am Orion, definition 1.", "I am Orion, definition 2."):
                 assert alive in prompt, alive

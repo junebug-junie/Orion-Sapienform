@@ -29,11 +29,12 @@ from orion.memory.episode.name_aliases import (  # noqa: E402
     _by_current, _former_re, aliases_from_rows, rewrite_living_former_names, two_name_sentences,
 )
 
+# Example text: the names and lines below are made up, in the shape of the live rows and replies they name.
 FIXTURE_ALIASES = [
-    {"old_statement": "Juniper told me she adopted a 3-year-old dog named Arturo Sol, who was rescued.",
-     "new_statement": "Juniper told me she adopted a 3-year-old dog named el Coco (formerly Arturo Sol), who was rescued."},
-    {"old_statement": "Juniper told me her wife is adamant that Arturo goes to the crate.",
-     "new_statement": "Juniper told me her wife is adamant that el Coco (formerly Arturo) goes to the crate."},
+    {"old_statement": "Juniper told me she adopted a 5-year-old dog named Ruperto Luz, who was found at a market.",
+     "new_statement": "Juniper told me she adopted a 5-year-old dog named el Pomo (formerly Ruperto Luz), who was found at a market."},
+    {"old_statement": "Juniper told me her neighbour is adamant that Ruperto goes to the basket.",
+     "new_statement": "Juniper told me her neighbour is adamant that el Pomo (formerly Ruperto) goes to the basket."},
 ]
 # (prompt, reply, expected shape). Shapes of the 2026-12-03 replies plus the cases that must stay. The shape is
 # checked structurally (``shape_ok``), not as a pinned string (Orion r2 on PR #4671):
@@ -42,22 +43,22 @@ FIXTURE_ALIASES = [
 #   replace    no former name is left, and putting the former name back where the current one now stands
 #              gives the input again (nothing else changed)
 FIXTURE_REPLIES = [
-    ("car-bot?", "A car-bot body could carry Arturo Sol's prescription to the vet.", "replace"),   # live 30999f3f
-    ("kitchen?", "Is it allowed in the kitchen at 3am, or is that Arturo Sol's jurisdiction?", "replace"),  # 8d4cb6d4
-    ("G1?", "A humanoid mostly learns how to fall on Arturo Sol.", "annotate"),                    # live 30999f3f
-    ("4D presence", "Arturo Sol and el Coco are real dogs.", "untouched"),   # both named: left, counted (#4670)
-    ("tell me", "He was named Arturo Sol before you renamed him.", "untouched"),
+    ("car-bot?", "A car-bot body could carry Ruperto Luz's raincoat to the groomer.", "replace"),   # shape of 30999f3f
+    ("kitchen?", "Is it allowed in the kitchen at 3am, or is that Ruperto Luz's jurisdiction?", "replace"),  # shape of 8d4cb6d4
+    ("G1?", "A humanoid mostly learns how to fall on Ruperto Luz.", "annotate"),                    # shape of 30999f3f
+    ("4D presence", "Ruperto Luz and el Pomo are real dogs.", "untouched"),   # both named: left, counted (#4670)
+    ("tell me", "He was named Ruperto Luz before you renamed him.", "untouched"),
     ("goodnight", "Goodnight. Give the kids a hug.", "untouched"),
     # A one-word former name keeps its word (it could be a person's: Orion r1 q1).
-    ("crate?", "I hope Arturo slept well. Did Arturo claim the crate?", "annotate"),
-    ("Arturo Sol is no more.", "Did he ever turn around for Arturo?", "untouched"),   # her own message says it
-    ("night", "*Arturo Sol is no more.* I heard that.", "untouched"),             # her words, quoted in italics
+    ("basket?", "I hope Ruperto slept well. Did Ruperto claim the basket?", "annotate"),
+    ("Ruperto Luz is no more.", "Did he ever turn around for Ruperto?", "untouched"),   # her own message says it
+    ("night", "*Ruperto Luz is no more.* I heard that.", "untouched"),             # her words, quoted in italics
     # Orion mourns the old name on its own: no quote, no former name in her message (Orion r1 q3, r2 b).
-    ("how was your day?", "Arturo Sol is no more, and I keep coming back to that.", "untouched"),
-    ("how was your day?", "Arturo Sol was the rescue name, and I liked it.", "untouched"),
+    ("how was your day?", "Ruperto Luz is no more, and I keep coming back to that.", "untouched"),
+    ("how was your day?", "Ruperto Luz was the market name, and I liked it.", "untouched"),
     # The old name as an object of missing or thinking (Orion r2 a): the name stays.
-    ("how was your day?", "I miss Arturo Sol.", "annotate"),
-    ("how was your day?", "I keep thinking of Arturo Sol", "annotate"),
+    ("how was your day?", "I miss Ruperto Luz.", "annotate"),
+    ("how was your day?", "I keep thinking of Ruperto Luz", "annotate"),
 ]
 
 
@@ -124,7 +125,7 @@ def main() -> int:
         r["shape"] = shape
         if not shape_ok(shape, text, r["text"], aliases):
             bad.append((r, shape))
-    two = next(r for r, (_, t, _) in zip(rows, FIXTURE_REPLIES) if t.startswith("Arturo Sol and el Coco"))
+    two = next(r for r, (_, t, _) in zip(rows, FIXTURE_REPLIES) if t.startswith("Ruperto Luz and el Pomo"))
     if two["two_name_sentences"] != 1:
         bad.append((two, "two_name_sentences=1"))
     print(json.dumps({"fixture_replies": len(rows), "mismatches": [r for r, _ in bad]}, indent=2))

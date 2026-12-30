@@ -29,7 +29,7 @@ async def test_a_kept_turn_is_written_once_and_one_bad_write_does_not_stop_the_r
     def bad(_kept, _bus):
         raise RuntimeError("no database")
 
-    ctx = {"llm_route": "quick_turn", "correlation_id": THIN}
+    ctx = {"llm_route": "thin_turn", "correlation_id": THIN}
     assert h.held_for_thin_turn(ctx, "a", later) and h.held_for_thin_turn(ctx, "bad", bad)
     assert h.held_for_thin_turn(ctx, "b", lambda kept, _bus: done.append(kept.thin_correlation_id))
     assert done == []

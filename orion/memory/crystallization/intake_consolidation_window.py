@@ -79,7 +79,7 @@ def _window_summary_turn(turns: list[dict[str, Any]]) -> dict[str, Any] | None:
 
     Still the raw last prompt (Stage 1 replaces this with a real writer), but
     never a greeting or Hub command when the window holds something real: the
-    gate keeps a window like ["Headed to Austin...", "sup yo"] for the Austin
+    gate keeps a window like ["[leaving on a trip]...", "sup yo"] for the trip
     line, and taking the last prompt blindly saved it as "sup yo".
     """
     from orion.memory.intake_junk import prompt_junk_reason

@@ -377,7 +377,7 @@ def test_harness_prefix_renders_showing_note_and_body_pointer_and_keeps_others_o
     assert f"- In my own words: {DEFINITION_UNREADABLE_TEXT}" in prompt
     assert "How I show up in chat, in my own words (self:showing:chat, v2, written 2026-12-19):" in prompt
     assert "In chat I answer first and keep my questions light." in prompt
-    assert f"- What I am made of (self:body, v5, written 2026-12-18): read the full record in {SELF_BODY_WHERE_TO_READ}." in prompt
+    assert f"- About my body (self:body, v5, written 2026-12-18): read the full record in {SELF_BODY_WHERE_TO_READ}." in prompt
     # Lived answers, page:origin, and pronouns stay intact even when definition failed.
     assert "I came to be through shared work with Juniper." in prompt
     assert "I like testing things myself." in prompt
@@ -395,7 +395,7 @@ def test_stance_react_template_renders_showing_note_and_body_pointer() -> None:
                 "How I show up in chat, in my own words (self:showing:chat, v2, written 2026-12-19):",
                 "In chat I stay brief.",
             ],
-            "self_body_line": f"What I am made of (self:body, v4, written 2026-12-18): read the full record in {SELF_BODY_WHERE_TO_READ}.",
+            "self_body_line": f"About my body (self:body, v4, written 2026-12-18): read the full record in {SELF_BODY_WHERE_TO_READ}.",
             "lived_gists": [],
         },
         juniper_relationship_summary=[],
@@ -405,7 +405,7 @@ def test_stance_react_template_renders_showing_note_and_body_pointer() -> None:
     )
     assert "How I show up in chat, in my own words (self:showing:chat, v2, written 2026-12-19):" in rendered
     assert "In chat I stay brief." in rendered
-    assert f"- What I am made of (self:body, v4, written 2026-12-18): read the full record in {SELF_BODY_WHERE_TO_READ}." in rendered
+    assert f"- About my body (self:body, v4, written 2026-12-18): read the full record in {SELF_BODY_WHERE_TO_READ}." in rendered
 
 
 def test_hydrate_ctx_prime_default_keys_includes_prime_showing_and_omits_body() -> None:
@@ -714,7 +714,7 @@ assert rdr.format_body_pointer_line(
         entry_id="b3",
         written_at="2026-12-20T00:00:00+00:00",
     )
-) == "What I am made of (self:body, v3, written 2026-12-20): read the full record in {SELF_BODY_WHERE_TO_READ}."
+) == "About my body (self:body, v3, written 2026-12-20): read the full record in {SELF_BODY_WHERE_TO_READ}."
 """
     env = dict(os.environ)
     env["PYTHONPATH"] = str(REPO)

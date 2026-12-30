@@ -1796,7 +1796,7 @@ def _verbatim_option(ctx: Dict[str, Any], key: str) -> Any:
 # turn, no topic text) to the GPU and the caller would score or store it as an
 # answer. Each verb here has a .j2 that starts with the "Unused when
 # options.caller_messages_verbatim" comment; a test keeps the two lists equal.
-VERBATIM_ONLY_VERBS = frozenset({"memory_turn_classify", "topic_foundry_extract", "attention_win_match", "self_now_turn", "vision_council_interpret"})
+VERBATIM_ONLY_VERBS = frozenset({"memory_turn_classify", "topic_foundry_extract", "attention_win_match", "self_now_turn", "juniper_card_stranger", "vision_council_interpret"})
 
 
 def require_caller_messages_verbatim(verb_name: Any, ctx: Dict[str, Any]) -> None:
@@ -1978,6 +1978,32 @@ def memory_digest_for_prompt(ctx: Any) -> str:
     if not isinstance(ctx, dict):
         return ""
     return str(ctx.get("memory_digest") or "").strip()
+
+
+# A walkway grade seed can be 40,000 characters (orion-actions GRADE_SEED_MAX_CHARS) and recall's
+# digest is budgeted in words, with no character cap. Together they get 44,000, which with the
+# template fits the smallest seat (services/orion-actions/app/walkway_forecast.py has the sum).
+GRADE_SEED_AND_DIGEST_MAX_CHARS = 44_000
+GRADE_DIGEST_CUT_MARK = " [memory digest cut here to fit; the rest is missing, not empty]"
+
+
+def bound_grade_digest(ctx: Any) -> None:
+    """Cut ``ctx["memory_digest"]`` for a walkway grade so seed plus digest fit. Other turns: no change.
+
+    In ctx, before the render, because the digest is read twice: the template prints it, and
+    ``_append_memory_digest`` adds the whole one again when the prompt does not hold it.
+    """
+    if not isinstance(ctx, dict) or not isinstance(ctx.get("memory_digest"), str):
+        return
+    metadata = ctx.get("metadata")
+    trigger = metadata.get("journal_trigger") if isinstance(metadata, dict) else None
+    if not isinstance(trigger, dict) or trigger.get("trigger_kind") != "walkway_grade":
+        return
+    room = GRADE_SEED_AND_DIGEST_MAX_CHARS - len(str(trigger.get("prompt_seed") or ""))
+    digest = ctx["memory_digest"]
+    if len(digest) > room:
+        logger.warning("walkway_grade_digest_cut chars=%s room=%s", len(digest), room)
+        ctx["memory_digest"] = (digest[:max(0, room - len(GRADE_DIGEST_CUT_MARK))] + GRADE_DIGEST_CUT_MARK).strip()
 
 
 def _append_memory_digest(prompt: str, memory_digest: str) -> str:
@@ -3636,6 +3662,7 @@ async def call_step_services(
             if step.verb_name == "chat_general" and step.step_name == "llm_chat_general":
                 if suppress_chat_general_speech_identity_priming(ctx):
                     logs.append("info <- suppressed identity kernel priming for ordinary chat_general speech turn")
+        bound_grade_digest(ctx)
         prompt = _render_prompt(step.prompt_template or "", ctx) if step.prompt_template else ""
 
         draft_ctx_overflow: str | None = None

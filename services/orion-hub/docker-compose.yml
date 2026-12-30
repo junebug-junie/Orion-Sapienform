@@ -163,6 +163,8 @@ services:
       - PGAPPNAME=orion-hub
       # Embodiment panel: the car camera on the Pi (scripts/embodiment_panel_routes.py).
       - HUB_BODY_RETINA_URL=${HUB_BODY_RETINA_URL:-http://100.124.50.72:8733}
+      # Embodiment panel, house map: the car's planner on this host (scripts/body_map_routes.py).
+      - HUB_BODY_ROAM_URL=${HUB_BODY_ROAM_URL:-http://127.0.0.1:8134}
       # Swing B: same projects root the governor uses (orion/dig/project.py).
       - ORION_PROJECTS_ROOT=${ORION_PROJECTS_ROOT:-/mnt/orion-fcc/projects}
       # Writable mount of /mnt/orion-fcc/attachments. Not the sandbox tree.
@@ -192,6 +194,9 @@ services:
       - HUB_CURIOSITY_ORION_DAY_CORRECTIONS_ENABLED=${HUB_CURIOSITY_ORION_DAY_CORRECTIONS_ENABLED:-true}
       - HUB_CURIOSITY_FOCUS_ENABLED=${HUB_CURIOSITY_FOCUS_ENABLED:-true}
       - HUB_CURIOSITY_ASK_JUNIPER_ENABLED=${HUB_CURIOSITY_ASK_JUNIPER_ENABLED:-true}
+      - HUB_ASK_ANSWER_MEMORY_ENABLED=${HUB_ASK_ANSWER_MEMORY_ENABLED:-true}
+      - HUB_JUNIPER_GUESS_ENABLED=${HUB_JUNIPER_GUESS_ENABLED:-true}
+      - HUB_TAKEN_BACK_MARKS_ENABLED=${HUB_TAKEN_BACK_MARKS_ENABLED:-true}
       - HUB_CURIOSITY_ROLE_TEACH_DISCLOSURE=${HUB_CURIOSITY_ROLE_TEACH_DISCLOSURE:-true}
       # Core service identity
       - PROJECT=${PROJECT}
@@ -279,6 +284,7 @@ services:
       - HUB_SESSION_ROUNDUP_RUN_DEADLINE_SEC=${HUB_SESSION_ROUNDUP_RUN_DEADLINE_SEC:-27000}
       - HUB_SESSION_ROUNDUP_PROMPT_MAX_CHARS=${HUB_SESSION_ROUNDUP_PROMPT_MAX_CHARS:-100000}
       - HUB_SESSION_ROUNDUP_PR_COMMENTS=${HUB_SESSION_ROUNDUP_PR_COMMENTS:-true}
+      - HUB_ORION_PR_FIX_ENABLED=${HUB_ORION_PR_FIX_ENABLED:-true}
       - HUB_SESSION_ROUNDUP_GITHUB_REPO=${HUB_SESSION_ROUNDUP_GITHUB_REPO:-junebug-junie/Orion-Sapienform}
       - HUB_SESSION_ROUNDUP_DURABLE_URL=${HUB_SESSION_ROUNDUP_DURABLE_URL:-http://127.0.0.1:8124}
       - HUB_SESSION_ROUNDUP_TZ=${HUB_SESSION_ROUNDUP_TZ:-America/Denver}
@@ -500,6 +506,9 @@ services:
       - AUTONOMY_GRAPH_QUERY_URL=${AUTONOMY_GRAPH_QUERY_URL:-}
       - AUTONOMY_GRAPH_UPDATE_URL=${AUTONOMY_GRAPH_UPDATE_URL:-}
       - AUTONOMY_GRAPH_TIMEOUT_SEC=${AUTONOMY_GRAPH_TIMEOUT_SEC:-30}
+      # Emergence locked door (Swing 2, scripts/emergence_routes.py).
+      - ORION_EMERGENCE_DOOR_ENABLED=${ORION_EMERGENCE_DOOR_ENABLED:-true}
+      - ORION_EMERGENCE_UNLOCK_TTL_HOURS=${ORION_EMERGENCE_UNLOCK_TTL_HOURS:-72}
 
     runtime: nvidia
 

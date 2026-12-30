@@ -1,0 +1,98 @@
+name: walkway-grade-journal-tests
+
+# The nightly walkway grade must fit the smallest seat it can land on, and a compose that fails must name
+# its cause. Four nights between 2026-12-21 and 12-28 have no entry because neither held (PR #6052).
+# No DB, bus or LLM.
+
+on:
+  pull_request:
+    paths:
+      - "services/orion-actions/app/walkway_forecast.py"
+      - "services/orion-actions/tests/test_walkway_forecast.py"
+      - "services/orion-actions/app/daily_retry_gate.py"
+      - "orion/text_fit.py"
+      - "orion/situational/street_material.py"
+      - "services/orion-actions/requirements.txt"
+      - "services/orion-cortex-exec/app/executor.py"
+      - "services/orion-cortex-exec/app/router.py"
+      - "services/orion-cortex-exec/tests/test_grade_digest_bound.py"
+      - "services/orion-cortex-exec/tests/test_router_empty_output_reason.py"
+      - "services/orion-cortex-exec/requirements.txt"
+      - "orion/cognition/prompts/journal_compose_prompt.j2"
+      - "orion/cognition/plan_loader.py"
+      - "orion/cognition/prompt_render.py"
+      - "orion/journaler/**"
+      - "orion/vision/walkway_rollup.py"
+      - ".github/workflows/walkway-grade-journal-tests.yml"
+  push:
+    branches: [main]
+    paths:
+      - "services/orion-actions/app/walkway_forecast.py"
+      - "services/orion-actions/tests/test_walkway_forecast.py"
+      - "services/orion-actions/app/daily_retry_gate.py"
+      - "orion/text_fit.py"
+      - "orion/situational/street_material.py"
+      - "services/orion-actions/requirements.txt"
+      - "services/orion-cortex-exec/app/executor.py"
+      - "services/orion-cortex-exec/app/router.py"
+      - "services/orion-cortex-exec/tests/test_grade_digest_bound.py"
+      - "services/orion-cortex-exec/tests/test_router_empty_output_reason.py"
+      - "services/orion-cortex-exec/requirements.txt"
+      - "orion/cognition/prompts/journal_compose_prompt.j2"
+      - "orion/cognition/plan_loader.py"
+      - "orion/cognition/prompt_render.py"
+      - "orion/journaler/**"
+      - "orion/vision/walkway_rollup.py"
+      - ".github/workflows/walkway-grade-journal-tests.yml"
+
+permissions:
+  contents: read
+
+# A newer push to the same PR makes the older run pointless: cancel it.
+# Pushes to main are never cancelled, so every main commit keeps its result.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  # Two jobs: the two services pin different versions.
+  cortex-exec:
+    name: the digest bound and the error name (orion-cortex-exec)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup-orion-python
+        with:
+          python-version: "3.12"
+          cache: "off"
+      - name: Install deps
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r services/orion-cortex-exec/requirements.txt
+          python -m pip install -r requirements-dev.txt
+      - name: A grade prompt fits the smallest seat, and a failed compose names its cause
+        working-directory: services/orion-cortex-exec
+        run: PYTHONPATH=${{ github.workspace }}/services/orion-cortex-exec:${{ github.workspace }} python -m pytest -q -p no:cacheprovider tests/test_grade_digest_bound.py tests/test_router_empty_output_reason.py
+
+  actions:
+    name: the grade seed bound (orion-actions)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup-orion-python
+        with:
+          python-version: "3.12"
+          cache: "on"
+          cache-dependency-path: services/orion-actions/requirements.txt
+      - name: Install deps
+        run: python -m pip install -r services/orion-actions/requirements.txt pytest pytest-asyncio "sqlalchemy==2.0.*" jinja2
+      - uses: ./.github/actions/save-orion-pip-cache
+        if: github.event_name != 'pull_request'
+        with:
+          python-version: "3.12"
+          cache-dependency-path: services/orion-actions/requirements.txt
+      - name: The night's data is bounded, whole on an ordinary night, and says when it is not
+        working-directory: services/orion-actions
+        run: PYTHONPATH=${{ github.workspace }} python -m pytest -q -p no:cacheprovider tests/test_walkway_forecast.py

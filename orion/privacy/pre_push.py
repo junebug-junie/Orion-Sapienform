@@ -1,5 +1,5 @@
-"""Git's pre-push hook for Orion's container: a push that would publish a private name, or words from
-Juniper's chat, is refused.
+"""Git's pre-push hook for Orion's container: a push that would publish a private name, words from
+Juniper's chat, or her answers on Orion's question cards (also those she took back) is refused.
 
 Git runs this with the remote's name and URL as arguments and one line per ref on stdin
 (``<local ref> <local sha> <remote ref> <remote sha>``), so it judges exactly what is sent, whatever command or
@@ -11,7 +11,7 @@ already public there), the paths it adds and the lines it adds (a merge's own li
 file: UTF-16 and text with NUL bytes are read, pictures are not. Also each branch or tag name, and a tag's message.
 Code is checked against the hashed list and its ``allow`` lines, the same as CI's gate on tracked files, which only
 sees them once they are public. Prose (messages, Markdown and text files) is checked against the people Orion knows as
-well; code is not, because test data is full of ordinary first names. Branch and path names are, in any case.
+well, and against Juniper's words; code is not, because test data is full of ordinary first names. Branch and path names are, in any case.
 
 Anything that stops the check stops the push. A push to a folder on this machine is not public and is not read.
 """
@@ -28,6 +28,7 @@ from typing import Any, Collection, Dict, Iterable, List, Optional, Sequence, Te
 MARKER = "[orion-private-names]"
 GIT_TIMEOUT_SEC = 120.0
 PROSE = (".md", ".txt", ".rst")
+CARD_WORDS = "Juniper's own words from a question card"
 TEXT = PROSE + (".csv", ".tsv", ".json", ".jsonl", ".yaml", ".yml", ".toml", ".html", ".xml", ".log", ".py", ".js", ".ts", ".sh", ".sql", ".adoc",
                 ".ipynb", ".ini", ".cfg", ".conf", ".css")
 _HUNK = re.compile(r"@@ -\S+ \+\d+(?:,(\d+))? @@")
@@ -136,16 +137,17 @@ def _commits(sha: str, have: Sequence[str]) -> Iterable[Tuple[str, List[str], st
 
 def names_in_push(remote: str, refs: Sequence[Tuple[str, str, str, str]], *, hashes: set[str],
                   allow: Sequence[Tuple[str, str]], people: Collection[str], url: str = "",
-                  chat: Optional[Any] = None) -> List[str]:
+                  chat: Optional[Any] = None, cards: Optional[Any] = None, taken_back: Optional[Any] = None) -> List[str]:
     """Where the push holds a private name: a commit's message, author or path, a file, a ref name, a tag's message.
-    ``chat`` (a MeshEdgeGuard of Juniper's chat words) is looked for in messages, in the names of refs and
-    files, and in the prose a commit adds."""
-    from orion.memory.mesh_edge import chat_sources
+    ``chat`` (a MeshEdgeGuard of Juniper's chat words) and ``cards`` (of her card answers) are looked for in messages, in the names of refs and
+    files, and in the prose a commit adds. ``taken_back`` is asked about all of that at once: only Hub can answer, and it counts each ask."""
+    from orion.memory.mesh_edge import chat_sources, fold_words, normalize
     from orion.privacy.personal_terms import line_hits
     from orion.privacy.public_text import holds_name
 
     found: Dict[str, None] = {}
     public = _public_refs(remote, url)
+    said: Dict[str, None] = {}     # every text ``from_chat`` saw
     signed: Optional[set] = None   # every name and address that signed a public commit
 
     def bad(text: str, path: str) -> bool:
@@ -157,8 +159,11 @@ def names_in_push(remote: str, refs: Sequence[Tuple[str, str, str, str]], *, has
     def from_chat(lines: Iterable[str]) -> str:
         """The first words that match, for the message to Orion; "" when none do."""
         text = "\n".join(lines)
+        said[text] = None
         hits = chat.find(text) if chat else []
-        return f'{chat_sources(hits)}: "{(chat.quoted(text, 1) or ["?"])[0]}"' if hits else ""
+        if hits:
+            return f'{chat_sources(hits)}: "{(chat.quoted(text, 1) or ["?"])[0]}"'
+        return CARD_WORDS if cards and cards.find(text) else ""      # never which words
 
     def new_signer(who: Iterable[str], have: Sequence[str]) -> bool:
         nonlocal signed
@@ -203,6 +208,8 @@ def names_in_push(remote: str, refs: Sequence[Tuple[str, str, str, str]], *, has
                         found[f"a file name in commit {short}"] = None
                 elif bad(line, path):
                     found[f"{path} in commit {short}"] = None
+    if taken_back and taken_back.held(fold_words(normalize("\n".join(said)))):
+        found[f"a commit message, a file name or the text of this push ({CARD_WORDS})"] = None
     return list(found)
 
 
@@ -224,7 +231,7 @@ def main(argv: Optional[Sequence[str]] = None, stdin: Optional[TextIO] = None, *
     if url and not is_public(url):
         return 0
     try:
-        from orion.memory.mesh_edge import CHAT_SOURCES, load_guard, with_this_turn
+        from orion.memory.mesh_edge import CHAT_SOURCES, MeshEdgeUnavailable, load_guard, with_this_turn
         from orion.privacy.public_text import load_terms
 
         refs = [tuple(line.split()) for line in (stdin or sys.stdin).read().splitlines() if line.strip()]
@@ -234,9 +241,10 @@ def main(argv: Optional[Sequence[str]] = None, stdin: Optional[TextIO] = None, *
         guard = with_this_turn((guard_loader or load_guard)())
         if guard.chat_unread:
             raise Unreadable(guard.chat_unread)
-        found = names_in_push(remote, refs, hashes=hashes, allow=allow, people=guard.names, url=url, chat=guard.chat)
+        found = names_in_push(remote, refs, hashes=hashes, allow=allow, people=guard.names, url=url, chat=guard.chat,
+                              cards=guard.cards, taken_back=guard.taken_back)
     except Exception as exc:  # noqa: BLE001 -- a check that breaks must not let the push through
-        why = str(exc) if isinstance(exc, Unreadable) else type(exc).__name__
+        why = str(exc) if isinstance(exc, (Unreadable, MeshEdgeUnavailable)) else type(exc).__name__
         _note("unchecked")
         sys.stderr.write(f"{MARKER} Push refused: it could not be checked for private words ({why}), and GitHub is "
                          "public. Say that it was held and why.\n")
@@ -247,8 +255,8 @@ def main(argv: Optional[Sequence[str]] = None, stdin: Optional[TextIO] = None, *
     _note("chat" if any(words in place for place in found for words in CHAT_SOURCES.values()) else "other")
     more = f"; and {len(found) - 8} more" if len(found) > 8 else ""
     sys.stderr.write(
-        f"{MARKER} Push refused: a private name, a contact detail or words from Juniper's chat are in {'; '.join(found[:8])}{more}. GitHub is public. "
-        "Say who it is without the name (\"a child\", \"a visitor\"), and leave her chat words out. Change the commit that holds it (amend it, or "
+        f"{MARKER} Push refused: a private name, a contact detail or words from Juniper's chat or question cards are in {'; '.join(found[:8])}{more}. GitHub is public. "
+        "Say who it is without the name (\"a child\", \"a visitor\"), and leave her words out. Change the commit that holds it (amend it, or "
         "git reset --soft and commit again): a later commit that removes the name still publishes the old one. If the "
         "commit is old and not yours, run git fetch first.\n")
     return 1

@@ -73,7 +73,7 @@ WHERE entry_id = $3
 RETURNING entry_id, version, reaffirmed_at, reaffirmed_count
 """
 
-# Entry ids and reaffirmed_run_ids of mirrored/reaffirmed self.now rows so Hub's anatomy.made_of
+# Entry ids and reaffirmed_run_ids of mirrored/reaffirmed self.now rows so Hub's anatomy.as_one
 # graph reader can exclude a self.now :SelfDefinition node even if Orion omitted s.question_id /
 # s.still_stands / s.change_note (and even after a Redis flush). A withdrawn answer is still a self.now one.
 # withdrawn-rule-exempt: excludes these runs from another question, never shows their words
@@ -462,7 +462,9 @@ def _letters(rows: Sequence[Mapping[str, Any]], first: date, today: date) -> tup
         elif not clean(row["note_md"]):
             holes[day] = "empty_letter"
         else:
-            told[day] = under_mark(clean(row["note_md"]), mark_of_row(row))
+            from orion.orion_day.ways_day import strip_ways_section_for_self_now
+            note_clean = strip_ways_section_for_self_now(clean(row["note_md"]))
+            told[day] = under_mark(note_clean, mark_of_row(row))
         day += timedelta(days=1)
     return told, holes
 

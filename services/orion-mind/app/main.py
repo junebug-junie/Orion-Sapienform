@@ -401,7 +401,8 @@ def _run_mind_sync(body: MindRunRequestV1) -> MindRunResultV1:
 
 
 class LiveTurnV1(BaseModel):
-    """A turn of Juniper's that starts without a Mind run (orion-thought, INTENT_HEAD_START_ENABLED)."""
+    """A turn of Juniper's that starts without a Mind run: orion-thought (INTENT_HEAD_START_ENABLED), and Hub's short path
+    (orion/hub/thin_turn.py)."""
 
     model_config = ConfigDict(extra="forbid")
 

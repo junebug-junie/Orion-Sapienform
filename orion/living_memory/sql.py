@@ -50,10 +50,11 @@ CURRENT_MARK = ("m.reading_id = (SELECT u.reading_id FROM memory_use_reading u W
                 " AND coalesce((SELECT v.action FROM memory_mark_void v WHERE v.outpu"
                 "t_ref = m.output_ref AND v.memory_ref = m.memory_ref ORDER BY v.at DESC, v.event_id DESC LIMIT 1), '') <> 'void'")
 
-# The words of a memory by its ref, whatever its status is now: a memory corrected since was still what the reply saw.
+# The words of a memory by its ref, whatever its status is now: a memory corrected since was still what the reply saw. Not one Juniper
+# took back: its words are gone, and the line that stands there instead is nothing the reply saw and nothing she said.
 TEXTS_SQL = """
 SELECT 'episode_memory:' || m.memory_id AS ref, m.statement AS text, coalesce(m.occurred_at, m.created_at) AS occurred_at
-FROM episode_memory m WHERE 'episode_memory:' || m.memory_id = ANY(%(refs)s)
+FROM episode_memory m WHERE 'episode_memory:' || m.memory_id = ANY(%(refs)s) AND m.invalid_reason IS DISTINCT FROM 'forgotten'
 UNION ALL
 SELECT 'stance:' || c.crystallization_id, c.summary, c.created_at
 FROM memory_crystallizations c WHERE 'stance:' || c.crystallization_id = ANY(%(refs)s)

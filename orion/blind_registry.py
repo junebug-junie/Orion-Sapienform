@@ -140,6 +140,14 @@ EXPERIMENTS: tuple[Experiment, ...] = (
         "One read in ten is shown in random order (issue #5155). The view shows the mark once its window has closed.",
     ),
     Experiment(
+        "juniper_guess_stranger",
+        ("services/orion-hub/scripts/juniper_guess.py:draw_side",),
+        {},
+        {"juniper_guess": ("stranger_guess", "stranger_missing_reason", "left_is")},
+        "Orion's guess of Juniper's answer against a stranger's (design of 2026-12-29). She picks the closer one without "
+        "names. The view shows Orion the stranger's guess once she has picked, and never which side it was on.",
+    ),
+    Experiment(
         "exploration_mode",
         ("services/orion-explorer/app/coordinator.py:Coordinator.__init__",
          "services/orion-prediction/app/scouts/schedule.py:Scouts.__init__"),
@@ -189,6 +197,41 @@ EXPERIMENTS: tuple[Experiment, ...] = (
         {},
         "Wonder test 2 isolation (PR #5926 / PR #5994): positions, meetings, and turn words stay closed to "
         "orion_readonly until test 2 reaches its threshold and config/wonder_test.json sets scores_opened true.",
+    ),
+    Experiment(
+        "emergence_locked_door",
+        (),
+        {
+            "emergence_projector_run": (
+                "run_id", "window_days", "turn_window_days", "node_count", "edge_count",
+                "designed_edge_count", "observed_edge_count", "total_episodes",
+                "routine_zero_episodes", "routine_zero_ratio", "sightings_by_invariant",
+                "elapsed_sec", "status", "error", "read_back_to", "stored_at",
+            ),
+            "emergence_sighting": (
+                "sighting_id", "run_id", "invariant", "domain_kind", "seed_ref",
+                "surfaces", "path_refs", "observed_at", "scaffolding_account",
+                "surplus_summary", "epistemic_verified", "metrics",
+                "first_seen_at", "last_seen_at",
+            ),
+            "emergence_unlock": (
+                "unlock_id", "ask_id", "seed_ref", "max_hops", "because",
+                "pursuit_id", "status", "sighting_count", "sanitized_snapshot",
+                "approved_by", "approved_at", "expires_at", "closed_at", "closed_reason",
+            ),
+            "emergence_invitation": (
+                "invitation_id", "seed_ref", "sighting_id", "note", "status",
+                "ask_id", "created_at", "expires_at", "closed_at",
+            ),
+        },
+        {},
+        "Emergence graph backbone locked door (2026-12-28-emergence-graph-and-locked-door-design.md): "
+        "all four tables stay closed to orion_readonly. The boundary is 'no passive running score handed to Orion' "
+        "(in prompt context, logs, /health, or repo manifests), not 'no score reachable by Orion': Orion can read the "
+        "underlying non-blind source tables and run python -P -m orion.emergence.replay themselves if they choose. "
+        "Closing emergence_unlock / emergence_invitation to orion_readonly also ensures expiry and revocation hold "
+        "immediately via Hub's live-turn API (/api/orion/emergence/unlocks). No FalkorDB graph is stored while "
+        "issue #5268 is open.",
     ),
 )
 
@@ -307,6 +350,7 @@ NOT_EXPERIMENTS: dict[str, tuple[str, ...]] = {
     ),
     "A random sample of past camera visits for Juniper to check. She is the one kept blind to the kind of card, not Orion.": (
         "services/orion-hub/scripts/sitting_routes.py:_pick",
+        "services/orion-hub/scripts/sitting_routes.py:_pick_who",
     ),
     "Builds the wrong pairs of a grading sheet. It tests a grader, not Orion.": (
         "orion/understanding/grader.py:make_sheet",
@@ -321,6 +365,7 @@ DRAW_USERS: dict[str, tuple[str, ...]] = {
     "control_pairs": ("services/orion-dream/app/cycle.py:run_cycle_once",),
     "design_switchback": ("services/orion-prediction/app/effects.py:Effects.design_experiment",),
     "draw_answer_arm": ("services/orion-mind/app/replica_loop.py:ReplicaRuntime._deliver",),
+    "draw_side": ("services/orion-hub/scripts/juniper_guess.py:ask_the_stranger",),
     "draw_arm": ("services/orion-durable-runs/app/attention_win_offers.py:AttentionWinOffers.__init__",
                  "services/orion-mind/app/prime_loop.py:PrimeRuntime._question_arm",
                  "services/orion-mind/app/prime_loop.py:PrimeRuntime._regulate"),

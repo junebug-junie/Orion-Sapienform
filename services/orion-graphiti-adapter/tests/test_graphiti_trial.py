@@ -102,11 +102,11 @@ def test_episodes_from_rows_merges_sources_in_time_order():
 
 def test_select_sample_keeps_every_key_row_and_time_order():
     mem = [_mem(i, f"filler statement {i}", _t(f"2026-10-{i + 1:02d}T00:00:00")) for i in range(9)]
-    mem.append({**_mem(9, "Biscuit is a dog, not a cat", _t("2026-11-11T20:30:00")), "id": "coco"})
+    mem.append({**_mem(9, "Biscuit is a dog, not a cat", _t("2026-11-11T20:30:00")), "id": "pomo"})
     eps = trial.episodes_from_rows(mem, [])
     picked = trial.select_sample(eps, 4)
     assert len(picked) == 4
-    assert any(e.uuid == "coco" for e in picked)
+    assert any(e.uuid == "pomo" for e in picked)
     assert picked == sorted(picked, key=lambda e: e.reference_time)
     assert trial.select_sample(eps, 4) == picked  # seeded
 

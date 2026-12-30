@@ -80,7 +80,7 @@ ROW_SQL = """
 SELECT m.memory_id::text AS memory_id, m.statement, m.purpose, m.created_at, m.occurred_at, m.episode_id,
        m.confirmation_state, m.status, m.voice,
        (m.voice = 'juniper_said' AND EXISTS (SELECT 1 FROM episode_memory_evidence e
-            WHERE e.memory_id = m.memory_id AND e.source_kind = 'chat_prompt' AND e.verified)) AS juniper_quoted
+            WHERE e.memory_id = m.memory_id AND e.source_kind IN ('chat_prompt', 'orion_ask') AND e.verified)) AS juniper_quoted
 FROM episode_memory m WHERE m.memory_id = ANY(%s::uuid[])
 """
 UNDONE_SQL = """

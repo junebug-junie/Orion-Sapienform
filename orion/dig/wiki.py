@@ -42,7 +42,7 @@ FLAG_ENV = "ORION_DIG_WIKI_ENABLED"
 ARCHIVE_FLAG_ENV = "ORION_WIKI_ARCHIVE_ENABLED"
 ARCHIVE_DAYS_ENV = "ORION_WIKI_ARCHIVE_DAYS"
 # These are commands, so a page with one of these names (or under one as a top-level folder) could never be opened cleanly.
-RESERVED_SLUGS = frozenset({"write", "history", "skill", "worked", "find", "move", "help", "about", "map", "way", "wrong"})
+RESERVED_SLUGS = frozenset({"write", "history", "skill", "worked", "find", "move", "help", "about", "map", "way", "ways", "wrong"})
 # 'pending' is reserved at top level (both page and folder) for Swing 6 graduation reviews.
 # 'versions' is reserved in any segment so /api/wiki/<slug>/versions/<n> is never ambiguous.
 # Core memory page slugs are reserved at top level so [[origin]] / [[lately]] / [[juniper]] / [[anchor]]
@@ -2178,6 +2178,30 @@ def _run_map(args: list[str], environ: dict | None = None, marks: Optional[Marks
         _refuse_if_helper(environ)
         set_map_quiet(root, False)
         return "wiki-map-speak", ["map reminders are back on"], {"quiet": False}
+    if args and args[0] == "sitting":
+        from orion.ways.record import ways_enabled
+        from orion.ways.sitting import ask_sitting, build_weekly_sitting, decline_sitting
+        _refuse_if_helper(environ)
+        if not ways_enabled(environ):
+            raise WikiError("ways are turned off (ORION_WAYS_ENABLED=0)")
+        if args == ["sitting", "decline"]:
+            st = decline_sitting(root)
+            msg = (
+                "weekly map sitting declined (paused after 2 declines in a row; run `wiki map sitting ask` to resume)"
+                if st["paused_until_asked"]
+                else "weekly map sitting declined"
+            )
+            return "wiki-map-sitting-decline", [msg], {"sitting": st}
+        if args == ["sitting", "ask"]:
+            st = ask_sitting(root)
+            pages, clean = load_map_index(root, current_turn_id=tid, environ=environ, marks=marks)
+            res = build_weekly_sitting(root, pages_by_slug=pages, clean_slugs=clean, environ=environ)
+            return "wiki-map-sitting", res["lines"], {**res, "sitting": st}
+        if args == ["sitting"]:
+            pages, clean = load_map_index(root, current_turn_id=tid, environ=environ, marks=marks)
+            res = build_weekly_sitting(root, pages_by_slug=pages, clean_slugs=clean, environ=environ)
+            return "wiki-map-sitting", res["lines"], res
+        raise WikiError("usage: wiki map sitting [decline | ask]")
 
     pages, clean = load_map_index(root, current_turn_id=tid, environ=environ, marks=marks)
     ties = active_about_ties(root)

@@ -264,6 +264,12 @@ def _row_to_question(row: Mapping[str, Any], *, fallback: SelfQuestion | None = 
     )
 
 
+#: Questions that were replaced, and by which. Their rows stay in Postgres, because old answers point at
+#: them; they are never asked, whatever the row's status says.
+REPLACED_BY = {"anatomy.made_of": "anatomy.as_one"}
+RETIRED_QUESTION_IDS = frozenset(REPLACED_BY)
+
+
 def merge_seed_with_rows(
     seed: Sequence[SelfQuestion], rows: Sequence[Mapping[str, Any]]
 ) -> list[SelfQuestion]:
@@ -277,6 +283,12 @@ def merge_seed_with_rows(
             by_id[qid] = _row_to_question(row, fallback=base)
         else:
             extras.append(_row_to_question(row))
+    # A replacement takes over its predecessor's place in the queue. Without this it counts as never asked,
+    # goes first, and takes the turn of whatever was waiting ("Who am I now?").
+    for old in (q for q in extras if q.question_id in REPLACED_BY):
+        new = by_id.get(REPLACED_BY[old.question_id])
+        if new is not None and new.last_asked_at is None and old.last_asked_at is not None:
+            by_id[new.question_id] = replace(new, last_asked_at=old.last_asked_at)
     return list(by_id.values()) + extras
 
 
@@ -289,8 +301,11 @@ def passes_door(q: SelfQuestion, *, door_enabled: bool = True) -> bool:
     return q.door is None or q.door == DOOR_ADMITTED
 
 
+
+
 def _eligible(pool: Sequence[SelfQuestion], *, door_enabled: bool = True) -> list[SelfQuestion]:
-    return [q for q in pool if q.status != "parked" and passes_door(q, door_enabled=door_enabled)]
+    return [q for q in pool if q.status != "parked" and q.question_id not in RETIRED_QUESTION_IDS
+            and passes_door(q, door_enabled=door_enabled)]
 
 
 def _age_days(last_asked_at: Optional[datetime], now: datetime) -> Optional[float]:

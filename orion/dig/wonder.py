@@ -40,7 +40,7 @@ def _format_unreadable(raw: Any) -> str:
     if raw.get("surprise_mode"):
         parts.append(f"surprise_mode={raw['surprise_mode']}")
     for k, v in sorted(raw.items()):
-        if k not in ("anchor_voice", "surprise", "surprise_mode"):
+        if v and k not in ("anchor_voice", "surprise", "surprise_mode"):
             parts.append(f"{k}={v}")
     return " ".join(parts)
 

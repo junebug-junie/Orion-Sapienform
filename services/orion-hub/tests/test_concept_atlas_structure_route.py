@@ -94,7 +94,7 @@ def _live_shaped_analytics():
             self.community_calls.append(rel_types)
             return (
                 Component("1", 645, ("Orion", "Juniper")),
-                Component("9", 2, ("Hospital and family chaos", "Hospital and medical concerns")),
+                Component("9", 2, ("Garden and summer chaos", "Garden and watering plans")),
             )
 
         def node_count(self, label=None):
@@ -420,8 +420,8 @@ def test_structure_surfaces_communities(client, stub_summary):
     assert comms, "communities must reach the payload"
     assert comms[0]["size"] == 645
     dupes = [c for c in comms if c["size"] == 2][0]
-    assert "Hospital and family chaos" in dupes["sample_labels"]
-    assert "Hospital and medical concerns" in dupes["sample_labels"]
+    assert "Garden and summer chaos" in dupes["sample_labels"]
+    assert "Garden and watering plans" in dupes["sample_labels"]
 
 
 def test_a_dead_community_procedure_does_not_blank_the_card(client, monkeypatch):

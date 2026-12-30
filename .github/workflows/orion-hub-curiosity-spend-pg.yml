@@ -10,6 +10,11 @@ on:
     paths:
       - "services/orion-hub/scripts/curiosity_offer_decisions.py"
       - "services/orion-hub/tests/test_curiosity_self_inquiry_outcomes_pg.py"
+      - "services/orion-hub/tests/test_wonder_sitting_pg.py"
+      - "services/orion-hub/scripts/wonder_run.py"
+      - "services/orion-hub/scripts/curiosity_ask_juniper.py"
+      - "orion/curiosity/wonder*.py"
+      - "services/orion-sql-db/manual_migration_wonder_v1.sql"
       - "services/orion-sql-db/manual_migration_curiosity_spend_v1.sql"
       - "services/orion-sql-db/manual_migration_curiosity_replica_plan_v1.sql"
       - "scripts/check_lived_block_health.py"
@@ -21,6 +26,11 @@ on:
     paths:
       - "services/orion-hub/scripts/curiosity_offer_decisions.py"
       - "services/orion-hub/tests/test_curiosity_self_inquiry_outcomes_pg.py"
+      - "services/orion-hub/tests/test_wonder_sitting_pg.py"
+      - "services/orion-hub/scripts/wonder_run.py"
+      - "services/orion-hub/scripts/curiosity_ask_juniper.py"
+      - "orion/curiosity/wonder*.py"
+      - "services/orion-sql-db/manual_migration_wonder_v1.sql"
       - "services/orion-sql-db/manual_migration_curiosity_spend_v1.sql"
       - "services/orion-sql-db/manual_migration_curiosity_replica_plan_v1.sql"
       - "scripts/check_lived_block_health.py"
@@ -80,6 +90,15 @@ jobs:
           set -o pipefail
           python -m pytest -q -rs -p no:cacheprovider --timeout=180 tests/test_curiosity_self_inquiry_outcomes_pg.py | tee /tmp/spend_pg.out
           if grep -q "SKIPPED" /tmp/spend_pg.out; then echo "curiosity spend Postgres tests skipped" >&2; exit 1; fi
+      - name: Run wonder sittings stopped at every turn (must not skip)
+        working-directory: services/orion-hub
+        env:
+          ORION_TEST_PG_URI: postgresql://postgres:postgres@localhost:5432/conjourney
+          PYTHONPATH: ${{ github.workspace }}:${{ github.workspace }}/services/orion-hub
+        run: |
+          set -o pipefail
+          python -m pytest -q -rs -p no:cacheprovider --timeout=180 tests/test_wonder_sitting_pg.py | tee /tmp/wonder_pg.out
+          if grep -q "SKIPPED" /tmp/wonder_pg.out; then echo "wonder sitting Postgres test skipped" >&2; exit 1; fi
       - name: Run the lived block definition count against Postgres (must not skip)
         env:
           ORION_TEST_PG_URI: postgresql+psycopg2://postgres:postgres@localhost:5432/conjourney

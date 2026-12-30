@@ -23,6 +23,7 @@ from scripts.memory_routes import router as memory_router
 from scripts.crystallization_routes import router as crystallization_router
 from scripts.mind_routes import router as mind_router
 from scripts.ask_routes import router as ask_router
+from scripts.emergence_routes import router as emergence_router
 from scripts.consult_routes import router as consult_router
 from scripts.session_thread_routes import router as session_thread_router
 from scripts.review_keepup_routes import router as review_keepup_router
@@ -30,6 +31,9 @@ from scripts.claude_tools_routes import router as claude_tools_router
 from scripts.motion_story_routes import router as motion_story_router
 from scripts.people_routes import router as people_router
 from scripts.sitting_routes import router as sitting_router
+from scripts.juniper_guess_routes import router as juniper_guess_router
+from scripts import taken_back, taken_back_routes
+from orion.memory.mesh_edge import marks_are_here
 from scripts.saved_pictures_routes import router as saved_pictures_router
 from scripts.memory_page_routes import router as memory_page_router
 from scripts.wiki_routes import router as wiki_router
@@ -62,6 +66,7 @@ from scripts.prime_agenda_routes import router as prime_agenda_router
 from scripts.prime_presence_routes import router as prime_presence_router
 from scripts.rest_mode_routes import router as rest_mode_router
 from scripts.embodiment_panel_routes import roam_panel_cache, router as embodiment_panel_router
+from scripts.body_map_routes import router as body_map_router
 from scripts.body_roam_routes import router as body_roam_router
 from scripts.pursuit_routes import router as pursuit_router
 from scripts.camera_switch_routes import router as camera_switch_router
@@ -1313,6 +1318,7 @@ async def startup_event():
                     connections_provider=room_claude_relay.connections,
                     commenter=GitHubCommenter(settings.HUB_SESSION_ROUNDUP_GITHUB_REPO),
                     pr_comments=settings.HUB_SESSION_ROUNDUP_PR_COMMENTS,
+                    orion_pr_fix_enabled=settings.HUB_ORION_PR_FIX_ENABLED,
                     interval_sec=settings.HUB_SESSION_ROUNDUP_INTERVAL_SEC,
                     tick_sec=settings.HUB_SESSION_ROUNDUP_TICK_SEC,
                     max_concurrent=settings.HUB_SESSION_ROUNDUP_MAX_CONCURRENT,
@@ -2552,6 +2558,7 @@ app.include_router(memory_router)
 app.include_router(crystallization_router)
 app.include_router(mind_router)
 app.include_router(ask_router)
+app.include_router(emergence_router)
 app.include_router(consult_router)
 app.include_router(session_thread_router)
 app.include_router(review_keepup_router)
@@ -2614,6 +2621,9 @@ app.include_router(build_intention_router(lambda: intention_desk))
 app.include_router(motion_story_router)
 app.include_router(people_router)
 app.include_router(sitting_router)
+app.include_router(juniper_guess_router)
+app.include_router(taken_back_routes.router)
+marks_are_here(taken_back.HERE)   # Hub's own privacy filter asks in place, not over HTTP
 app.include_router(saved_pictures_router)
 app.include_router(memory_page_router)
 app.include_router(wiki_router)
@@ -2644,6 +2654,7 @@ app.include_router(runtime_activity_router)
 app.include_router(gpu_pool_router)
 app.include_router(rest_mode_router)
 app.include_router(embodiment_panel_router)
+app.include_router(body_map_router)
 app.include_router(camera_switch_router)
 app.include_router(prime_presence_router)
 app.include_router(prime_agenda_router)

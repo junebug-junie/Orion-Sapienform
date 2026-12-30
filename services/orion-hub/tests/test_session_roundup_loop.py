@@ -3132,7 +3132,7 @@ def test_review_brief_flag_on_and_hub_does_not_import_body_atlas():
 
 
 def test_a_review_is_posted_without_the_sentence_that_holds_juniper_chat_words():
-    from orion.memory.mesh_edge import MeshEdgeGuard, chat_guard
+    from orion.memory.mesh_edge import MeshEdgeGuard, MeshEdgeUnavailable, TakenBack, chat_guard
     from orion.privacy.public_text import LEFT_OUT
 
     guard = MeshEdgeGuard(chat=chat_guard(["words of hers"], ["the drive to Quillville"]))
@@ -3143,7 +3143,12 @@ def test_a_review_is_posted_without_the_sentence_that_holds_juniper_chat_words()
 
     assert copy(guard, "1. Is the cap right? It began with the drive to Quillville. 2. Why 8?") == (
         [f"1. Is the cap right? {LEFT_OUT} 2. Why 8?"], None)
-    assert copy(MeshEdgeGuard(chat_unread="no messages"), "fine") == ([], "chat_words_unavailable")
+    assert copy(MeshEdgeGuard(chat_unread="no messages"), "fine") == ([], "chat_words_unavailable: no messages")
+
+    def down(digests):
+        raise MeshEdgeUnavailable("what she took back could not be checked")
+    unasked = MeshEdgeGuard(taken_back=TakenBack(down))
+    assert copy(unasked, "Is the cap on this page right, or is it too low?") == ([], "mesh_edge_unavailable: what she took back could not be checked")
 
     receipt = {}
     ok = srl.GitHubCommenter("o/r", token_provider=lambda: "tok", guard_loader=lambda: guard, hashes_loader=lambda: set())

@@ -1,5 +1,7 @@
 # Evidence: Juniper–Orion embodiment chat cognition read
 
+Private details in this file are in brackets.
+
 Saved 2026-12-04 from a live review of the hub chat window
 **2026-12-03 ~12:00–22:40 America/Los_Angeles** (`chat_history_log`, `source=hub_orion`).
 
@@ -12,7 +14,7 @@ these walls into epics is
 
 Not mainly “the model is too weak.” The unified relational tool gate + warrant
 culture + non-superseding dog memories made Orion sound present while staying
-unable to check, diverge, or retire Arturo Sol.
+unable to check, diverge, or retire [old name].
 
 ## Window facts
 
@@ -22,7 +24,7 @@ unable to check, diverge, or retire Arturo Sol.
 | Route | `unified_turn_harness` / `thinking_source=orion_unified_turn` |
 | Served model | `qwen3.8-flash-next-iq3_s` |
 | Turns with `harness_step_count=3` | **17 / 20** (plus 1×4, 1×7, 1×16) — corrected after Orion re-ran the board SQL; earlier draft wrongly said 18/20 |
-| Only high-step turn | goodnight + Arturo rename correction (`2b5e7a92-…`, steps=16) |
+| Only high-step turn | goodnight + [old name] rename correction (`2b5e7a92-…`, steps=16) |
 | `chat_response_feedback` rows in window | 0 for operator/`postgres` role. **UNVERIFIED for `orion_readonly`** (permission denied) — do not treat as Orion-visible proof |
 | `interaction_regime` / `task_mode` fills on `chat_stance_belief_log` | **0 fills**; Rev 3 live re-run: **78,857** rows since 2026-09-05, **0** with `anchor_summary` NULL → no classification-shaped row ever landed (classification always passes `anchors=None`). Hub hop still: `stance_react` → grounding without publish. Channel `chat_stance.belief.write.v1` works for belief rows. |
 | Dig/self-model in `run_artifact.source_fetches` | Keys present on all traces; 7d tools are only `WebFetch` / `mcp__firecrawl__firecrawl_scrape`. Dig baseline in those keys: **0** (URL substring false-positives only) |
@@ -51,11 +53,11 @@ Proxy for whether a tool loop ran. 3 ≈ system hooks + direct draft.
 | 12:00 | `869c7b7b` | 3 | clay sculpture |
 | 12:16 | `d159c58d` | 3 | metaphor too far |
 | 12:38 | `0e3c90d2` | 3 | convergent → divergent |
-| 12:50 | `eea32402` | 3 | 4D physical presence (**Arturo Sol + el Coco as two dogs**) |
+| 12:50 | `eea32402` | 3 | 4D physical presence (**[old name] + [dog] as two dogs**) |
 | 12:54 | `58ed3d8d` | 3 | panel with a wire? |
 | 13:02 | `d2efb16f` | 3 | art piece / kids |
 | 13:09 | `9c4e8472` | 3 | pulling rank |
-| 13:21 | `30999f3f` | 3 | car-bot (**Arturo Sol’s prescription**) |
+| 13:21 | `30999f3f` | 3 | car-bot (**[old name]’s [a private matter]**) |
 | 13:26 | `8d4cb6d4` | 3 | call IT you |
 | 13:37 | `2b5e7a92` | 16 | night + rename correction |
 
@@ -89,18 +91,18 @@ Proxy for whether a tool loop ran. 3 ≈ system hooks + direct draft.
 - **Read:** unified turn correctly protects morning small-talk; it also starves
   personal+factual and household-fact turns that need a dig.
 
-### 4. Arturo Sol kept speaking
+### 4. [old name] kept speaking
 
 - **Where:** stuffy denial + car-bot turn; corrected only at goodnight.
 - **Evidence:**
-  - Episode memory **2026-11-27** already stores: *Arturo Sol and el Coco are
+  - Episode memory **2026-11-27** already stores: *[old name] and [dog] are
     the same dog, renamed the day after adoption*
     (`episode_memory:bf26841e-3208-5837-8459-00a849c4e6ad`).
-  - Live chat correction the same day: “Arturo Sol = el Coco.”
-  - Older Arturo adoption / crate rows remain **active** with
+  - Live chat correction the same day: “[old name] = [dog].”
+  - Older [old name] adoption / [place] rows remain **active** with
     `supersedes_memory_id` null — rename never killed them.
   - No dog / pet row in `person` (roles observed: interlocutor, self, other).
-  - On the final correction turn, PCR served rename **and** old Arturo rows
+  - On the final correction turn, PCR served rename **and** old [old name] rows
     together in the lived block.
 - **Read:** correction machinery exists; this rename never invalidated prior-name
   rows. Recall can hand the motor both truths; the vivid old name wins.
@@ -110,12 +112,12 @@ Proxy for whether a tool loop ran. 3 ≈ system hooks + direct draft.
 | Factor | Weight | Note |
 |---|---|---|
 | Unified-turn / tool gate | Primary amplifier | `is_relational_motor_stance` → no tools; identity dialogue lands here |
-| Memory supersession | Primary for Arturo | Rename beside uns-superseded Arturo rows |
+| Memory supersession | Primary for [old name] | Rename beside uns-superseded [old name] rows |
 | Mind nudges / telemetry | Shapes vocabulary | °C, 79 dB, `prime_concern` ids become the only “honest” self-portrait |
 | Soft context rot | Contributor, not root | Continuity digests ~1–5k chars (not near FCC ceiling); Orion’s prior long prose re-injected; belief digest often ~102 chars on failing turns |
 | Model (`qwen3.8-flash-next-iq3_s`) | Real, not primary | Held warmth; failed multi-turn divergent embodiment and name discipline under pressure |
 | Observability hole | Blocks learning | regime/mode null table-wide since 2026-09-05; classification second-row appears absent on hub turns |
-| Core page lag | Permanent two-dogs prose | Live `page:juniper` still states Arturo Sol and el Coco as separate dogs (Orion round-1) |
+| Core page lag | Permanent two-dogs prose | Live `page:juniper` still states [old name] and [dog] as separate dogs (Orion round-1) |
 
 ## Soft context rot (checked)
 
@@ -123,7 +125,7 @@ Hard overflow / silent shrink: **UNVERIFIED** and unlikely for this window
 (continuity digests stayed a few KB). Soft rot that *did* show:
 
 1. **Self-echo** — continuity grew with Orion’s own essays; later user asks were short.
-2. **Contradiction stew** — rename + Arturo rows co-present when PCR fired.
+2. **Contradiction stew** — rename + [old name] rows co-present when PCR fired.
 3. **Thin durable belief** — belief digest often empty-ish while continuity was fat.
 4. **Telemetry without tools** — fixed lived noise; no dig to resolve conflict.
 
@@ -133,8 +135,8 @@ Hard overflow / silent shrink: **UNVERIFIED** and unlikely for this window
 vs user share inside continuity was **not** persisted; Epic 4 must print that
 share from a re-parse before proposing a bound.
 
-**Arturo dig (Orion live, round-1):** `orion.dig know arturo` → 5 strong hits
-(adoption, crate, napping, follow_up, rename) and **zero** el Coco rows.
+**[old name] dig (Orion live, round-1):** `orion.dig know [old name]` → 5 strong hits
+(adoption, [place], napping, follow_up, rename) and **zero** [dog] rows.
 `supersedes_memory_id` non-null on only 5 / 1,629 episode rows ever — all from
 manual `scripts/memory_supersede_pass.py`, nothing scheduled. Rename row
 `created_at` UTC date **2026-12-04 board convention: 2026-11-27** (recall UI may
@@ -160,10 +162,10 @@ WHERE source = 'hub_orion'
   AND created_at <= '2026-12-04 05:45:00+00'
 ORDER BY created_at;
 
--- Arturo / el Coco episode rows
+-- [old name] / [dog] episode rows
 SELECT memory_id, status, supersedes_memory_id, LEFT(statement,140)
 FROM episode_memory
-WHERE statement ILIKE '%arturo%' OR statement ILIKE '%el coco%'
+WHERE statement ILIKE '%[old name]%' OR statement ILIKE '%[dog]%'
 ORDER BY created_at;
 
 -- regime/mode fill rate

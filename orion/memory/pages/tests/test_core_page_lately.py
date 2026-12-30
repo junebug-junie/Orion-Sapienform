@@ -23,7 +23,7 @@ EPISODES = [
     {"record_id": "m-old-fu", "purpose": "follow_up", "stakes": "low", "occurred_at": _t(10, 4),
      "text": "I owe Juniper an answer about the garden lights."},
     {"record_id": "m-trip", "purpose": "about_juniper", "stakes": "high", "confirmed": True, "occurred_at": _t(11, 6),
-     "text": "Juniper told me she is flying to see her sister on Friday."},
+     "text": "Juniper told me she is driving to see the harbor fair on Friday."},
     {"record_id": "m-chatter", "purpose": "happened", "stakes": "low", "occurred_at": _t(11, 7),
      "text": "We fixed a test that failed on a timezone."},
     {"record_id": "m-new", "purpose": "happened", "stakes": "low", "occurred_at": _t(11, 16),
@@ -106,7 +106,7 @@ def test_recent_refs_count_back_from_the_newest_source():
 
 def test_a_cited_page_with_something_recent_passes_and_stores_real_refs():
     page = (f"Juniper told me the snow is here, and she said \"I love it\" [{_num('chat_history_log:c1')}]. "
-            f"She is flying to see her sister on Friday [{_num('episode_memory:m-trip')}]. "
+            f"She is driving to see the harbor fair on Friday [{_num('episode_memory:m-trip')}]. "
             f"I still owe her an answer about the garden lights [{_num('episode_memory:m-old-fu')}].")
     check = check_lately_page(page, _handles())
     assert check.ok, check.errors
@@ -118,7 +118,7 @@ def test_a_cited_page_with_something_recent_passes_and_stores_real_refs():
 
 
 def test_a_page_about_only_old_things_is_rejected():
-    page = (f"She is flying to see her sister on Friday [{_num('episode_memory:m-trip')}]. "
+    page = (f"She is driving to see the harbor fair on Friday [{_num('episode_memory:m-trip')}]. "
             f"We fixed a test that failed [{_num('episode_memory:m-chatter')}]. "
             f"I still owe her an answer about the garden lights [{_num('episode_memory:m-old-fu')}].")
     check = check_lately_page(page, _handles())

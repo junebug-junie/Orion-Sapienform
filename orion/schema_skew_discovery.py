@@ -77,6 +77,11 @@ LIB_HOPS = 1
 #: on an entry that no longer matches anything unresolved.
 DECLARED_WRITERS: dict[str, tuple[Optional[str], str]] = {
     # Cross-service writers code cannot see (validate-then-persist, HTTP API).
+    "orion.prime.ways:PrimeWayMoveV1": (
+        "orion-mind",
+        "Prime sends use_way/skip_way moves over HTTP to orion-harness-governor POST /ways/prime-move "
+        "(orion/prime/ways.py post_prime_way_move; PR #6040)",
+    ),
     "orion.claude_tools.grants:ClaudeGrantLineV1": (
         "orion-harness-governor",
         "Orion's turns write $ORION_DIG_HOME/self/claude_grants.jsonl with `dig claude-grants set` (orion/dig, "
@@ -158,6 +163,11 @@ DECLARED_WRITERS: dict[str, tuple[Optional[str], str]] = {
         "orion-prediction",
         "app/action_bets.py backoff() builds the per-level counts at quote/place time and stores them on "
         "prediction_action_bet; the Hub reads them back over HTTP (/action-bets/quote) as part of ActionBetQuoteV1",
+    ),
+    "orion.schemas.prediction:ActionBetForgottenV1": (
+        "orion-prediction",
+        "POST /action-bets/forget (app/main.py) validates the answer of app/action_bets.py forget_car_place; the "
+        "car's planner (orion-body-roam app/clients.py forget_bets) checks the plain JSON by hand",
     ),
     "orion.schemas.prediction:ActionBetQuoteV1": (
         "orion-prediction",

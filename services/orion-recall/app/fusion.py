@@ -884,8 +884,7 @@ ENTITY_INJECTED_TAG = "entity_relatedness_injected"
 # is talking about never renders (live: corr 21c8a610, 2026-10-14).
 # 4, not 2: a person is usually mentioned in passing, and which of their turns
 # says who they are cannot be known here. Live corr 21c8a610 found 4 turns
-# naming the child; with 2 slots the one saying "my son, ...'s 7th birthday"
-# was dropped.
+# naming the person; with 2 slots the one that says who they are was dropped.
 _BELIEF_ENTITY_RESERVED_SLOTS = 4
 _BELIEF_ENTITY_MIN_WORDS = 16
 

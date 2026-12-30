@@ -27,7 +27,7 @@ from typing import Any, Iterable, Mapping, Optional
 
 from orion.curiosity.finding_bet import Expected, check_observable, parse_expected
 from orion.curiosity.self_inquiry import (
-    ANATOMY_QUESTION_ID, LABEL_LIVED_ANSWER, SELF_NOW_QUESTION_ID, valid_question_id,
+    ANATOMY_QUESTION_ID, BODY_QUESTION_ID, LABEL_LIVED_ANSWER, SELF_NOW_QUESTION_ID, valid_question_id,
 )
 from orion.curiosity.self_question_pool import is_voice_question
 from orion.curiosity.self_showing import is_showing_question
@@ -54,7 +54,7 @@ def takes_checks(question_id: str) -> bool:
     "Who am I now?" and the body question write a definition, not a lived answer, so a check has nowhere to land there.
     They are also not to change while the trial of issue #5679 runs."""
     qid = valid_question_id(question_id)
-    return (bool(qid) and qid not in (SELF_NOW_QUESTION_ID, ANATOMY_QUESTION_ID)
+    return (bool(qid) and qid not in (SELF_NOW_QUESTION_ID, BODY_QUESTION_ID, ANATOMY_QUESTION_ID)
             and not is_voice_question(qid) and not is_showing_question(qid))
 
 

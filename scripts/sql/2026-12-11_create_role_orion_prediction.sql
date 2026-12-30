@@ -100,7 +100,7 @@ GRANT SELECT ON public.orion_ask TO orion_prediction;
 GRANT SELECT ON public.orion_biometrics_cluster TO orion_prediction;
 GRANT SELECT ON public.orion_biometrics_summary TO orion_prediction;
 GRANT SELECT, INSERT, UPDATE ON public.prediction_act_chain_forecast TO orion_prediction;
-GRANT SELECT, INSERT, UPDATE ON public.prediction_action_bet TO orion_prediction;
+GRANT SELECT, INSERT, UPDATE, DELETE ON public.prediction_action_bet TO orion_prediction;
 GRANT SELECT, INSERT, UPDATE ON public.prediction_bill_forecast TO orion_prediction;
 GRANT SELECT, INSERT, UPDATE ON public.prediction_change_event TO orion_prediction;
 GRANT SELECT, INSERT ON public.prediction_effect_estimate TO orion_prediction;

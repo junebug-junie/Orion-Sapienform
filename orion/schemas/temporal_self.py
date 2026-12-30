@@ -238,6 +238,9 @@ TemporalSourceKind = Literal[
     # it). ADDITIVE on TemporalNowItemV1 (forbid): deploy the now's readers (orion-thought, orion-hub, orion-mind, orion-prediction)
     # before orion-durable-runs writes the first one.
     "pursuit_moment",
+    # Map and ways (docs/superpowers/specs/2026-12-28-orion-map-and-ways-design.md), organ pursuit: one moment when a way is born,
+    # rewritten, or rested (not one per use). Experience only (no arc folds it). Held from Curiosity while issue #5679 is open.
+    "way_moment",
     # One moment of a fix picked from a written daily letter (orion/chores/letter_chore.py): offered, refused, taken,
     # review, nothing_to_fix, blocked, unclear, never_ran. Hub inserts the row (source_table hub). Experience only, no
     # magnitude: salience NULL. ADDITIVE on TemporalNowItemV1 (forbid): deploy the now's readers (orion-thought,
@@ -270,6 +273,12 @@ TemporalSourceKind = Literal[
     # ADDITIVE on TemporalNowItemV1: deploy the now's readers (orion-thought, orion-hub, orion-mind, orion-prediction) before
     # orion-durable-runs writes the first one.
     "name_told", "name_correction",
+    # Juniper said who somebody was that no camera could name (a "Who is this?" card of the sitting, vision_who_told; her yes of 2026-12-29).
+    # Taken back, the same row says so (revised in place). It holds private names. Experience only (no arc folds it), no magnitude: salience
+    # NULL. ADDITIVE on TemporalNowItemV1 (forbid): an older reader of the now drops the item and keeps the rest, and Prime's catch-up
+    # holds this kind back from an orion-mind that does not say it knows it (orion/temporal_self/catchup.py ASKED_FOR_KINDS): it stays
+    # unread until orion-mind is new, so the deploy order does not matter.
+    "who_told",
     # What one still picture showed when Prime asked a camera a question (docs/superpowers/specs/2026-12-25-prime-looks-design.md): the
     # camera, the time of the picture, the question and the answer, "could not tell" included. orion-durable-runs inserts the row when
     # orion-mind sends the answer (source_table prime_look). Experience only, no magnitude: salience NULL. No row while

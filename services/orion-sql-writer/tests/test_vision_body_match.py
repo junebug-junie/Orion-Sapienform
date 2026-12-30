@@ -297,3 +297,160 @@ def test_the_cycle_continues_a_db_sighting_and_the_kill_switch_stops_it(enabled,
             assert got not in (None, "a") and summary["assigned_by_continuation"] == 0
     finally:
         engine.dispose()
+
+
+# --- a camera whose body names were wrong too often (docs/superpowers/specs/2026-12-29-recognize-anyone-wrapup-contract.md, part 1)
+
+
+def _said(cam: str, right: int, wrong: int, unsure: int = 0) -> list:
+    return [{"stream_id": cam, "said_label": "Marlow", "true_label": None, "verdict": v}
+            for v, n in (("right", right), ("wrong", wrong), ("unsure", unsure)) for _ in range(n)]
+
+
+def test_five_wrong_and_more_than_one_in_five_make_a_camera_quiet() -> None:
+    from orion.vision.belief_gate import body_quiet, under_kept_names
+
+    assert body_quiet(_said("walkway", 0, 18, 4) + _said("doorbell", 6, 0, 2)) == {"walkway"}
+    assert body_quiet(_said("walkway", 0, 4)) == set(), "four are too few to say"
+    assert body_quiet(_said("walkway", 20, 5)) == set() and body_quiet(_said("walkway", 19, 5)) == {"walkway"}
+    assert body_quiet(_said("walkway", 20, 5, unsure=9)) == set(), "can't tell counts for nothing"
+    renamed = [{**r, "true_label": "Mar"} for r in _said("walkway", 0, 5)]
+    assert body_quiet(under_kept_names(renamed, {"mar": "Marlow"})) == set(), "one person with two names was not wrong"
+
+
+def test_the_name_of_the_body_rule_goes_with_its_numbers() -> None:
+    """Red because you changed how a body joins a group? Then give BODY_RULE a new name and BODY_RULE_SINCE a new day as well: checks of the old rule say nothing about yours."""
+    from app.settings import Settings
+    from orion.vision.belief_gate import BODY_RULE, BODY_RULE_SINCE
+
+    lines = [Settings.model_fields[f"vision_individuals_{n}"].default for n in ("match_threshold", "continuation_threshold")]
+    assert (BODY_RULE, BODY_RULE_SINCE, *lines) == ("body-join-v1", "2026-10-16", 0.90, 0.88)
+
+
+@needs_pg
+def test_only_checks_of_the_running_body_rule_count() -> None:
+    from sqlalchemy import create_engine, text
+
+    from orion.vision.belief_gate import BODY_CHECKS_SQL, BODY_RULE
+
+    engine = create_engine(PG)
+    with engine.connect() as conn:
+        conn.execute(text("CREATE TEMP TABLE vision_belief_check (check_id text, source text, stream_id text, said_label text, true_label text, "
+                          "verdict text, model_version text, answered_at timestamptz DEFAULT now())"))
+        for cam, version in (("old-row", None), ("running", BODY_RULE), ("another", "body-join-v0")):
+            conn.execute(text("INSERT INTO vision_belief_check VALUES (:c, 'body_join', :c, 'Marlow', NULL, 'wrong', :v)"), {"c": cam, "v": version})
+        assert {r[0] for r in conn.execute(text(BODY_CHECKS_SQL))} == {"old-row", "running"}
+    engine.dispose()
+
+
+def test_a_new_visit_does_not_join_a_held_group_by_the_body() -> None:
+    crop = _crop("c", "o1", T0 + timedelta(hours=1), _at(0.95), _box(1500))
+    assert _apply([crop], [_ind("a")]).crop_individual["c"] == "a"
+    alone = _apply([crop], [_ind("a")], no_body_join={"a"})
+    assert (alone.crop_individual["c"], alone.assigned_by_reid, alone.body_names_refused) == ("new0", 0, 1)
+    # An unnamed group that also fits takes it, as today; one that does not fit does not.
+    with_other = _apply([crop], [_ind("a"), _ind("u", centroid=_at(0.80))], no_body_join={"a"})
+    assert (with_other.crop_individual["c"], with_other.assigned_by_reid) == ("u", 1)
+    assert _apply([crop], [_ind("a"), _ind("u", centroid=(0.0, 1.0))], no_body_join={"a"}).crop_individual["c"] == "new0"
+    # The rest of that visit stays with it, not with the name.
+    later = _crop("d", "o2", T0 + timedelta(hours=1, seconds=30), _at(0.99), _box(1500))
+    both = _apply([crop, later], [_ind("a")], no_body_join={"a"})
+    assert both.crop_individual == {"c": "new0", "d": "new0"}
+
+
+def test_a_refused_crop_never_gets_another_name_by_the_body() -> None:
+    """Somebody else with a name is on a visit elsewhere in the frame, and is the second best match."""
+    b = _apply([_crop("c", "o1", T0 + timedelta(seconds=30), _at(0.99), _box(1500))],
+               [_ind("a"), _ind("b", centroid=_at(0.95))], [_sighting("b", T0, _box(100))], no_body_join={"a", "b"})
+    assert (b.crop_individual["c"], b.body_names_refused) == ("new0", 1)
+
+
+def test_a_face_and_the_same_visit_still_join_a_held_group() -> None:
+    face = _ind("a")
+    face.face_centroid, face.face_n = [1.0, 0.0], 3
+    seen = _apply([_crop("c", "o1", T0 + timedelta(hours=1), _at(0.2), _box(1500), face=(1.0, 0.0)),
+                   _crop("d", "o2", T0 + timedelta(hours=1, seconds=40), _at(0.95), _box(100))], [face], no_body_join={"a"})
+    assert seen.crop_individual == {"c": "a", "d": "a"} and (seen.assigned_by_face, seen.body_names_refused) == (1, 0)
+    near = _apply([_crop("c", "o1", T0 + timedelta(seconds=5), _at(0.89), _box(100 + H)),
+                   _crop("d", "o2", T0 + timedelta(seconds=50), _at(0.95), _box(1500))],
+                  [_ind("a")], [_sighting("a", T0, _box(100))], no_body_join={"a"})
+    assert near.crop_individual == {"c": "a", "d": "a"}
+
+
+def _quiet_world(conn, now, *, checked: bool) -> None:
+    """Two named groups at the walkway, one of them a thing, an hour old; a visit now that looks like each."""
+    from sqlalchemy import text
+
+    conn.execute(text("TRUNCATE orion_ask, vision_individual_pair_verdict, vision_individual_sighting, vision_individual, vision_crop_observation, "
+                      "vision_individuals_cursor, vision_belief_check, vision_person_exemplar, person CASCADE"))
+    conn.execute(text("INSERT INTO person (person_id, display_name, status) VALUES ('p', 'Marlow', 'active'), ('t', 'Skeleton', 'not_a_person')"))
+    seen = now - timedelta(hours=1)
+    for iid, name, vec in (("named", "Marlow", (1.0, 0.0)), ("thing", "Skeleton", (0.0, 1.0))):
+        conn.execute(text("INSERT INTO vision_individual (individual_id, stream_id, kind, centroid, centroid_n, first_seen_at, last_seen_at, "
+                          "sighting_count, distinct_days, label, labeled_at) VALUES (:i, 'walkway', 'person', :c, 5, :t, :t, 1, 1, :l, :t)"),
+                     {"i": iid, "c": list(vec), "t": seen, "l": name})
+        conn.execute(text("INSERT INTO vision_crop_observation (crop_id, observation_id, stream_id, observed_at, label, score, box_xyxy, zone, "
+                          "embedding, created_at) VALUES (:i, :i, 'walkway', :t, 'person', 0.9, :b, 'walkway', :e, :t)"),
+                     {"i": f"c-{iid}", "t": now - timedelta(minutes=3), "b": list(_box(100 if iid == "named" else 1500)), "e": list(vec)})
+    conn.execute(text("INSERT INTO vision_individuals_cursor (stream_id, last_created_at) VALUES ('walkway', :t)"), {"t": seen})
+    for n in range(6 if checked else 0):
+        conn.execute(text("INSERT INTO vision_belief_check (check_id, sitting_id, source, stream_id, clue, said_label, was_told, seen_at, picked_at, "
+                          "verdict, answered_at) VALUES (:k, 's', 'body_join', 'walkway', 'body_join', 'Marlow', true, now(), now(), 'wrong', now())"),
+                     {"k": f"k{n}"})
+
+
+@needs_pg
+def test_her_checks_stop_the_body_names_in_the_real_cycle(caplog) -> None:
+    from sqlalchemy import create_engine, text
+
+    now = T0 + timedelta(minutes=5)
+    engine = create_engine(PG)
+    cfg = vi.IndividualsConfig(ask_face_min_faces=0)
+
+    def cycle():
+        summary, _ = vi.run_one_individuals_cycle(postgres_uri=PG, cfg=cfg, zones_by_stream={}, now=now)
+        with engine.begin() as conn:
+            got = dict(conn.execute(text("SELECT crop_id, individual_id FROM vision_crop_observation")).fetchall())
+        return summary, got
+
+    vi._body_quiet_last = frozenset()
+    try:
+        with engine.begin() as conn:
+            _quiet_world(conn, now, checked=False)
+        summary, got = cycle()
+        assert (summary["body_quiet"], summary["body_checks_read"], got) == ([], 0, {"c-named": "named", "c-thing": "thing"})
+        with engine.begin() as conn:
+            _quiet_world(conn, now, checked=True)
+        summary, got = cycle()
+        assert (summary["body_quiet"], summary["body_checks_read"], summary["body_names_refused"]) == (["walkway"], 6, 1)
+        assert got["c-named"] not in (None, "named") and got["c-thing"] == "thing", "a named thing is no person"
+        with engine.begin() as conn:
+            assert conn.execute(text("SELECT label FROM vision_individual WHERE individual_id = :i"), {"i": got["c-named"]}).scalar() is None
+        # One answer taken back in a finished sitting: five are still wrong.
+        with engine.begin() as conn:
+            _quiet_world(conn, now, checked=True)
+            conn.execute(text("UPDATE vision_belief_check SET verdict = NULL WHERE check_id = 'k0'"))
+        assert cycle()[1]["c-named"] != "named"
+        # Her checks cannot be read: a quiet camera stays quiet, the summary says so, and the log says it once. After a restart nothing is known.
+        with engine.begin() as conn:
+            _quiet_world(conn, now, checked=True)
+            conn.execute(text("ALTER TABLE vision_belief_check RENAME TO vision_belief_check_away"))
+        try:
+            with caplog.at_level("WARNING"):
+                summary, got = cycle()
+                assert (summary["body_quiet"], summary["body_checks_read"], got["c-named"] != "named") == (["walkway"], None, True)
+                vi._body_quiet_last = frozenset()
+                with engine.begin() as conn:
+                    conn.execute(text("ALTER TABLE vision_belief_check_away RENAME TO vision_belief_check"))
+                    _quiet_world(conn, now, checked=False)
+                    conn.execute(text("ALTER TABLE vision_belief_check RENAME TO vision_belief_check_away"))
+                summary, got = cycle()
+                assert (summary["body_quiet"], summary["body_checks_read"], got["c-named"]) == ([], None, "named")
+            assert [r.message for r in caplog.records].count("body_quiet_not_read still_quiet=walkway: no vision_belief_check table yet") == 1
+            assert sum("body_quiet_not_read" in r.message for r in caplog.records) == 1
+        finally:
+            with engine.begin() as conn:
+                conn.execute(text("ALTER TABLE vision_belief_check_away RENAME TO vision_belief_check"))
+                conn.execute(text("TRUNCATE vision_belief_check, person CASCADE"))
+    finally:
+        engine.dispose()

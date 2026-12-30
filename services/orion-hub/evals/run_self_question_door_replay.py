@@ -27,6 +27,7 @@ import json
 import random
 import sys
 from collections import Counter
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -35,7 +36,14 @@ sys.path.insert(0, str(_ROOT))
 sys.path.insert(0, str(_ROOT / "services" / "orion-hub"))
 sys.path.insert(0, str(_ROOT / "scripts" / "analysis"))
 
-from orion.curiosity.self_question_pool import SelfQuestion, pick_question, with_ask_recorded  # noqa: E402
+from orion.curiosity.self_question_pool import (  # noqa: E402
+    SelfQuestion,
+    load_seed_questions,
+    merge_seed_with_rows,
+    pick_question,
+    self_now_eligible,
+    with_ask_recorded,
+)
 from scripts.curiosity_finding_register import JudgeResult  # noqa: E402
 from scripts.self_question_door import demotion_for, door_verdict  # noqa: E402
 
@@ -49,8 +57,36 @@ def _q(qid: str, *, minted_by: str, door, family: str = "lived", pinned: bool = 
                         last_asked_at=None if asked_days is None else NOW - timedelta(days=asked_days), door=door)
 
 
+def queue_draws(*, renamed: bool, draws: int = 2000) -> list[str]:
+    """The anatomy rows as they stood live on 2026-12-29, one draw an hour. As in Hub: every seed question
+    gets a row first, the pool is merged from the rows before each draw, each ask is written to its row, and
+    "Who am I now?" is let in by its own rule. ``renamed`` = False is the queue before the question changed:
+    one body question, under an id that is not retired, with the old one's row."""
+    start = datetime(2026, 12, 29, 15, tzinfo=timezone.utc)
+    seed = load_seed_questions()
+    old_id = "anatomy.made_of"
+    if not renamed:
+        old_id = "anatomy.before"
+        seed = [_q(old_id, minted_by="juniper", door=None, family="anatomy", pinned=True),
+                *(q for q in seed if q.question_id != "anatomy.as_one")]
+    rows = {q.question_id: {**vars(q)} for q in seed}
+    rows[old_id] = {**vars(_q(old_id, minted_by="juniper", door=None, family="anatomy", pinned=True)),
+                    "ask_count": 163, "last_asked_at": datetime(2026, 12, 28, 19, 40, tzinfo=timezone.utc)}
+    rows["self.now"].update(ask_count=4, last_asked_at=datetime(2026, 12, 28, 13, 8, tzinfo=timezone.utc))
+    rng, picked, recent = random.Random(7), [], []
+    for i in range(draws):
+        now = start + timedelta(hours=i)
+        pool = [q for q in merge_seed_with_rows(seed, list(rows.values())) if q.question_id != "self.now"
+                or self_now_eligible(q, now=now, last_version_at=q.last_asked_at, newest_material_at=now)]
+        q = pick_question(pool=pool, recent_families=recent, now=now, rng=rng)
+        picked.append(q.question_id)
+        recent.append(q.family)
+        rows[q.question_id].update(ask_count=q.ask_count + 1, last_asked_at=now)
+    return picked
+
+
 def fixture() -> dict:
-    pool = [_q("anatomy.made_of", minted_by="juniper", door=None, family="anatomy", pinned=True, asked_days=1),
+    pool = [_q("anatomy.as_one", minted_by="juniper", door=None, family="anatomy", pinned=True, asked_days=1),
             *[_q(f"lived.juniper.{k}", minted_by="juniper", door=None, pinned=True, asked_days=1 + k) for k in range(3)],
             # A Juniper row that somehow carries a door value: ignored, hers.
             _q("lived.juniper.odd", minted_by="juniper", door="routed", asked_days=2)]
@@ -70,7 +106,7 @@ def fixture() -> dict:
                 for p in pool]
     blocked = [qid for qid in picks if qid.split(".")[2:3] and qid.split(".")[1] == "orion"
                and qid.split(".")[2] in ("held", "routed", "demoted", "unjudged")]
-    juniper_picked = sum(n for qid, n in picks.items() if "juniper" in qid or qid == "anatomy.made_of")
+    juniper_picked = sum(n for qid, n in picks.items() if "juniper" in qid or qid == "anatomy.as_one")
     off = {pick_question(pool=[p for p in pool if p.minted_by == "orion" and p.door == d], recent_families=[],
                          now=NOW, rng=random.Random(1), door_enabled=False).question_id for d in DOORS[1:]}
 
@@ -85,7 +121,14 @@ def fixture() -> dict:
         {"line": "self_inquiry", "register": "philosophical", "question_ref": "self_question:lived.orion.x"},
         {"line": "self_inquiry", "register": None, "question_ref": "self_question:lived.orion.x"},
         {"line": "investigate", "register": "operational", "question_ref": "prior:abc"})]
+    before, after = queue_draws(renamed=False), queue_draws(renamed=True)
+    queue = {name: dict(Counter(q for q in draws if q.startswith(("anatomy.", "self.now"))))
+             for name, draws in (("before", before), ("after", after))}
     gates = {
+        "retired_question_never_picked": "anatomy.made_of" not in after,
+        # Draw for draw the same queue, with the new question where the old one was.
+        "who_am_i_now_keeps_every_turn": {"self.now", "anatomy.as_one"} <= set(after)
+        and after == [q.replace("anatomy.before", "anatomy.as_one") for q in before],
         "no_blocked_question_picked": not blocked,
         "juniper_questions_picked": juniper_picked > 0,
         "admitted_and_pre_door_orion_picked": any(".admitted." in q or ".None." in q for q in picks),
@@ -98,7 +141,7 @@ def fixture() -> dict:
                                       for e in (errors[1], errors[2])),
         "only_operational_self_inquiry_demotes": demotions == ["lived.orion.x", None, None, None],
     }
-    return {"picks": dict(picks.most_common()), "blocked_picked": blocked, "gates": gates}
+    return {"picks": dict(picks.most_common()), "blocked_picked": blocked, "queue": queue, "gates": gates}
 
 
 def live(lane_name: str, out_dir: Path) -> dict:
@@ -163,7 +206,7 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps(live(args.lane, out), indent=2, default=str))
         return 0
     res = fixture()
-    print(json.dumps(res["gates"], indent=2))
+    print(json.dumps({"gates": res["gates"], "queue": res["queue"]}, indent=2))
     failed = [k for k, ok in res["gates"].items() if not ok]
     if failed:
         print(f"FAIL: {failed}", file=sys.stderr)

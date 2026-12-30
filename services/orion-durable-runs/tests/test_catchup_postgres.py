@@ -138,3 +138,21 @@ def test_gaps_count_the_senses_and_say_what_was_already_read():
         assert mid["sensing"] == {"vision_percept": 3, "curiosity_run": 1} and mid["already_read"] == 1
         assert tail["sensing"] == {"vision_percept": 1} and tail["seconds"] == 600
     run(go)
+
+
+def test_a_kind_the_reader_does_not_know_is_held_back_and_not_lost():
+    """An older orion-mind validates the whole page: one unknown kind would cost Prime all of it."""
+    async def go(pool):
+        main = use_pool(pool)
+        await enable(pool)
+        await put(pool, "memory_episode:a", NOW - timedelta(hours=3))
+        await put(pool, "who_told:t", NOW - timedelta(hours=2), kind="who_told")
+        old = await main.temporal_self_catch_up(run_ref="r1")
+        assert [e["episode_id"] for e in old["episodes"]] == ["memory_episode:a"]
+        assert (old["remaining"], old["latest"]["episode_id"]) == (0, "memory_episode:a")
+        assert "who_told" not in json.dumps(old)
+        await main.temporal_self_now_use({"shown_id": old["shown_id"], "citing_ref": "r1", "cites": []})
+        assert (await main.temporal_self_catch_up())["episodes"] == []
+        new = await main.temporal_self_catch_up(run_ref="r2", knows="who_told")
+        assert [e["episode_id"] for e in new["episodes"]] == ["who_told:t"]
+    run(go)

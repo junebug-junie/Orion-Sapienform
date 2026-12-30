@@ -46,8 +46,8 @@ from orion.schemas.temporal_self import TemporalSelfEventV1
 from orion.temporal_self.arcs import event_available_at
 from orion.temporal_self.broadcast import BroadcastTickView, tick_from_log_row
 from orion.temporal_self.day import as_utc
-from orion.curiosity.returned_bets import RETURNED_BETS_ESTIMATOR
-from orion.temporal_self.sources import ADAPTERS, EXPERIMENT_RESULT_ESTIMATORS, ROOM_STREAMS, STREET_STORY_KINDS
+from orion.temporal_self.sources import (ADAPTERS, EXPERIMENT_RESULT_ESTIMATORS, OBSERVED_RESULT_ESTIMATORS, ROOM_STREAMS,
+                                         STREET_STORY_KINDS)
 
 logger = logging.getLogger(__name__)
 
@@ -352,11 +352,14 @@ SELECT e.roam_id, e.stored_at,
             FROM embodied_roam_segment WHERE roam_id = e.roam_id) s) AS segments,
        (SELECT COALESCE(jsonb_agg(to_jsonb(d)), '[]'::jsonb) FROM (
             SELECT decision_id, decided_at, chosen_by, chosen, outcome, place_id, place_is_new, options,
-                   timings_ms
+                   timings_ms, place_sure, place_refused, map_state
             FROM body_roam_decision WHERE roam_id = e.roam_id) d) AS decisions
 FROM embodied_roam_segment e
 WHERE e.stored_at >= %(lo)s AND e.stored_at < %(hi)s AND e.roam_ended_reason IS NOT NULL
-""", optional_table="embodied_roam_segment", also_requires=("body_roam_decision",)),
+""", optional_table="embodied_roam_segment", also_requires=("body_roam_decision",), optional_columns=(
+        # manual_migration_body_house_map_v1.sql. A look's embedding is never read here.
+        ("body_roam_decision", "place_sure"), ("body_roam_decision", "place_refused"),
+        ("body_roam_decision", "map_state"))),
     SourceQuery("hub_browse", """
 SELECT event_id, occurred_at, payload_json FROM temporal_self_event
 WHERE source_kind = 'hub_browse' AND source_table = 'hub'
@@ -532,7 +535,7 @@ WHERE e.scored_at IS NOT NULL AND e.scored_at >= %(lo)s AND e.scored_at < %(hi)s
 SELECT estimate_id, action, series_id, effect, ci_lo, ci_hi, p_value, details, created_at
 FROM prediction_effect_estimate
 WHERE ((claim_kind = 'experimental_effect' AND details->>'estimator' IN ({", ".join(f"'{e}'" for e in EXPERIMENT_RESULT_ESTIMATORS)}))
-       OR (claim_kind = 'observational_effect' AND details->>'estimator' = '{RETURNED_BETS_ESTIMATOR}'))
+       OR (claim_kind = 'observational_effect' AND details->>'estimator' IN ({", ".join(f"'{e}'" for e in OBSERVED_RESULT_ESTIMATORS)})))
   AND created_at >= %(lo)s AND created_at < %(hi)s
 """, optional_table="prediction_effect_estimate"),
     # One night's day dream (day-dream spec Patch 2): one dream_day row a Denver day, available at created_at.
@@ -882,6 +885,14 @@ WHERE n.was_told
   AND NOT EXISTS (SELECT 1 FROM vision_visit_belief b WHERE b.stream_id = n.stream_id AND b.person_label = n.said_label
                   AND b.started_at = n.seen_at AND b.shadow)
 """, optional_table="vision_name_correction", also_requires=("vision_visit_belief",), waits_for_grant=True),
+    # Juniper said who somebody was that no camera could name. Taken back: as for name_correction, only when the moment was stored.
+    SourceQuery("who_told", """
+SELECT t.told_id, t.belief_id, t.stream_id, t.seen_at, t.answer, t.names, t.other_people, t.told_at, t.withdrawn_at
+FROM vision_who_told t
+WHERE (t.withdrawn_at IS NULL AND t.told_at >= %(lo)s AND t.told_at < %(hi)s)
+   OR (t.withdrawn_at >= %(lo)s AND t.withdrawn_at < %(hi)s
+       AND EXISTS (SELECT 1 FROM temporal_self_event e WHERE e.event_id = 'who_told:' || t.told_id))
+""", optional_table="vision_who_told", waits_for_grant=True),
     # Understanding Step 1b: one experience per new version of the standing picture, as counts and never a claim. Kept out while
     # its switch is off or the attention winner test is open (main._build_chronicle). A version from before
     # manual_migration_understanding_reaches_prime_v1.sql has no stored_at and is not read: the picture did not reach Orion's now then.
@@ -1162,6 +1173,18 @@ class SourceReader:
                     events.extend(ADAPTERS[q.kind](r, self._tz) for r in rows)
             if name_told_read and ticks:      # the main read only: its windows do not overlap
                 await self._log_named_briefs(conn, lo, hi)
+        if (want is None or "way_moment" in want) and "way_moment" not in self._exclude:
+            try:
+                import os
+                from pathlib import Path
+                from orion.ways.moments import read_way_moments
+                wiki_dir = Path(os.environ.get("ORION_DIG_HOME") or "/mnt/orion-fcc") / "wiki"
+                for row in read_way_moments(wiki_dir, lo, hi):
+                    ev = ADAPTERS["way_moment"](row, self._tz)
+                    if ev is not None:
+                        events.append(ev)
+            except Exception:  # noqa: BLE001 -- fail open if wiki mount absent or unreadable
+                logger.warning("temporal_self_way_moment_read_failed", exc_info=True)
         kept = [e for e in events if e is not None and lo <= available_at(e) < hi]
         return out_ticks, kept
 

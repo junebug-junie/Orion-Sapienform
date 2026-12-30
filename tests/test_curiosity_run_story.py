@@ -1016,6 +1016,35 @@ def test_about_for_self_sense_lists_the_four_fixed_questions() -> None:
     assert any("what are you" in q.lower() for q in about["detail"])
 
 
+def test_a_run_from_before_a_new_question_is_not_short_of_it() -> None:
+    """The run's own brief is the count. A run asked five questions is five of five, not five of six."""
+    run_id, asked = "20261228T070636Z-875f08", SELF_SENSE_QUESTIONS[:-1]
+    rows = _admission_run(run_id, workflow="self_sense_eval", line="self_sense_eval", bridge=False)
+    rows.admission[0] = {**rows.admission[0], "request": json.dumps({
+        "workflow": "self_sense_eval",
+        "brief": {"line": "self_sense_eval", "prompt": "self-sense eval", "questions": [list(q) for q in asked]}})}
+    rows.self_sense = [
+        {"run_id": run_id, "created_at": _at(i), "question_key": k, "question": q, "answer_text": "...",
+         "answer_source": "http", "self_label_score": 0, "grounded_record_score": 1, "notes": None}
+        for i, (k, q) in enumerate(asked)]
+    run = build_stories(rows)[run_id].run
+    assert run.self_sense["questions_expected"] == run.self_sense["questions_answered"] == len(asked)
+
+
+def test_a_run_with_no_stored_brief_does_not_borrow_todays_question_count() -> None:
+    """Live 2026-12-29: 7 runs of 2026-09-09..21 have no stored request. The four-question run
+    20260921T144902Z-cc2d21 read "of 5", and would have read "of 6"."""
+    run_id, recorded = "20260921T144902Z-cc2d21", SELF_SENSE_QUESTIONS[:4]
+    story = build_stories(RunStoryRows(self_sense=[
+        {"run_id": run_id, "created_at": _at(i), "question_key": k, "question": q, "answer_text": "...",
+         "answer_source": "http", "self_label_score": 0, "grounded_record_score": 1, "notes": None}
+        for i, (k, q) in enumerate(recorded)]))[run_id]
+    assert story.run.self_sense["questions_expected"] is None
+    assert story.run.self_sense["questions_recorded"] == 4 and story.run.status == "unknown"
+    assert story.about["detail"] == [q for _, q in recorded]
+    assert story.about["text"] == "4 self-sense questions on record; no brief found, so how many were asked is unknown"
+
+
 def test_about_ignores_self_sense_placeholder_prompt_on_investigate_misroute() -> None:
     """If a self-sense job was driven as investigate (ff890d), the placeholder
     prompt must not masquerade as the subject -- fall through to finding."""

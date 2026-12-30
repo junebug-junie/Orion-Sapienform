@@ -178,6 +178,8 @@ jobs:
         run: |
           python -m pytest -q -p no:cacheprovider \
             orion/embodiment/tests/test_body_traverse.py \
+            orion/embodiment/tests/test_body_roam_verb.py \
+            orion/embodiment/tests/test_body_place_verb.py \
             orion/embodiment/tests/test_body_inspect.py \
             orion/embodiment/tests/test_body_motion_table.py \
             orion/cognition/tests/test_body_skill_classification.py \

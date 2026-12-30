@@ -21,6 +21,7 @@ Every pull request goes to Orion: its design spec files and its code diff (`scri
 
 - Open every PR as a draft. `scripts/hooks/pr_draft_gate.py` refuses `gh pr create` without `--draft`.
 - Mark it ready only after you answered Orion's first review. The same hook refuses `gh pr ready` until a session replied after Orion's first questions, Orion said `NO QUESTIONS`, Hub gave up on the thread, or 24 h passed with no Orion answer (heat can hold Orion's turns). One exception: when the pull request changes the first part of [orion.md](orion.md), only Orion's own answer counts, so wait for it. The hook does not check this yet (issue #5217).
+- When the change needs an answer from Juniper first, put a line that starts with `Waits on Juniper: issue #N` in the description. The same hook then refuses `gh pr ready` while that issue is open with the label `needs-juniper`, or while GitHub does not answer.
 - Override, Juniper's call only: `ORION_ALLOW_PR_READY=1 gh pr ready N`.
 - **Ready means: a merge and Juniper's `git pull` are all that is left.** A second hook, `scripts/hooks/ready_to_pull.py`, refuses `gh pr ready` while the pull request needs something the pull will not do and that is not live yet. It merges the pull request into the newest main in a temporary checkout and looks at the live database and the live `.env` files. It writes nothing there. What must be live first:
   - a view that a service reads. Apply it before the merge with Juniper's yes ([access.md](access.md));

@@ -3,7 +3,7 @@
 answered Orion's first review (Juniper 2026-11-25: "claude pushes prs in draft form, and moves it out
 of draft form after they respond to Orion's first review. this is mandatory").
 
-Four rules, all refusals (``permissionDecision: deny``), never a silent rewrite:
+Five rules, all refusals (``permissionDecision: deny``), never a silent rewrite:
 
 1. ``gh pr create`` without ``--draft`` / ``-d`` is refused.
 2. ``gh pr ready`` (not ``--undo``) is refused until the PR's session thread (Hub,
@@ -30,6 +30,9 @@ Four rules, all refusals (``permissionDecision: deny``), never a silent rewrite:
    Override, Juniper's call only, logged to ``overrides.log``: ``ORION_ALLOW_PR_NO_ENV_CHECK=1``.
    Headless FCC lanes (project hooks off) are NOT bound by this hook: issues #4054, #4055.
 4. Merge is refused: ``gh pr merge`` and the MCP ``merge_pull_request``. Agents never merge; Juniper merges.
+
+5. Her answer: a pull request whose description has a line that starts with ``Waits on Juniper: issue #N`` is not marked ready while
+   issue #N is open with the label ``needs-juniper``. GitHub not answering refuses too. Same override as rule 2.
 
 The GitHub MCP tools get the same rules: ``create_pull_request`` (draft + env check),
 ``update_pull_request`` with ``draft: false`` (the ready rules), ``merge_pull_request`` (refused).
@@ -474,6 +477,25 @@ def _override_set(env: dict[str, str], name: str) -> bool:
     return env.get(name) == "1" or os.environ.get(name) == "1"
 
 
+# At the start of a line, so a text that only talks about the rule does not count.
+_WAITS_ON_HER = re.compile(r"^[ \t>*_-]*Waits on Juniper:(.*)$", re.MULTILINE | re.IGNORECASE)
+
+
+def her_answer_refusal(pr: dict[str, Any], *, where: str, repo: str, lib: Any) -> str | None:
+    """Refusal while a question this pull request says it waits on has no answer from Juniper, or that cannot be told."""
+    numbers = sorted({int(n) for line in _WAITS_ON_HER.findall(str(pr.get("body") or "")) for n in re.findall(r"(?:#|/issues/)(\d+)", line)})
+    override = f"Override (Juniper's call): {OVERRIDE} gh pr ready {pr['number']}."
+    for n in numbers:
+        issue = lib.issue_info(n, cwd=where, repo=repo)
+        if issue is None:
+            return (f"PR #{pr['number']} stays a draft: its description says it waits on Juniper's answer on issue #{n}, and GitHub did not "
+                    f"say whether she has given it. Try again in a minute. {override}")
+        if issue["state"] == "OPEN" and "needs-juniper" in issue["labels"]:
+            return (f"PR #{pr['number']} stays a draft: it waits on Juniper's answer on issue #{n}, which is open and labelled needs-juniper. "
+                    f"Ask her, record her answer there, and close the issue or take the label off. {override}")
+    return None
+
+
 def ready_refusal(target: str, *, where: str, repo: str, env: dict[str, str], lib: Any, now: datetime,
                   session_id: str, label: str) -> str | None:
     """The refusal for marking ``target`` (PR number/URL/branch, '' = current branch) ready, or None."""
@@ -523,6 +545,9 @@ def ready_refusal(target: str, *, where: str, repo: str, env: dict[str, str], li
     if pr is None:
         return (f"The draft gate could not find the pull request ({target or 'current branch'}) with gh pr view, "
                 f"so it cannot check Orion's review. Name it: {label} <n>. Override: {OVERRIDE} {label} <n>.")
+    if (refusal := her_answer_refusal(pr, where=where, repo=repo, lib=lib)):
+        lib.log(f"pr_draft_gate waits_on_juniper pr={pr['number']}")
+        return refusal
     number = int(pr["number"])
     try:
         threads = list(lib.request("GET", f"/api/session-threads?pr={number}", timeout=4.0).get("threads") or [])

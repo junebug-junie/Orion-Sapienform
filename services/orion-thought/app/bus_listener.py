@@ -11,7 +11,7 @@ from pydantic import ValidationError
 
 from orion.cognition.plan_loader import build_plan_for_verb
 from orion.cognition.recall_query import cap_retrieval_query
-from orion.cognition.thin_turn_hold import THIN_TURN_KEPT_CHANNEL, THIN_TURN_KEPT_KIND, hold, keep
+from orion.cognition.thin_turn_hold import THIN_STANCE_WAIT_SEC, THIN_TURN_KEPT_CHANNEL, THIN_TURN_KEPT_KIND, hold, keep
 from orion.core.bus.async_service import OrionBusAsync, PubSubSilentError, PubSubWatchdog
 
 from .rpc_health import fold_bus
@@ -260,7 +260,7 @@ def build_stance_react_context(
         # Intention ledger D3 (THOUGHT_OPEN_PROMISES_CUE_ENABLED, ships off until #3531).
         context["open_promises"] = open_promises
     if head_start:
-        # Understanding Step 2 (INTENT_HEAD_START_ENABLED, ships off): the standing picture and Prime's block, in place of
+        # Understanding Step 2 (INTENT_HEAD_START_ENABLED): the standing picture and Prime's block, in place of
         # this message's Mind run (app/intent_head_start.py).
         context["intent_head_start"] = head_start
     if label_estimates and mind_coloring is not None:
@@ -290,6 +290,10 @@ def build_stance_react_context(
         # _default_llm_route_for_step's hardcoded "chat" default for this
         # verb.
         context["llm_route"] = request.llm_route
+        if is_thin_turn_route(request.llm_route):
+            # Hub stops waiting and asks for the full turn's stance on the same one-slot card. Without a limit of its own the
+            # thin call would still be in the queue then, older and so first (cortex-exec: _gateway_read_timeout_sec).
+            context["gateway_read_timeout_sec"] = THIN_STANCE_WAIT_SEC
     return context
 
 
@@ -313,7 +317,7 @@ def build_stance_react_plan_request(
         request, mind_coloring=mind_coloring, stance_prepare_requested=stance_prepare_requested,
         temporal_self_cue=temporal_self_cue, self_readings=self_readings,
         personality_cue=personality_cue, self_track_record=self_track_record, open_promises=open_promises,
-        label_estimates=label_estimates,
+        label_estimates=label_estimates, head_start=head_start,
     )
     return PlanExecutionRequest(
         plan=plan,

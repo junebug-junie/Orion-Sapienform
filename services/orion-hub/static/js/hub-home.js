@@ -188,7 +188,7 @@
     // ---- tiles and decks ----
     const body = $("hubDeckBody");
     const KINDS = {
-      asks: ["visionAsksStatus", "visionAsksList", "[data-ask-id]"], chores: ["choresStatus", null, ""],
+      asks: ["visionAsksStatus", "visionAsksList", "[data-ask-id]", "ownQuestionsList"], chores: ["choresStatus", null, ""],
       people: ["peopleStatus", "peopleList", "[data-person-id]"], pages: ["memoryPagesStatus", "memoryPagesTabs", "button"],
       wiki: ["wikiStatus", "wikiList", "[data-wiki-slug]"],
       projects: ["projectsStatus", "projectsList", "[data-project-id]"],
@@ -220,7 +220,9 @@
         tile.addEventListener("click", function () { pick(kind); });
         const paint = function () {
           const list = k[1] && $(k[1]);
-          const rows = !list ? 0 : Array.from(list.children).filter(function (c) { return c.matches(k[2]) || c.querySelector(k[2]); }).length;
+          // Orion's own questions stand in a block above the checks (vision-asks.js). They wait for her too.
+          const cards = [list, k[3] && $(k[3])].reduce(function (all, box) { return all.concat(box ? Array.from(box.children) : []); }, []);
+          const rows = cards.filter(function (c) { return c.matches(k[2]) || c.querySelector(k[2]); }).length;
           const n = tileCount(kind, text(k[0]), rows);
           tile.querySelector("[data-hub-tile-count]").textContent = n;
           tile.querySelector("[data-hub-tile-teaser]").textContent = text(k[0]);
@@ -228,6 +230,7 @@
         };
         watch(k[0], paint);
         if (k[1]) watch(k[1], paint);
+        if (k[3] && $(k[3])) watch(k[3], paint);
         if (k[1] && kind !== "pages" && kind !== "wiki") keepPlaces($(k[1]), k[2]);
       });
       const step = function (d) { const l = rail(); if (l) l.scrollBy({ left: d * Math.max(240, l.clientWidth * 0.8), behavior: "smooth" }); };

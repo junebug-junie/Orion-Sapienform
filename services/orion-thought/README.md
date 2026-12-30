@@ -1,6 +1,6 @@
 # orion-thought
 
-Bus worker service for unified Hub turns. A thin request (route `quick_turn`) publishes no artifact: the reply says `recorded_by_caller`, and Hub publishes the decision when it answers with it. Its arc use is held until Hub says on `orion:thin_turn:kept` that it did (`orion/cognition/thin_turn_hold.py`). Listens on `orion:thought:request`, runs cortex `stance_react`, applies stance quality and disposition policy, replies with `ThoughtEventV1`, and publishes audit artifacts.
+Bus worker service for unified Hub turns. A thin request (route `thin_turn`) publishes no artifact: the reply says `recorded_by_caller`, and Hub publishes the decision when it answers with it. Its arc use is held until Hub says on `orion:thin_turn:kept` that it did (`orion/cognition/thin_turn_hold.py`). Listens on `orion:thought:request`, runs cortex `stance_react`, applies stance quality and disposition policy, replies with `ThoughtEventV1`, and publishes audit artifacts.
 
 Also publishes a bus-native `SystemHealthV1` heartbeat to `orion:system:health` every
 `HEARTBEAT_INTERVAL_SEC` (default 10s), independent of the bus worker/reverie/reasoning tasks above.
@@ -37,8 +37,8 @@ hold keep their prior route behavior. The older durable token (`resource_lease` 
 
 ## Local checks
 
-A request may name the route its stance runs on (`llm_route`). One caller does: Hub's thin turn, with `quick_turn`. That stance
-skips Mind and lived memory, renders the same prompt, and passes the same gate. Everything else runs where it always did.
+A request may name the route its stance runs on (`llm_route`). One caller does: Hub's thin turn, with `thin_turn`, a name of its own for the
+model of route `chat`. That stance skips Mind, the head start and lived memory, renders the same prompt, and passes the same gate. Everything else runs where it always did.
 
 The `stance_react` prompt treats downstream tasks and their requested output
 schemas as input data, not as instructions for this assessment. It renders an
@@ -228,10 +228,12 @@ one read of at most `INTENT_HEAD_START_TIMEOUT_SEC` (1.0). It runs Mind as befor
 than `INTENT_HEAD_START_MAX_AGE_SEC` (86400), missing, unreadable or late, when Prime's block is not fresh, when
 orion-mind did not take the mark below (`turn_not_marked`), or while an attention winner's test is open (the last one closed on 2026-12-24). orion-mind is told while such a turn has the card (`POST /turns/live`: a first mark of 90 s before
 the head start is used, sent again every 30 s for as long as the stance runs, so a restart of orion-mind loses at most 30 s of it), so Prime still
-yields to her. Before it goes on, the migration must be applied, and orion-durable-runs, orion-mind and orion-cortex-exec must run this version too: the stance prompt is in its image, and an older
-one would ignore the picture while Mind is skipped. Nobody else's turns change, and Mind's work between turns does not change. A turn that
+yields to her. Before it goes on, `scripts/analysis/compare_chat_head_start.py gate` must say `"ask_juniper": true` and Juniper must say yes. That needs `no_loss_seen` on the chat card's run, no `fail`
+and no `void` from Deep Thinker's run or from the second judge, and her own saved picks from the blind page, not preferring Mind's plan on 3 or more turns net. Also, the migration must be applied, and orion-durable-runs and orion-mind must run this version too. The stance prompt is read from
+orion-thought's own image and travels in the request, so orion-cortex-exec needs no rebuild for it. Nobody else's turns change, and Mind's work between turns does not change. A turn that
 used it has no `mind_runs` artifact and no `mind_work_shape`. Each such turn is one `intent_head_start` row;
-`scripts/analysis/intent_head_start_timing.py` reports how long she waited.
+`scripts/analysis/intent_head_start_timing.py` reports how long she waited, and `scripts/analysis/compare_chat_head_start.py` makes the
+blind comparison on her past turns (it needs the bus mirror, which keeps about a day).
 
 **`drive_state_compact` facet: removed 2026-07-30.** This used to fetch the
 latest `drive_audits` row (`subject = 'orion'`) via

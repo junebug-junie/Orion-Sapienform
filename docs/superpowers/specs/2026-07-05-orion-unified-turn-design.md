@@ -137,14 +137,15 @@ Hub builds `HubAssociationBundleV1` at step 2 via **existing SQL projection lane
 
 ---
 
-### 4.1 Amendment, 2026-12-27: `stance_react` on the quick lane, for one caller
+### 4.1 Amendment, 2026-12-27, changed 2026-12-29: `stance_react` on a named route, for one caller
 
-The quick-lane ban on `stance_react` holds everywhere except here.
+The quick-lane ban on `stance_react` holds everywhere, without exception. From 2026-12-27 to 2026-12-29 the thin turn was one:
+it used `quick_turn`, on the 9B, and never answered a live turn there.
 
 | | |
 |---|---|
 | **Caller** | The thin turn, `orion/hub/thin_turn.py`, and nothing else. Its doors are the car clock line and Hub's Fluid mode. |
-| **Route** | `llm_route=quick_turn` on the `StanceReactRequestV1`, from `THIN_STANCE_ROUTE` in `orion/llm/routes.py`. The request carries no `gpu_lease`. |
+| **Route** | `llm_route=thin_turn` (the class and priority of `chat`) on the `StanceReactRequestV1`, from `THIN_STANCE_ROUTE` in `orion/llm/routes.py`. The request carries no `gpu_lease`. |
 | **Gate** | The same `apply_stance_react_pipeline`, so the same quality check and the same disposition rules. |
 | **On doubt** | A failed, late, deferred or sensitive stance goes to the unified turn of this spec, on its own lanes. |
 

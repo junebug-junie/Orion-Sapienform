@@ -1,5 +1,7 @@
 # Core memory pages and concept growth
 
+Private details in this file are in brackets.
+
 Date: 2026-11-13
 Status: APPROVED 2026-11-13 (Juniper). No code in this PR.
 Amended: 2026-11-16, "Recall rev 2" approved by Juniper. Parts it replaces are marked
@@ -166,7 +168,7 @@ When it runs:
 There is no approval gate (Decision 1). Juniper corrects a page after the fact, in one of two
 ways:
 
-- **In chat.** "That's wrong, el Coco is a dog." The correction becomes an `episode_memory`
+- **In chat.** "That's wrong, [pet name] is a dog." The correction becomes an `episode_memory`
   row (the distiller already records corrections, e.g. "Juniper corrected me that she lives in
   <town>"). The next fold must honor it, because a correction outranks the memory it corrects.
 - **On a Hub page view.** *(Changed by Recall rev 2: a veto attaches to the claim and is
@@ -357,7 +359,7 @@ wrong on three counts.
 in three ways:
 
 - **Contradictions pile up.** Two versions of a fact both stay "true".
-- **Duplicates.** "el Coco", "Coco" and "the dog" become three things.
+- **Duplicates.** "[dog]", "[short name]" and "the dog" become three things.
 - **Stale facts never retire.** A fact that was true for three days stays true forever.
 
 Graphiti's full engine exists to fix exactly these. It resolves each new entity against the
@@ -371,7 +373,7 @@ right now, with nothing marking any of them old:
 - [removed: private memory] (10-05)
 - [removed: private memory] (10-05)
 - [removed: private memory] (a correction of where she lives)
-- the el Coco correction: dog, not cat (11-11)
+- the [dog] correction: dog, not cat (11-11)
 
 A trip became a home address, then a correction sat beside the error.
 
@@ -415,8 +417,8 @@ Graphiti's defaults, and add a type only when a page needs it.
 2. **Pass** if all of these hold:
    - "lives in <trip city>" is absent or invalidated, and "lives in <town>" is current;
    - the <trip city> stay is dated 10-05..10-07 as a stay, not a home;
-   - "el Coco is a cat" is invalidated or absent, and "el Coco is a dog" is current;
-   - "el Coco"/"Coco" and "<person A>" and her alias each resolve to one entity;
+   - "[pet name] is a cat" is invalidated or absent, and "[pet name] is a dog" is current;
+   - "[dog]"/"[short name]" and "<person A>" and her alias each resolve to one entity;
    - fewer than 10% of entities are duplicates, judged by hand on a sample of 50;
    - wall time and GPU-seconds per episode are recorded.
 3. **Fail** if the local model cannot satisfy Graphiti's structured-output prompts reliably
@@ -1097,7 +1099,7 @@ reader on the chat recall path, which steps 1 to 3 add.
    `page:juniper` at a named version. A GitHub write or outbound email that quotes a
    core-page sentence verbatim is refused. Covered by a test.
 2. **Juniper-facts eval.** Twenty questions built from confirmed `episode_memory` and
-   `person_fact` rows ("Where do we live?", "How tall is Juniper?", "Who is el Coco?").
+   `person_fact` rows ("Where do we live?", "How tall is Juniper?", "Who is [dog]?").
    Measure today's chat answers as the baseline, then after. Pass is a clear rise with no
    invented facts.
 3. The validator rejects an uncited sentence and an unresolvable cite. Covered by tests.

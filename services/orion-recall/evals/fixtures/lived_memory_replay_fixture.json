@@ -5,7 +5,7 @@
       {
         "record_id": "e-biscuit",
         "purpose": "happened",
-        "text": "Juniper told me her dog Biscuit had surgery and came home with stitches.",
+        "text": "Juniper told me her dog Biscuit won a contest and came home with ribbons.",
         "days_ago": 3
       },
       {
@@ -53,7 +53,7 @@
   "referring": [
     {
       "label": "biscuit",
-      "message": "Biscuit finally got his stitches out at the vet today, yay!",
+      "message": "Biscuit finally got his ribbons framed at the shop today, yay!",
       "targets": [
         "episode_memory:e-biscuit"
       ]
@@ -116,10 +116,10 @@
       ]
     },
     {
-      "label": "vet_done",
-      "message": "he's all healed up now, running around happy and wagging",
+      "label": "show_done",
+      "message": "he's so proud of himself now, running around happy and wagging",
       "rewrites": [
-        "Biscuit dog surgery stitches"
+        "Biscuit dog contest ribbons"
       ],
       "targets": [
         "episode_memory:e-biscuit"

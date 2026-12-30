@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import ast
+import importlib.util
 import json
 import os
 import re
@@ -1544,6 +1545,21 @@ def test_mapping_starts_every_reader_of_primes_agenda_before_mind() -> None:
                "orion-prediction", "orion-thought"]
     planned = _module().apply_start_before(sorted([*readers, "orion-mind"]), mapping["start_before"])
     assert planned[-1] == "orion-mind" and sorted(planned[:-1]) == readers
+
+
+def test_the_cars_planner_starts_after_everything_that_reads_or_copies_what_it_saw() -> None:
+    """An older one of these keeps what the car saw where no "forget" reaches it, or refuses the planner's messages."""
+    import yaml
+
+    spec = importlib.util.spec_from_file_location("body_roam_ready", ROOT / "scripts" / "check_body_roam_ready.py")
+    ready = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(ready)
+    readers = {c.replace("orion-athena-", "orion-") for c in ready.MAP_READERS} - {"orion-body-roam"} | {"orion-percept-store"}
+    mapping = yaml.safe_load((ROOT / "scripts" / "service_rebuild_paths.yaml").read_text(encoding="utf-8"))
+    mod, order = _module(), mapping["start_before"]
+    assert mod.apply_start_before(sorted([*readers, "orion-body-roam"]), order)[-1] == "orion-body-roam"
+    for service in readers:
+        assert "failed" in mod.blocked_by_predecessor("orion-body-roam", [service], order), service
 
 
 def test_cite_writers_start_after_durable_runs_and_orch() -> None:

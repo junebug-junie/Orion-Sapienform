@@ -101,7 +101,7 @@ async def _fill(pool, schema: str) -> None:
         now = await _db_now(conn)
         recent, old = now - timedelta(days=3), now - timedelta(days=20)
         await _episode(conn, "happened", "Juniper and I watched the first snow together.", at=recent)
-        await _episode(conn, "about_juniper", "Juniper is flying to see her sister on Friday.", at=recent,
+        await _episode(conn, "about_juniper", "Juniper is driving to see the harbor fair on Friday.", at=recent,
                        stakes="high")
         await _episode(conn, "follow_up", "I owe Juniper an answer about the garden lights.", at=old)
         await _episode(conn, "happened", "DEAD-OLD: a happened row from three weeks ago.", at=old)
@@ -175,7 +175,7 @@ def test_dead_rows_never_reach_the_lately_fold_and_the_change_signal_sees_them()
             result = await _folder(pool, prompts).tick_once(dry_run=True, force=True)
             assert result.decision == "rejected"   # the fake page is too thin
             prompt = prompts[-1]
-            for alive in ("watched the first snow together", "flying to see her sister",
+            for alive in ("watched the first snow together", "driving to see the harbor fair",
                           "an answer about the garden lights", "the cat is called Pebble",
                           "Juniper said: the snow is finally here and I love it"):
                 assert alive in prompt, alive

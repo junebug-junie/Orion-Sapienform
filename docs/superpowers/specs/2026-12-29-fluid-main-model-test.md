@@ -1,5 +1,7 @@
 # Fluid on Orion's main model: the test (2026-12-29)
 
+**Replaced, 2026-12-29:** Fluid, its switches and this test's script are deleted. The quick ack beside the full turn replaces it: `2026-12-29-quick-ack-design.md`.
+
 **Answer: it does not work yet. Keep both switches off.** The replies are clean: no false act, and almost no contradiction. But she
 would wait about 25 s for one, and half of the "short reply only" turns should have looked something up first.
 

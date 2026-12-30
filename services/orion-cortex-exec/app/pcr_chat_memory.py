@@ -5,7 +5,6 @@ from typing import Any, Dict, Tuple
 
 from orion.core.bus.async_service import OrionBusAsync
 from orion.core.bus.bus_schemas import ServiceRef
-from orion.llm.routes import is_thin_turn_route
 from orion.memory.recall_skip_gate import RecallSkipGateResult, recall_skip_gate
 from orion.memory.retrieval_intent import derive_retrieval_intent
 from orion.schemas.cortex.schemas import StepExecutionResult
@@ -211,8 +210,6 @@ async def run_pcr_phase0_and_1(
         step_order=-1,
         recall_phase="continuity",
         retrieval_intent="continuity",
-        # Lived memory makes model calls (median 2.3 s of this recall's 3.1 s): the thin turn has seconds.
-        task_hints={"skip_lived_memory": True} if is_thin_turn_route(ctx.get("llm_route")) else None,
         retrieval_query=retrieval_query,
     )
     continuity_text = (continuity_digest or "").strip()
@@ -259,9 +256,7 @@ async def run_pcr_phase3(
     prior = _pcr_from_ctx(ctx)
     continuity_text = (ctx.get("continuity_digest") or (prior.continuity_digest if prior else "") or "").strip()
     hub_lane = hub_chat_lane_from_ctx(ctx)
-    thin_turn = is_thin_turn_route(ctx.get("llm_route"))
-    if thin_turn or (hub_lane == "quick" and not cfg.chat_pcr_quick_phase3):
-        rule_id = "thin_turn" if thin_turn else "quick_lane_disabled"
+    if hub_lane == "quick" and not cfg.chat_pcr_quick_phase3:
         pcr = PcrChatMemoryV1(
             phase="continuity",
             retrieval_intent="continuity",
@@ -272,17 +267,16 @@ async def run_pcr_phase3(
             recall_debug={
                 "pcr_phase": "phase3_skipped",
                 "retrieval_intent": "continuity",
-                "rule_id": rule_id,
+                "rule_id": "quick_lane_disabled",
             },
         )
         _apply_pcr_to_ctx(ctx, pcr)
         logger.info(
-            "pcr_phase3_skip corr_id=%s reason=%s lane=%s",
+            "pcr_phase3_skip corr_id=%s reason=quick_lane_disabled lane=%s",
             correlation_id,
-            rule_id,
             hub_lane,
         )
-        return pcr, None, {"pcr_phase": "phase3_skipped", "rule_id": rule_id}
+        return pcr, None, {"pcr_phase": "phase3_skipped", "rule_id": "quick_lane_disabled"}
 
     skip_gate = _skip_gate_from_ctx(ctx)
     stance_brief = _stance_brief_from_ctx(ctx)

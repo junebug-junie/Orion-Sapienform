@@ -34,7 +34,8 @@ answer. The card itself becomes "can't tell" when somebody on it is the name Ori
 
 **Looking again** at a card she could not tell never changes what a sitting counted: she has seen the counts by then, so it is not blind.
 The verdict stays "can't tell", and her answer goes on the pictures she was shown: they teach faces. A "no" still gives Orion a correction.
-Any new answer to a card that says "can't tell" is taken this way. Only undo, which empties the card first, lets her answer it afresh.
+The page says so with ``again``. Without it, another answer to a card that has one is refused (409 ``already_answered``): it comes from a double
+tap, an old tab or a second device. Only undo, which empties the card first, lets her answer it afresh.
 Without the three new tables the page works as before them.
 
 **A name she types** that is not in the list makes a ``person`` row (Juniper, 2026-12-25), the same one a camera card would make, and
@@ -47,6 +48,7 @@ and orion-sql-writer lets only a name of the first kind into an album (app/visio
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import random
 import uuid
@@ -62,7 +64,7 @@ from pydantic import BaseModel, Field
 from orion.memory.mesh_edge import PERSON_NAMES_SQL
 from orion.person_model.record import minted_person_id, name_key
 from orion.privacy.public_text import name_hashes, wholly_known
-from orion.vision.belief_gate import BODY_RULE, BODY_RULE_SINCE, CAMERA_CHECKED, CHECKED, CHECKS_SQL, PEOPLE_SQL, gate, kept_names, person_key, under_kept_names
+from orion.vision.belief_gate import WRONG, _capped, BODY_RULE, BODY_RULE_SINCE, CAMERA_CHECKED, CHECKED, CHECKS_SQL, PEOPLE_SQL, gate, kept_names, person_key, under_kept_names
 
 from scripts import ask_routes
 from scripts.people_routes import picture_answers_ready, said_in_a_sitting
@@ -246,6 +248,7 @@ class AnswerBody(BaseModel):
     verdict: Literal["right", "wrong", "unsure", "who", "mixed"]        # who: on a "Who is this?" card only
     who: Optional[Who] = None
     pictures: list[PictureAnswer] = Field(default_factory=list, max_length=PICTURES)
+    again: bool = False         # "Look again": she knows the card has an answer, and means to give another
 
 
 def pick_beliefs(rows: Iterable[Mapping[str, Any]], rng: random.Random, checks: Iterable[Mapping[str, Any]] = ()) -> list[str]:
@@ -331,6 +334,9 @@ def _fail(exc: BaseException) -> None:
     if _NoAccess is not None and isinstance(exc, _NoAccess):
         logger.warning("sitting_no_access error=%s", exc)
         raise HTTPException(status_code=503, detail="sitting_no_access") from exc
+    if isinstance(exc, asyncio.TimeoutError):       # on the Hub's Python 3.10 this is not the TimeoutError that ask_routes knows
+        logger.warning("sitting_store_timeout")
+        raise HTTPException(status_code=503, detail="ask_store_unavailable") from exc
     ask_routes._raise_store_http(exc)
 
 
@@ -343,6 +349,18 @@ async def _checks(conn: Any, kept: Mapping[str, str]) -> list[dict[str, Any]]:
     """The rows orion-sql-writer asks the same gate about: every finished sitting, the running model only."""
     rows = await conn.fetch(CHECKS_SQL.replace(":model", "$1"), await conn.fetchval(_MODEL_SQL))
     return under_kept_names(map(dict, rows), kept)
+
+
+def gate_state(checks: Sequence[Mapping[str, Any]]) -> Optional[dict[str, Any]]:
+    """How far the clue with the most checks is, over all cameras. A wrong one stays for as long as the rule runs, so past
+    ``allowed`` more checks open nothing. None: no check counts yet."""
+    clues = Counter(r["clue"] for r in checks)
+    if not clues:
+        return None
+    clue = clues.most_common(1)[0][0]
+    mine = _capped(r for r in checks if r["clue"] == clue)
+    return {"clue": CLUES.get(clue, clue), "checked": len(mine), "needed": CHECKED, "wrong": sum(r["verdict"] == "wrong" for r in mine), "allowed": WRONG,
+            "passed": any(g.passed for g in gate(checks).values())}
 
 
 async def _kept(conn: Any) -> dict[str, str]:
@@ -399,18 +417,25 @@ async def sitting_page() -> HTMLResponse:
 async def sitting_state(request: Request) -> dict[str, Any]:
     pool = ask_routes._pool(request)
     try:
-        async with pool.acquire() as conn:
-            new = await picture_answers_ready(conn)
-            current = await conn.fetchval(_OPEN_SQL.format(cards=_ALL_CARDS[new]))
-            if current:
-                return {"ok": True, "open": await _progress(conn, current, new)}
-            beliefs, joined, _ = await _pick(conn)
-            who = {"who": len(await _pick_who(conn))} if new else {}        # "up to": one of them can be on a card of the other kind
-            last = await conn.fetchval(f"SELECT sitting_id FROM {_ALL_CARDS[new]} ORDER BY picked_at DESC LIMIT 1")
+        return await asyncio.wait_for(_state(pool), PICK_TIMEOUT_SEC)       # all of it: the Hub home waits for this number
     except Exception as exc:
         _fail(exc)
+
+
+async def _state(pool: Any) -> dict[str, Any]:
+    async with pool.acquire() as conn:
+        new = await picture_answers_ready(conn)
+        current = await conn.fetchval(_OPEN_SQL.format(cards=_ALL_CARDS[new]))
+        if current:
+            return {"ok": True, "open": await _progress(conn, current, new), "gate": gate_state(await _checks(conn, await _kept(conn)))}
+        beliefs, joined, _ = await _pick(conn)
+        who = {"who": len(await _pick_who(conn))} if new else {}        # "up to": one of them can be on a card of the other kind
+        last = await conn.fetchval(f"SELECT sitting_id FROM {_ALL_CARDS[new]} ORDER BY picked_at DESC LIMIT 1")
+        # With nothing to check, this tells "all checked" from "nobody has looked at the cameras for days".
+        looked = await conn.fetchval("SELECT max(decided_at) FROM vision_visit_belief")
+        state = gate_state(await _checks(conn, await _kept(conn)))      # none left to check is not the same as passed
     return {"ok": True, "open": None, "ready": len(beliefs) + len(joined), "named_visits": len(beliefs), "goal": CHECKED,
-            "last_sitting": last, **who}
+            "last_sitting": last, "last_looked": _when(looked) if looked else None, "gate": state, **who}
 
 
 @router.post("/api/sitting/start")
@@ -595,6 +620,13 @@ async def _save_pictures(conn: Any, card_id: str, pictures: Mapping[str, tuple])
     return True
 
 
+def _not_over_another(before: Optional[str], body: Optional[AnswerBody]) -> None:
+    """These answers decide whether a camera may say a name. So a different one is refused on a card that has one already (a double tap, an
+    old tab, the phone and the laptop at once): it needs an undo first. In the caller's transaction, so nothing of it is kept."""
+    if body and before is not None:
+        raise HTTPException(status_code=409, detail="already_answered")
+
+
 async def _save_check(conn: Any, k: Mapping[str, Any], check_id: str, body: Optional[AnswerBody], new: bool) -> Optional[str]:
     if new and k["verdict"] == "unsure" and (body or await _looked_again(conn, check_id)):
         return await _save_again(conn, k["said_label"], check_id, body)
@@ -606,6 +638,7 @@ async def _save_check(conn: Any, k: Mapping[str, Any], check_id: str, body: Opti
     verdict, label, told, pictures = await _check_answer(conn, body, k["said_label"], shown, new) if body else (None, None, None, {})
     changed = (verdict, label) != (k["verdict"], k["true_label"])
     if (new and await _save_pictures(conn, check_id, pictures)) or changed:
+        _not_over_another(k["verdict"], body)
         await conn.execute(
             "UPDATE vision_belief_check SET verdict = $2::text, true_label = $3, "
             "answered_at = CASE WHEN $2::text IS NULL THEN NULL ELSE now() END WHERE check_id = $1",
@@ -644,6 +677,8 @@ async def _save_again(conn: Any, said: str, check_id: str, body: Optional[Answer
         if verdict in ("right", "wrong") and not pictures:       # one answer for the whole card
             pictures = dict.fromkeys(shown, ("named", label) if label else ("stranger", None))
     if await _save_pictures(conn, check_id, pictures):
+        if not (body and body.again):
+            _not_over_another("unsure", body)
         await _correct(conn, check_id, wrong, told)
     return "unsure"
 
@@ -654,6 +689,8 @@ async def _save_who(conn: Any, k: Mapping[str, Any], card_id: str, body: Optiona
         shown = [p["crop_id"] for p in (await _pictures(conn, card_id, "vision_who_card", "card_id", "card_id")).get(card_id, [])]
     answer, label, pictures, told = await _who_answer(conn, body, shown) if body else (None, None, {}, None)
     if await _save_pictures(conn, card_id, pictures) or (answer, label) != (k["answer"], k["true_label"]):
+        if not (body and body.again):
+            _not_over_another(k["answer"], body)
         await conn.execute("UPDATE vision_who_card SET answer = $2::text, true_label = $3, "
                            "answered_at = CASE WHEN $2::text IS NULL THEN NULL ELSE now() END WHERE card_id = $1", card_id, answer, label)
         await _tell(conn, card_id, told)
@@ -674,8 +711,9 @@ async def _tell(conn: Any, card_id: str, told: Optional[tuple]) -> None:
 
 
 async def _save(request: Request, check_id: str, body: Optional[AnswerBody]) -> dict[str, Any]:
-    """Her answer on one card of either kind, or None to take it back. The same answer twice changes nothing."""
+    """Her answer on one card of either kind, or None to take it back. The same answer twice changes nothing; another one is refused."""
     pool = ask_routes._pool(request)
+    before = None
     try:
         async with pool.acquire() as conn:
             async with conn.transaction():
@@ -686,6 +724,9 @@ async def _save(request: Request, check_id: str, body: Optional[AnswerBody]) -> 
                                           check_id) if new and k is None else None
                 if k is None and who is None:
                     raise HTTPException(status_code=404, detail="check_not_found")
+                before = k["verdict"] if k else who["answer"]
+                if body and body.again and before is None:      # undone elsewhere: now it would count, though she has seen the counts
+                    raise HTTPException(status_code=409, detail="card_is_open_again")
                 verdict = await _save_check(conn, k, check_id, body, new) if k else await _save_who(conn, who, check_id, body)
                 sitting_id = (k or who)["sitting_id"]
                 progress = await _progress(conn, sitting_id, new)
@@ -693,11 +734,14 @@ async def _save(request: Request, check_id: str, body: Optional[AnswerBody]) -> 
                 # Which cards, not how many: the page sees that another device answered one and took one back.
                 ids = await conn.fetchval(f"SELECT array_agg(id) FILTER (WHERE answer IS NOT NULL) FROM {_ALL_CARDS[new]} "
                                           "WHERE sitting_id = $1", sitting_id)
-    except HTTPException:
+    except HTTPException as exc:
+        # Orion reads this log: an answer that tried to replace another one leaves a line too. Never a name.
+        logger.info("sitting_answer_refused check_id=%s before=%s asked=%s again=%s reason=%s", check_id if exc.status_code != 404 else "unknown",
+                    before, body.verdict if body else "undo", bool(body and body.again), exc.detail)
         raise
     except Exception as exc:
         _fail(exc)
-    logger.info("sitting_answer check_id=%s verdict=%s answered=%d total=%d", check_id, verdict, progress["answered"], progress["total"])
+    logger.info("sitting_answer check_id=%s before=%s verdict=%s answered=%d total=%d", check_id, before, verdict, progress["answered"], progress["total"])
     return {"ok": True, **progress, "answered_ids": ids or [], "people": people}
 
 

@@ -94,6 +94,10 @@ const speechGate = window.OrionVoiceCues.createSpeechGate();
 let speechHoldTimer = null;
 // The chime before any reply (continuer.js). It plays through playAudio, so it can never sound over a reply.
 let continuer = null;
+// Orion's quick lines (quick-ack.js): when one may sound.
+let asides = null;
+// The id Hub gave a message at the ack -> its turn here, also when that turn is over.
+const ackedTurns = new Map();
 let orionState = 'idle';
 // Her messages Orion is still working on (turn-tracker.js). There can be several: Hub
 // runs one turn per compute lane at once. A socket turn ends on the server's
@@ -3346,20 +3350,6 @@ document.addEventListener("DOMContentLoaded", () => {
     syncTurnControls();
   }
 
-  // The deeper turn behind a short reply: its clock and Stop sit on that reply's bubble, which can come after this frame.
-  function startDeeperTurn(frame, startedAt = null) {
-    if (turnTracker.find({ correlationId: frame.correlation_id })) return;
-    const turn = startTurn('ws', window.OrionThinTurn.replyNode(conversationDiv, frame.parent_correlation_id), startedAt);
-    Object.assign(turn, { correlationId: frame.correlation_id, parentId: frame.parent_correlation_id, wantsVoice: false });
-    syncTurnControls();
-    syncVoicePulse();
-  }
-
-  function placeDeeperTurn(firstReplyId, node) {
-    const turn = turnTracker.running('ws').find((item) => item.parentId === firstReplyId && !item.node);
-    if (turn) attachTurnMessage(turn.id, node);
-  }
-
   // `note` says how a turn ended when it did not end with its reply.
   // repaint:false leaves the clock on its last painted time: when the socket
   // died, the time since then is dead air, not thinking time.
@@ -3391,6 +3381,8 @@ document.addEventListener("DOMContentLoaded", () => {
   // says it was shown.
   const turnsOnPage = new Set();    // lost turns whose words are on this page already
   const unansweredShown = new Set();
+  const turnsLost = new Map();    // turns given up with a socket, by the page's own id
+  const turnsMaybeRead = new Map();    // turn -> { running: the message whose turn may have read it, waiting: Hub may still run it }
   function showUnansweredVoice(messages) {
     const items = messages || [];
     items.filter((item) => !unansweredShown.has(item.id)).forEach((item) => {
@@ -3410,12 +3402,13 @@ document.addEventListener("DOMContentLoaded", () => {
   function loseTurns(turns) {
     turns.forEach((turn) => {
       if (turn.node) turnsOnPage.add(turn.id);
+      if (turn.node && !turn.stopped) turnsLost.set(turn.id, turn);
       if (turn.stopped) {    // Hub took her Stop: its closing frame went to the socket that is gone
         finishTurn(turn, { note: 'stopped', repaint: false });
         return;
       }
       // A voice message with no transcript yet has no line to write the note on.
-      if (!turn.node && !turn.parentId) {
+      if (!turn.node) {
         appendMessage('System', 'The connection dropped before your voice message was written out. If Orion had already started on it, the turn finishes and is saved, but the reply will not show up here. If it was still waiting, it was not answered: send it again.', 'text-yellow-400');
       }
       finishTurn(turn, {
@@ -3439,22 +3432,22 @@ document.addEventListener("DOMContentLoaded", () => {
 
   // Hub's answer to "session_hello": the messages of this chat that are still being answered, or were answered while no
   // page was open.
-  function resumeTurns(items) {
+  function resumeTurns(items, maybeRead) {
     const { added, lost, stop } = turnTracker.resume(items);
     loseTurns(lost);
+    // The page gave these up when the socket went, before Hub could say that a running turn was offered them.
+    (maybeRead || []).forEach((item) => {
+      const turn = turnsLost.get(item.client_turn_id);
+      if (!turn) return;
+      const back = (items || []).some((other) => other.correlation_id === item.running);
+      ackedTurns.set(item.correlation_id, turn);
+      if (back) turnsMaybeRead.set(turn, item);
+      noteOnClock(turn, back ? 'maybe read' : 'connection lost', back
+        ? 'The connection dropped while this waited. Orion may have read it while working on your message before it. The reply to that one tells: wait for it before you send this again.'
+        : 'The connection dropped. Orion may have read this while working on your message before it. That reply is saved, but it will not show up here.');
+    });
     stop.forEach((turn) => stopTurns(turn, { askTwice: true }));
     added.forEach((item) => {
-      if (item.parent_correlation_id) {
-        if (!window.OrionThinTurn.replyNode(conversationDiv, item.parent_correlation_id)) {    // the page was reloaded
-          appendMessage('You', String(item.message || ''), 'text-white', { attachments: item.attachments || [] });
-          if (item.first_reply) {
-            window.OrionThinTurn.settle(conversationDiv, appendMessage('Orion', String(item.first_reply), 'text-white',
-              { correlationId: item.parent_correlation_id }), { correlation_id: item.parent_correlation_id });
-          }
-        }
-        startDeeperTurn(item, Date.parse(item.sent_at));
-        return;
-      }
       const node = appendMessage('You', String(item.message || ''), 'text-white', { attachments: item.attachments || [] });
       const turn = startTurn('ws', node, Date.parse(item.sent_at));
       turn.correlationId = item.correlation_id;
@@ -8637,7 +8630,7 @@ document.addEventListener("DOMContentLoaded", () => {
     let skippedWithoutId = 0;
     let el = anchorEl;
     while (el && out.length < maxTurns) {
-      if (el.parentElement === conversationDiv) {
+      if (el.parentElement === conversationDiv && !(el.dataset && el.dataset.quickAck)) {
         if (el.dataset && el.dataset.turnId) {
           const body = el.querySelector('p.whitespace-pre-wrap');
           out.push({
@@ -10781,6 +10774,7 @@ document.addEventListener("DOMContentLoaded", () => {
       turn.hushed = true; // no server id yet: nameTurn or turn_closed hushes it
     });
     if (continuer) continuer.drop('voice_off');
+    if (asides) asides.drop();
     speechGate.hushAll([
       ...turnTracker.running().map((turn) => turn.correlationId),
       ...audioQueue.map((clip) => clip.corr),
@@ -10873,8 +10867,6 @@ document.addEventListener("DOMContentLoaded", () => {
   const hubComputeSelect = document.getElementById('hubComputeSelect');
   const HUB_MODE_SPECS = {
     orion: { mode: 'orion', fccModelLabel: 'MODEL_SONNET', verb: null, lane: 'orion', label: 'Orion' },
-    // Orion mode with a short answer first. In the picker only while Hub offers it (thin-turn.js).
-    fluid: { mode: 'orion', fccModelLabel: 'MODEL_SONNET', verb: null, lane: 'orion', label: 'Fluid' },
     quick: { mode: 'brain', verb: 'chat_quick', lane: 'quick', label: 'Quick' },
     story: { mode: 'brain', verb: 'chat_kids_story', lane: null, label: 'Story' },
     agent: { mode: 'agent', verb: null, lane: null, label: 'Agent' },
@@ -10889,8 +10881,6 @@ document.addEventListener("DOMContentLoaded", () => {
     const spec = hubModeSpec();
     if (spec.mode !== 'orion') return;
     payload.fcc_model_label = spec.fccModelLabel || 'MODEL_SONNET';
-    // A note a button sends (rest mode) is not talk: it keeps Orion mode.
-    if (!payload.chat_history_source) payload.mode = window.OrionThinTurn.sendMode(hubModeSelect && hubModeSelect.value, payload.mode);
   }
 
   // Recall Profile auto-follows Mode: Orion leaves recall_profile unset (backend
@@ -10946,8 +10936,10 @@ document.addEventListener("DOMContentLoaded", () => {
   }
 
   function applyHubModeSelection(modeKey, { silent = false } = {}) {
-    const key = String(modeKey || 'orion').trim().toLowerCase();
-    const spec = HUB_MODE_SPECS[key] || HUB_MODE_SPECS.orion;
+    // A stored choice can name a mode that is gone: that is Orion mode, in the picker too.
+    const asked = String(modeKey || 'orion').trim().toLowerCase();
+    const key = Object.hasOwn(HUB_MODE_SPECS, asked) ? asked : 'orion';
+    const spec = HUB_MODE_SPECS[key];
     currentMode = spec.mode;
     modeVerbOverride = spec.verb;
     if (spec.mode === 'brain' && spec.verb === 'chat_quick') {
@@ -12099,11 +12091,10 @@ document.addEventListener("DOMContentLoaded", () => {
             hubSurfaces = Array.isArray(d.surfaces) ? d.surfaces : [];
             // An older Hub never says which turns go on.
             if (d.turns_resumed_frames !== true) loseTurns(turnTracker.reconnecting());
-            if (window.OrionThinTurn.offerFluid(hubModeSelect, d.fluid_enabled === true)) applyHubModeSelection('orion');
             return;
           }
           if (d.kind === 'turns_resumed') {
-            resumeTurns(d.turns);
+            resumeTurns(d.turns, d.maybe_read);
             return;
           }
           if (d.type === 'turn_retry') {
@@ -12130,6 +12121,16 @@ document.addEventListener("DOMContentLoaded", () => {
           if (d.kind === 'continuer') {
             showHeard(d);
             continuer.receive(d).catch((err) => console.warn('[voice] continuer failed', err));
+            return;
+          }
+          if (d.kind === 'quick_ack' || d.kind === 'quick_mutter') {
+            showQuickLine(d);
+            return;
+          }
+          if (d.aside) {
+            // The voice of a quick line. Returns before the generic branch: it is no part of the reply, so it ends no wait
+            // and changes no state.
+            asides.receive(d);
             return;
           }
           if (d.kind === 'consult_turn' || d.kind === 'consult_brief') {
@@ -12345,8 +12346,6 @@ document.addEventListener("DOMContentLoaded", () => {
               substrateEffectSummary: d.substrate_effect_summary || null,
               attachments: d.attachments || null,
             });
-            window.OrionThinTurn.settle(conversationDiv, finalNode, d);
-            placeDeeperTurn(d.correlation_id, finalNode);
             if (pendingDraftNode) {
               try {
                 const place = window.OrionChatScroll.before(conversationDiv);
@@ -12354,6 +12353,12 @@ document.addEventListener("DOMContentLoaded", () => {
                 place.settle();
               } catch (err) { console.warn('draft settle failed', err); }
             }
+            if (d.type === 'final' && d.adds_to_first_reply === false && finalNode) {
+              const place = window.OrionChatScroll.before(conversationDiv);
+              window.OrionQuickAck.foldReply(conversationDiv, finalNode, d.correlation_id);
+              place.settle();
+            }
+            (d.interjections || []).forEach((item) => noteAnsweredBelow(ackedTurns.get(item.id)));
             updateMemoryPanelFromResponse(d);
             syncSocialInspectionFromRouteDebug(d.routing_debug);
           }
@@ -12382,14 +12387,15 @@ document.addEventListener("DOMContentLoaded", () => {
             return;
           }
           if (d.kind === 'turn_started' && d.correlation_id) {
-            if (d.parent_correlation_id) startDeeperTurn(d);
-            else nameTurn(d);
+            nameTurn(d);
             return;
           }
           if (d.kind === 'turn_closed') {
             const closing = turnTracker.find({ clientTurnId: d.client_turn_id, correlationId: d.correlation_id });
             if (closing && closing.hushed) speechGate.hush([d.correlation_id]);
             finishTurn(closing, { note: d.stopped ? 'stopped' : (closing && closing.problem) || '' });
+            if (d.answered_in) noteAnsweredBelow(closing);
+            noteNotRead(d.correlation_id);
             return;
           }
           if (d.kind === 'notification' && d.notification) {
@@ -12854,8 +12860,7 @@ document.addEventListener("DOMContentLoaded", () => {
   // Another panel sends Orion a message (rest-mode.js): the same send as the composer, always through unified chat.
   // historySource keeps words she did not type out of her own chat history (chat_history_log.source). Her half-typed draft and attachments stay in the composer.
   window.OrionHubChat = {
-    // A deeper turn behind a short reply does not hold her up: she can go on talking.
-    ready: () => turnTracker.running().every((turn) => turn.parentId) && Boolean(socket) && socket.readyState === WebSocket.OPEN,
+    ready: () => turnTracker.running().length === 0 && Boolean(socket) && socket.readyState === WebSocket.OPEN,
     // surface: the panel she typed in, when it is not the Hub chat itself (a SurfaceContextV1.surface value).
     say: async (text, historySource, noteId, surface) => {
       if (!window.OrionHubChat.ready()) throw new Error('chat_not_ready');
@@ -12869,9 +12874,6 @@ document.addEventListener("DOMContentLoaded", () => {
     // Hold-to-talk from another panel (embodiment-panel.js): the same mic path as the Hub's own button.
     startTalking: (surface) => startRecording(surface),
     stopTalking: () => stopRecording(),
-    // Fluid from another panel: null while Hub does not offer it. One setting, the Hub's own Mode picker.
-    fluid: () => (hubModeSelect && Array.from(hubModeSelect.options).some((option) => option.value === 'fluid') ? hubModeSelect.value === 'fluid' : null),
-    setFluid: (on) => applyHubModeSelection(on ? 'fluid' : 'orion'),
   };
 
   // --- Audio ---
@@ -13163,6 +13165,10 @@ document.addEventListener("DOMContentLoaded", () => {
     }
     voiceCapture.surface = surface;
     continuer.drop('newer_message'); // she speaks again: an older chime must not sound into the mic
+    asides.drop();
+    if (isPlayingAudio && String(playingCorr || '').startsWith('quick-')) { // a quick line must not either
+      try { if (currentAudioSource) currentAudioSource.stop(); } catch (_) { /* already stopped */ }
+    }
     const captureGen = ++voiceCapture.generation;
     voiceCapture.stopRequested = false;
     voiceCapture.starting = true;
@@ -13331,6 +13337,24 @@ document.addEventListener("DOMContentLoaded", () => {
     },
   });
 
+  const noVoiceNow = () => {
+    if (!textToSpeechToggle || !textToSpeechToggle.checked) return 'voice_off';
+    return voiceCapture.starting || (pcmCapture && pcmCapture.capturing) ? 'mic_open' : null;
+  };
+  asides = window.OrionQuickAck.createAsides({
+    blockedBy: () => {
+      const silent = noVoiceNow();
+      if (silent) return silent;
+      return isPlayingAudio || audioQueue.length || speechGate.isPending() ? 'voice_busy' : null;
+    },
+    play: (clip) => {
+      isPlayingAudio = true;
+      syncVoicePulse();
+      playingCorr = clip.corr;
+      playAudio(clip, false);
+    },
+  });
+
   // The small mark on her message. It names Hub, so it can not read as Orion's words. What she says at the car has no message on this page, so the status line says it.
   function showHeard(frame) {
     const turn = turnTracker.find({ clientTurnId: frame.client_turn_id });
@@ -13344,6 +13368,42 @@ document.addEventListener("DOMContentLoaded", () => {
     }
     if (frame.surface === 'car') updateStatus('Hub got your words from the car.');
     document.dispatchEvent(new CustomEvent('orion-hub-heard', { detail: { surface: frame.surface || 'unknown' } }));
+  }
+
+  function showQuickLine(frame) {
+    const turn = turnTracker.find({ clientTurnId: frame.client_turn_id, correlationId: frame.correlation_id });
+    // No nameTurn: the message can still be waiting, and a waiting message has no Cockpit.
+    if (turn && frame.kind === 'quick_ack') ackedTurns.set(frame.correlation_id, turn);
+    const place = window.OrionChatScroll.before(conversationDiv);
+    if (!window.OrionQuickAck.show(conversationDiv, frame, { after: turn && turn.node })) return;
+    place.settle();
+    document.dispatchEvent(new CustomEvent('orion-hub-chat-message', { detail: { sender: 'Orion' } }));
+  }
+
+  // How a message that is over ended, said again when more is known.
+  function noteOnClock(turn, note, title) {
+    if (!turn.chip) return;
+    turn.chip.textContent = `${turn.chip.textContent.split(' · ')[0]} · ${note}`;
+    turn.chip.title = title;
+  }
+
+  // She sent it while a turn ran, and that turn read it and answered both. Also for one that this page gave up on when the
+  // socket dropped ("connection lost").
+  function noteAnsweredBelow(turn) {
+    if (!turn || !turn.chip || turn.endedAt === null) return; // still open: its clock runs on, and turn_closed says it
+    noteOnClock(turn, 'answered below', 'Orion read this while working on your message before it. One reply answers both.');
+    turnsMaybeRead.delete(turn);
+  }
+
+  // The turn that may have read them is over, and its reply did not name them.
+  function noteNotRead(running) {
+    turnsMaybeRead.forEach((item, turn) => {
+      if (item.running !== running) return;
+      turnsMaybeRead.delete(turn);
+      // Hub had not seen the old connection go: this can have its own turn there, and no frame of it comes to this page.
+      if (item.waiting) noteOnClock(turn, 'not answered yet', 'That reply does not answer this. Orion may still answer it on its own, and that reply will not show up here. Reload the page in a few minutes to look, before you send it again.');
+      else noteOnClock(turn, 'not answered', 'The connection dropped before Orion read this. It was not answered: send it again.');
+    });
   }
 
   // Hub says when a reply starts to be spoken, never when it has been heard.
@@ -13366,6 +13426,7 @@ document.addEventListener("DOMContentLoaded", () => {
       if (!isPlayingAudio && audioQueue.length) {
         speechHoldTimer = window.setTimeout(processAudioQueue, Math.max(50, speechGate.holdMs(audioQueue)));
       }
+      if (!isPlayingAudio) asides.next();
       return;
     }
     playingCorr = next.clip.corr;
@@ -13398,8 +13459,9 @@ document.addEventListener("DOMContentLoaded", () => {
         for (let i = 0; i < bin.length; i += 1) arr[i] = bin.charCodeAt(i);
         const buf = await audioContext.decodeAudioData(arr.buffer.slice(0));
         console.info('[tts] decoded', { duration: buf.duration, sampleRate: buf.sampleRate });
-        // Turned off while this clip was being decoded, or a continuer that something newer has replaced.
-        if (speechGate.isHushed(item.corr) || (item.continuer && !continuer.wanted(item.continuer))) {
+        // Turned off while this clip was being decoded, a quick line while she pressed the mic, or a continuer that
+        // something newer has replaced.
+        if (speechGate.isHushed(item.corr) || (item.aside && noVoiceNow()) || (item.continuer && !continuer.wanted(item.continuer))) {
           if (item.continuer) continuer.ended(item.continuer);
           isPlayingAudio = false;
           speechGate.ended(audioQueue);
@@ -13458,7 +13520,7 @@ document.addEventListener("DOMContentLoaded", () => {
         console.error('[tts] playback failed', e);
         if (item.continuer) {
           continuer.ended(item.continuer, true); // Hub notes it. The reply is still coming, so no warning here.
-        } else {
+        } else if (!item.aside) { // a quick line is on the page
           appendMessage('System', `TTS playback failed: ${e.message || e}`, 'text-yellow-400');
           updateStatus('TTS playback failed.');
         }

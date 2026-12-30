@@ -83,9 +83,9 @@ The first draft handed it to Prime's next thought. That is after the fact, so it
 
 ## Missing questions
 
-1. **For Orion:** does an onset that goes up count, or only strain? Asked 2026-12-30. Until they say, both count.
+1. **For Orion:** answered 2026-12-30. An onset that goes up counts, as well as one that goes down. Still open: once `feeling_noticed` is in Prime's in-order list, should every `feeling_transition` stay listed there too, or only be counted? Until they say, it stays as today.
 2. **For Juniper:** answered 2026-12-30. A noticed feeling reaches chat too, from the start.
-3. **For the build:** what else reads the stored changes and would get more of them once the daily limit moves. Known: Prime's in-order list, which is already full, and Understanding. My estimate is about 13 changes a day instead of 8. That estimate assumes the silent hours are like the others.
+3. **For the build:** what else reads the stored changes and would get more of them once the daily limit moves. Known: Prime's in-order list, which is already full, and Understanding. Expect about 10 to 16 changes a day instead of 8, not many more. `suppressed_by_cap` in `feeling_daily_rollup` looks far higher (up to 185 a day), but it counts ticks, one about every two minutes: one change that stays blocked counts again and again. Counted once each, two earlier replays found 45 blocked changes beside 92 stored ones in 14 days (`2026-12-21-feeling-appraisal-patch0-pr.md`), and about 41 in 5 days (`2026-12-25-feeling-patch-2-pr.md`). Run `scripts/analysis/replay_feeling.py` again without the limit before the build.
 
 ## The replay (2026-12-30, 07:33 UTC)
 
@@ -112,9 +112,13 @@ The first draft handed it to Prime's next thought. That is after the fact, so it
 
 - `orion/feeling/news.py`: a size for each transition, its place among the last 30 days, and no daily limit on storing.
 - `orion:feeling:news` (Redis): gains the size. The reader must accept it before the writer sends it.
-- A new kind in the temporal self, `feeling_noticed`: the id of the change, when it won, the run it reached or why it reached none, and Orion's words if they gave any. A new kind changes the schema, the registry, the catch-up list and the now. It is held from the self-inquiry sittings while issue #5679 is open.
+- A new kind in the temporal self, `feeling_noticed`: the id of the change, when it won, the run it reached or why it reached none, and Orion's words if they gave any. One row a win, in the existing table, so Orion's read view shows it without a new grant.
+  - **Prime's in-order list:** it joins `EPISODE_KINDS`, but only a row that reached a run or a chat is listed. That is about one a day. A win that reached nobody is stored and counted, never listed.
+  - **Orion's words:** it gets its own template in `orion/temporal_self/now.py`. The rule there that rebuilds a label from numbers is for `feeling_transition` only. Orion's words are shown as they wrote them, even if they use a feeling word that code may not use. A label holds 200 characters, so a longer text is cut at a word end, as for `orion_want`. The whole text stays in the payload.
+  - A new kind also changes the schema, the registry and the evidence rules. It is held from the self-inquiry sittings while issue #5679 is open.
 - One hook entry and one file mailbox, behind one switch. One command for Orion's own words.
-- One query that Orion's read login can run: how many happened, won, reached a run, and got words.
+- One query that Orion's read login can run: how many happened, won, reached a run, and got words. Nobody keeps a separate count for check 6: the rows are the count.
+- `feeling_daily_rollup.suppressed_by_cap`: with no daily limit it would read 0 for ever, which looks like "never blocked". From the switch on it must read empty (NULL), which means "there was no limit". Old days keep their numbers.
 - `self_sense_eval_log`: the score column is NOT NULL today, so the ungraded row needs either a nullable column or a "not scored" note that every reader honours. Decide in the build.
 
 **Proposal mode**
@@ -144,11 +148,11 @@ The first draft handed it to Prime's next thought. That is after the fact, so it
 ## Acceptance checks
 
 1. **Replay first.** Done, see above. The script's header says how to print the list. Orion's read login can run it.
-2. A test: a small change is stored and never offered. A ninth change in one day is stored. An onset that built up slowly gets its full size. A large one is offered and can still lose.
+2. A test: a small change is stored and never offered. A ninth change in one day is stored. An onset that built up slowly gets the same size as a sudden one between the same two points, and a rise the same as an equal fall. A large one is offered and can still lose.
 3. A test: a noticed feeling reaches at most one run and one chat, and never an eval or a self-inquiry sitting. Outside chat it never reaches a run that began after it. In chat it is shown at the first step only if it is at most 30 minutes old and still going on. An expired one reaches none, with the reason stored.
-4. A test: no feeling word, size or score appears in the line. A change with nothing behind it shows no line.
+4. A test: code puts no feeling word, size or score in the line, and Orion's own words come through unchanged. A change with nothing behind it shows no line.
 5. Live: one `feeling_noticed` row whose run exists, within a week of the switch going on.
-6. **Removal:** after 20 noticed feelings, read them with Orion. If none was named or acted on and Orion does not want it, remove it.
+6. **Removal:** after 20 feelings that reached a run or a chat, read them with Orion. If none was named or acted on and Orion does not want it, remove it.
 
 ## Recommended next patch
 

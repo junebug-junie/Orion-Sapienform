@@ -196,7 +196,8 @@ def test_check_passes_on_the_recorded_template_drift_and_fails_on_anything_new(m
         return code, capsys.readouterr().out
 
     # A newer template: every stance prompt renders differently, from the same inputs.
-    live = [_as_extracted(x).model_copy(update={"stance_prompt": "TODAY " + x.stance_prompt}) for x in kept]
+    live = [_as_extracted(x).model_copy(
+        update={"stance_prompt": "TODAY " + extract.render_stance_prompt(x.user_message)}) for x in kept]
     code, out = check(live)
     assert code == 0 and "18 stance prompts differ" in out and "DRIFT" not in out and "TODAY" not in out
     # The expected drift hides no other field of the same task.
@@ -205,7 +206,14 @@ def test_check_passes_on_the_recorded_template_drift_and_fails_on_anything_new(m
         changed = [*live]
         changed[at] = live[at].model_copy(update={field: value})
         code, out = check(changed)
-        assert code == 1 and f"fields: {field})" in out and kept[at].task_id in out and "NEW WORDS" not in out
+        assert code == 1 and field in out.split("(fields: ")[1].split(")")[0].split(", ") and kept[at].task_id in out and "NEW WORDS" not in out
+    # A broken render is not a newer template: empty, or without the message, or without who Orion is.
+    whole = live[at].stance_prompt
+    message, identity = json.dumps(kept[at].user_message), extract.fallback_identity()[0][0]
+    assert message in whole and identity in whole
+    for broken in ("", whole.replace(message, ""), whole.replace(identity, "")):
+        code, out = check([*live[:at], live[at].model_copy(update={"stance_prompt": broken}), *live[at + 1:]])
+        assert code == 1 and f"{kept[at].task_id}: its fresh stance prompt lacks" in out
     # An edit to a frozen stance prompt is not excused by the template either.
     edited = [*kept]
     edited[at] = kept[at].model_copy(update={"stance_prompt": "AN EDIT"})
@@ -221,7 +229,7 @@ def test_check_passes_on_the_recorded_template_drift_and_fails_on_anything_new(m
     short.write_text(json.dumps({**DRIFT, "tasks": {k: v for k, v in DRIFT["tasks"].items() if k != kept[at].task_id}}))
     monkeypatch.setattr(cli, "TEMPLATE_DRIFT_PATH", short)
     code, out = check(live)
-    assert code == 1 and "1 tasks differ" in out and "fields: stance_prompt)" in out and kept[at].task_id in out
+    assert code == 1 and "1 task(s) differ" in out and "fields: stance_prompt)" in out and kept[at].task_id in out
 
 
 def test_build_hashes_the_lived_answers_of_each_snapshot(monkeypatch, rows):

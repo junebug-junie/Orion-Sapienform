@@ -10,10 +10,11 @@ is only written outside any git checkout.
 
 --check: build in memory and compare with the committed orion/evals/model_replay/fixtures/tasks.v2.jsonl; exit 1
 on drift. It needs docker access to the live database, so it is run by hand: no CI job or timer runs it.
-It names the tasks that differ and never prints their text. The stance prompts are rendered with today's template,
-so they differ from the frozen ones. That drift is expected for the tasks listed in tasks.v2.template_drift.json: it is
-printed and does not fail. Still checked for those tasks: the frozen text by hash, the user message, and the lived answers
-behind the prompt by hash. A task marked redacted uses
+It names the tasks that differ and never prints their text. The stance prompts are rendered with today's template
+and code, so they differ from the frozen ones. That drift is expected for the tasks listed in tasks.v2.template_drift.json: it is
+printed and does not fail. Still checked for those tasks: the frozen text by hash, the user message, the lived answers
+behind the prompt by hash, and that the fresh prompt holds the user message and every identity line. Any other change in
+the rendering is taken as expected. A task marked redacted uses
 brackets in places, so its text and origin are not compared with the fresh ones. Its text must match the hash in
 tasks.v2.replaced.json instead, and must not equal the fresh text.
 """
@@ -132,8 +133,11 @@ def main(argv: list[str] | None = None) -> int:
         text_now = {t.task_id: text_sha256(t) for t in kept}
         problems += [f"{k}: the frozen text changed" for k, sha in sorted(recorded["tasks"].items())
                      if text_now.get(k) != sha]
-        expected = sorted(k for k in recorded["tasks"] if k in committed and k in fresh
-                          and committed[k]["stance_prompt"] != fresh[k]["stance_prompt"])
+        drifted = sorted(k for k in recorded["tasks"] if k in committed and k in fresh
+                         and committed[k]["stance_prompt"] != fresh[k]["stance_prompt"])
+        expected = [k for k in drifted if extract.holds_its_inputs(fresh[k]["stance_prompt"], fresh[k]["user_message"])]
+        problems += [f"{k}: its fresh stance prompt lacks the user message or an identity line"
+                     for k in drifted if k not in expected]
         for k in expected:
             committed[k].pop("stance_prompt")
             fresh[k].pop("stance_prompt")
@@ -141,11 +145,11 @@ def main(argv: list[str] | None = None) -> int:
         if differ:
             fields = sorted({f for k in differ if k in committed and k in fresh
                              for f in committed[k] if committed[k][f] != fresh[k].get(f)})
-            problems.append(f"{len(differ)} tasks differ from a fresh extraction (fields: {', '.join(fields) or 'none in common'}):"
+            problems.append(f"{len(differ)} task(s) differ from a fresh extraction (fields: {', '.join(fields) or 'none in common'}):"
                             f" {', '.join(differ)}")
         if expected:
-            print(f"expected: {len(expected)} stance prompts differ because the template changed after the freeze"
-                  f" (listed in {TEMPLATE_DRIFT_PATH.name})")
+            print(f"expected: {len(expected)} stance prompts differ because the template and the code that renders it"
+                  f" changed after the freeze (listed in {TEMPLATE_DRIFT_PATH.name})")
         if problems:
             print("DRIFT: " + "; ".join(problems))
             return 1

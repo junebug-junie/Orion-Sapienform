@@ -130,6 +130,12 @@ def render_stance_prompt(user_message: str, *, lived_answers: Sequence[Mapping[s
     )
 
 
+def holds_its_inputs(stance_prompt: str, user_message: str) -> bool:
+    """A render that lost its user message or an identity line is broken, whatever the template says today."""
+    message = prompt_environment().from_string("{{ m | tojson }}").render(m=user_message)
+    return message in stance_prompt and all(line in stance_prompt for group in fallback_identity() for line in group)
+
+
 def curiosity_task(row: Mapping[str, Any], role: str, note: str) -> ReplayTaskV1:
     brief = row["request"]["brief"]
     return ReplayTaskV1(

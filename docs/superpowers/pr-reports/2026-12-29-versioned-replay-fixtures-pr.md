@@ -35,7 +35,7 @@ This continues PR #6047, which took private text out of other test examples and 
 
 - It does not change what either evaluation measures. The replica evaluation gives the same nine passes and the same size as before.
 - It does not take the old text out of git history.
-- It does not finish the job. The identity-card document no longer holds a surname, but other files on main still do (issue #6033).
+- It does not finish the job. The identity-card document no longer holds the surname, but other files on main still do (issue #6033).
 - It does not run the full model replay. That needs about 12 hours of GPU time.
 - A model replay started with the old tasks cannot be resumed with the new ones. The runner refuses, as it should.
 
@@ -44,8 +44,8 @@ This continues PR #6047, which took private text out of other test examples and 
 - `tasks.v2.jsonl` replaces `tasks.v1.jsonl`. Each task now has `origin` and `redacted`.
 - `tasks.v2.replaced.json` holds a hash of the text of each of the 12 tasks. The extractor's `--check` compares those hashes, because that text can no longer match a fresh extraction. It still compares every other field.
 - `--check` now prints all the problems it finds, not only the first kind.
-- `tasks.v2.template_drift.json` records the 18 tasks whose stance prompt no longer matches today's template, with a hash of each frozen text and of the lived answers behind them. `--check` prints that drift as expected and exits 0. Anything else still fails.
-- `replica_inputs_redacted_2026-12-29.json` replaces `replica_inputs_live_2026-11-04.json`. A redacted row is never counted as live. A test holds a digest of every section of the retired file, and the evaluation prints how many of its 60 candidates are redacted rows (4).
+- `tasks.v2.template_drift.json` records the 18 tasks whose stance prompt no longer matches today's template, with a hash of each frozen text and of the lived answers behind them. `--check` prints that drift as expected and exits 0. It still fails on any other field, an edited frozen text, changed lived answers, or a fresh prompt that lost its user message or an identity line. Any other change in how the prompt is rendered passes as expected.
+- `replica_inputs_redacted_2026-12-29.json` replaces `replica_inputs_live_2026-11-04.json`. A redacted row is never counted as live. A test holds a digest of every data section of the retired file, and the evaluation prints how many of its 60 candidates are redacted rows (4).
 - Two design documents and two pointer lines in old reports are updated.
 - One new test file is added to the Prime CI job.
 
@@ -94,7 +94,7 @@ Two offline evaluations, one extractor script and one CI job. No service.
 
 ```text
 python -m pytest orion/curiosity/replica orion/evals/model_replay
-197 passed
+198 passed
 Static gates (orion-static-gates.yml, run locally at c0e7d9048a, not repeated after round 2): 71 of 71 pass
 ```
 
@@ -111,11 +111,11 @@ run_bonsai_replay_eval.py --dry-run: exit 0
 
 ```text
 30 tasks: {'curiosity': 10, 'self_sense': 8, 'reading': 6, 'stance_react': 6}
-expected: 18 stance prompts differ because the template changed after the freeze (listed in tasks.v2.template_drift.json)
+expected: 18 stance prompts differ because the template and the code that renders it changed after the freeze (listed in tasks.v2.template_drift.json)
 no new drift (12 redacted tasks checked by hash)
 ```
 
-The 18 differ because the code that renders them changed, not the records: with the code of the commit that froze them (`265386b6f6`) and today's records, all 18 come out byte for byte as committed. That was a one-time check by hand. `--check` itself is also run by hand. It needs docker access to the database, so no CI job or timer runs it.
+The 18 differ because the code that renders them changed, not the records: with the code of the commit that froze them (`265386b6f6`) and today's records, all 18 come out byte for byte as committed. That was a one-time check by hand. One part of the drift is larger than wording: the ten self-sense prompts were frozen with lines from Orion's lived answers. Today's code shows only answers that have a gist, and these stored ones have none, so a fresh render leaves them out. The frozen tasks still hold them. `--check` itself is also run by hand. It needs docker access to the database, so no CI job or timer runs it.
 
 The digests of the retired replica file were computed from git blob `d12dba2493` and match the new file. CI compares the new file with those digests. It does not re-read the old blob, because a CI clone can be shallow.
 
@@ -157,6 +157,14 @@ A review in a subagent compared every row with the old version. Only text fields
 - Finding (Orion, round 2): `--check` could never pass.
   - Fix: the template drift is recorded and no longer fails it.
   - Evidence: `test_check_passes_on_the_recorded_template_drift_and_fails_on_anything_new`, and the run above.
+- Finding (subagent review of round 2): `--check` would have passed an empty or broken fresh prompt as template drift.
+  - Fix: a fresh prompt must hold its user message and every identity line.
+  - Evidence: new cases in `test_check_passes_on_the_recorded_template_drift_and_fails_on_anything_new`.
+- Finding (subagent review of round 2): nothing watched the bracketed text of the marked rows.
+  - Fix: a digest of it, taken from the new file.
+  - Evidence: `test_the_text_of_the_marked_rows_does_not_change_unnoticed`.
+- Finding (subagent review of round 2): the same surname was written out once in the attention document's table.
+  - Fix: it uses the bracket that was already there for the first name. First names of other walkway people remain in that table.
 - Finding (Orion, round 2, and an earlier review): a surname was still written out on five lines of the identity-card document.
   - Fix: all five use brackets.
   - Evidence: a search of the file finds none.

@@ -1,5 +1,5 @@
 {
- "why": "The stance prompts were frozen on 2026-10-09. The template has changed since, so a fresh render differs. With the code of commit frozen_at_commit, all of these tasks rendered byte for byte as committed (checked 2026-12-30).",
+ "why": "The stance prompts were frozen on 2026-10-09. The template and the code that renders it have changed since, so a fresh render differs. One difference: the ten self-sense prompts were frozen with lines from the lived answers, and today's code shows only answers that have a gist, which these stored ones do not. With the code of commit frozen_at_commit, all of these tasks rendered byte for byte as committed (checked 2026-12-30).",
  "frozen_at_commit": "265386b6f6",
  "lived_answers_sha256": {
   "s1": "7e9140495ed6123c518b21b9d8fd553cd94e53f3011f0283683d845f5ca63d57",

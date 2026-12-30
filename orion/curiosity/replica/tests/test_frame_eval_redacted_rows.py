@@ -47,16 +47,24 @@ CAPTURED = {
     "unmarked_rows": "248fff8a1125ec83c78b045a9ba1cceab9436436b3ce78ed8cbc27fd1833a22b",
     "marked_rows_without_text": "9c7dd47bb9e8a67e4b3ed5c11a70e9df76ad67ca02a6dba42af228a64a108009",
 }
+# This one is of the new file: the bracketed wording itself, which is not as captured.
+MARKED_TEXT = "c420cec223c9b92d9a651bfbaa38980e460b0943fd52dc58ce31d4fa4352e436"
 TEXT_FIELDS = {"prior_id", "claim", "formed_from", "redacted"}  # the only fields in which a marked row may differ
 
 
 def captured_digests(data: dict, marked: set[int]) -> dict[str, str]:
-    """One digest per part of the file. Of a marked row: its position and every field that is not text."""
+    """One digest per part of the data. `source` and `replaces` describe the file and are not compared. Of a marked row: its position and every field that is not text."""
     rows = data["prior_rows"]
     parts = {k: v for k, v in data.items() if k not in ("source", "replaces", "prior_rows")}
     parts["unmarked_rows"] = [r for i, r in enumerate(rows) if i not in marked]
     parts["marked_rows_without_text"] = [[i, {k: v for k, v in rows[i].items() if k not in TEXT_FIELDS}] for i in sorted(marked)]
     return {k: hashlib.sha256(json.dumps(v, sort_keys=True).encode()).hexdigest() for k, v in parts.items()}
+
+
+def test_the_text_of_the_marked_rows_does_not_change_unnoticed():
+    marked = [r for r in json.loads(FIXTURE.read_text())["prior_rows"] if r.get("redacted")]
+    text = [{k: r.get(k) for k in sorted(TEXT_FIELDS)} for r in marked]
+    assert hashlib.sha256(json.dumps(text, sort_keys=True).encode()).hexdigest() == MARKED_TEXT
 
 
 def test_everything_but_the_text_of_the_marked_rows_is_as_captured():

@@ -433,6 +433,23 @@ def find_counter_envelope_motifs(graph: EmergenceGraph) -> list[EmergenceSightin
     return sightings
 
 
+def without_filed_origins(graph: EmergenceGraph) -> EmergenceGraph:
+    """The graph without the links that ``wiki finding --from`` makes (``found_in``, set in projector.py).
+
+    Orion types that origin, so it says where a finding was filed and is no evidence of a pattern. A link in the page's own words stays.
+    """
+    if not any(e.meta.get("found_in") for e in graph.edges):
+        return graph
+    scored = EmergenceGraph()
+    scored.excluded_refs = set(graph.excluded_refs)
+    for node in graph.nodes.values():
+        scored.add_node(node)
+    for edge in graph.edges:
+        if not edge.meta.get("found_in"):
+            scored.add_edge(edge)
+    return scored
+
+
 def evaluate_all_invariants(
     graph: EmergenceGraph,
     *,
@@ -440,6 +457,7 @@ def evaluate_all_invariants(
     min_total_bridges: int = 10,
 ) -> ReplaySummary:
     """Run all six structural invariants and compute rest-state diagnostics."""
+    whole, graph = graph, without_filed_origins(graph)
     all_sightings: list[EmergenceSighting] = []
     all_sightings.extend(find_topology_divergences(graph))
     all_sightings.extend(
@@ -455,8 +473,8 @@ def evaluate_all_invariants(
     all_sightings.extend(find_counter_envelope_motifs(graph))
 
     nodes_by_surface = Counter(n.surface for n in graph.nodes.values())
-    designed_count = sum(1 for e in graph.edges if e.layer == "designed")
-    observed_count = len(graph.edges) - designed_count
+    designed_count = sum(1 for e in whole.edges if e.layer == "designed")
+    observed_count = len(whole.edges) - designed_count
 
     episode_refs = {n.ref for n in graph.nodes.values() if n.kind == "episode"}
     flagged_episodes = {s.seed_ref for s in all_sightings if s.seed_ref in episode_refs}
@@ -483,7 +501,7 @@ def evaluate_all_invariants(
 
     return ReplaySummary(
         node_count=len(graph.nodes),
-        edge_count=len(graph.edges),
+        edge_count=len(whole.edges),
         designed_edge_count=designed_count,
         observed_edge_count=observed_count,
         nodes_by_surface=dict(nodes_by_surface),

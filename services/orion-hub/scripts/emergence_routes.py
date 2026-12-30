@@ -607,14 +607,14 @@ async def juniper_approve_unlock(
                 runs_used_rows: list[Any] = []
                 if used_run_ids:
                     runs_used_rows = await conn.fetch(
-                        "SELECT run_id, status, window_days, turn_window_days, read_back_to "
+                        "SELECT run_id, status, window_days, turn_window_days, read_back_to, error "
                         "FROM emergence_projector_run "
                         "WHERE run_id = ANY($1::text[]) "
                         "ORDER BY stored_at DESC",
                         used_run_ids,
                     )
                 primary_run = runs_used_rows[0] if runs_used_rows else await conn.fetchrow(
-                    "SELECT run_id, status, window_days, turn_window_days, read_back_to "
+                    "SELECT run_id, status, window_days, turn_window_days, read_back_to, error "
                     "FROM emergence_projector_run ORDER BY stored_at DESC LIMIT 1"
                 )
                 runs_used = [
@@ -624,6 +624,7 @@ async def juniper_approve_unlock(
                         "window_days": int(r["window_days"]),
                         "turn_window_days": int(r["turn_window_days"]),
                         "read_back_to": _json_obj(r["read_back_to"]),
+                        "problem": r["error"] if r["status"] == "partial" else None,
                     }
                     for r in runs_used_rows
                 ]
@@ -639,6 +640,7 @@ async def juniper_approve_unlock(
                     window_days=int(primary_run["window_days"]) if primary_run is not None else None,
                     turn_window_days=int(primary_run["turn_window_days"]) if primary_run is not None else None,
                     read_back_to=_json_obj(primary_run["read_back_to"]) if primary_run is not None else {},
+                    projector_problem=primary_run["error"] if primary_run is not None else None,
                     runs_used=runs_used,
                     sighting_scan_truncated=scan_truncated,
                     seed_scan_truncated=seed_truncated,

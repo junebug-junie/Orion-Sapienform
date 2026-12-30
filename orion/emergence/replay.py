@@ -8,10 +8,12 @@ from __future__ import annotations
 
 import argparse
 import json
-import subprocess
+import os
 import sys
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlparse
 
 from orion.emergence.invariants import evaluate_all_invariants
 from orion.emergence.model import EmergenceGraph
@@ -31,30 +33,18 @@ from orion.emergence.projector import (
     project_wants_and_pursuits,
 )
 
-SQL_CONTAINER = "orion-athena-sql-db"
-SQL_ROLE = "orion_readonly"
-SQL_DB = "conjourney"
 ALLOWED_SHADOW_PREFIXES = ("orion_emergence_shadow", "orion_emergence_replay")
 
 
 def _run_readonly_json(query: str) -> list[dict[str, Any]]:
-    wrapped = f"SELECT COALESCE(json_agg(t), '[]'::json) FROM ({query}) t"
-    cmd = [
-        "docker", "exec", "-i", SQL_CONTAINER, "psql",
-        "-X", "-q", "-v", "ON_ERROR_STOP=1",
-        "-U", SQL_ROLE, "-d", SQL_DB, "-At",
-        "-c", "SET statement_timeout = '45s'",
-        "-c", "BEGIN READ ONLY",
-        "-c", wrapped,
-        "-c", "ROLLBACK",
-    ]
-    proc = subprocess.run(cmd, capture_output=True, text=True, timeout=75, check=False)
-    if proc.returncode != 0:
-        raise RuntimeError(f"orion_readonly query failed: {proc.stderr.strip()}")
-    lines = [ln for ln in proc.stdout.splitlines() if ln.strip() not in ("", "SET", "BEGIN", "ROLLBACK")]
-    if not lines:
-        return []
-    return json.loads("\n".join(lines))
+    """One read as ``orion_readonly``, by the road the digs use: TCP where Orion runs (their Docker door refuses an exec), else docker exec."""
+    from orion.evals.model_replay.sandbox import ReadOnlyPsql
+
+    out, err, code = ReadOnlyPsql(timeout_sec=75.0).run_csv(
+        f"SET LOCAL statement_timeout = '45s';\nSELECT COALESCE(json_agg(t), '[]'::json) FROM ({query}) t", ["-Atq"])
+    if code != 0:
+        raise RuntimeError(f"orion_readonly query failed: {err.strip()}")
+    return json.loads(out) if out.strip() else []
 
 
 def _fetch_bus_synapse(host: str, port: int) -> list[dict[str, Any]]:
@@ -97,7 +87,10 @@ def build_replay_graph(*, days: int, falkor_host: str, falkor_port: int, wiki_di
     g = EmergenceGraph()
     interval = f"{int(days)} days"
 
-    project_bus_synapse_edges(g, _fetch_bus_synapse(falkor_host, falkor_port))
+    wiring = _fetch_bus_synapse(falkor_host, falkor_port)
+    if not wiring:
+        print("NOTE: designed bus wiring not read, so wired links look unwired here")
+    project_bus_synapse_edges(g, wiring)
 
     project_causal_geometry(
         g,
@@ -228,15 +221,20 @@ def build_replay_graph(*, days: int, falkor_host: str, falkor_port: int, wiki_di
         ),
     )
 
-    project_scratch_wiki(g, wiki_dir)
+    wiki_problem = project_scratch_wiki(g, wiki_dir, since=datetime.now(timezone.utc) - timedelta(days=int(days)))
+    if wiki_problem:
+        print(f"NOTE: {wiki_problem}")
+    else:
+        print("wiki: read")
     return g
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Swing 0 read-only historical replay for orion_emergence.")
     parser.add_argument("--days", type=int, default=30, help="Lookback window in days (default: 30)")
-    parser.add_argument("--falkor-host", default="localhost")
-    parser.add_argument("--falkor-port", type=int, default=6380)
+    falkor = urlparse(os.environ.get("FALKORDB_URI", "").strip() or "redis://localhost:6380")
+    parser.add_argument("--falkor-host", default=falkor.hostname or "localhost")
+    parser.add_argument("--falkor-port", type=int, default=falkor.port or 6379)
     parser.add_argument("--wiki-dir", default="/mnt/orion-fcc/wiki")
     parser.add_argument("--json-out", default="", help="Optional path to write full JSON summary")
     parser.add_argument("--write-falkor-shadow", default="", help="Optional shadow Falkor graph name (must start with orion_emergence_shadow/replay)")

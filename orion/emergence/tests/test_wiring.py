@@ -222,3 +222,17 @@ def test_a_question_the_house_wrote_is_wiring_and_a_dreams_own_pick_is_not() -> 
     assert _seen([_edge("curiosity", "curiosity_run:r", "about", "act:a")]) == {("curiosity_run:r", "act:a")}
     assert _seen([_edge("chat", "memory_episode:m", "cites", "chat_turn:c")]) == set()
     assert _seen([_edge("dream_ref", "memory_episode:m", "cites", "chat_turn:c")]) == {("memory_episode:m", "chat_turn:c")}
+
+
+def test_a_loop_the_house_wrote_whole_is_not_a_loop_and_one_chosen_link_makes_it_one() -> None:
+    def graph(back: str) -> EmergenceGraph:
+        g = EmergenceGraph()
+        g.add_node(GraphNode(ref="curiosity_run:r", kind="curiosity_run", surface="curiosity"))
+        g.add_node(GraphNode(ref="reverie_question:q", kind="reverie_question", surface="reverie"))
+        # The run the house gave the question to, and a question code wrote (or the run's own naming of the question).
+        project_experience_edges(g, [_edge("curiosity", "reverie_question:q", "caused", "curiosity_run:r"),
+                                     _edge(back, "curiosity_run:r", "about", "reverie_question:q")])
+        return g
+
+    assert find_self_modeling_cycles(graph("letter_verify")) == []
+    assert len(find_self_modeling_cycles(graph("cites"))) == 1

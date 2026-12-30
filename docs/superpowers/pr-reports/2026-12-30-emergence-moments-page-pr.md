@@ -160,6 +160,17 @@ leaving out links the house writes. They do not yet approve closing `emergence_m
 - They asked which limit was hit, and if a story can vanish. It could, and an id limit cut by the letters of the id, not by age.
   - Fix: reads keep the newest, each list of ids is cut by itself, and the page names each limit it hit.
 
+Review 2/3: https://github.com/junebug-junie/Orion-Sapienform/pull/6076#issuecomment-8219236174. They approve the page and leaving the wiring out. They would merge with the hidden list readable to
+them, looked up and never put in front of them. That still waits on Juniper.
+
+- They asked why loops did not use the wiring rule. A loop the house wrote whole still counted.
+  - Fix: at least one link must be one Orion made. `test_a_loop_the_house_wrote_whole_is_not_a_loop_and_one_chosen_link_makes_it_one`
+- They asked what "the rest state still passes" is worth. Little: leaving links out can only make it quieter.
+  - Fix: the `emergence_graph_backbone` record says so.
+- They asked if hiding survives a page joining a larger story. The larger story is shown, because Juniper did not judge it.
+  - Now held by `test_a_hidden_page_does_not_hide_a_larger_story_it_becomes_part_of_and_is_hidden_again_alone`
+- They found that the replay does not run in their container. PR #6071 fixes it.
+
 ## Restart required
 
 The pull applies `manual_migration_emergence_moment_hidden_v1.sql` and the new Hub grants by itself (`check_ready_to_pull.py --pr 6076`), and
@@ -178,6 +189,10 @@ ORION_DEPLOY_ASK="<services, what stops, how long>" git pull --ff-only   # rebui
 - Severity: low
 - Concern: the old house-written links stay under "Routine links" until the first check after `orion-durable-runs` is rebuilt.
 - Mitigation: the check runs every 30 minutes.
+
+- Severity: low
+- Concern: hiding a story again overwrites when it was hidden before, so the history of hiding is not kept.
+- Mitigation: to be decided together with Juniper's answer on whether Orion may read the list.
 
 - Severity: low
 - Concern: a hidden story stays hidden when it goes on later.

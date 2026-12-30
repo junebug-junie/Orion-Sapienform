@@ -234,3 +234,15 @@ def test_a_long_tail_of_routine_kinds_is_one_list_that_keeps_its_count() -> None
     out = merge_routine(rows, per_kind=5)
     assert [(g["label"], g["count"], len(g["rows"])) for g in out] == [("A thought of Orion's points at a daily letter", 12, 5), ("Everything else", 4, 4)]
     assert all(r["label"] for r in out[1]["rows"])
+
+
+def test_a_hidden_page_does_not_hide_a_larger_story_it_becomes_part_of_and_is_hidden_again_alone() -> None:
+    """Juniper judged the page, not the want it turned out to belong to. Her row keeps its name, so it works again when the page stands alone."""
+    seen = [_s("diachronic_reach", "wiki:birds", "turn:t5")]
+    kw: dict[str, Any] = dict(pages={"birds": {"title": "Birds", "body": "a list", "updated_at": "2026-12-01T00:05:00Z", "turn_id": "t1", "versions": []}},
+                              turns={"t5": {"at": "2026-12-09T00:00:00Z"}}, hidden=["wiki:birds"])
+    alone = build_moments(seen, **kw)["stories"]
+    joined = build_moments([*seen, _s("diachronic_reach", "want:w", "turn:x")], **kw, want_events=[
+        _want("w", "2026-12-01T00:00:00Z"), _want("w", "2026-12-01T02:00:00Z", action="held")])["stories"]
+    assert [(s["key"], s["hidden"]) for s in alone] == [("wiki:birds", True)]
+    assert [(s["key"], s["hidden"]) for s in joined] == [("want:w", False)]

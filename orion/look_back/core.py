@@ -129,6 +129,8 @@ class DayItemV1(_M):
     page: int = Field(default=1, ge=1)
     #: The curiosity run the act was, else None. Its marks are stored by this id.
     run_id: Optional[str] = None
+    #: The acts that were the work on a concern (Prime's take-on, its run). Their marks are marks of this act too.
+    work: list[str] = Field(default_factory=list)
     first: Optional[FirstAnswerV1] = None
     #: Orion replied RATHER NOT SAY and nothing else, in either turn, or refused the turn. A no to all of it: declined, and not asked again.
     refused: bool = False

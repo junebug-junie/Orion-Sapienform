@@ -731,6 +731,8 @@ Once a day Orion looks back at three of their own acts from 3 to 10 days ago and
   that code gave the act is on it. A sentence about one is taken out, and the sheet says so. For a concern it follows the run that Prime started
   for it: the reply, the pull request or the commit it left, the letter that carried it, or that it ended before it finished. An empty list says which kinds
   of record were looked for. Each item of a day keeps the version of its page (`page`, 1 for the days before 2026-12-30).
+  A day file now has `page`, `work` and `searched`, and code from before them refuses it: orion-harness-governor restarts before this service (the deploy order does
+  that), and a rollback of either needs those three keys taken out of the newer `self/look_back/<day>.json` files.
 - **Run** (`app/look_back_graph.py`): two steps for each act under one hold. `first:<n>` is the cortex verb `self_now_turn`, which
   has no tools. Its reply is on disk before `answer:<n>`, a harness turn with Orion's tools, can start. That turn saves with `dig
   look-back write`. The step is done only when the reply holds the receipt and `self/looked_back.jsonl` holds that id. A reply that

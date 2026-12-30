@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Any, Optional
 
 from orion.look_back import core
-from orion.look_back.gather import Fetch, NoFacts, act_by_id, build_sheet, eligible_acts, run_of
+from orion.look_back.gather import Fetch, NoFacts, act_by_id, build_sheet, eligible_acts, run_of, work_of
 
 
 async def draw_day(fetch: Fetch, self_dir: str | Path, *, day: date, now: datetime, cover_until: datetime) -> core.LookBackDayV1:
@@ -22,15 +22,15 @@ async def draw_day(fetch: Fetch, self_dir: str | Path, *, day: date, now: dateti
     skipped: Counter[str] = Counter()
     found: list[dict[str, Any]] = []
 
-    def item(act: dict[str, Any], sheet: core.SheetV1, chosen_by: str) -> dict[str, Any]:
+    async def item(act: dict[str, Any], sheet: core.SheetV1, chosen_by: str) -> dict[str, Any]:
         return dict(act_id=act["act_id"], family=core.FAMILIES[(act["actor"], act["verb"])], act_at=act["opened_at"].isoformat(),
-                    chosen_by=chosen_by, sheet=sheet, page=core.PAGE_VERSION, run_id=run_of(act))
+                    chosen_by=chosen_by, sheet=sheet, page=core.PAGE_VERSION, run_id=run_of(act), work=await work_of(fetch, act))
 
     for act_id in core.shuffled(by_id, core.seed_of(day)):
         if len(found) == core.RANDOM_PER_DAY:
             break
         try:
-            found.append(item(by_id[act_id], await build_sheet(fetch, by_id[act_id], now=now), "random"))
+            found.append(await item(by_id[act_id], await build_sheet(fetch, by_id[act_id], now=now), "random"))
         except NoFacts as exc:
             skipped[str(exc)] += 1
     not_shown: dict[str, str] = {}
@@ -39,13 +39,14 @@ async def draw_day(fetch: Fetch, self_dir: str | Path, *, day: date, now: dateti
         try:
             if act is None:
                 raise NoFacts("not_on_the_ledger")
-            found.append(item(act, await build_sheet(fetch, act, now=now), "orion"))
+            found.append(await item(act, await build_sheet(fetch, act, now=now), "orion"))
         except NoFacts as exc:
             not_shown[choice.act_id] = str(exc)
     again = core.due_recheck(self_dir, day)
     if again is not None:
         a, old = again
-        found.append(dict(act_id=a.act_id, family=a.family, act_at=a.act_at, chosen_by="random", recheck_of=a.answer_id, sheet=old.sheet, page=old.page, run_id=old.run_id))
+        found.append(dict(act_id=a.act_id, family=a.family, act_at=a.act_at, chosen_by="random", recheck_of=a.answer_id, sheet=old.sheet, page=old.page, run_id=old.run_id,
+                          work=old.work))
     # Shuffled, so the place in the day does not say which one is a second asking.
     random.Random(core.seed_of(day) + ":order").shuffle(found)
     return core.LookBackDayV1(day=day.isoformat(), seed=core.seed_of(day), drawn_at=now.isoformat(), cover_until=cover_until.isoformat(),

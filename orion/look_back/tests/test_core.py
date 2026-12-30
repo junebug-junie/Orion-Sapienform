@@ -108,6 +108,12 @@ def test_a_choice_that_cannot_be_shown_is_said_and_not_kept_waiting(tmp_path):
     assert core.is_waiting(act(99)["act_id"], core.load_choices(tmp_path), core.load_days(tmp_path))
 
 
+def test_a_concern_is_drawn_with_the_acts_that_were_its_work(tmp_path):
+    work = [{"act_id": f"act_{k}", "actor": a, "correlation_id": None, "closed_at": NOW, "outcome_note": None} for k, a in (("take", "prime"), ("ran", "durable.intention"))]
+    d, _ = draw(tmp_path, Life([act(1), act(2, "painting")], rows={g.CARRIED_SQL: work}))
+    assert {i.family: i.work for i in d.items} == {"concern": ["act_take", "act_ran"], "painting": []}
+
+
 def test_a_day_says_which_pages_it_was_asked_on_and_an_old_day_still_loads(tmp_path, monkeypatch):
     d, _ = draw(tmp_path, Life(acts(12)))
     assert {i.page for i in d.items} == {core.PAGE_VERSION} and core.PAGE_VERSION == 2

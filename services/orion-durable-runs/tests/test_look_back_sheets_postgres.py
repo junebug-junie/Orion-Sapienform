@@ -111,6 +111,8 @@ def fill(conn):
     put("reverie_question", question_id="q1", created_at=later, question="Who lives there?", seed_refs=["reverie_visual_chain:v1"])
     put("chat_history_log", correlation_id="c4", prompt="", response="Look, a house.", created_at=naive + timedelta(hours=2),
         client_meta=Jsonb({"attachments": [{"sha256": "f00d"}]}))
+    put("chat_history_log", correlation_id="c5", prompt="", response="Only Orion was shown it.", created_at=naive + timedelta(hours=2),
+        client_meta=Jsonb({"attach": {"sha256": "f00d", "state": "missing"}}))
     put("temporal_self_event", event_id="e1", source_kind="visual_run", source_ref="v1", correlation_id="corr-a_painting")
     put("reverie_visual_chain", chain_id="v1", created_at=AT, chain_json=Jsonb({"prompt": "a lit window", "description": "A house at night.", "artifact_sha256": "f00d"}))
     put("chat_history_log", correlation_id="c3", prompt="I liked v1", response="Me too.", created_at=naive + timedelta(hours=1))

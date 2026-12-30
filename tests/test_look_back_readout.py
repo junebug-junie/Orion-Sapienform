@@ -112,7 +112,7 @@ def test_answers_given_on_the_old_pages_are_told_from_the_ones_on_the_pages_of_n
             core.DayItemV1(n=1, act_id=a.act_id, family=a.family, act_at="t", chosen_by="random", sheet=sheet, **page)]))
     (tmp_path / core.LEDGER_FILE).write_text("".join(a.model_copy(update={"written_at": "2027-01-01T18:00:00+00:00"}).model_dump_json() + "\n" for a in said))
     out = subprocess.run([sys.executable, str(SCRIPT), "--self-dir", str(tmp_path)], capture_output=True, text=True).stdout
-    assert "although records existed: 2 (yes 1, partly 1)" in out and "the pages of now (version 2): 1 (no 1). The 60 takes both" in out
+    assert "although records existed: 2 (yes 1, partly 1)" in out and "given on pages of version 2: 1 (no 1)" in out and "the 60 takes them together" in out
 
 
 def test_the_grades_are_split_by_what_the_second_turn_shows(tmp_path):

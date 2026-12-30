@@ -169,7 +169,7 @@ def test_a_concern_shows_the_letter_and_the_words_its_run_left_and_never_how_cod
     ("verified fixed: It swings.", "It swings."), ("not deployed (attempt 2): The old door hangs there.", "The old door hangs there."),
     ("carried: x | found: (no FOUND line; the reply begins:) I looked at the hinge.", "I looked at the hinge."),
     ("project step closed produced=1 artifact=abc note='commit: \"x\"'", ""), ("unclear: it said nothing to fix, but 0 of 3 parts were read", ""),
-    ("blocked: no reason given", ""), ("carried: the reply is stored", ""), (None, "")])
+    ("not deployed (attempt 1): it said fixed, but no service is known to run the files it changed", ""), ("blocked: no reason given", ""), ("carried: the reply is stored", ""), (None, "")])
 def test_only_orions_words_are_taken_from_the_end_of_a_run(note, said):
     assert g.end_words(note) == said
     s = worked(note)
@@ -231,7 +231,7 @@ def test_a_painting_shows_the_chat_it_went_to_and_the_picture_that_started_from_
                "description": "A small house at night.", "event_id": "e1"}
     nxt = {"chain_id": "v2", "created_at": at, "prompt": "A small house at night. A bird.", "description": "A bird on a roof."}
     rows = {g.PICTURE_SQL: [picture], g.NEXT_PICTURE_SQL: [nxt],
-            g.SHOWN_SQL: lambda p: [{"correlation_id": "c1", "created_at": at, "response": "Look at this.", "source": None}] if p["keys"] == ["f00d", "paint-1"] else [],
+            g.SHOWN_SQL: lambda p: [{"correlation_id": "c1", "created_at": at, "response": "Look at this.", "source": None}] if (p["sha"], p["run"]) == ("f00d", "paint-1") else [],
             g.NEXT_CHAT_SQL: [{"correlation_id": "c2", "created_at": at + timedelta(hours=1), "prompt": "Pretty!"}],
             g.DAYDREAM_QUESTION_SQL: lambda p: [{"question_id": "q1", "created_at": at + timedelta(hours=2), "question": "Who lives there?"}]
             if p["ref"] == "reverie_visual_chain:v1" else []}
@@ -240,3 +240,17 @@ def test_a_painting_shows_the_chat_it_went_to_and_the_picture_that_started_from_
     assert "Look at this." in str(s) and "Pretty!" in str(s) and "A bird on a roof." in str(s) and "Who lives there?" in str(s)
     fresh = sheet(a, rows={**rows, g.NEXT_PICTURE_SQL: [{**nxt, "prompt": "A bird."}]})
     assert "picture:v2" not in [r.ref for r in fresh.after]           # that one started from something else
+
+
+@pytest.mark.parametrize("note", ["take-on at 13:02 produced nothing [act_take]", "193 tool calls [intention-c1]", "act_take: verdict='produced'",
+                                  "act_take closed produced=1", "act_take: carried: the reply is stored", "act_run (tool calls in that run: 32)"])
+def test_a_journal_line_that_repeats_how_code_counted_the_run_is_left_out(note):
+    rows = lambda body: [{"entry_id": "j1", "created_at": NOW - timedelta(days=2), "title": "Day", "body": body}]   # noqa: E731
+    assert worked("not carried", JOURNAL_AFTER_SQL=rows(note)).after == []
+    assert [r.ref for r in worked("not carried", JOURNAL_AFTER_SQL=rows("I carried the pot in after act_take.")).after] == ["journal:j1"]
+
+
+def test_a_take_on_without_a_run_and_a_run_that_goes_on_are_said():
+    assert sheet(act(1), rows={g.CARRIED_SQL: WORKED[:1]}).came.endswith("You took it on, but no run was started for it.")
+    s = sheet(act(1), rows={g.CARRIED_SQL: [{**WORKED[0], "closed_at": None}, {**WORKED[1], "closed_at": None}]})
+    assert s.came.endswith("The run you started for it has not ended yet.") and s.after == []

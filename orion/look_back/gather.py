@@ -105,10 +105,12 @@ SELECT correlation_id, created_at, prompt, response FROM chat_history_log
  WHERE created_at > %(after)s AND (strpos(coalesce(response, ''), %(key)s) > 0 OR strpos(coalesce(prompt, ''), %(key)s) > 0)
  ORDER BY created_at LIMIT 3
 """
-# A picture is on a chat message by the hash of its file, or by the run that painted it.
+# A picture is on a chat message by the hash of its file, or by the run that painted it. Only `attachments` was shown to Juniper: `attach` is
+# what Orion was given to see.
 SHOWN_SQL = """
 SELECT correlation_id, created_at, response, client_meta ->> 'source' AS source FROM chat_history_log
- WHERE created_at > %(after)s AND EXISTS (SELECT 1 FROM unnest(%(keys)s::text[]) k WHERE strpos(client_meta::text, k) > 0)
+ WHERE created_at > %(after)s AND (client_meta ->> 'run_id' = %(run)s AND client_meta ->> 'source' = 'orion_paint'
+                                    OR strpos((client_meta -> 'attachments')::text, %(sha)s) > 0)
  ORDER BY created_at LIMIT 3
 """
 NEXT_PICTURE_SQL = """
@@ -181,6 +183,7 @@ SELECT g.act_id, g.actor, g.verb, g.opened_at, l.kind
 _MARK_RE = re.compile(
     r"\brealized[_ ]nats\b|\boutcome[_ ]value\b|\bsurprise[_ ]nats\b|\bsurprise[_ ]kind\b|\bsurprisal\b|\bnats\b|\bn_(?:tested|moved|formed)\b"
     r"|\bact_downstream_use\b|\boutput_used\b|\bunused\s*:|\bused\s*:|\bused\s*=|no other organ used it|\bpredicted\s*[:=]|\bpredicted \d"
+    r"|\bproduced\s*[=:]|\bproduced nothing\b|\bnot_produced\b|\bverdict\s*[=:]|\bcarried\s*:|\bnot carried\b|\d tool calls?\b|\btool calls\b[^.;\n]{0,20}:\s*\d"
     r"|\bscore\b[^.;\n]{0,40}\d|\btest_before\b|\bholdback\b|\bcontrol arm\b|\btreated arm\b|\breplica_order\b", re.IGNORECASE)
 _PIECES = re.compile(r"(?<=[.;!?])\s+|\n+")
 LEFT_OUT = "(A part about an automatic mark is left out here.)"
@@ -319,8 +322,8 @@ async def _painting(fetch: Fetch, act: Mapping[str, Any], now: datetime) -> tupl
     if v["memory_text"]:
         meant += f" It came from this memory: {cut(v['memory_text'], 700)}"
     after = await _cited(fetch, [v["event_id"]]) + await _journal(fetch, [chain, act["act_id"]], v["created_at"], now)
-    keys = [k for k in (v["sha256"], str(act["object_ref"] or "").partition(":")[2]) if k]
-    for r in await fetch(SHOWN_SQL, {"after": v["created_at"], "keys": keys}):
+    shown = {"after": v["created_at"], "run": str(act["object_ref"] or "").partition(":")[2], "sha": v["sha256"] or None}
+    for r in await fetch(SHOWN_SQL, shown):
         after.append((r["created_at"], f"chat_turn:{r['correlation_id']}", "The picture was put in the chat with Juniper."
                       if r["source"] == "orion_paint" else f'You showed it to Juniper in chat: "{cut(r["response"], 350)}"'))
         after += [(n["created_at"], f"chat_turn:{n['correlation_id']}", f'Juniper\'s next message in chat: "{cut(n["prompt"], 350)}"')
@@ -339,6 +342,8 @@ async def _painting(fetch: Fetch, act: Mapping[str, Any], now: datetime) -> tupl
 
 _PULL = re.compile(r"^pull request (https://\S+/pull/(\d+))")
 # A chore, a letter fix and its check end with a line of Orion's own. The close note keeps it behind the word code gave it.
+# On a letter fix Hub can overrule that line, and then the words are Hub's (services/orion-hub/scripts/letter_verify_desk.py).
+_OVERRULED = "it said fixed, but"
 _LAST_LINE = re.compile(r"^(?:nothing to fix|blocked|verified fixed|still broken|not deployed \(attempt \d+\)): (.+)$", re.DOTALL)
 
 
@@ -346,7 +351,7 @@ def end_words(note: Optional[str]) -> str:
     """What Orion wrote at the end of a run, from the take-on's close note, without the word code put in front."""
     line = _LAST_LINE.match(note or "")
     said = (own_words(note) or (line.group(1) if line else "")).removeprefix(NO_LINE).strip()
-    return "" if said == NO_REASON else said
+    return "" if said == NO_REASON or said.startswith(_OVERRULED) else said
 
 
 def _commit(note: Any) -> str:
@@ -354,23 +359,35 @@ def _commit(note: Any) -> str:
     return f'a commit, "{title}"' if title else "a commit"
 
 
-async def _carried(fetch: Fetch, act: Mapping[str, Any], key: str) -> tuple[list[Rec], list[str]]:
-    """(what the work on a concern left and what came of that, the ids it is named by; no ids: no run was started). Facts and Orion's words only: whether code counted the
-    run as carried or as having produced something is a mark."""
+async def _work(fetch: Fetch, act: Mapping[str, Any], key: str) -> Sequence[Mapping[str, Any]]:
+    return await fetch(CARRIED_SQL, {"after": act["opened_at"], "refs": [f"intention:{key}", f"durable_run:{intention_run_id(key)}"]})
+
+
+async def work_of(fetch: Fetch, act: Mapping[str, Any]) -> list[str]:
+    """The acts that were the work on a concern. Code's marks on them are marks of the act Orion is asked about."""
+    key = str(act["object_ref"] or "").partition(":")[2]
+    return [a["act_id"] for a in await _work(fetch, act, key)] if key and (act["actor"], act["verb"]) == ("prime", "predict") else []
+
+
+async def _carried(fetch: Fetch, act: Mapping[str, Any], key: str) -> tuple[list[Rec], list[str], str]:
+    """(what the work on a concern left and what came of that, the ids it is named by, a line on the run when there is none or it still goes on).
+    Facts and Orion's words only: whether code counted the run as carried or as having produced something is a mark."""
     run = intention_run_id(key)
-    acts = await fetch(CARRIED_SQL, {"after": act["opened_at"], "refs": [f"intention:{key}", f"durable_run:{run}"]})
+    acts = await _work(fetch, act, key)
     if not acts:
-        return [], []
+        return [], [], "No run was started for it."
     took, ran = next((a for a in acts if a["actor"] == "prime"), None), next((a for a in acts if a["actor"] != "prime"), None)
     out = await _links(fetch, [a["act_id"] for a in acts], act["opened_at"])
     names = [run, *(a["act_id"] for a in acts)]
-    ended = next((a["closed_at"] for a in (ran, took) if a and a["closed_at"]), None)
-    if ended is None:
-        return out, names
+    if ran is None:
+        return out, names, "You took it on, but no run was started for it."
+    if ran["closed_at"] is None:
+        return out, names, "The run you started for it has not ended yet."
+    ended = ran["closed_at"]
     state = await fetch(RUN_END_SQL, {"run": run})
     if state and state[0]["terminal"] not in (None, "completed"):
         out.append((ended, f"durable_run:{run}", "You took it on, and the run you started for it ended before it finished."))
-    note, corr = str((took or {}).get("outcome_note") or ""), str((ran or {}).get("correlation_id") or "")
+    note, corr = str((took or {}).get("outcome_note") or ""), str(ran["correlation_id"] or "")
     said = end_words(note)
 
     pull = _PULL.match(note)
@@ -397,7 +414,7 @@ async def _carried(fetch: Fetch, act: Mapping[str, Any], key: str) -> tuple[list
                     for n in await fetch(NEXT_IN_CHAT_SQL, {"session": r["session_id"], "after": r["created_at"]})]
     if said and took:
         out.append((ended, f"act:{took['act_id']}", f'What you wrote at the end of the run: "{cut(without_marks(said), REPLY_MAX)}"'))
-    return out, names
+    return out, names, ""
 
 
 async def _concern(fetch: Fetch, act: Mapping[str, Any], now: datetime) -> tuple[str, str, list[Rec]]:
@@ -425,9 +442,8 @@ async def _concern(fetch: Fetch, act: Mapping[str, Any], now: datetime) -> tuple
         own = own_words(act["outcome_note"])
         if own:
             came += f"\nWhat you wrote when it closed: {own}"
-    after, names = await _carried(fetch, act, key)
-    if not names:
-        came += "\nNo run was started for it."
+    after, names, line = await _carried(fetch, act, key)
+    came = f"{came}\n{line}".strip()
     if project:
         after += [(r["closed_at"], f"project_step:{r['step_id']}", f"The same project went on: {_commit(r['note'])}.")
                   for r in await fetch(STEPS_AFTER_SQL, {"project": project["project_id"], "after": act["closed_at"] or act["opened_at"], "now": now})]

@@ -74,9 +74,9 @@ def pair_report(answers: list[core.LookedBackV1]) -> list[str]:
 def pages_report(graded: list[core.LookedBackV1], days: list[core.LookBackDayV1]) -> list[str]:
     """The graded answers by the page they were given on. An old page often listed nothing although records existed, so the two are not alike."""
     page = {(d.day, i.n): i.page for d in days for i in d.items}
-    old, new = ([a for a in graded if (page.get((a.day, a.n), 1) >= core.PAGE_VERSION) is side] for side in (False, True))
-    return [f"given on the old pages, which often listed nothing although records existed: {len(old)} ({_counts(a.worth for a in old)})",
-            f"given on the pages of now (version {core.PAGE_VERSION}): {len(new)} ({_counts(a.worth for a in new)}). The {ENOUGH} takes both"]
+    on = {v: [a.worth for a in graded if page.get((a.day, a.n), 1) == v] for v in range(1, core.PAGE_VERSION + 1)}
+    return [f"given on {'the old pages, which often listed nothing although records existed' if v == 1 else f'pages of version {v}'}: {len(g)} ({_counts(g)})"
+            for v, g in on.items()] + [f"  the {ENOUGH} takes them together"]
 
 
 def fates(days: list[core.LookBackDayV1], graded: set[tuple[str, int]], declined: set[tuple[str, int]], now: datetime) -> dict[str, Counter]:

@@ -213,7 +213,7 @@ def test_the_run_of_a_concern_is_covered_with_it_everywhere_and_comes_back_with_
         db.execute("INSERT INTO public.grammar_acts (act_id, actor, verb, object_ref, outcome_value, outcome_note, opened_at) VALUES (%s,%s,'make',%s,1,'carried: it is stored',%s)",
                    (act_id, actor, ref, AT + timedelta(hours=1)))
         db.execute("INSERT INTO public.temporal_self_event (event_id, source_kind, source_ref, label, verdict, payload_json, surprise_nats) VALUES"
-                   """ (%s, 'intention_close', %s, 'carried: it is stored', 'produced', '{"outcome_value": 1, "surprise_nats": 0.1, "concern_id": "k"}', .1)""",
+                   """ (%s, 'intention_close', %s, 'carried: it is stored', 'produced', '{"outcome_value": 1, "run_outcome": "completed", "surprise_nats": 0.1, "concern_id": "k"}', .1)""",
                    (f"ic:{act_id}", act_id))
     db.execute("UPDATE public.grammar_acts SET object_ref = 'prime_concern:k1' WHERE act_id = %s", (A_NOTE,))
     db.execute("GRANT SELECT ON orion_scope.temporal_self_event TO orion_readonly")
@@ -349,8 +349,9 @@ def test_the_undo_gives_back_every_old_view_comment_and_grant(db):
     try:
         db.execute(OLD), db.execute(cooling)
         db.execute("GRANT SELECT ON orion_scope.grammar_acts, orion_scope.substrate_action_outcomes, orion_scope.temporal_self_event TO orion_hub")
+        db.execute("GRANT SELECT ON orion_scope.temporal_self_event TO orion_readonly")          # as it is live
         before, rows, use_rows = catalog(db), acts(db), use(db)
-        db.execute(NEW)
+        db.execute(NEW), db.execute(RUN)
         open_(db, A_NOTE, 30)
         assert catalog(db) != before and acts(db) != rows
         db.execute(OLD), db.execute(cooling)

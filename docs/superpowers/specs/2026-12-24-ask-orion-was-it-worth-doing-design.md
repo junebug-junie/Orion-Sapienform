@@ -64,10 +64,10 @@ A page has three parts: what Orion meant, what came out, and numbered records of
 | Something Prime took on | The run it started: Orion's own closing words, the reply, the pull request and when it was merged, the commit, or that it ended before it finished. Then the letter that carried the reply, what Juniper wrote next in that chat, and later commits in the same project. Journal entries that name the concern, its run or its pull request. Later acts that point back to any of its acts. |
 | A curiosity run | Later runs and questions on it, journal entries, other parts of Orion that pointed to it, later acts. |
 | A message to Juniper | Her next messages, journal entries, other parts of Orion that pointed to it, later acts. |
-| A painting | The picture in the chat and what Juniper wrote next, a next picture that started from its description, a daydream question that started from it, journal entries, other parts of Orion that pointed to it, later acts. |
+| A painting | The picture in the chat, when it was really sent there, and what Juniper wrote next, a next picture that started from its description, a daydream question that started from it, journal entries, other parts of Orion that pointed to it, later acts. |
 
 - **The words of a concern** come from Prime's own choice. If they are not there, they come from the project it is about, or from the start that Prime's note quotes. The page says when only the start was kept. A concern with no words anywhere is still passed over.
-- **Prime's work on a concern is two acts of their own,** and code marked those too. They are covered together with the concern, and come back with it. Their line in Orion's chronology (`intention_close`) needs one more view change, `scripts/sql/2026-12-30_orion_scope_cover_the_run_of_a_concern.sql`, with Juniper's yes. Until then that line can be read.
+- **Prime's work on a concern is two acts of their own,** and code marked those too. They are covered together with the concern, and come back with it. A mark that comes up on one of them counts as a mark of the concern (`touched_marks`). Their line in Orion's chronology (`intention_close`) needs one more view change, `scripts/sql/2026-12-30_orion_scope_cover_the_run_of_a_concern.sql`, with Juniper's yes. Until then that line can be read.
 - **Not covered:** whether a project step produced something (`orion_project_step.produced`), and the chronology lines of project steps and chores. Those are records of the work, and the page itself shows the commit or the pull request.
 - **An empty page says what was looked for.** It also says that the search does not see everything. A concern that Prime let go of often has no run, and the page says that.
 - **Not used for paintings:** the dream that replayed a picture (this service has no read right on that table), and the list of pictures in a day's letter (it lists every picture, so it says nothing about one).
@@ -77,8 +77,8 @@ Measured on the live database, read only, with the time fixed at 2026-12-30 04:0
 
 | Kind | Pages before | with nothing after | records | Pages now | with nothing after | records |
 |---|---|---|---|---|---|---|
-| Prime took on | 45 (9 more had no words) | 29 | 19 | 54 | 12 | 155 |
-| Painting | 25 | 20 | 6 | 25 | 3 | 38 |
+| Prime took on | 45 (9 more had no words) | 29 | 19 | 54 | 12 | 151 |
+| Painting | 25 | 20 | 6 | 25 | 3 | 36 |
 | Curiosity run | 48 | 0 | 92 | 48 | 0 | 92 |
 | Message | 33 | 0 | 107 | 33 | 0 | 107 |
 

@@ -55,7 +55,7 @@ def write(args: list[str], *, home: Path, today: date, said: str, claude_home: O
     if item is not None:
         again = {} if item.recheck_of is None else {
             "earlier": core.earlier_words(home / "self", today, item), "known": (core.sheet_text(item.sheet), item.first.text if item.first else "")}
-        seen = lookups.of_answer(claude_home or session_resume.claude_home(), today, item.n, item.act_id, item.run_id, **again)
+        seen = lookups.of_answer(claude_home or session_resume.claude_home(), today, item.n, item.act_id, item.run_id, work=item.work, **again)
     rec, new = core.write_answer(home / "self", today, int(args[0]), **form, lookups=seen.count, touched_marks=seen.marks, read_earlier=seen.earlier)
     note = "" if new and not rec.supersedes else "\n(it replaces your earlier answer of today, which is kept)" if new else (
         "\n(it was already saved, with the same words)")

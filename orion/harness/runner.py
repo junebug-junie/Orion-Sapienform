@@ -1053,20 +1053,24 @@ class HarnessRunner:
             second_hand_seen = outside_content.second_hand()
             try:
                 from orion.ways.record import finalize_turn_offers, ways_enabled
+                could_answer = bool(
+                    draft_text
+                    and not motor_failed
+                    and compliance_verdict == "completed"
+                    # An overflow can arrive as a clean final: Orion never got to answer.
+                    and not is_context_overflow_text(draft_text)
+                )
+                lane, closed = "off", 0
                 if ways_enabled():
                     wiki_dir = Path(os.environ.get("ORION_DIG_HOME") or "/mnt/orion-fcc") / "wiki"
-                    if wiki_dir.is_dir():
-                        finalize_turn_offers(
-                            wiki_dir,
-                            turn_id=str(request.correlation_id or ""),
-                            completed=bool(
-                                draft_text
-                                and not motor_failed
-                                and compliance_verdict == "completed"
-                                # An overflow can arrive as a clean final: Orion never got to answer.
-                                and not is_context_overflow_text(draft_text)
-                            ),
-                        )
+                    lane = "read" if wiki_dir.is_dir() else "no_wiki"
+                    if lane == "read":
+                        closed = len(finalize_turn_offers(
+                            wiki_dir, turn_id=str(request.correlation_id or ""), completed=could_answer,
+                        ))
+                # One line per turn, so "nothing to close" and "never ran" do not look the same.
+                logger.info("ways_turn_end corr=%s lane=%s could_answer=%s closed=%s",
+                            request.correlation_id, lane, str(could_answer).lower(), closed)
             except Exception:  # noqa: BLE001 -- never break turn finalization
                 logger.warning("ways_finalize_turn_offers_failed corr=%s", request.correlation_id, exc_info=True)
             if notes_on:

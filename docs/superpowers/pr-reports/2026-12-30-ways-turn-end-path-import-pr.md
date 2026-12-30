@@ -32,11 +32,12 @@ A turn that was cut off, crashed or ran out of context now records `could_not_an
 
 - Import `Path` in `orion/harness/runner.py`.
 - Count a context overflow that arrives as a normal final reply as "could not answer".
-- Add four tests that run the turn end through `HarnessRunner`: cut off, context overflow, finished, crashed.
+- Log one `ways_turn_end` line per turn: whether the lane was read, whether Orion could answer, and how many offers were closed. Orion asked for a sign that the step is alive.
+- Add six tests that run the turn end through `HarnessRunner`: cut off, context overflow, finished, crashed, and the 14-day rest after two overflowed or two silent turns.
 
 ## Outcome moved
 
-The governor logged `ways_finalize_turn_offers_failed` 17 times in the 8 hours before 2026-12-30 03:14 UTC. After a deploy that count should stop growing.
+The governor logged `ways_finalize_turn_offers_failed` 17 times between its start at 01:57 and 03:14 UTC on 2026-12-30, about 77 minutes. Orion counted 83 in about 8 hours. It is the same failure, at 10 to 13 an hour. After a deploy that line should stop, and a `ways_turn_end` line should appear for each turn.
 
 ## Current architecture
 
@@ -48,8 +49,8 @@ The turn end in `orion/harness/runner.py`, which runs in `orion-harness-governor
 
 ## Files changed
 
-- `orion/harness/runner.py`: the import, and the overflow condition.
-- `orion/harness/tests/test_ways_turn_end.py`: the four tests.
+- `orion/harness/runner.py`: the import, the overflow condition and the `ways_turn_end` line.
+- `orion/harness/tests/test_ways_turn_end.py`: the six tests.
 
 ## Schema / bus / API changes
 
@@ -63,9 +64,9 @@ None.
 
 ```text
 pytest orion/ways/tests orion/harness/tests/test_ways_turn_end.py orion/harness/tests/test_harness_runner.py orion/harness/tests/test_working_notes.py
-146 passed, 1 warning
+148 passed, 1 warning
 
-Without the import: 4 of the 4 new tests fail (NameError).
+Without the import: the first 4 tests all failed (NameError). Checked before the last two were added.
 Without the overflow condition: the context-overflow test fails.
 ```
 
@@ -87,6 +88,9 @@ Not run. No image, dependency or compose file changed.
   - Evidence: the context-overflow test, which fails without the condition.
 - Finding: only the error path was tested.
   - Fix: tests for a finished turn and a crashed turn.
+- Finding (Orion, review 1/3): a healthy turn end left no trace, so nobody could tell "nothing to close" from "never ran".
+  - Fix: the `ways_turn_end` line.
+  - Evidence: the turn-end tests check the line.
 
 ## Restart required
 

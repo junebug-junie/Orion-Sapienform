@@ -1,0 +1,185 @@
+"""Moments: sightings put back together as stories. Every word in here is made up."""
+from __future__ import annotations
+
+from typing import Any
+
+from orion.emergence.moments import GROUPS, KINDS, ORDER_RULE, build_moments, clean, merge_routine, refs_to_read, who_prompted
+
+BROWSER = {"source": "chat", "surface_context": {"surface": "hub_desktop"}}
+
+
+def _s(invariant: str, *refs: str, at: str = "2026-12-01T00:00:00Z", verified: Any = None) -> dict[str, Any]:
+    return {"sighting_id": "ems_" + "|".join((invariant, *refs)), "invariant": invariant, "seed_ref": refs[0], "path_refs": list(refs),
+            "observed_at": at, "scaffolding_account": "a raw setup line", "surplus_summary": "a raw surplus line", "epistemic_verified": verified}
+
+
+def _want(wid: str, at: str, *, action: str = "spoke", turn: str = "t1", words: str = "I want to learn the names of birds", **more: Any) -> dict[str, Any]:
+    return {"event_id": f"{wid}-{at}", "want_id": wid, "action": action, "words": words, "because": "they come by each day", "status": "active",
+            "at": at, "stored_at": at, "turn_corr": turn, **more}
+
+
+def _pursuit(pid: str, at: str, *, turn: str = "t2", want: str | None = None, state: str = "finished") -> dict[str, Any]:
+    return {"pursuit_id": pid, "words": f"make the bird list ({pid})", "why": "so I can name them", "opened_turn_id": turn, "want_id": want, "state": state, "opened_at": at}
+
+
+def _step(sid: str, pid: str, at: str, *, turn: str = "t2", **more: Any) -> dict[str, Any]:
+    return {"step_id": sid, "pursuit_id": pid, "turn_id": turn, "kind": "try", "words": "wrote ten names", "result": "ten names", "at": at, **more}
+
+
+def _moment(pid: str, at: str, verdict: str, by: str = "orion", turn: str = "t3") -> dict[str, Any]:
+    return {"moment_id": f"{pid}-{at}-{verdict}", "pursuit_id": pid, "turn_id": turn, "verdict": verdict, "said_by": by, "because": "it is done", "at": at}
+
+
+def test_a_want_its_pursuit_its_steps_and_its_turn_are_one_story_told_in_order() -> None:
+    out = build_moments(
+        [_s("diachronic_reach", "want:w", "pursuit:p", "pursuit_step:s"), _s("diachronic_reach", "pursuit:p", "pursuit_step:s", "turn:t2"),
+         _s("topology_divergence", "prime_thought:x", f"orion_want:w-2026-12-01T00:00:00Z", at="2026-12-04T00:00:00Z"),
+         _s("unprompted_drilldown", "turn:t2", "table:bird_log", at="2026-12-02T01:00:00Z", verified=True)],
+        want_events=[_want("w", "2026-12-01T00:00:00Z")], pursuits=[_pursuit("p", "2026-12-02T00:00:00Z", want="w")],
+        steps=[_step("s", "p", "2026-12-02T02:00:00Z")],
+        pursuit_moments=[_moment("p", "2026-12-02T03:00:00Z", "waiting"), _moment("p", "2026-12-03T00:00:00Z", "picked_up", by="code"),
+                         _moment("p", "2026-12-03T01:00:00Z", "finished"), _moment("p", "2026-12-03T01:00:00Z", "turn_ended", by="code")],
+        turns={"t1": BROWSER},
+    )
+    assert out["routine"] == [] and len(out["stories"]) == 1
+    s = out["stories"][0]
+    assert (s["group"], s["about"], s["title"]) == ("carried", "A want that became a pursuit", "I want to learn the names of birds")
+    assert [i["what"] for i in s["trail"]] == [
+        "Orion said a want", "Orion took it up", "In one of these turns, Orion opened 1 stored record directly: bird_log", "Orion tried something",
+        "Orion set it aside for later", "The house opened a turn to go on with it", "Orion finished it", "Later, a thought of Orion's named this want as something it used"]
+    assert s["trail"][3]["words"] == "wrote ten names" and s["trail"][3]["result"] == "ten names"
+    # The house's own act is never told as Orion's.
+    assert [i["by"] for i in s["trail"]].count("house") == 1 and s["trail"][5]["by"] == "house"
+    assert s["prompted"]["label"] == "Juniper asked" and s["checked"]["key"] == "yes"
+    assert s["ended"] == "Orion finished it." and s["why_here"] == (
+        "Orion said a want, took it up and wrote 1 step in 2 turns, over 3 days. It was also named once by later thoughts or runs.")
+    assert s["kinds"] == ["diachronic_reach", "unprompted_drilldown", "topology_divergence"]
+    assert len(s["details"]) == 4 and s["seed_ref"] == "pursuit:p"
+
+
+def test_two_pursuits_opened_in_one_turn_stay_two_stories() -> None:
+    out = build_moments(
+        [_s("diachronic_reach", "pursuit:a", "pursuit_step:sa"), _s("diachronic_reach", "pursuit:b", "pursuit_step:sb")],
+        pursuits=[_pursuit("a", "2026-12-02T00:00:00Z"), _pursuit("b", "2026-12-02T00:01:00Z")],
+        steps=[_step("sa", "a", "2026-12-02T02:00:00Z"), _step("sb", "b", "2026-12-02T02:00:00Z")])
+    assert {s["key"] for s in out["stories"]} == {"pursuit:a", "pursuit:b"}
+
+
+def test_a_want_named_by_a_step_joins_that_pursuit_and_hiding_either_name_hides_the_story() -> None:
+    kw: dict[str, Any] = dict(
+        want_events=[_want("w", "2026-12-01T00:00:00Z")], pursuits=[_pursuit("p", "2026-12-02T00:00:00Z")],
+        steps=[_step("s", "p", "2026-12-02T02:00:00Z", refs=["orion_want:w-2026-12-01T00:00:00Z"])])
+    seen = [_s("diachronic_reach", "pursuit:p", "pursuit_step:s")]
+    assert [s["title"] for s in build_moments(seen, **kw)["stories"]] == ["I want to learn the names of birds"]
+    for name in ("want:w", "pursuit:p"):
+        out = build_moments(seen, hidden=[name], **kw)
+        assert [s["hidden"] for s in out["stories"]] == [True]  # marked, not removed
+
+
+def test_the_order_is_the_rule_the_page_states() -> None:
+    wants = [
+        _want("new_short", "2026-12-20T00:00:00Z"), _want("new_short", "2026-12-20T03:00:00Z", action="held"),
+        _want("old_long", "2026-12-01T00:00:00Z"), _want("old_long", "2026-12-03T00:00:00Z", action="changed"),
+        _want("a_older_long", "2026-11-01T00:00:00Z"), _want("a_older_long", "2026-11-09T00:00:00Z", action="held"),
+        _want("named", "2026-12-21T00:00:00Z", turn="t9"),
+    ]
+    seen = [_s("topology_divergence", f"prime_thought:{w}", f"orion_want:{w}-{at}", at="2026-12-22T00:00:00Z") for w, at in
+            (("named", "2026-12-21T00:00:00Z"),)] + [_s("diachronic_reach", f"want:{w}", "turn:x") for w in ("a_older_long", "new_short", "old_long")]
+    seen.append(_s("unprompted_drilldown", "turn:look", "table:bird_log", at="2026-12-23T00:00:00Z"))
+    out = build_moments(seen, want_events=wants)["stories"]
+    # Group first, then a day or longer, then newest. The newest of all comes last: it is in the last group.
+    assert [s["key"] for s in out] == ["want:old_long", "want:a_older_long", "want:new_short", "want:named", "turn:look"]
+    assert [s["group"] for s in out] == ["carried"] * 3 + ["came_back", "checked"] == [g for g in (x["key"] for x in GROUPS) for _ in range({"carried": 3}.get(g, 1))]
+    assert out[0]["marks"] == ["Changed or corrected"] and out[2]["marks"] == []
+    assert "a day or longer come first, then the newest" in ORDER_RULE
+
+
+def test_a_link_with_no_story_is_routine_and_one_link_is_one_row() -> None:
+    link = ("prime_thought:x", "day_letter:1")
+    out = build_moments([_s("topology_divergence", *link), _s("cross_surface_bridge", *link), _s("topology_divergence", "prime_thought:y", "day_letter:1"),
+                         _s("topology_divergence", "prime_thought:z", f"orion_want:w-2026-12-01T00:00:00Z", at="2026-12-01T00:10:00Z")],
+                        want_events=[_want("w", "2026-12-01T00:00:00Z")])
+    assert out["stories"] == []  # a want said once and named ten minutes later is not something Orion came back to
+    rows = {tuple(r["refs"]): r for g in out["routine"] for r in g["rows"]}
+    assert len(rows) == 3 == sum(g["count"] for g in out["routine"]) and rows[link]["code_names"] == ["topology_divergence", "cross_surface_bridge"]
+
+
+def test_a_run_that_said_a_want_and_names_it_at_its_end_did_not_come_back_to_it() -> None:
+    from uuid import NAMESPACE_URL, uuid5
+    own = str(uuid5(NAMESPACE_URL, "curiosity_investigation:run1"))
+    seen = [_s("topology_divergence", "curiosity_run:run1", "orion_want:w-2026-12-01T00:00:00Z", at="2026-12-01T05:00:00Z")]
+    assert build_moments(seen, want_events=[_want("w", "2026-12-01T00:00:00Z", turn=own)])["stories"] == []
+    assert len(build_moments(seen, want_events=[_want("w", "2026-12-01T00:00:00Z", turn="other")])["stories"]) == 1
+
+
+def test_a_page_counts_only_when_rewritten_or_opened_well_after_it_was_saved() -> None:
+    seen = [_s("diachronic_reach", "wiki:birds", "turn:t5")]
+    page = {"title": "Birds", "body": "a list", "updated_at": "2026-12-01T00:00:00Z", "turn_id": "t4", "versions": []}
+
+    def told(at: str | None, **more: Any) -> list[dict[str, Any]]:
+        return build_moments(seen, pages={"birds": {**page, **more}}, turns={"t5": {"at": at}} if at else {})["stories"]
+
+    assert told("2026-12-01T00:05:00Z") == [] and told(None) == []
+    assert [s["group"] for s in told("2026-12-02T00:00:00Z")] == ["came_back"]
+    assert [s["group"] for s in told(None, versions=[{"version": 1, "written_at": "2026-11-30T00:00:00Z"}])] == ["carried"]
+    assert build_moments(seen)["stories"] == [] and build_moments(seen)["routine"][0]["count"] == 1  # the page is gone
+
+
+def test_a_question_and_the_run_that_named_it_are_one_story() -> None:
+    out = build_moments([_s("self_modeling_cycle", "curiosity_run:r", "reverie_question:q", "curiosity_run:r")],
+                        questions=[{"question_id": "q", "question": "Do birds rest?", "why": "I never see it", "created_at": "2026-12-01T00:00:00Z",
+                                    "outcome_at": "2026-12-01T04:00:00Z", "outcome": {"continue_note": "They do, at noon."}}])
+    s = out["stories"][0]
+    assert (s["key"], s["group"], s["trail"][1]["words"]) == ("question:q", "came_back", "They do, at noon.")
+    assert s["trail"][1]["house"] == "The house handed the question to the run."
+
+
+def test_who_started_it_is_said_only_when_a_record_says_it() -> None:
+    assert who_prompted(BROWSER)["key"] == "juniper"
+    assert who_prompted({"source": "endogenous_outreach"})["key"] == "orion" == who_prompted({"source": "intention_carry:1"})["key"]
+    for turn in (None, {}, {"source": ""}, {"source": "chat"}, {"source": "chat", "surface_context": {}},
+                 {"source": "chat", "surface_context": {"surface": "operator_review"}}, {**BROWSER, "chat_history_source": "retro_guest"},
+                 {"source": "consult_orion_turn:t1"}, {"source": "something_new"}, {"prompt": "words with no first line"}):
+        assert who_prompted(turn)["key"] == "unknown", turn
+
+
+def test_checked_says_the_weakest_true_thing() -> None:
+    def state(*vals: Any) -> str:
+        return build_moments([_s("unprompted_drilldown", "turn:t", f"table:x{i}", verified=v) for i, v in enumerate(vals)])["stories"][0]["checked"]["key"]
+    assert (state(True), state(True, None), state(True, False), state(None)) == ("yes", "unknown", "no", "unknown")
+
+
+def test_blind_rows_and_blind_words_never_reach_the_page() -> None:
+    out = build_moments(
+        [_s("diachronic_reach", "want:w", "turn:x"), _s("topology_divergence", "curiosity_run:r", "curiosity_replica_plan:p")],
+        want_events=[_want("w", "2026-12-01T00:00:00Z"), _want("w", "2026-12-03T00:00:00Z", action="held", words="I want birds. This run was the holdback.")])
+    assert out["blind_left_out"] == 1 and out["routine"] == []
+    assert "holdback" not in str(out) and "I want birds." in out["stories"][0]["title"]
+    assert clean("  ") is None and clean(None) is None and len(clean("x " * 2000, 50) or "") <= 51
+
+
+def test_the_hide_table_is_closed_to_orion_like_the_others() -> None:
+    from orion.emergence.door import _sanitize_text
+    assert "emergence_moment_hidden" not in _sanitize_text("read emergence_moment_hidden today")[0]
+
+
+def test_only_ids_a_sighting_names_are_read_and_a_blind_row_names_none() -> None:
+    ids = refs_to_read([_s("topology_divergence", "prime_thought:x", "chat_turn:c"), _s("diachronic_reach", "want:w", "turn:t"),
+                        _s("unprompted_drilldown", "turn:look", "table:x"), _s("topology_divergence", "want:hidden", "curiosity_replica_plan:p")])
+    assert {k: v for k, v in ids.items() if v} == {"want": {"w"}, "turn": {"look"}}
+
+
+def test_every_kind_has_a_plain_title_and_says_what_it_does_not_prove() -> None:
+    from typing import get_args
+    from orion.schemas.emergence import EmergenceInvariantKind
+    assert set(KINDS) == set(get_args(EmergenceInvariantKind))
+    for entry in (*KINDS.values(), *GROUPS):
+        assert all(entry[k].strip() for k in ("title", "means", "matters", "not_proof"))
+        assert "_" not in " ".join(entry[k] for k in ("title", "means", "matters", "not_proof"))
+
+
+def test_a_long_tail_of_routine_kinds_is_one_list_that_keeps_its_count() -> None:
+    rows = [_s("topology_divergence", f"kind{i}:a", "chat_turn:c") for i in range(4)] + [_s("topology_divergence", f"prime_thought:{i}", "day_letter:1") for i in range(12)]
+    out = merge_routine(rows, per_kind=5)
+    assert [(g["label"], g["count"], len(g["rows"])) for g in out] == [("A thought of Orion's points at a daily letter", 12, 5), ("Everything else", 4, 4)]
+    assert all(r["label"] for r in out[1]["rows"])

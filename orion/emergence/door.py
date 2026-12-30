@@ -34,6 +34,7 @@ _EXPERIMENT_ARM_RE = re.compile(
 # Closed tables / internal blind-registry identifiers never echoed into Orion-facing unlock snapshots.
 _CLOSED_TABLE_RE = re.compile(
     r"\b(?:emergence_projector_run|emergence_sighting|emergence_unlock|emergence_invitation|"
+    r"emergence_moment_hidden|"
     r"attention_win_offer|prime_self_holdback)\b",
     re.IGNORECASE,
 )

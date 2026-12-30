@@ -1,4 +1,4 @@
-"""Emergence graph locked-door routes and Juniper's Research Telescope (Swing 2).
+"""Emergence graph locked-door routes, and Juniper's page of moments.
 
 Spec: docs/superpowers/specs/2026-12-28-emergence-graph-and-locked-door-design.md.
 
@@ -23,7 +23,7 @@ import json
 import logging
 import uuid
 from datetime import datetime, timedelta, timezone
-from typing import Any, Literal, Optional
+from typing import Any, Optional
 
 from fastapi import APIRouter, Header, HTTPException, Path, Query, Request
 from fastapi.responses import HTMLResponse
@@ -38,6 +38,7 @@ from orion.emergence.door import (
     sanitize_sighting_for_unlock,
     scope_sightings,
 )
+from orion.emergence.moments import GROUPS, KINDS, ORDER_RULE
 from orion.schemas.emergence import (
     EMERGENCE_UNLOCK_ASK_KIND,
     INVITATION_ID_RE,
@@ -49,6 +50,7 @@ from orion.schemas.emergence import (
 )
 from orion.schemas.orion_pursuit import ENDED_STATES, PURSUIT_ID_RE
 from scripts import ask_routes
+from scripts.emergence_moments import hide_ready, load_moments
 from scripts.pursuit_routes import _her_page_only, _live_reader, _turn_mark
 from scripts.rest_mode_routes import CSRF_HEADER_VALUE
 from scripts.settings import settings
@@ -83,6 +85,13 @@ class EmergenceInvitationCreateBody(BaseModel):
     note: str = Field(min_length=1, max_length=600)
     sighting_id: Optional[str] = Field(default=None, max_length=64)
     ttl_hours: Optional[int] = Field(default=None, ge=1, le=720)
+
+
+class EmergenceHideBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    key: str = Field(pattern=r"^(want|pursuit|question|wiki|turn):\S{1,200}$")
+    hidden: bool = True
 
 
 class OrionInvitationDeclineBody(BaseModel):
@@ -745,150 +754,65 @@ async def juniper_decline_unlock(
     return {"ok": True, "ask_id": ask_id, "status": "dismissed"}
 
 
-@router.get("/api/emergence/telescope")
-async def juniper_telescope(
-    request: Request,
-    invariant: Optional[str] = Query(default=None, max_length=64),
-    domain_kind: Optional[Literal["cognitive", "physical"]] = Query(default=None),
-    epistemic_verified: Optional[Literal["true", "false", "unknown"]] = Query(default=None),
-    seed_ref: Optional[str] = Query(default=None, max_length=256),
-    limit: int = Query(default=50, ge=1, le=200),
-) -> dict[str, Any]:
-    """Juniper's Research Telescope JSON feed: latest projector run, filtered sightings, unlocks, invitations."""
+@router.get("/api/emergence/moments")
+async def juniper_moments(request: Request) -> dict[str, Any]:
+    """The page's one feed: stories, routine links, and what she and Orion did about them."""
     _her_page_only(request)
     pool = ask_routes._pool(request)
     now = datetime.now(timezone.utc)
-
-    clauses: list[str] = []
-    params: list[Any] = []
-    if invariant:
-        params.append(invariant.strip())
-        clauses.append(f"invariant = ${len(params)}")
-    if domain_kind:
-        params.append(domain_kind)
-        clauses.append(f"domain_kind = ${len(params)}")
-    if epistemic_verified == "true":
-        clauses.append("epistemic_verified IS TRUE")
-    elif epistemic_verified == "false":
-        clauses.append("epistemic_verified IS FALSE")
-    elif epistemic_verified == "unknown":
-        clauses.append("epistemic_verified IS NULL")
-    if seed_ref and seed_ref.strip():
-        params.append(seed_ref.strip())
-        clauses.append(f"(seed_ref = ${len(params)} OR ${len(params)} = ANY(path_refs))")
-    where = ("WHERE " + " AND ".join(clauses)) if clauses else ""
-    params.append(limit)
-    limit_param = f"${len(params)}"
-
     try:
         async with pool.acquire() as conn:
             await _expire_stale_rows(conn, now)
-            latest_run = await conn.fetchrow(
-                "SELECT run_id, window_days, turn_window_days, node_count, edge_count, "
-                "       designed_edge_count, observed_edge_count, total_episodes, "
-                "       routine_zero_episodes, routine_zero_ratio, sightings_by_invariant, "
-                "       elapsed_sec, status, error, read_back_to, stored_at "
-                "FROM emergence_projector_run ORDER BY stored_at DESC LIMIT 1"
-            )
-            sighting_rows = await conn.fetch(
-                f"SELECT sighting_id, run_id, invariant, domain_kind, seed_ref, surfaces, path_refs, "
-                f"       observed_at, scaffolding_account, surplus_summary, epistemic_verified, "
-                f"       metrics, first_seen_at, last_seen_at "
-                f"FROM emergence_sighting {where} "
-                f"ORDER BY last_seen_at DESC, observed_at DESC NULLS LAST LIMIT {limit_param}",
-                *params,
-            )
-            unlock_rows = await conn.fetch(
-                "SELECT unlock_id, ask_id, seed_ref, max_hops, because, pursuit_id, status, "
-                "       sighting_count, approved_by, approved_at, expires_at, closed_at, closed_reason "
-                "FROM emergence_unlock ORDER BY approved_at DESC LIMIT 50"
-            )
-            inv_rows = await conn.fetch(
-                "SELECT invitation_id, seed_ref, sighting_id, note, status, ask_id, created_at, expires_at, closed_at "
-                "FROM emergence_invitation ORDER BY created_at DESC LIMIT 50"
-            )
+            async with conn.transaction(readonly=True):
+                told = await load_moments(conn)
+                unlock_rows = await conn.fetch(
+                    "SELECT unlock_id, seed_ref, because, status, sighting_count, approved_at, expires_at, closed_at, closed_reason "
+                    "FROM emergence_unlock ORDER BY approved_at DESC LIMIT 50"
+                )
+                inv_rows = await conn.fetch(
+                    "SELECT invitation_id, seed_ref, note, status, created_at, expires_at, closed_at "
+                    "FROM emergence_invitation ORDER BY created_at DESC LIMIT 50"
+                )
     except HTTPException:
         raise
     except Exception as exc:
         ask_routes._raise_store_http(exc)
-
-    run_dict = None
-    if latest_run is not None:
-        run_dict = {
-            "run_id": latest_run["run_id"],
-            "window_days": latest_run["window_days"],
-            "turn_window_days": latest_run["turn_window_days"],
-            "node_count": latest_run["node_count"],
-            "edge_count": latest_run["edge_count"],
-            "designed_edge_count": latest_run["designed_edge_count"],
-            "observed_edge_count": latest_run["observed_edge_count"],
-            "total_episodes": latest_run["total_episodes"],
-            "routine_zero_episodes": latest_run["routine_zero_episodes"],
-            "routine_zero_ratio": float(latest_run["routine_zero_ratio"]),
-            "sightings_by_invariant": _json_obj(latest_run["sightings_by_invariant"]),
-            "elapsed_sec": float(latest_run["elapsed_sec"]),
-            "status": latest_run["status"],
-            "error": latest_run["error"],
-            "read_back_to": _json_obj(latest_run["read_back_to"]),
-            "stored_at": _iso(latest_run["stored_at"]),
-        }
-
     return {
-        "ok": True,
-        "door_enabled": _door_enabled(),
-        "latest_run": run_dict,
-        "sightings": [
-            {
-                "sighting_id": r["sighting_id"],
-                "run_id": r["run_id"],
-                "invariant": r["invariant"],
-                "domain_kind": r["domain_kind"],
-                "seed_ref": r["seed_ref"],
-                "surfaces": list(r["surfaces"] or ()),
-                "path_refs": list(r["path_refs"] or ()),
-                "observed_at": _iso(r["observed_at"]),
-                "scaffolding_account": r["scaffolding_account"],
-                "surplus_summary": r["surplus_summary"],
-                "epistemic_verified": r["epistemic_verified"],
-                "metrics": _json_obj(r["metrics"]),
-                "first_seen_at": _iso(r["first_seen_at"]),
-                "last_seen_at": _iso(r["last_seen_at"]),
-            }
-            for r in sighting_rows
-        ],
-        "unlocks": [
-            {
-                "unlock_id": r["unlock_id"],
-                "ask_id": r["ask_id"],
-                "seed_ref": r["seed_ref"],
-                "max_hops": r["max_hops"],
-                "because": r["because"],
-                "pursuit_id": r["pursuit_id"],
-                "status": r["status"],
-                "sighting_count": r["sighting_count"],
-                "approved_by": r["approved_by"],
-                "approved_at": _iso(r["approved_at"]),
-                "expires_at": _iso(r["expires_at"]),
-                "closed_at": _iso(r["closed_at"]),
-                "closed_reason": r["closed_reason"],
-            }
-            for r in unlock_rows
-        ],
-        "invitations": [
-            {
-                "invitation_id": r["invitation_id"],
-                "seed_ref": r["seed_ref"],
-                "sighting_id": r["sighting_id"],
-                "note": r["note"],
-                "status": r["status"],
-                "ask_id": r["ask_id"],
-                "created_at": _iso(r["created_at"]),
-                "expires_at": _iso(r["expires_at"]),
-                "closed_at": _iso(r["closed_at"]),
-            }
-            for r in inv_rows
-        ],
+        "ok": True, "door_enabled": _door_enabled(), **told,
+        "groups": GROUPS, "kinds": KINDS, "order_rule": ORDER_RULE, "answer_hours": _unlock_ttl_hours(),
+        "unlocks": [dict(r) for r in unlock_rows], "invitations": [dict(r) for r in inv_rows],
     }
+
+
+@router.post("/api/emergence/moments/hide")
+async def juniper_hide_moment(
+    body: EmergenceHideBody,
+    request: Request,
+    x_requested_with: str | None = Header(default=None),
+) -> dict[str, Any]:
+    """"Not interesting", and its undo. It hides one story on her page. It changes no sighting and no count, and Orion is not told."""
+    _her_page_only(request)
+    _require_hub_csrf(request, x_requested_with)
+    pool = ask_routes._pool(request)
+    now = datetime.now(timezone.utc)
+    try:
+        async with pool.acquire() as conn:
+            if not await hide_ready(conn):
+                raise HTTPException(503, "emergence_moment_hidden_missing")
+            if body.hidden:
+                await conn.execute(
+                    "INSERT INTO emergence_moment_hidden (story_key, hidden_at, shown_again_at) VALUES ($1, $2, NULL) "
+                    "ON CONFLICT (story_key) DO UPDATE SET hidden_at = EXCLUDED.hidden_at, shown_again_at = NULL",
+                    body.key, now,
+                )
+            else:
+                await conn.execute(
+                    "UPDATE emergence_moment_hidden SET shown_again_at = $2 WHERE story_key = $1 AND shown_again_at IS NULL", body.key, now)
+    except HTTPException:
+        raise
+    except Exception as exc:
+        ask_routes._raise_store_http(exc)
+    return {"ok": True, "key": body.key, "hidden": body.hidden}
 
 
 @router.post("/api/emergence/invitations")
@@ -975,207 +899,11 @@ async def juniper_revoke_unlock(
     return {"ok": True, "unlock_id": row["unlock_id"], "status": row["status"]}
 
 
-_TELESCOPE_HTML = """<!doctype html>
-<html lang="en">
-<head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width,initial-scale=1">
-  <title>Emergence Research Telescope — Orion Hub</title>
-  <style>
-    body{font-family:system-ui,-apple-system,sans-serif;max-width:72rem;margin:1.5rem auto;padding:0 1rem;background:#0d1117;color:#e6edf3;line-height:1.45}
-    a{color:#79c0ff}
-    h1,h2{margin:0.4rem 0}
-    .bar{display:flex;flex-wrap:wrap;gap:0.6rem;align-items:center;margin:1rem 0;padding:0.75rem;background:#161b22;border:1px solid #30363d;border-radius:0.6rem}
-    .grid{display:grid;grid-template-columns:1fr 1fr;gap:0.75rem}
-    @media (max-width:720px){.grid{grid-template-columns:1fr}}
-    .card{background:#161b22;border:1px solid #30363d;border-radius:0.6rem;padding:0.9rem;margin-bottom:0.75rem}
-    .muted{color:#8b949e;font-size:0.85rem}
-    .badge{display:inline-block;padding:0.12rem 0.5rem;border-radius:999px;font-size:0.75rem;border:1px solid #30363d;background:#21262d;margin-right:0.35rem}
-    .ok{border-color:#238636;color:#7ee787}.warn{border-color:#9e6a03;color:#e3b341}.bad{border-color:#da3633;color:#ff7b72}
-    .split{display:grid;grid-template-columns:1fr 1fr;gap:0.6rem;margin-top:0.5rem}
-    .box{background:#0d1117;border:1px solid #30363d;border-radius:0.45rem;padding:0.55rem;font-size:0.85rem;overflow-wrap:anywhere}
-    select,input,button{background:#21262d;color:#e6edf3;border:1px solid #30363d;border-radius:0.4rem;padding:0.35rem 0.6rem;font-size:0.85rem}
-    button{cursor:pointer}button:hover{background:#30363d}button:disabled{opacity:0.5;cursor:default}
-  </style>
-</head>
-<body>
-  <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:0.5rem">
-    <div>
-      <h1>Emergence Research Telescope</h1>
-      <div class="muted">Structural surplus over designed scaffolding across Orion's surfaces (not a sentience claim). Closed to Orion by default; unlocked one scoped request at a time via Orion is asking.</div>
-    </div>
-    <div><a href="/">← Back to Hub</a></div>
-  </div>
-  <div id="runBox" class="card" style="margin-top:1rem">Loading latest projector run…</div>
-  <div class="bar">
-    <label>Invariant
-      <select id="fInv">
-        <option value="">All</option>
-        <option value="unprompted_drilldown">unprompted_drilldown</option>
-        <option value="self_modeling_cycle">self_modeling_cycle</option>
-        <option value="diachronic_reach">diachronic_reach</option>
-        <option value="cross_surface_bridge">cross_surface_bridge</option>
-        <option value="topology_divergence">topology_divergence</option>
-        <option value="counter_envelope_motif">counter_envelope_motif</option>
-      </select>
-    </label>
-    <label>Domain
-      <select id="fDomain">
-        <option value="">All</option>
-        <option value="cognitive">cognitive</option>
-        <option value="physical">physical</option>
-      </select>
-    </label>
-    <label>Epistemic
-      <select id="fVer">
-        <option value="">All</option>
-        <option value="true">verified</option>
-        <option value="false">unverified</option>
-        <option value="unknown">unknown</option>
-      </select>
-    </label>
-    <label>Seed ref <input id="fSeed" placeholder="turn:... or pursuit:..." size="24"></label>
-    <button id="fGo" type="button">Filter</button>
-    <span id="statusMsg" class="muted" role="status"></span>
-  </div>
-  <div class="grid">
-    <div><h2>Sightings</h2><div id="sightingsList"></div></div>
-    <div>
-      <h2>Approved Unlocks</h2><div id="unlocksList"></div>
-      <h2 style="margin-top:1rem">Tap-the-Glass Invitations</h2><div id="invList"></div>
-    </div>
-  </div>
-  <script>
-    (function () {
-      function el(tag, cls, text) {
-        const n = document.createElement(tag);
-        if (cls) n.className = cls;
-        if (text !== undefined) n.textContent = text;
-        return n;
-      }
-      function clear(node) { while (node.firstChild) node.removeChild(node.firstChild); }
-      async function postJson(url, body) {
-        const r = await fetch(url, {
-          method: "POST",
-          headers: {"Content-Type": "application/json", "X-Requested-With": "orion-hub"},
-          body: JSON.stringify(body || {}),
-        });
-        const data = await r.json().catch(function () { return {}; });
-        return {ok: r.ok, status: r.status, data: data};
-      }
-      async function load() {
-        const st = document.getElementById("statusMsg");
-        st.textContent = "Loading…";
-        const qs = new URLSearchParams();
-        const inv = document.getElementById("fInv").value;
-        const dom = document.getElementById("fDomain").value;
-        const ver = document.getElementById("fVer").value;
-        const seed = document.getElementById("fSeed").value.trim();
-        if (inv) qs.set("invariant", inv);
-        if (dom) qs.set("domain_kind", dom);
-        if (ver) qs.set("epistemic_verified", ver);
-        if (seed) qs.set("seed_ref", seed);
-        const r = await fetch("/api/emergence/telescope?" + qs.toString());
-        if (!r.ok) { st.textContent = "Error loading telescope (" + r.status + ")"; return; }
-        const data = await r.json();
-        st.textContent = "Showing " + (data.sightings || []).length + " sighting(s).";
-
-        const runBox = document.getElementById("runBox");
-        clear(runBox);
-        if (!data.latest_run) {
-          runBox.appendChild(el("div", "muted", "No projector run recorded yet."));
-        } else {
-          const run = data.latest_run;
-          const pct = (Number(run.routine_zero_ratio || 0) * 100).toFixed(2) + "% quiet";
-          runBox.appendChild(el("div", "", "Latest run: " + run.run_id + " · status=" + run.status + " · " + pct +
-            " (" + run.routine_zero_episodes + "/" + run.total_episodes + " episodes) · " +
-            run.node_count + " nodes / " + run.edge_count + " edges · " + run.elapsed_sec + "s"));
-          runBox.appendChild(el("div", "muted", "Window: " + run.window_days + "d (turns: " + run.turn_window_days + "d) · stored " + (run.stored_at || "") +
-            " · counts: " + JSON.stringify(run.sightings_by_invariant || {})));
-        }
-
-        const sList = document.getElementById("sightingsList");
-        clear(sList);
-        (data.sightings || []).forEach(function (s) {
-          const c = el("div", "card");
-          const top = el("div", "");
-          top.appendChild(el("span", "badge", s.invariant));
-          top.appendChild(el("span", "badge", s.domain_kind));
-          if (s.epistemic_verified === true) top.appendChild(el("span", "badge ok", "verified"));
-          else if (s.epistemic_verified === false) top.appendChild(el("span", "badge bad", "unverified"));
-          else top.appendChild(el("span", "badge warn", "unknown"));
-          top.appendChild(el("span", "muted", s.seed_ref + (s.observed_at ? " · " + s.observed_at : "")));
-          c.appendChild(top);
-          const split = el("div", "split");
-          const left = el("div", "box");
-          left.appendChild(el("div", "muted", "Deterministic scaffolding"));
-          left.appendChild(el("div", "", s.scaffolding_account));
-          const right = el("div", "box");
-          right.appendChild(el("div", "muted", "Observed surplus"));
-          right.appendChild(el("div", "", s.surplus_summary));
-          split.appendChild(left);
-          split.appendChild(right);
-          c.appendChild(split);
-          const act = el("div", "muted");
-          act.style.marginTop = "0.5rem";
-          const btn = el("button", "", "Tap the glass (invite Orion)");
-          btn.type = "button";
-          btn.addEventListener("click", async function () {
-            const note = window.prompt("Optional note for Orion about " + s.seed_ref + ":", "Spotted an interesting structural divergence around " + s.seed_ref + " — knock if you want to explore it.");
-            if (!note || !note.trim()) return;
-            btn.disabled = true;
-            const res = await postJson("/api/emergence/invitations", {seed_ref: s.seed_ref, sighting_id: s.sighting_id, note: note.trim()});
-            btn.textContent = res.ok ? "Invited (" + res.data.invitation_id + ")" : "Failed (" + res.status + ")";
-            if (res.ok) load();
-          });
-          act.appendChild(btn);
-          c.appendChild(act);
-          sList.appendChild(c);
-        });
-
-        const uList = document.getElementById("unlocksList");
-        clear(uList);
-        (data.unlocks || []).forEach(function (u) {
-          const c = el("div", "card");
-          c.appendChild(el("div", "", u.unlock_id + " · " + u.seed_ref + " · " + u.status + " (" + u.sighting_count + " sightings)"));
-          c.appendChild(el("div", "muted", "Why: " + u.because));
-          c.appendChild(el("div", "muted", "Expires: " + (u.expires_at || "") + (u.pursuit_id ? " · pursuit=" + u.pursuit_id : "")));
-          if (u.status === "open") {
-            const rev = el("button", "", "Revoke");
-            rev.type = "button";
-            rev.style.marginTop = "0.4rem";
-            rev.addEventListener("click", async function () {
-              rev.disabled = true;
-              const res = await postJson("/api/emergence/unlocks/" + encodeURIComponent(u.unlock_id) + "/revoke", {reason: "revoked from telescope"});
-              if (res.ok) load(); else rev.disabled = false;
-            });
-            c.appendChild(rev);
-          }
-          uList.appendChild(c);
-        });
-        if (!(data.unlocks || []).length) uList.appendChild(el("div", "muted", "No unlocks yet."));
-
-        const iList = document.getElementById("invList");
-        clear(iList);
-        (data.invitations || []).forEach(function (i) {
-          const c = el("div", "card");
-          c.appendChild(el("div", "", i.invitation_id + " · " + i.seed_ref + " · " + i.status));
-          c.appendChild(el("div", "muted", i.note));
-          iList.appendChild(c);
-        });
-        if (!(data.invitations || []).length) iList.appendChild(el("div", "muted", "No invitations yet."));
-      }
-      document.getElementById("fGo").addEventListener("click", load);
-      load();
-    })();
-  </script>
-</body>
-</html>
-"""
-
-
 @router.get("/emergence", response_class=HTMLResponse)
-async def juniper_telescope_page(request: Request) -> HTMLResponse:
-    """Juniper's standalone Emergence Research Telescope UI (refuses Docker callers)."""
+async def juniper_emergence_page(request: Request) -> HTMLResponse:
+    """Juniper's page of moments (refuses Docker callers)."""
     _her_page_only(request)
-    return HTMLResponse(_TELESCOPE_HTML, headers={"Cache-Control": "no-store"})
+    from .main import TEMPLATES_DIR, build_hub_ui_asset_version
+
+    template = (TEMPLATES_DIR / "emergence.html").read_text(encoding="utf-8")
+    return HTMLResponse(template.replace("{{HUB_UI_ASSET_VERSION}}", build_hub_ui_asset_version()), headers={"Cache-Control": "no-store"})

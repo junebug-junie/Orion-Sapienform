@@ -493,7 +493,12 @@ def test_open_window_publishes_the_contract_shape_and_returns_the_cars_answer(pa
     assert out["request_id"] == sent.request_id
 
 
-def test_stop_with_no_answer_is_no_answer_not_failure(panel):
+# Room for three sends when the machine is busy: in the fixture's 0.3 s CI got two (PR #6072, twice on 2026-12-30). Live it is 10 s.
+SLOW_MACHINE_STOP_WAIT_S = 2.0
+
+
+def test_stop_with_no_answer_is_no_answer_not_failure(panel, monkeypatch):
+    monkeypatch.setattr(mod, "STOP_WAIT_S", SLOW_MACHINE_STOP_WAIT_S)
     got = panel.client.post("/api/embodiment/operator", json={"op": "stop"}, headers=PAGE)
     assert got.status_code == 200
     out = got.json()
@@ -506,7 +511,8 @@ def test_stop_with_no_answer_is_no_answer_not_failure(panel):
     assert held["state"] == "unanswered" and held["sends"] == len(asks)
 
 
-def test_stop_stops_sending_when_the_car_answers(panel):
+def test_stop_stops_sending_when_the_car_answers(panel, monkeypatch):
+    monkeypatch.setattr(mod, "STOP_WAIT_S", SLOW_MACHINE_STOP_WAIT_S)
     def third_time(channel, payload):
         return ("reply", {"request_id": payload["request_id"], "op": "stop", "ok": True}) if len(panel.bus.sent) == 3 else None
 
@@ -912,7 +918,8 @@ def press_stop(panel):
     return panel.client.post("/api/embodiment/operator", json={"op": "stop"}, headers=PAGE)
 
 
-def test_an_unanswered_stop_is_stored_and_closes_when_the_car_stands_still(panel):
+def test_an_unanswered_stop_is_stored_and_closes_when_the_car_stands_still(panel, monkeypatch):
+    monkeypatch.setattr(mod, "STOP_WAIT_S", SLOW_MACHINE_STOP_WAIT_S)
     request_table(panel.engine)
     press_stop(panel)
     (row,) = rows(panel)

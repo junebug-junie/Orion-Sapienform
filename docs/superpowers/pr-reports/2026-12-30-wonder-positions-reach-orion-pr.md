@@ -107,7 +107,7 @@ With Juniper's yes. The migrations and the grants for orion_hub and orion_durabl
 - Severity: medium. A position in Prime's prompt makes it longer, and Orion can read prompt sizes. The section is at most about 375 tokens, against a spread of 2,440 in Prime's prompts, so one thought alone gives away little. What two neighbouring thoughts give away is not measured. Check it before the switch.
 - Severity: medium. Test 2 is weak for small gains: with 150 choices, a true gain of 0.03 nats is found about 4 times in 10 at a middling spread, and 7 in 10 with about 290 choices.
 - Severity: low. The two older comparisons in Prime (the standing picture and Orion's own words) also list a held-back section as if it was read. They are not changed here, because changing one in the middle of its run would spoil it.
-- Severity: low, not from this change. `test_an_unanswered_stop_is_stored_and_closes_when_the_car_stands_still` depends on timing: it failed once in CI on `08d2bfd325` and passed 6 of 6 times on this machine.
+- Also in this PR, a test repair that is not about wonders: three tests of the car panel's STOP gave it 0.3 s to send three times, and CI failed one of them twice. It failed the same way here on a slowed CPU. They now give it 2 s. The car's code is unchanged.
 - Severity: low. The Prime readout sees whether Prime takes on something or declines, not whether it takes on something different.
 - Open for Juniper: read test 2 once, at day 90, and not as soon as day 60 allows? And what should "unclear" mean for chat and Prime? The recommendation is once, at day 90, and closed while unclear.
 - Open for Juniper: should a closing sitting tell Orion that a position without an act stays in the sittings? It does not today.

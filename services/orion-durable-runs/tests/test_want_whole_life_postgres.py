@@ -47,7 +47,8 @@ MIGRATIONS = ["manual_migration_episode_memory_v1.sql", "manual_migration_episod
               "manual_migration_referent_alias_v1.sql",
               *(f"manual_migration_orion_project_v{n}.sql" for n in range(1, 8)), "manual_migration_vision_office_session_v1.sql",
               "manual_migration_act_downstream_use_v1.sql", "manual_migration_orion_want_v1.sql", "manual_migration_want_ledger_v1.sql", "manual_migration_orion_want_life_v1.sql",
-              "manual_migration_orion_need_reach_v1.sql"]
+              "manual_migration_orion_need_reach_v1.sql", "manual_migration_orion_need_refusal_v1.sql", "manual_migration_orion_pursuit_v1.sql", "manual_migration_orion_pursuit_turn_v1.sql",
+              "manual_migration_prime_thought_attention_v1.sql"]
 # The two tables an act is graded into, in their live shape (as services/orion-sql-writer/tests/test_act_ledger_integration.py has them).
 GRADES = """
 DROP TABLE IF EXISTS substrate_action_outcomes;

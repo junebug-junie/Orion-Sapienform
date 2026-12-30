@@ -33,7 +33,9 @@ A need reaches for a want (docs/superpowers/specs/2026-12-25-need-reaches-want-d
   its story.
 
 None of these is sent until the live tables can take it (life_ready_sql), so nothing Orion says is lost to a missing column.
-* ``want <id>`` prints the story of a want that was ever held, touched or tried (orion/wants/story.py).
+* ``want <id>`` prints the story of a want that was ever held, touched or tried (orion/wants/story.py). Each offer says in how many of
+  Prime's thoughts it was shown (orion/wants/shown.py), and the needs the want is named for list the rises that made no offer
+  (orion/wants/refusals.py).
 
 A write needs the turn's id (``ORION_TURN_CORRELATION_ID``, set by the harness for the turn's Bash). Outside a
 turn it refuses: a want with no origin turn could not be traced, and a builder's smoke run must not write one.
@@ -73,6 +75,8 @@ from orion.schemas.orion_want import (
     new_want_id,
 )
 from orion.wants.offers import same_fact, touch_id_for
+from orion.wants.refusals import REFUSALS_SHOWN, refusal_text
+from orion.wants.shown import offer_rows, shown_by_id, shown_sql
 from orion.wants.story import (
     NOTHING_CAN_TOUCH,
     HeldWant,
@@ -98,6 +102,8 @@ LIFE_HINT = ("services/orion-sql-db/manual_migration_orion_want_life_v1.sql, the
              "scripts/sql/2026-12-24_grant_orion_readonly_orion_want_life.sql")
 NEED_HINT = ("services/orion-sql-db/manual_migration_orion_need_reach_v1.sql, then "
              "scripts/sql/2026-12-25_grant_orion_readonly_orion_need_reach.sql")
+REFUSAL_HINT = ("services/orion-sql-db/manual_migration_orion_need_refusal_v1.sql, then "
+                "scripts/sql/2026-12-30_grant_orion_readonly_orion_need_refusal.sql")
 PUBLISH_TIMEOUT_SEC = 30.0
 CLOSE_TIMEOUT_SEC = 3.0
 MIRROR_RETRY_AT_SEC = (0.0, 0.4, 0.8, 1.6, 3.2)
@@ -475,7 +481,22 @@ def life_sql(want_id: str) -> dict[str, str]:
                      f"WHERE from_want_id = {wid} ORDER BY opened_at) t"),
         "reaches": (f"SELECT row_to_json(r) FROM orion_need_reach r WHERE r.want_id = {wid} OR r.reach_id IN "
                     f"(SELECT to_jsonb(x) ->> 'from_need' FROM orion_want_event x WHERE x.want_id = {wid}) ORDER BY r.reached_at"),
+        "pursuits": ("SELECT row_to_json(t) FROM (SELECT pursuit_id, state, opened_at, ended_at FROM orion_pursuit "
+                     f"WHERE want_id = {wid} ORDER BY opened_at) t"),
     }
+
+
+def shown_rows_sql(rows: list[tuple[str, str, str]]) -> str:
+    """How many of Prime's thoughts showed each offer. ``rows``: orion.wants.shown.offer_rows."""
+    values = ", ".join(f"({_lit(row_id)}, {_lit(ref)}, {_lit(at)}::timestamptz)" for row_id, ref, at in rows)
+    return f"SELECT row_to_json(s) FROM ({shown_sql('VALUES ' + values)}) s"
+
+
+def refusals_sql(needs: list[str]) -> str:
+    """The newest rises of these needs that made no offer. A rise that had its offer comes after the others: every offered need gets such a row."""
+    named = ", ".join(_lit(check_need(n)) for n in needs)
+    return ("SELECT row_to_json(t) FROM (SELECT need, need_ref, reason, first_at, last_at, passes, count(*) OVER () AS of_all "
+            f"FROM orion_need_refusal WHERE need IN ({named}) ORDER BY (reason = 'already_offered'), last_at DESC LIMIT {REFUSALS_SHOWN}) t")
 
 
 # A ref a want can be about: a referent of a memory (the resolved ones, as the links loop reads them) or the subject of a
@@ -569,7 +590,9 @@ def psql_rows(runner: PsqlRunner, sql: str) -> list[dict[str, Any]]:
     if code != 0:
         msg = " ".join(out.split())[:240] or f"psql exit {code}"
         absent = "permission denied" in out or "does not exist" in out
-        if absent and re.search(r"orion_need_reach|\bserves\b", out):
+        if absent and "orion_need_refusal" in out:
+            msg = f"{msg} (the record of refused rises or its read grant is not in place yet: {REFUSAL_HINT})"
+        elif absent and re.search(r"orion_need_reach|\bserves\b", out):
             msg = f"{msg} (the needs of a want or their read grant are not in place yet: {NEED_HINT})"
         elif absent and re.search(r"orion_want_(?:touch|offer)|from_want_id", out):
             msg = f"{msg} (the tables of a want's life or their read grant are not in place yet: {LIFE_HINT})"
@@ -1179,13 +1202,14 @@ def _life_lines(want_id: str, events: list[dict[str, Any]], life: dict[str, Any]
     """Held or not, what it is about, its plan, how long it has been quiet, and the story. Empty when the want was never
     held and nothing reached it, so an ordinary want reads as it always did."""
     unread = life.get("unread") or {}
-    rows = {k: life.get(k) or [] for k in ("touches", "marks", "offers", "acts", "projects", "reaches")}
+    rows = {k: life.get(k) or [] for k in ("touches", "marks", "offers", "acts", "projects", "reaches", "pursuits")}
     was_held = any(e.get("action") == "held" for e in events)
     tried = any(e.get("action") in ("trying", "still_open") for e in events)
     if not was_held and not tried and not any(rows.values()):
         return []
     held = next(iter(held_wants(events, rows["offers"])), None)
-    story = fold_story(events, rows["touches"], rows["marks"], rows["offers"], rows["acts"], rows["reaches"], rows["projects"])
+    story = fold_story(events, rows["touches"], rows["marks"], rows["offers"], rows["acts"], rows["reaches"], rows["projects"], rows["pursuits"],
+                       life.get("shown") or {})
     lines = []
     if held is not None:
         lines.append(f"held since {stamp(held.held_at)}, about: {', '.join(held.about) or 'nothing. ' + NOTHING_CAN_TOUCH}")
@@ -1211,8 +1235,22 @@ def _life_lines(want_id: str, events: list[dict[str, Any]], life: dict[str, Any]
             lines.append(f"  ({len(story) - len(shown)} line(s) left out; the file has them)")
         lines.append("  " + clip_words(line_text(x), 420))
     for name, why in unread.items():
-        lines.append(f"NOT READ: {name} ({quote(why, 200)}), so the story may be missing them")
+        if name != "refusals":  # not a part of the story: _refusal_lines says it
+            lines.append(f"NOT READ: {name} ({quote(why, 200)}), so the story may be missing them")
     return lines
+
+
+def _refusal_lines(events: list[dict[str, Any]], life: dict[str, Any]) -> list[str]:
+    """The rises of the needs this want is for that made no offer. A rise belongs to the need, not to this want."""
+    needs, why = ", ".join(serves_in_force(events)), (life.get("unread") or {}).get("refusals")
+    if why:
+        return [f"NOT READ: refused rises of {needs} ({quote(why, 200)}). That does not mean there were none"]
+    rows = life.get("refusals") or []
+    if not rows:
+        return []
+    more = int(rows[0].get("of_all") or 0) - len(rows)
+    return [f"rises of {needs} that made no offer" + (f" (newest {len(rows)}, {more} more on record):" if more > 0 else ":"),
+            *(f"  {clip_words(refusal_text(r), 420)}" for r in rows)]
 
 
 def render_show(want_id: str, events: list[dict[str, Any]], *, now: datetime,
@@ -1247,6 +1285,7 @@ def render_show(want_id: str, events: list[dict[str, Any]], *, now: datetime,
     for e in [] if story else events:
         lines.append(f"  {stamp(e.get('at'))} {e.get('action')}: \"{quote(e.get('words'), 200)}\" "
                      f"because \"{quote(e.get('because'), 160)}\" (turn {e.get('turn_corr') or 'none'})")
+    lines += _refusal_lines(events, life or {})
     corr = first.get("turn_corr") or ""
     lines.append(f"where it was said (turn {corr or 'none'}):")
     if origin_kind(first) == "chat":
@@ -1264,21 +1303,31 @@ def render_show(want_id: str, events: list[dict[str, Any]], *, now: datetime,
     return lines
 
 
-def read_life(want_id: str, runner: PsqlRunner) -> dict[str, Any]:
-    """The rows of life_sql. A table that could not be read is named in ``unread``, never shown as empty."""
+def read_life(want_id: str, runner: PsqlRunner, needs: Optional[list[str]] = None) -> dict[str, Any]:
+    """The rows of life_sql, how often each offer was shown (``shown``), and the refused rises of ``needs``, which the want is named for.
+    A table that could not be read is named in ``unread``, never shown as empty."""
     out: dict[str, Any] = {"unread": {}}
     for name, sql in life_sql(want_id).items():
         try:
             out[name] = psql_rows(runner, sql)
         except WantError as exc:
             out[name], out["unread"][name] = [], str(exc)
+    asked = offer_rows(out["offers"], out["reaches"])
+    try:
+        out["shown"] = shown_by_id(psql_rows(runner, shown_rows_sql(asked))) if asked else {}
+    except WantError as exc:
+        out["shown"], out["unread"]["shown"] = {}, str(exc)
+    try:
+        out["refusals"] = psql_rows(runner, refusals_sql(needs)) if needs else []
+    except WantError as exc:
+        out["refusals"], out["unread"]["refusals"] = [], str(exc)
     return out
 
 
 def cmd_show(want_id: str, runner: PsqlRunner, *, now: Optional[datetime] = None) -> tuple[list[str], dict[str, Any]]:
     wid = check_want_id(want_id)
     events = psql_rows(runner, show_sql(wid))
-    life = read_life(wid, runner) if events else {}
+    life = read_life(wid, runner, list(serves_in_force(events))) if events else {}
     return render_show(wid, events, now=now or datetime.now(timezone.utc), life=life), {"want_id": wid, "events": events, **life}
 
 

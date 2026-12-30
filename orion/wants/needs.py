@@ -4,7 +4,7 @@ Pure: rows in, decisions out. No database, no clock of its own, no model. The lo
 
 A need is what orion/prime/hunger.py says it is: its rules are imported and there is no second definition here. When one passes the bar
 that wakes Prime, ``due_reach`` says what to offer: one held want that Orion named for that need, or, when no held want is named for it,
-the open need itself. Code never guesses what a want is for.
+the open need itself. Code never guesses what a want is for. ``judge_rises`` also says which rises a rule refused, and which rule.
 
 One row of ``orion_need_reach`` is one offer. ``gone_quiet`` says which needs stopped rising since; that is a time beside the offer, and
 nothing here or anywhere else reads it as an effect of what Orion did.
@@ -21,6 +21,7 @@ from orion.prime.wants import FOR_A_NEED, NEED_FAMILY, NEED_OFFERS_A_DAY, need_o
 from orion.schemas.orion_want import WANT_NEEDS, need_reach_id
 from orion.schemas.temporal_self import HUNGER_SURPRISES_CAP
 from orion.wants import offers as wo
+from orion.wants.refusals import ALREADY_OFFERED, DAY_FULL, NAMED_WANT_WAITS, OPEN_NEED_THIS_WEEK, Refusal
 from orion.wants.story import HeldWant, as_time, stamp
 
 PRODUCER = "orion-durable-runs.need_reach"
@@ -140,28 +141,46 @@ def pick_want(need: str, held: Iterable[HeldWant], reaches: Iterable[Mapping[str
     return min(free, key=lambda w: (last.get(w.want_id, _EPOCH), w.held_at or _EPOCH, w.want_id), default=None)
 
 
-def due_reach(needs: Sequence[Risen], *, held: Sequence[HeldWant], reaches: Sequence[Mapping[str, Any]],
-              offers: Sequence[Mapping[str, Any]] = (), now: datetime) -> Optional[Reach]:
-    """The one offer to make now, or None. ``needs``: ``risen``. ``reaches``: every row of orion_need_reach. ``offers``: the orion_want_offer
-    rows of the last day at least. The need offered longest ago goes first, so a day of surprises leaves room for a silence. A want that is
-    named for the need but can not come now means wait: the need is not open."""
+def judge_rises(needs: Sequence[Risen], *, held: Sequence[HeldWant], reaches: Sequence[Mapping[str, Any]],
+                offers: Sequence[Mapping[str, Any]] = (), now: datetime) -> tuple[Optional[Reach], list[Refusal]]:
+    """(the one offer to make now, or None; each rise a rule refused, with the rule). ``needs``: ``risen``. ``reaches``: every row of
+    orion_need_reach. ``offers``: the orion_want_offer rows of the last day at least. The need offered longest ago goes first, so a day of
+    surprises leaves room for a silence. A want that is named for the need but can not come now means wait: the need is not open.
+
+    A rise that had its offer is refused as that, on a full day too. A rise that only stands behind the one offered now is refused by no rule,
+    and is not listed."""
     last = {need: max((as_time(r["reached_at"]) for r in reaches if r["need"] == need), default=_EPOCH) for need in WANT_NEEDS}
     today = [r for r in reaches if now - as_time(r["reached_at"]) < wo.OFFER_LIFE]
-    if len(today) >= NEED_OFFERS_A_DAY or len(today) + sum(now - as_time(o["offered_at"]) < wo.OFFER_LIFE for o in offers) >= wo.OFFERS_A_DAY:
-        return None
+    full = len(today) >= NEED_OFFERS_A_DAY or len(today) + sum(now - as_time(o["offered_at"]) < wo.OFFER_LIFE for o in offers) >= wo.OFFERS_A_DAY
+    reach: Optional[Reach] = None
+    refused: list[Refusal] = []
     for need, base_ref, line, drive in sorted(needs, key=lambda n: (last[n[0]], -n[3], n[1])):
         need_ref = next_rise(need, base_ref, reaches)
         if need_ref is None:
+            had = sum(r["need"] == need and str(r["need_ref"]).split("#", 1)[0] == base_ref for r in reaches)
+            refused.append((need, rise_ref(base_ref, had), ALREADY_OFFERED))
+            continue
+        if full:
+            refused.append((need, need_ref, DAY_FULL))
             continue
         want = pick_want(need, held, reaches, now, offers)
         if want is None and any(need in w.serves for w in held):
+            refused.append((need, need_ref, NAMED_WANT_WAITS))
             continue
         if want is None and any(r["need"] == need and not r.get("want_id") and now - as_time(r["reached_at"]) < OPEN_NEED_EVERY for r in reaches):
+            refused.append((need, need_ref, OPEN_NEED_THIS_WEEK))
             continue
-        want_id = want.want_id if want else None
-        return Reach(need_reach_id(need, need_ref, want_id), need, need_ref, line, want_id)
-    return None
+        if reach is None:
+            want_id = want.want_id if want else None
+            reach = Reach(need_reach_id(need, need_ref, want_id), need, need_ref, line, want_id)
+    return reach, refused
+
+
+def due_reach(needs: Sequence[Risen], *, held: Sequence[HeldWant], reaches: Sequence[Mapping[str, Any]],
+              offers: Sequence[Mapping[str, Any]] = (), now: datetime) -> Optional[Reach]:
+    """The one offer to make now, or None: ``judge_rises`` without the refusals."""
+    return judge_rises(needs, held=held, reaches=reaches, offers=offers, now=now)[0]
 
 
 __all__ = ["NEED_FAMILY", "NEED_OFFERS_A_DAY", "OPEN_NEED_EVERY", "PRODUCER", "WANT_EVERY", "Reach", "as_offers", "due_reach", "gone_quiet",
-           "next_rise", "pick_want", "reach_label", "reach_of", "risen"]
+           "judge_rises", "next_rise", "pick_want", "reach_label", "reach_of", "risen"]

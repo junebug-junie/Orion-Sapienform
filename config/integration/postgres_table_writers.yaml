@@ -617,6 +617,12 @@ services:
       update_columns: [quiet_at]
       ref: services/orion-durable-runs/app/want_life.py
       primary_basis: migration REQUIRED-BY
+    # UPDATE only raises last_at and passes: one rise refused for one reason stays one row.
+    - name: public.orion_need_refusal
+      privileges: [INSERT, UPDATE, SELECT]
+      update_columns: [last_at, passes]
+      ref: services/orion-durable-runs/app/want_life.py
+      primary_basis: migration REQUIRED-BY
     - name: public.orion_want_offer
       privileges: [INSERT, SELECT]
       ref: services/orion-durable-runs/app/want_life.py

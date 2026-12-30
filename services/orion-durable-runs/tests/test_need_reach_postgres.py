@@ -108,8 +108,10 @@ def test_a_silence_brings_the_want_named_for_it_once_and_the_line_goes_when_juni
         w.writes(T + 106 * H)
         await w.tick(T + 106 * H + M)
         assert await w.menu() == []                                                 # inside its day, but its words are no longer true
-        assert w.loop.health()["needs"] == {"state": "running", "since_boot": {
-            "reached_with_a_want": 2, "reached_open": 0, "went_quiet": 2, "bids_not_funded": 0, "bid_again": 0}}
+        # The three passes of the one silence that had its offer; the refusals themselves: test_need_refusal_postgres.py.
+        assert w.loop.health()["needs"] == {"state": "running", "refusal_records": "running", "since_boot": {
+            "reached_with_a_want": 2, "reached_open": 0, "went_quiet": 2, "bids_not_funded": 0, "bid_again": 0, "refused_passes": {
+                "day_full": 0, "already_offered": 3, "named_want_waits": 0, "open_need_this_week": 0, "want_in_a_turn": 0, "not_funded": 0}}}
     run(go)
 
 

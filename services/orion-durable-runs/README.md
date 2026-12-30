@@ -2154,9 +2154,20 @@ offer made before is on nobody's list.
    the surprise was used or is a day old, or the series reads flat or turned. An unread source, or one that can not be judged, changes nothing.
 6. **Prime's list** loses the line when the need goes quiet, when Orion answers on the want, or when a want is said or held for an open need.
 7. **The story** (`GET /wants/{want_id}/story`) then also has the needs that brought the want and the projects opened from it. Off, it is as before.
+8. **A refused rise is one `orion_need_refusal` row** for each reason, with its first and last time and how many passes refused it. The reasons
+   (`orion/wants/refusals.py`): `day_full`, `already_offered`, `named_want_waits`, `open_need_this_week`, `want_in_a_turn`, `not_funded`. No rule
+   changes. The row is written after the offer, in its own transaction with a 3 s limit, so a failed or missing table costs no offer. A rise
+   that only stands behind the one offer of a pass is refused by no rule and gets no row in that pass. `refused_rises` in the story lists the
+   newest five for the needs the want is named for.
+
+With the switch on or off, each offer in the story says in how many of Prime's thoughts it was shown (`orion/wants/shown.py`, from
+`prime_thought_attention.event_refs`). It says "never shown" only when every list of that day is there to read. An offer from before the first row
+(2026-12-16) says that this was not recorded then. A pursuit that ended while the want has no answer since it opened gets a line too.
 
 `GET /health` -> `want_life.needs`: `state` (`off`, `running`, `failing`, or `waiting_for_tables`:
-`manual_migration_orion_need_reach_v1.sql` or its grants are missing) and counts since boot. The replay over the last 30 days:
+`manual_migration_orion_need_reach_v1.sql` or its grants are missing) and counts since boot. `refusal_records` has the same words for the refused rises (`waiting_for_tables`:
+`manual_migration_orion_need_refusal_v1.sql` or its grants are missing; needs are still offered). `refused_passes` counts them by reason: passes, not
+rises, so one silence of a day adds about 288. The replay over the last 30 days:
 `orion/wants/evals/run_need_reach_replay.py`.
 
 ### Attention winners offered to Prime (2026-12-16, a coin-flip test)

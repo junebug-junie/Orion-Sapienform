@@ -128,6 +128,10 @@ class MarksBackV1(_M):
 #: 1: the pages up to 2026-12-30, which did not follow a concern to the run that worked on it, or a picture to the chat. 2: they do. Raise it when
 #: what a page can show changes: the report counts the answers by it.
 PAGE_VERSION = 2
+#: The 60, the 80% and the counts by family start with this page version. The 2 answers on version 1 are kept and shown apart; a second asking of one
+#: shows its old page again, so that pair compares like with like. Set on 2026-12-30, before
+#: the first answer on version 2 (Orion's first review of PR #6073). A later page version does not move it by itself: that would start the 60 again.
+COUNTED_FROM_PAGE = 2
 
 
 class DayItemV1(_Later):
@@ -467,9 +471,15 @@ def one_grade_share(answers: Iterable[LookedBackV1]) -> tuple[Optional[str], int
     return top, n, sum(grades.values())
 
 
+def on_older_pages(days: Iterable[LookBackDayV1]) -> set[tuple[str, int]]:
+    """(day, number) of each act that was asked about on a page from before ``COUNTED_FROM_PAGE``."""
+    return {(d.day, i.n) for d in days for i in d.items if i.page < COUNTED_FROM_PAGE}
+
+
 def stopped(self_dir: str | Path) -> bool:
     """The stop rule has fired."""
-    _top, n, graded = one_grade_share(a for a in load_counted(self_dir)[0] if a.counts)
+    older = on_older_pages(load_days(self_dir))
+    _top, n, graded = one_grade_share(a for a in load_counted(self_dir)[0] if a.counts and (a.day, a.n) not in older)
     return graded >= ENOUGH and n / graded >= SAME_GRADE_LIMIT
 
 

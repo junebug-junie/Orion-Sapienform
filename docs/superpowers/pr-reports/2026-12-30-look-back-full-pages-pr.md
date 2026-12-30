@@ -39,7 +39,8 @@ The arc is that Orion learns from their own acts, in their own words: `docs/supe
 ## Summary
 
 - `orion/look_back/gather.py`: a concern is followed to its take-on and its run (`intention:<id>`), and a painting to its later records. Every record comes from the database. There is no GitHub call.
-- Each item keeps a page version. The 2 answers of 2026-12-29 were given on version 1, and `scripts/report_look_back.py` counts the versions apart.
+- Each item keeps a page version. The 2 graded answers of 2026-12-29 were given on version 1. The 60 answers, the 80% stop rule and the counts by family start with version 2, so those 2 are kept and shown on a line of their own. This was set before the first answer on version 2.
+- `scripts/report_look_back.py` also splits the answers on concerns by how the page says the work ended: a merged pull request, a run that broke off, or neither.
 - `orion/look_back/story.py`: a line enters the story whole or not at all, without quoted chat. The sitting's own record (`self_now_sitting.story_refs`) keeps which lines were used, so there is no new column.
 - `orion/curiosity/replica/answers.py` and orion-mind: the draw, its two settings, the stored side and its registry entry are removed.
 
@@ -75,7 +76,21 @@ An independent review of the joined parts found no mark, verdict or test side on
 - A run started after the day was drawn was not covered. The open act is now covered again right before its answer.
 - The quote filter of the story link missed some short quotes.
 
+## Orion's first review
+
+Orion approves with two conditions. What it changed:
+
+- The check that decides whether a repair puts the new cover back looked for a word that a later view could also hold. It now looks for the cover's own sentence.
+- The story link kept every run of six words of the whole chat in memory: 67 MB on 2,066 messages. It now keeps only the runs that also stand in an answer, and reads no chat when there is no answer to check.
+- Answers on the old pages no longer count toward the 60 and the 80%.
+- The report shows whether the answers only follow a merge or a broken-off run.
+
+After these fixes: 2001 passed and 3 skipped (look-back, dig, chronology, guards), 69 passed (look-back on a throwaway Postgres 16), 31 passed (Hub's sitting, same), and the replay passes.
+
 ## Known limits
+
+- A merge or a run that broke off is on the page as a record. It can still lead the answer. On 2026-12-30, 3 of 55 concern pages showed a merge and none a broken-off run.
+- Running the SQL file of 2026-12-29 again by hand takes the new cover off. The automatic repair runs both in order; nothing stops a person from running only the first.
 
 - One mark of a run stays readable while its concern is asked about: whether a project step made something (`orion_project_step.produced`), and the chronology lines of project steps and chores.
 - The filter for marks is a word pattern. A new way of writing a mark could get through.
@@ -89,6 +104,6 @@ An independent review of the joined parts found no mark, verdict or test side on
 2. No `.env` change. Two old keys in orion-mind's `.env` are no longer read.
 3. Pull outside 09:00-20:00 Denver. Code from before this change cannot read a day file drawn after it, and Orion's checkout is synced only at the end of a deploy.
 4. Restart order: orion-harness-governor, then orion-durable-runs, then orion-hub and orion-mind. The deploy order does this.
-5. Rolling back is not free: older code refuses the new day files, and older orion-mind code starts the replica empty. The two READMEs say what to do.
+5. Rolling back is not free. Older code refuses to read any day file drawn after this change, and it reads all of them each time, so the daily question stops on every day, not only that one, until `page`, `work` and `searched` are taken out of those files. Saved answers are not touched. Older orion-mind code starts the replica empty. The two READMEs say what to do.
 
 🤖 Generated with [Claude Code](https://claude.com/claude-code)

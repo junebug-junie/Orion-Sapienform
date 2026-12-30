@@ -26,7 +26,14 @@ def save(tmp_path, n=1, worth="PARTLY", **said):
 
 def told(tmp_path, chat=CHAT, **shift):
     now = datetime.now(timezone.utc) + timedelta(**shift)
-    return story.story_lines(tmp_path, now - timedelta(hours=1), now + timedelta(hours=1), story.Chat(chat))
+    return story.story_lines(story.due(tmp_path, now - timedelta(hours=1), now + timedelta(hours=1)), chat)
+
+
+def test_only_the_runs_of_words_that_an_answer_holds_are_kept_and_a_text_it_was_not_told_of_is_refused():
+    chat = story.Chat(CHAT * 50, [SAID])
+    assert chat.runs == story._runs(story._plain(SAID)) and chat.quoted_in(SAID)
+    with pytest.raises(ValueError, match="would be missed"):
+        chat.quoted_in("the lamp stays on until the fox has been")
 
 
 def test_a_clean_answer_is_one_line_in_orions_words_with_the_id_of_the_answer(tmp_path):

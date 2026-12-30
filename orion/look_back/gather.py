@@ -343,6 +343,8 @@ async def _painting(fetch: Fetch, act: Mapping[str, Any], now: datetime) -> tupl
     return meant, f"What the picture shows, in a describer's words: {cut(v['description'], 1500)}", after
 
 
+#: What the page says of two ends of a run. scripts/report_look_back.py splits the answers by them.
+MERGED, BROKE_OFF = "was merged.", "ended before it finished."
 _PULL = re.compile(r"^pull request (https://\S+/pull/(\d+))")
 # A chore, a letter fix and its check end with a line of Orion's own. The close note keeps it behind the word code gave it.
 # On a letter fix Hub can overrule that line, and then the words are Hub's (services/orion-hub/scripts/letter_verify_desk.py).
@@ -389,7 +391,7 @@ async def _carried(fetch: Fetch, act: Mapping[str, Any], key: str) -> tuple[list
     ended = ran["closed_at"]
     state = await fetch(RUN_END_SQL, {"run": run})
     if state and state[0]["terminal"] not in (None, "completed"):
-        out.append((ended, f"durable_run:{run}", "You took it on, and the run you started for it ended before it finished."))
+        out.append((ended, f"durable_run:{run}", f"You took it on, and the run you started for it {BROKE_OFF}"))
     note, corr = str((took or {}).get("outcome_note") or ""), str(ran["correlation_id"] or "")
     said = end_words(note)
 
@@ -398,7 +400,7 @@ async def _carried(fetch: Fetch, act: Mapping[str, Any], key: str) -> tuple[list
         url, number = pull.groups()
         names += [url, f"#{number}"]
         out.append((ended, f"pull_request:{number}", f"The run opened a pull request: {url}"))
-        out += [(m["at"], str(m["event_id"]), f"Pull request {number} was merged.") for m in await fetch(MERGED_SQL, {"url": url})]
+        out += [(m["at"], str(m["event_id"]), f"Pull request {number} {MERGED}") for m in await fetch(MERGED_SQL, {"url": url})]
     if corr:
         names.append(corr)
         for r in await fetch(LETTER_REPLY_SQL, {"corr": corr}):

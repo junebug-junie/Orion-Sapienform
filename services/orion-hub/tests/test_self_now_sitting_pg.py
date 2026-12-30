@@ -585,12 +585,12 @@ async def test_with_the_switch_on_an_answer_is_in_the_text_its_id_is_on_the_sitt
                                now.astimezone(g.LOCAL_ZONE).date() - timedelta(days=1), now, now - timedelta(days=2))
             await conn.execute("INSERT INTO chat_history_log VALUES ('c1', 'x', $1, $2, 'I will.', 'hub_orion', '{}')",
                                (now - timedelta(days=9)).replace(tzinfo=None), said)            # a chat from before this story
-            chat = story.Chat(await conn.fetch(story.CHAT_SQL))
+            chat = await conn.fetch(story.CHAT_SQL)
 
         def durable_runs(request):
             asked.append(request.url.path)
             since, until = (datetime.fromisoformat(request.url.params[k]) for k in ("since", "until"))
-            lines, left_out = story.story_lines(tmp_path, since, until, chat)
+            lines, left_out = story.story_lines(story.due(tmp_path, since, until), chat)
             return httpx.Response(200, json={"lines": lines, "left_out": left_out})
 
         real = httpx.AsyncClient

@@ -63,14 +63,19 @@ def _marked(text: str) -> set[str]:
 
 
 class Chat:
-    """Every message, as words only. Kept apart from each other, so that no quote is found across two of them."""
+    """Every message, as words only. Kept apart from each other, so that no quote is found across two of them. ``said`` is what will be asked
+    about: of the runs of words in the chat only those that also stand there are kept, or memory would grow with every message ever sent."""
 
-    def __init__(self, rows: Iterable[Mapping[str, Any]]):
+    def __init__(self, rows: Iterable[Mapping[str, Any]], said: Iterable[str]):
         messages = [_plain(text) for r in rows for text in (r["prompt"], r["response"]) if text]
-        self.runs = {run for m in messages for run in _runs(m)}
+        self.said = set(said)
+        asked = {run for text in self.said for run in _runs(_plain(text))}
+        self.runs = {run for m in messages for run in _runs(m) if run in asked}
         self.text = "\n".join(f" {m} " for m in messages)
 
     def quoted_in(self, text: str) -> bool:
+        if text not in self.said:
+            raise ValueError("this text was not named when the chat was read, so a quote in it would be missed")
         return not self.runs.isdisjoint(_runs(_plain(text))) or any(f" {said} " in self.text for said in _marked(text))
 
 
@@ -99,12 +104,17 @@ def story_line(a: core.LookedBackV1, chat: Chat) -> Optional[tuple[str, str]]:
     return name, " ".join(text.split())
 
 
-def story_lines(self_dir: str | Path, since: datetime, until: datetime, chat: Chat) -> tuple[list[dict[str, str]], int]:
-    """(the lines of the answers saved in that time, how many were left out because they could not be cleaned)."""
+def due(self_dir: str | Path, since: datetime, until: datetime) -> list[core.LookedBackV1]:
+    """The answers saved in that time that may enter. With none, nobody needs to read the chat."""
+    return [a for a in core.load_answers(self_dir)[0] if may_enter(a) and since <= datetime.fromisoformat(a.written_at) < until]
+
+
+def story_lines(answers: Iterable[core.LookedBackV1], rows: Iterable[Mapping[str, Any]]) -> tuple[list[dict[str, str]], int]:
+    """(the lines of these answers, how many were left out because they could not be cleaned). ``rows``: ``CHAT_SQL``."""
+    answers = list(answers)
+    chat = Chat(rows, [text for a in answers for text in (a.act_name, *(getattr(a, k) for k in _LEFT_OUT)) if text])
     lines, left_out = [], 0
-    for a in core.load_answers(self_dir)[0]:
-        if not (may_enter(a) and since <= datetime.fromisoformat(a.written_at) < until):
-            continue
+    for a in answers:
         told = story_line(a, chat)
         if told is None:
             left_out += 1

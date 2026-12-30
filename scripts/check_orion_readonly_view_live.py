@@ -44,7 +44,10 @@ COVER_LIVE_SQL = "SELECT to_regclass('public.look_back_open') IS NOT NULL"
 # The file above sets a second view, temporal_self_event, and this one replaced it (the run of a concern is covered too). It needed Juniper's
 # own yes, so a repair runs it only where it was live before.
 COVER_RUN_FILE = Path(__file__).resolve().parent / "sql/2026-12-30_orion_scope_cover_the_run_of_a_concern.sql"
-COVER_RUN_LIVE_SQL = ("SELECT coalesce(strpos(pg_get_viewdef(to_regclass('orion_scope.temporal_self_event')), 'intention_close') > 0, false)")
+# It is known by the sentence it puts in the place of the label, which no other SQL file has. A kind's name alone would also match a later view
+# that only mentions it.
+COVER_RUN_SAYS = "how code says this closed is covered while Orion looks back at it; it comes back after the answer is saved"
+COVER_RUN_LIVE_SQL = f"SELECT coalesce(strpos(pg_get_viewdef(to_regclass('orion_scope.temporal_self_event')), '{COVER_RUN_SAYS}') > 0, false)"
 VIEW_RE = re.compile(r"CREATE OR REPLACE VIEW orion_scope\.substrate_action_outcomes AS\s+SELECT (.+?)\s+"
                      r"FROM public\.substrate_action_outcomes;", re.S)
 LIVE_SQL = ("SELECT column_name FROM information_schema.columns "

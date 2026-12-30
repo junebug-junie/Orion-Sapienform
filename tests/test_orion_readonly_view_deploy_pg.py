@@ -79,6 +79,22 @@ def test_a_repair_puts_back_only_the_covers_that_were_live_and_the_run_of_a_conc
     assert files == [p.name for p in (mod.GRANT_FILE, mod.COVER_FILE, mod.COVER_RUN_FILE)][:ran]
 
 
+def test_only_the_cover_itself_reads_as_the_cover_of_a_run(admin):
+    """Orion's first review of PR #6073: a later view that only names the kind must not bring a cover back that nobody put there."""
+    adm, _cols = admin
+    mod = _mod()
+    said = [p.name for p in (mod.COVER_RUN_FILE.parent).glob("*.sql") if mod.COVER_RUN_SAYS in p.read_text()]
+    assert said == [mod.COVER_RUN_FILE.name]
+
+    def live():
+        got = subprocess.run([*mod.psql_cmd(), "-Atc", mod.COVER_RUN_LIVE_SQL], capture_output=True, text=True, check=True)
+        return got.stdout.strip()
+    assert live() == "f"                                                     # no such view
+    for label, want in (("CASE WHEN k = 'intention_close' THEN 'closed' END", "f"), (f"CASE WHEN k = 'intention_close' THEN '{mod.COVER_RUN_SAYS}' END", "t")):
+        _exec(adm, f"CREATE OR REPLACE VIEW orion_scope.temporal_self_event AS SELECT {label} AS label FROM (SELECT 'x'::text AS k) s")
+        assert live() == want
+
+
 def test_real_apply_creates_the_view_then_reads_ok(admin):
     adm, cols = admin
     mod = _mod()

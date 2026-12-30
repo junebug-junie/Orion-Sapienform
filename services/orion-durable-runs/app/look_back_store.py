@@ -108,5 +108,8 @@ class LookBackStore:
         """(the lines for the "Who am I now?" text, how many answers could not be cleaned of quoted chat). A chat table that cannot be read
         raises: without it nobody can say that a line holds no quote."""
         self._mounted()
+        answers = story.due(self.dir, since, until)
+        if not answers:
+            return [], 0
         rows = await fetch(story.CHAT_SQL, {})
-        return await asyncio.to_thread(lambda: story.story_lines(self.dir, since, until, story.Chat(rows)))
+        return await asyncio.to_thread(story.story_lines, answers, rows)

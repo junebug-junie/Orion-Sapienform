@@ -25,6 +25,7 @@ from psycopg.rows import dict_row  # noqa: E402
 from psycopg_pool import AsyncConnectionPool  # noqa: E402
 
 from app import look_back_marks as marks  # noqa: E402
+from scripts.check_orion_readonly_view_live import COVER_RUN_LIVE_SQL  # noqa: E402
 
 DSN = os.getenv("ORION_ADMISSION_TEST_DSN")
 pytestmark = pytest.mark.skipif(not DSN, reason="isolated ORION_ADMISSION_TEST_DSN required")
@@ -219,7 +220,9 @@ def test_the_run_of_a_concern_is_covered_with_it_everywhere_and_comes_back_with_
     db.execute("GRANT SELECT ON orion_scope.temporal_self_event TO orion_readonly")
     db.execute(NEW)
     before, told = acts(db), copies(db)["temporal_self_event"]
+    assert db.execute(COVER_RUN_LIVE_SQL).fetchone() == {"coalesce": False}      # the file of the day before is no cover of a run
     db.execute(RUN), db.execute(RUN)
+    assert db.execute(COVER_RUN_LIVE_SQL).fetchone() == {"coalesce": True}       # what a repair asks before it puts this cover back
     assert copies(db)["temporal_self_event"] == told                # nothing open: the view reads as it did
     until = datetime.now(timezone.utc) + timedelta(hours=1)
     db.execute("UPDATE public.grammar_acts SET object_ref = 'later' WHERE act_id = 'ran'")

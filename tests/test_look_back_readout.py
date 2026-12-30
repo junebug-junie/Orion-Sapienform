@@ -6,7 +6,7 @@ import sys
 from datetime import date, timedelta
 from pathlib import Path
 
-from orion.look_back import core
+from orion.look_back import core, gather
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "scripts" / "report_look_back.py"
@@ -91,7 +91,7 @@ def test_drawn_graded_declined_and_lost_are_told_apart_by_family(tmp_path):
 
     def day(on, items):
         core.save_day(tmp_path, core.LookBackDayV1(day=on, seed="s", drawn_at="t", cover_until=f"{on[:-2]}{int(on[-2:]) + 1:02d}T03:00:00+00:00", items=[
-            core.DayItemV1(n=n, act_id=f"act_{on}{n}", family=f, act_at="t", chosen_by=by, sheet=sheet, **kw) for n, f, by, kw in items]))
+            core.DayItemV1(n=n, act_id=f"act_{on}{n}", family=f, act_at="t", chosen_by=by, page=2, sheet=sheet, **kw) for n, f, by, kw in items]))
     day(said.day, [(1, "concern", "random", {}), (2, "concern", "random", {}), (3, "message", "random", {}), (4, "message", "random", {}), (5, "painting", "orion", {})])
     day("2027-01-02", [(1, "concern", "random", {"refused": True}), (2, "curiosity", "random", {})])
     (tmp_path / core.LEDGER_FILE).write_text("".join(a.model_dump_json() + "\n" for a in (said, late, no)))
@@ -112,7 +112,33 @@ def test_answers_given_on_the_old_pages_are_told_from_the_ones_on_the_pages_of_n
             core.DayItemV1(n=1, act_id=a.act_id, family=a.family, act_at="t", chosen_by="random", sheet=sheet, **page)]))
     (tmp_path / core.LEDGER_FILE).write_text("".join(a.model_copy(update={"written_at": "2027-01-01T18:00:00+00:00"}).model_dump_json() + "\n" for a in said))
     out = subprocess.run([sys.executable, str(SCRIPT), "--self-dir", str(tmp_path)], capture_output=True, text=True).stdout
-    assert "although records existed: 2 (yes 1, partly 1)" in out and "given on pages of version 2: 1 (no 1)" in out and "the 60 takes them together" in out
+    assert "although records existed: 2 (yes 1, partly 1). Kept, and in no count here" in out and "with a grade: 1 of 60" in out and "no 1" in out
+    assert "drawn on 1 days: 1;" in out and "most common: no, 100%" in out
+
+
+def _drawn(tmp_path, said, **item):
+    for a in said:
+        core.save_day(tmp_path, core.LookBackDayV1(day=a.day, seed="s", drawn_at="t", cover_until="2028-01-01T00:00:00+00:00", items=[
+            core.DayItemV1(n=1, act_id=a.act_id, family=a.family, act_at="t", chosen_by="random", **{"page": 2, **item.get(a.act_id, {})},
+                           sheet=core.SheetV1(kind="k", when="w", meant="m", came="c", after=[
+                               core.AfterRecordV1(n=1, ref="r", at="t", text=item.get("text", {}).get(a.act_id, "Your journal."))]))]))
+
+
+def test_answers_on_the_first_pages_never_help_to_stop_the_question(tmp_path):
+    said = [answer(i, "partly", ).model_copy(update={"written_at": "2027-01-01T18:00:00+00:00"}) for i in range(60)]
+    _drawn(tmp_path, said, act_0={"page": 1})
+    out = run(tmp_path, said)
+    assert "with a grade: 59 of 60" in out and "STOP" not in out and not core.stopped(tmp_path)
+    _drawn(tmp_path, said)
+    assert "STOP: 80%" in run(tmp_path, said) and core.stopped(tmp_path)
+
+
+def test_the_answers_on_what_prime_took_on_are_split_by_how_the_page_says_the_work_ended(tmp_path):
+    said = [answer(i, g).model_copy(update={"written_at": "2027-01-01T18:00:00+00:00"}) for i, g in ((0, "yes"), (4, "no"), (8, "partly"), (1, "no"))]
+    _drawn(tmp_path, said, text={"act_0": f"Pull request 7 {gather.MERGED}", "act_4": f"The run {gather.BROKE_OFF}", "act_1": f"x {gather.MERGED}"})
+    out = run(tmp_path, said)
+    for line in ("shows a merged pull request: yes 1", "shows a run that ended before it finished: no 1", "shows neither: partly 1"):
+        assert f"  taken on, and the page {line}\n" in out
 
 
 def test_the_grades_are_split_by_what_the_second_turn_shows(tmp_path):
@@ -147,7 +173,7 @@ def test_a_corrected_answer_and_one_saved_after_a_no_are_each_counted_once(tmp_p
     sheet = core.SheetV1(kind="k", when="w", meant="m", came="c")
     other = other.model_copy(update={"written_at": "2027-01-03T18:00:00+00:00"})
     core.save_day(tmp_path, core.LookBackDayV1(day=other.day, seed="s", drawn_at="t", cover_until="2027-01-04T03:00:00+00:00", items=[
-        core.DayItemV1(n=1, act_id="act_2", family="message", act_at="t", chosen_by="random", sheet=sheet, refused=True)]))
+        core.DayItemV1(n=1, act_id="act_2", family="message", act_at="t", chosen_by="random", page=2, sheet=sheet, refused=True)]))
     out = run(tmp_path, [old, other, new])
     assert "with a grade: 2 of 60" in out and "yes 1, partly 1, no 0" in out and "counted apart: 0" in out
 
@@ -157,7 +183,7 @@ def test_an_answer_changed_after_the_marks_came_back_is_named_and_not_counted(tm
     new = old.model_copy(update={"answer_id": old.answer_id[:-1] + "f", "worth": "yes", "supersedes": old.answer_id})
     sheet = core.SheetV1(kind="k", when="w", meant="m", came="c")
     core.save_day(tmp_path, core.LookBackDayV1(day=old.day, seed="s", drawn_at="t", cover_until="2027-01-03T03:00:00+00:00", items=[
-        core.DayItemV1(n=1, act_id="act_1", family="message", act_at="t", chosen_by="random", sheet=sheet,
+        core.DayItemV1(n=1, act_id="act_1", family="message", act_at="t", chosen_by="random", page=2, sheet=sheet,
                        marks_back=core.MarksBackV1(at="t", answer_id=old.answer_id))]))
     again = answer(20, "no", recheck_of=old.answer_id, read_earlier="no")
     out = run(tmp_path, [old, new, again])

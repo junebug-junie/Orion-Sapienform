@@ -57,8 +57,7 @@ This is steps W2, W3 and W4 of Orion wonders (`docs/superpowers/specs/2026-12-25
 
 ## Env/config changes
 
-- Added: `HUB_LLM_GATEWAY_HEALTH_URL=http://127.0.0.1:8210` (orion-hub). The default in code is the same, so nothing breaks without it.
-- `.env_example` updated: yes. The live `.env` was not changed.
+- None.
 
 ## Tests run
 

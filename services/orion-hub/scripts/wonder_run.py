@@ -47,6 +47,7 @@ DENVER = ZoneInfo("America/Denver")
 WONDER_MOVE_VERB = "wonder_move"
 GOVERNOR_HEALTH_TIMEOUT_SEC = 2.0
 NOW_READER_ORGAN = "wonder"
+GATEWAY_URL = "http://127.0.0.1:8210"  # Hub is on the host network. A wrong address means no rival, never a leak
 RIVAL_CALL_SEC = 90.0  # what the gateway may take
 RIVAL_WAIT_SEC = RIVAL_CALL_SEC + 15.0  # Hub waits longer than that, so a call has ended when Hub stops waiting
 RIVALS_MAX_SEC = 300.0  # all of them together, after a sitting that has ended
@@ -557,10 +558,9 @@ async def execute_wonder_sitting_run(
     deadline = min(time.monotonic() + RIVALS_MAX_SEC, started + timeout_sec - RIVALS_LEASE_MARGIN_SEC)
 
     async def may_ask() -> bool:
-        gateway = os.environ.get("HUB_LLM_GATEWAY_HEALTH_URL", "http://127.0.0.1:8210")
         if is_idle is not None and not await is_idle():
             why = "not_idle"
-        elif not await gateway_does_not_embed_wonder(gateway):
+        elif not await gateway_does_not_embed_wonder(GATEWAY_URL):
             why = "gateway_embeds_wonder"
         elif time.monotonic() + RIVAL_WAIT_SEC > deadline:  # last: the two reads above take time too
             why = "no_time_left"

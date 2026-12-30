@@ -12,6 +12,7 @@ from orion.harness.finalize import (
 from orion.harness.prompt_build import build_harness_prompt
 from orion.harness.tests.fixtures import make_appraisal, make_repair_overlay, make_thought
 from orion.harness.tests.test_finalize_reflect_judge_contract import GOOD_JUDGEMENT, _render
+from orion.schemas.harness_finalize import HARNESS_EARLIER_LINES_MAX, HarnessEarlierLineV1, HarnessRunRequestV1
 
 FIRST = "Bench two, I think."
 
@@ -79,3 +80,61 @@ async def test_a_correction_is_never_the_silent_note(revises, adds):
         substrate_appraisal=make_appraisal(surprise_level=0.5), repair_overlay=make_repair_overlay(),
         user_message="which bench?", cortex_client=judge, first_reply=FIRST)
     assert reflection.adds_to_first_reply is adds
+
+
+# ---- a promise on autopilot is not free (2026-12-30-quick-ack-repair-design.md) ----------------------------------------
+
+EARLIER = [HarnessEarlierLineV1(line="I will remind you at four.", said_at="2026-12-30T17:00:00Z", turn_end=end, her_message=her)
+           for end, her in (("stopped", "the bins,\n please"), ("answered", None))]
+
+
+def test_the_motor_is_told_the_rule_for_what_it_said_and_for_what_was_left_from_before():
+    said = _prompt(first_reply=FIRST)
+    assert "do it, take it on in your own words, or take it back. Saying nothing about it is not allowed." in said
+    told = _prompt(earlier_lines=EARLIER)
+    assert 'to her message "the bins, please", you said: "I will remind you at four." Juniper stopped that turn' in told
+    assert 'You answered, and something of this line was left standing.' in told
+    assert told.index("which bench?") < told.index("<earlier_lines>") and "Saying nothing about a promise is not allowed" in told
+    assert "<earlier_lines>" not in said and _prompt(earlier_lines=[]) == _prompt()
+
+
+def test_the_judge_reads_the_earlier_lines_so_that_taking_one_back_is_grounded():
+    base = dict(correlation_id="c", draft_text="No reminder is set.", thought=make_thought(), substrate_appraisal=make_appraisal(),
+                repair_overlay=make_repair_overlay(), user_message="which bench?")
+    asked = _render(build_finalize_reflect_context(**base, earlier_lines=EARLIER))
+    assert "EARLIER LINES" in asked and "I will remind you at four." in asked and "settles_first_reply" not in asked
+    assert "EARLIER LINES" not in _render(build_finalize_reflect_context(**base))
+
+
+@pytest.mark.parametrize("settles, earlier, first, kept, adds", [
+    (True, [], FIRST, True, False),
+    (False, [], FIRST, False, True),        # something still stands: never the small note
+    ("maybe", [], FIRST, None, False),
+    (True, EARLIER, FIRST, True, True),     # it settles a line from before: hers to read
+    (False, [], None, None, None),
+])
+@pytest.mark.asyncio
+async def test_the_judge_says_if_anything_of_the_first_reply_still_stands(settles, earlier, first, kept, adds):
+    async def judge(_req):
+        return {"final_text": json.dumps({**GOOD_JUDGEMENT, "revises_first_reply": False, "settles_first_reply": settles,
+                                          "adds_to_first_reply": False})}
+
+    reflection, _, _ = await run_finalize_reflection(
+        correlation_id="c", draft_text="Bench one.", thought=make_thought(repair_pressure_level=0.9),
+        substrate_appraisal=make_appraisal(surprise_level=0.5), repair_overlay=make_repair_overlay(),
+        user_message="which bench?", cortex_client=judge, first_reply=first, earlier_lines=earlier)
+    assert (reflection.settles_first_reply, reflection.adds_to_first_reply) == (kept, adds)
+
+
+def test_the_request_takes_no_more_lines_than_hub_sends():
+    from pydantic import ValidationError
+
+    from orion.schemas.cognition.answer_contract import AnswerContract
+    from orion.schemas.context_exec import ContextExecPermissionV1
+
+    base = dict(correlation_id="c", thought_event=make_thought(), user_message="hi", permissions=ContextExecPermissionV1(),
+                answer_contract=AnswerContract())
+    assert HarnessRunRequestV1(**base).earlier_lines == []
+    assert len(HarnessRunRequestV1(**base, earlier_lines=EARLIER[:1] * HARNESS_EARLIER_LINES_MAX).earlier_lines) == HARNESS_EARLIER_LINES_MAX
+    with pytest.raises(ValidationError):
+        HarnessRunRequestV1(**base, earlier_lines=EARLIER[:1] * (HARNESS_EARLIER_LINES_MAX + 1))

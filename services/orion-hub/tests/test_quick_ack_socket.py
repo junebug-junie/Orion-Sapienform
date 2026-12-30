@@ -27,18 +27,22 @@ def _of(page, kind: str) -> list[dict]:
 @pytest.fixture
 def small(monkeypatch):
     """The small model, and what Orion's motor has done so far."""
-    world = SimpleNamespace(acks=[], mutters=[], hold=None, line="Mm, one sec.", work=(0, []), doing="", spoke=[])
+    world = SimpleNamespace(acks=[], mutters=[], hold=None, line="Mm, one sec.", work=(0, []), doing="", spoke=[], kept=[], ends=[])
 
     async def ack_line(**kw):
         world.acks.append(kw)
         if world.hold is not None:
             await world.hold.wait()
-        return world.line
+        return world.line, None if world.line else "too_slow"
 
     async def mutter_line(**kw):
         world.mutters.append(kw)
         return f"mutter {len(world.mutters)}"
 
+    monkeypatch.setattr(wh, "autopilot_lines", SimpleNamespace(
+        ack=lambda message_id, **kw: world.kept.append(("ack", message_id, kw)),
+        mutter=lambda message_id, **kw: world.kept.append(("mutter", message_id, kw)),
+        ended=lambda message_id, how: world.ends.append((message_id, how))))
     monkeypatch.setattr(wh.quick_ack, "ack_line", ack_line)
     monkeypatch.setattr(wh.quick_ack, "mutter_line", mutter_line)
     monkeypatch.setattr(wh, "get_runtime_activity",
@@ -126,6 +130,111 @@ def test_only_a_message_for_orion_gets_one(hub, small, motor, extra):  # noqa: F
         page.send(_msg("hi", **extra))
         await _quiet()
         assert small.acks == []
+    hub(scenario)
+
+
+# ---- what is kept of it -----------------------------------------------------------------------------------------
+
+SAVES = {"no_write": False}
+
+
+def test_the_row_is_there_while_the_turn_still_runs(hub, small, motor):  # noqa: F811
+    async def scenario(page, model):
+        small.work = (1, ["Read the log"])
+        page.send(_msg("hi", **SAVES))
+        await _until(lambda: _of(page, "quick_mutter"))
+        assert model.finished == []
+        assert small.kept == [("ack", model.corr["hi"], {"session_id": "sid-lanes", "line": "Mm, one sec.", "miss_reason": None}),
+                              ("mutter", model.corr["hi"], {"session_id": "sid-lanes", "line": "mutter 1"})]
+    hub(scenario)
+
+
+@pytest.mark.parametrize("why", ["too_slow", "turn_over"])
+def test_an_ack_that_did_not_come_is_a_row_with_its_reason(hub, small, motor, why):  # noqa: F811
+    async def scenario(page, model):
+        if why == "too_slow":
+            small.line = None
+        else:
+            small.hold = asyncio.Event()
+        page.send(_msg("hi", **SAVES))
+        await _until(lambda: small.acks and model.started)
+        if why == "turn_over":
+            model.finish("hi", "hello")
+            await _until(lambda: page.closed() == ["hi"])
+            small.hold.set()
+        await _until(lambda: small.kept)
+        assert small.kept == [("ack", model.corr["hi"], {"session_id": "sid-lanes", "line": None, "miss_reason": why})]
+    hub(scenario)
+
+
+def test_nothing_is_kept_of_a_message_that_is_not_to_be_saved(hub, small, motor):  # noqa: F811
+    async def scenario(page, model):
+        page.send(_msg("hi", no_write=True))
+        await _until(lambda: _of(page, "quick_ack") and model.started)
+        model.crash("hi")
+        await _until(lambda: page.closed() == ["hi"])
+        assert small.kept == small.ends == []
+    hub(scenario)
+
+
+def _closed(page) -> dict:
+    return {f["client_turn_id"]: (f.get("unanswered"), f.get("message_id")) for f in _of(page, "turn_closed")}
+
+
+def test_a_turn_that_failed_says_so_to_the_row_and_to_the_page(hub, small, motor):  # noqa: F811
+    async def scenario(page, model):
+        page.send(_msg("one", **SAVES))
+        await _until(lambda: _of(page, "quick_ack") and model.started)
+        model.crash("one")
+        await _until(lambda: page.closed() == ["one"])
+        assert small.ends == [(model.corr["one"], "failed")] and _closed(page) == {"one": ("failed", model.corr["one"])}
+        page.send(_msg("two", **SAVES))
+        await _until(lambda: "two" in model.started)
+        model.finish("two", "Here it is.")
+        await _until(lambda: page.closed() == ["one", "two"])
+        assert len(small.ends) == 1 and _closed(page)["two"] == (None, None), "the saved reply says that it was answered"
+    hub(scenario)
+
+
+def test_a_stopped_message_says_so_also_when_it_only_waited(hub, small, motor):  # noqa: F811
+    async def scenario(page, model):
+        page.send(_msg("one", **SAVES))
+        await _until(lambda: model.started)
+        page.send(_msg("two", attachments=[{"sha256": "a" * 64}], **SAVES))
+        await _until(lambda: len(_of(page, "quick_ack")) == 2)
+        waiting = _of(page, "quick_ack")[1]["correlation_id"]
+        await wh.cancel_turns_for_connection(page.connection_id, bus=None, client_turn_id="two")
+        await _until(lambda: page.closed() == ["two"])
+        assert small.ends == [(waiting, "stopped")] and _closed(page) == {"two": ("stopped", waiting)}
+    hub(scenario)
+
+
+def test_a_waiting_message_whose_page_went_is_dropped(hub, small, motor):  # noqa: F811
+    async def scenario(page, model):
+        page.send(_msg("one", **SAVES))
+        await _until(lambda: model.started)
+        page.send(_msg("two", attachments=[{"sha256": "a" * 64}], **SAVES))
+        await _until(lambda: len(_of(page, "quick_ack")) == 2)
+        waiting = _of(page, "quick_ack")[1]["correlation_id"]
+        page.leave()
+        await _until(lambda: small.ends)
+        assert small.ends == [(waiting, "dropped")]
+    hub(scenario)
+
+
+@pytest.mark.parametrize("words", ["Not this one.", "refuse"])
+def test_a_no_of_orions_is_an_answer(hub, small, motor, monkeypatch, words):  # noqa: F811
+    import orion.hub.turn_orchestrator as orch
+
+    async def scenario(page, _model):
+        async def says_no(websocket, *, correlation_id, **_kw):
+            return [{"type": "turn_deferred", "disposition": "refuse", "reason": words, "correlation_id": correlation_id}]
+
+        monkeypatch.setattr(orch, "run_unified_turn", says_no)
+        page.send(_msg("one", **SAVES))
+        await _until(lambda: page.closed() == ["one"])
+        await _until(lambda: small.ends)
+        assert {how for _, how in small.ends} == {"declined"} and _closed(page) == {"one": (None, None)}
     hub(scenario)
 
 

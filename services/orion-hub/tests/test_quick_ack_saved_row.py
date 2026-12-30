@@ -6,7 +6,7 @@ import asyncio
 import pytest
 
 from orion.hub import turn_orchestrator as orch
-from orion.hub.quick_ack import keep_ack, keep_mutter
+from orion.hub.quick_ack import keep_ack
 from orion.schemas.harness_finalize import HarnessInterjectionV1
 
 from test_durable_chat_turn_patch1 import _FakeBus, _FakeRedis, _make_run
@@ -16,24 +16,30 @@ LATER = HarnessInterjectionV1(id="22222222-2222-4222-8222-222222222222", text="a
                               said_at="2026-12-29T10:00:30+00:00", ack="Mm, blue.")
 
 
-def _run(*later: HarnessInterjectionV1, adds: bool | None = None):
+ANSWERED: list = []
+
+
+def _run(*later: HarnessInterjectionV1, adds: bool | None = None, settles: bool | None = None):
     run = _make_run("Both are fine.")
     run.reflection.adds_to_first_reply = adds
+    run.reflection.settles_first_reply = settles
     run.interjections = list(later)
     return run
 
 
 def _save(monkeypatch, run, *, ack: str | None = "Mm, one sec.", durable: bool = True, **extra):
+    import scripts.autopilot_lines as lines_of
     import scripts.settings as hub_settings
 
     monkeypatch.setattr(hub_settings.settings, "PUBLISH_CHAT_HISTORY_LOG", True)
+    monkeypatch.setattr(lines_of.autopilot_lines, "answered", lambda ids, **kw: ANSWERED.append((ids, kw)))
+    ANSWERED.clear()
     bus = _FakeBus(redis=_FakeRedis())
     bus.enabled = True
 
     async def _go() -> None:
         if ack:
             await keep_ack(bus, CHAT, ack)
-            await keep_mutter(bus, CHAT, "Still in the logs.")
         await orch._publish_unified_turn_chat_history(**{**dict(
             bus=bus, correlation_id="attempt-1" if durable else CHAT, session_id="sess-1", user_message="the red one?",
             response_text="Both are fine.", payload={"mode": "orion"}, run=run, client_meta={"kept": "yes"},
@@ -57,16 +63,31 @@ def test_a_reply_that_answers_two_messages_is_one_row_with_both(monkeypatch, dur
     assert len({m.message_id for m in lines}) == 3
     assert lines[1].timestamp == LATER.said_at and lines[0].timestamp != LATER.said_at
     meta = lines[2].client_meta
-    assert meta["interjections"] == [{"id": LATER.id, "said_at": LATER.said_at, "ack": "Mm, blue."}]
+    (item,) = meta["interjections"]
+    assert item == {"id": LATER.id, "said_at": LATER.said_at, "prompt_start": 14, "prompt_chars": 17}
+    assert turn.prompt[item["prompt_start"]:][:item["prompt_chars"]] == "and the blue one?"
+    assert ANSWERED == [([CHAT, LATER.id], {"answered_in": CHAT, "session_id": "sess-1", "settled": None})]
     assert "blue one" not in str(meta), "her words stand in the row, once"
 
 
-def test_the_row_says_that_the_quick_line_was_autopilot(monkeypatch):
-    _, lines = _save(monkeypatch, _run())
-    meta = lines[-1].client_meta
-    assert meta["kept"] == "yes" and "interjections" not in meta
-    assert (meta["quick_ack"]["autopilot"], meta["quick_ack"]["line"]) == (True, "Mm, one sec.")
-    assert [m["line"] for m in meta["quick_ack"]["mutters"]] == ["Still in the logs."]
+def test_a_third_message_is_found_in_the_prompt_too(monkeypatch):
+    third = HarnessInterjectionV1(id="33333333-3333-4333-8333-333333333333", text="é, and the green?\n\nthat too", said_at=LATER.said_at)
+    turn, lines = _save(monkeypatch, _run(LATER, third))
+    found = [turn.prompt[i["prompt_start"]:][:i["prompt_chars"]] for i in lines[-1].client_meta["interjections"]]
+    assert found == [LATER.text, third.text]
+
+
+@pytest.mark.parametrize("settles", [True, False, None])
+def test_the_judges_answer_goes_to_the_line_and_the_line_not_to_the_chat_row(monkeypatch, settles):
+    _, lines = _save(monkeypatch, _run(settles=settles))
+    assert lines[-1].client_meta == {"kept": "yes"}, "one copy of the quick line, in chat_autopilot_line"
+    assert [kw["settled"] for _, kw in ANSWERED] == [settles]
+
+
+@pytest.mark.parametrize("later, adds, marked", [([], False, True), ([], True, False), ([], None, False), ([LATER], False, False)])
+def test_the_row_says_when_only_the_small_note_was_shown(monkeypatch, later, adds, marked):
+    _, lines = _save(monkeypatch, _run(*later, adds=adds))
+    assert lines[-1].client_meta.get("note_only", False) is marked
 
 
 def test_a_turn_without_a_quick_line_is_saved_as_before(monkeypatch):

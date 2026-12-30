@@ -190,7 +190,7 @@ WHERE l.message_id IN (SELECT e.message_id FROM chat_autopilot_line e WHERE e.en
 GROUP BY message_id
 HAVING bool_and(turn_end IS NOT NULL) AND max(ended_at) >= %(lo)s AND max(ended_at) < %(hi)s
   AND bool_or(line IS NOT NULL)
-""", optional_table="chat_autopilot_line"),
+""", optional_table="chat_autopilot_line", waits_for_grant=True),
     SourceQuery("curiosity_run", """
 SELECT d.run_id, d.turn_started_at, d.decided_at, d.arm, d.offered, o.completed_at, o.turn_ok,
   o.n_tested, o.n_moved, o.n_formed

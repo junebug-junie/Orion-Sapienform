@@ -1,0 +1,224 @@
+"""The real migration and the real statements of scripts/autopilot_lines.py, against a throwaway Postgres.
+
+    docker run -d --rm --name pg -e POSTGRES_PASSWORD=t -p 127.0.0.1:55511:5432 postgres:16-alpine
+    ORION_TEST_PG_URI=postgresql://postgres:t@127.0.0.1:55511/postgres pytest tests/test_autopilot_lines_pg.py
+
+It DROPS the tables in DROP below, before and after each test, and creates the roles orion_hub and orion_readonly when they
+are not there.
+"""
+from __future__ import annotations
+
+import asyncio
+import os
+import re
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+import pytest
+
+from scripts.autopilot_lines import AutopilotLines
+
+PG = os.getenv("ORION_TEST_PG_URI", "")
+pytestmark = pytest.mark.skipif(not PG, reason="ORION_TEST_PG_URI not set (throwaway Postgres only)")
+ROOT = Path(__file__).resolve().parents[3]
+SQL = ROOT / "services/orion-sql-db"
+S = "thread-1"
+DROP = "DROP TABLE IF EXISTS chat_autopilot_line, chat_turn_path, chat_history_log, harness_turn_trace, chat_reply_refusal"
+
+
+@pytest.fixture
+def engine():
+    import sqlalchemy
+    engine = sqlalchemy.create_engine(PG.replace("postgresql://", "postgresql+psycopg2://", 1))
+    with engine.begin() as conn:
+        conn.exec_driver_sql(DROP)
+        conn.exec_driver_sql("CREATE TABLE harness_turn_trace (correlation_id varchar)")
+        conn.exec_driver_sql("CREATE TABLE chat_history_log (correlation_id varchar, session_id varchar, prompt text, response text)")
+        for name in ("chat_turn_path_v1", "chat_turn_path_v2", "chat_turn_path_v3"):
+            conn.exec_driver_sql((SQL / f"manual_migration_{name}.sql").read_text().replace("%", "%%"))
+        for _ in range(2):  # the deploy may run it again
+            conn.exec_driver_sql((SQL / "manual_migration_chat_autopilot_line_v1.sql").read_text())
+    yield engine
+    with engine.begin() as conn:
+        conn.exec_driver_sql(DROP)
+    engine.dispose()
+
+
+class World:
+    def __init__(self, engine):
+        self.engine, self.lines = engine, AutopilotLines(engine_getter=lambda: engine)
+
+    def tell(self, message_id, session_id=S):
+        return asyncio.run(self.lines.to_settle(session_id=session_id, message_id=message_id))
+
+    def sweep(self):
+        asyncio.run(self.lines.sweep())
+
+    def rows(self, columns="message_id, line, miss_reason, turn_end, answered_in, settled, told_in"):
+        self.lines._thread.submit(lambda: None).result()
+        with self.engine.connect() as conn:
+            return [tuple(r) for r in conn.exec_driver_sql(f"select {columns} from chat_autopilot_line order by said_at, line_id")]
+
+    def do(self, sql):
+        self.lines._thread.submit(lambda: None).result()
+        with self.engine.begin() as conn:
+            conn.exec_driver_sql(sql)
+
+    def ack(self, message_id, line="I will remind you at four.", why=None, session_id=S):
+        self.lines.ack(message_id, session_id=session_id, line=line, miss_reason=why)
+
+
+@pytest.fixture
+def world(engine, caplog):
+    world = World(engine)
+    yield world
+    world.lines._thread.shutdown(wait=True)
+    assert "autopilot_lines_failed" not in caplog.text and "autopilot_lines_not_read" not in caplog.text
+
+
+def test_a_reply_that_settles_the_ack_and_one_that_does_not(world):
+    """Acceptance check 1."""
+    for message_id, settled in (("kept", True), ("left", False), ("no-judge", None)):
+        world.ack(message_id)
+        world.lines.mutter(message_id, session_id=S, line="Still in the logs.")
+        world.lines.answered([message_id], answered_in=message_id, session_id=S, settled=settled)
+    acks = {r[0]: r[3:6] for r in world.rows() if r[1] != "Still in the logs."}
+    assert acks == {"kept": ("answered", "kept", "reply"), "left": ("answered", "left", "open"), "no-judge": ("answered", "no-judge", "unknown")}
+    assert {r[3:6] for r in world.rows() if r[1] == "Still in the logs."} == {("answered", m, None) for m in acks}
+    assert [(e.line, e.turn_end) for e in world.tell("next")] == [("I will remind you at four.", "answered")], "only the one left standing"
+
+
+def test_a_stopped_turn_comes_back_once(world):
+    """Acceptance check 2, the table's half: stop, the next message is told, the one after it is not."""
+    world.ack("m1")
+    world.do("insert into chat_turn_path (chat_correlation_id, path, session_id, message) values ('m1', 'durable', 'thread-1', 'the  bins, please')")
+    assert world.tell("beside") == [], "its turn still runs"
+    world.lines.ended("m1", "stopped")
+    (told,) = world.tell("m2")
+    assert (told.line, told.turn_end, told.her_message) == ("I will remind you at four.", "stopped", "the  bins, please")
+    assert world.tell("other", session_id="thread-2") == []
+    assert world.tell("beside") == [], "one turn settles it"
+    assert len(world.tell("m2")) == 1, "a second attempt of the same message is told too"
+    world.lines.answered(["m2"], answered_in="m2", session_id=S, settled=None)
+    assert world.rows() == [("m1", "I will remind you at four.", None, "stopped", None, "told_later", "m2")]
+    assert world.tell("m3") == []
+
+
+def test_when_the_turn_that_was_told_dies_too_the_next_one_is_told(world):
+    world.ack("m1")
+    world.lines.ended("m1", "failed")
+    assert len(world.tell("m2")) == 1
+    world.lines.ended("m2", "stopped")    # m2 has no row of its own here: its quick ack was off
+    assert len(world.tell("m3")) == 1
+
+
+def test_at_most_five_at_once_oldest_first_and_the_rest_later(world):
+    for n in range(7):
+        world.ack(f"m{n}", line=f"line {n}")
+        world.lines.ended(f"m{n}", "failed")
+    assert [e.line for e in world.tell("next")] == [f"line {n}" for n in range(5)]
+    world.lines.answered(["next"], answered_in="next", session_id=S, settled=None)
+    assert [e.line for e in world.tell("after")] == ["line 5", "line 6"]
+
+
+@pytest.mark.parametrize("end, comes_back", [("dropped", True), ("declined", False)])
+def test_a_no_is_an_answer_and_a_message_without_a_turn_is_not(world, end, comes_back):
+    world.ack("m1")
+    world.lines.ended("m1", end)
+    assert bool(world.tell("m2")) is comes_back
+
+
+def test_a_miss_is_one_row_with_its_reason_and_never_comes_back(world):
+    """Acceptance check 3."""
+    world.ack("m1", line=None, why="too_slow")
+    world.lines.ended("m1", "failed")
+    assert world.rows("line_id, line, miss_reason, turn_end") == [("ack:m1", None, "too_slow", "failed")]
+    assert world.tell("m2") == []
+
+
+def test_one_reply_that_answers_two_messages_ends_both(world):
+    world.ack("m1", line="one")
+    world.ack("m2", line="two")
+    world.lines.answered(["m1", "m2"], answered_in="m1", session_id=S, settled=True)
+    assert {r[3:6] for r in world.rows()} == {("answered", "m1", "reply")}
+
+
+def test_a_saved_reply_outranks_an_end_that_came_before_it(world):
+    world.ack("m1", session_id=None)
+    world.lines.ended("m1", "failed")
+    world.lines.answered(["m1"], answered_in="m1", session_id=S, settled=True)
+    world.lines.ended("m1", "stopped")
+    assert world.rows("turn_end, settled, session_id") == [("answered", "reply", S)]
+
+
+def test_a_hub_that_starts_again_loses_no_line_and_doubles_none(world, engine):
+    """Acceptance check 4."""
+    for name in ("live", "durable-runs-on", "durable-answered", "durable-stopped", "durable-dead", "new"):
+        world.ack(name, line=name)
+    world.do("update chat_autopilot_line set said_at = now() - interval '20 minutes' where message_id <> 'new'")
+    world.do("insert into chat_turn_path (chat_correlation_id, path, session_id, closed_reason, unanswered_at) values "
+             "('durable-runs-on', 'durable', 's', null, null), ('durable-answered', 'durable', 's', null, null), "
+             "('durable-stopped', 'durable', 's', 'stopped', null), ('durable-dead', 'durable', 's', null, now())")
+    world.do("insert into chat_history_log (correlation_id, prompt, response) values ('durable-answered', 'q', 'a')")
+    again = World(engine)
+    again.ack("live", line="another line")
+    assert dict(again.rows("message_id, line"))["live"] == "live" and len(again.rows()) == 6
+    again.sweep()
+    assert {m: (end, settled) for m, end, settled in again.rows("message_id, turn_end, settled")} == {
+        "live": ("failed", None), "durable-runs-on": (None, None), "durable-answered": ("answered", "unknown"),
+        "durable-stopped": ("stopped", None), "durable-dead": ("failed", None), "new": (None, None)}
+
+
+def test_a_long_live_turn_of_this_hub_is_left_alone(world):
+    world.lines._started = datetime.now(timezone.utc) - timedelta(hours=2)
+    world.ack("m1")
+    world.do("update chat_autopilot_line set said_at = now() - interval '30 minutes'")
+    world.sweep()
+    assert world.rows("turn_end") == [(None,)]
+
+
+def test_hub_writes_it_with_its_own_login_and_orion_reads_it(engine, caplog):
+    import sqlalchemy
+    grants = re.findall(r"^GRANT .* ON public\.(?:chat_autopilot_line|chat_turn_path|chat_history_log) TO orion_hub;$",
+                        (ROOT / "scripts/sql/2026-12-11_create_role_orion_hub.sql").read_text(), re.M)
+    assert len(grants) == 3
+    with engine.begin() as conn:
+        for role in ("orion_hub", "orion_readonly"):
+            conn.exec_driver_sql(f"DO $$ BEGIN CREATE ROLE {role}; EXCEPTION WHEN duplicate_object THEN NULL; END $$")
+        for grant in grants:
+            conn.exec_driver_sql(grant)
+    raw = engine.raw_connection()
+    try:
+        raw.autocommit = True
+        raw.cursor().execute((ROOT / "scripts/sql/2026-12-30_grant_orion_readonly_chat_autopilot_line.sql").read_text())
+    finally:
+        raw.close()
+    as_hub = sqlalchemy.create_engine(engine.url, connect_args={"options": "-c role=orion_hub"})
+    as_orion = sqlalchemy.create_engine(engine.url, connect_args={"options": "-c role=orion_readonly"})
+    try:
+        world = World(as_hub)
+        world.ack("m1")
+        world.lines.ended("m1", "failed")
+        world.sweep()
+        assert len(world.tell("m2")) == 1
+        world.lines.answered(["m2"], answered_in="m2", session_id=S, settled=None)
+        world.lines._thread.submit(lambda: None).result()
+        assert "autopilot_lines" not in caplog.text
+        with as_orion.connect() as conn:
+            named = [c[0] for c in conn.exec_driver_sql("select column_name from information_schema.columns "
+                                                        "where table_name = 'chat_autopilot_line'")]
+            assert len(named) == 13, "every column is in the grant"
+            assert conn.exec_driver_sql("select settled from chat_autopilot_line").scalars().all() == ["told_later"]
+        with pytest.raises(sqlalchemy.exc.ProgrammingError, match="permission denied"), as_orion.begin() as conn:
+            conn.exec_driver_sql("update chat_autopilot_line set line = 'x'")
+    finally:
+        as_hub.dispose()
+        as_orion.dispose()
+
+
+def test_a_database_that_does_not_answer_costs_no_turn(caplog):
+    broken = AutopilotLines(engine_getter=lambda: (_ for _ in ()).throw(RuntimeError("no database")))
+    broken.ack("m1", session_id=S, line="x", miss_reason=None)
+    assert asyncio.run(broken.to_settle(session_id=S, message_id="m2")) == []
+    broken._thread.shutdown(wait=True)
+    assert "autopilot_lines_failed" in caplog.text

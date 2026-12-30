@@ -69,6 +69,21 @@ test('without the quick line on the page the folded reply starts open', { skip }
   assert.equal(reply.querySelector('details').open, true);
 });
 
+test('a turn without a reply says so under its own line, once, and only where there is a line', { skip }, () => {
+  const t = thread();
+  t.show('quick_ack', 'm-1', 'I will look.');
+  t.show('quick_ack', 'm-2', 'On it.');
+  t.show('quick_mutter', 'm-1', 'Reading.');
+  const none = (corr, how) => Q.noAnswer(t.container, corr, how, { document: t.document });
+  assert.match(none('m-1', 'stopped').textContent, /You stopped this turn, so no real answer came/);
+  assert.equal(none('m-1', 'stopped'), null);
+  assert.match(none('m-2', 'failed').textContent, /This turn failed, so no real answer came/);
+  assert.equal(none('m-3', 'failed'), null);
+  const row = Q.rowFor(t.container, 'm-1');
+  assert.equal(row.lastElementChild.className, 'om-quick-none');
+  assert.match(row.dataset.mdSource, /^I will look\.\nReading\.\nYou stopped/); // the car panel mirrors it
+});
+
 function voice() {
   const v = { blocked: null, at: 0, played: [] };
   v.asides = Q.createAsides({ blockedBy: () => v.blocked, play: (clip) => { v.played.push(clip.corr); v.blocked = 'voice_busy'; }, now: () => v.at });

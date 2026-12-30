@@ -50,7 +50,7 @@ def _tool(cmd):
 
 
 def _task(**kw):
-    base = dict(task_id="curiosity-x", kind="curiosity", source="s", user_message="Investigate.",
+    base = dict(task_id="curiosity-x", kind="curiosity", source="s", user_message="Investigate.", origin="system",
                 stance_prompt="stance prompt", tools=["Bash"], timeout_sec=60.0, write_claim_check=True)
     base.update(kw)
     return ReplayTaskV1(**base)

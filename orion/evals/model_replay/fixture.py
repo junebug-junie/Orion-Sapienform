@@ -1,7 +1,8 @@
 """The committed replay task set: what each task is, where it came from, and how it is scored.
 
 A task is frozen at extraction time (`scripts/extract_model_replay_fixture.py`) from real history,
-so a replay months later asks both models the exact same thing. The fixture holds only what the
+so a replay months later asks both models the exact same thing. A task marked
+``redacted`` uses brackets in places, so it is not the extracted prompt word for word. The fixture holds only what the
 task needs: the prompt the model saw (or the inputs to rebuild it with production code), the
 historical outcome for orientation, and nothing else from the source rows.
 """
@@ -15,9 +16,20 @@ from typing import Literal, Optional
 
 from pydantic import BaseModel, ConfigDict, Field
 
-FIXTURE_PATH = Path(__file__).resolve().parent / "fixtures" / "tasks.v1.jsonl"
+FIXTURE_PATH = Path(__file__).resolve().parent / "fixtures" / "tasks.v2.jsonl"
+# sha256 of the text of every redacted task: a fresh extract never matches those tasks,
+# so this is what notices a change to them.
+REPLACED_TEXT_PATH = FIXTURE_PATH.with_name("tasks.v2.replaced.json")
+# The tasks whose stance prompt no longer matches today's template: a hash of each frozen text, and of the lived answers.
+TEMPLATE_DRIFT_PATH = FIXTURE_PATH.with_name("tasks.v2.template_drift.json")
 
 TaskKind = Literal["curiosity", "self_sense", "reading", "stance_react"]
+
+# The state of user_message (and so of stance_prompt):
+#   mixed           brackets stand in for some of the text; the rest is as extracted.
+#   needs_brackets  a fresh extract of a curiosity brief; never committed as it is.
+#   system          built by Orion's own code, and as extracted.
+TextOrigin = Literal["mixed", "needs_brackets", "system"]
 
 # Tool surfaces, mirroring orion/harness/fcc_motor.py build_claude_argv: reading turns get
 # WebFetch/WebSearch only (`--tools WebFetch,WebSearch`); every other harness turn gets the
@@ -62,13 +74,15 @@ class ReplayTaskV1(BaseModel):
     # A validation error names the field, not its value: a fresh extract can hold private chat.
     model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
 
-    schema_version: Literal["model_replay.task.v1"] = "model_replay.task.v1"
+    schema_version: Literal["model_replay.task.v2"] = "model_replay.task.v2"
     task_id: str
     kind: TaskKind
     source: str                         # e.g. durable_admission_runs:d4db8c2bacb4
     # The user message of the turn: the frozen curiosity brief, the self-sense question, the
     # reading stage-1 prompt, or (stance_react tasks) the user_message the stance pass assesses.
     user_message: str
+    origin: TextOrigin
+    redacted: bool = False              # true: the text uses brackets, or a dream link was left out
     # stance_react tasks: the full rendered stance prompt (orion/cognition/prompts/stance_react.j2).
     # Harness tasks: the stance prompt rendered for this user_message; the replay runs it first,
     # exactly as execute_unified_turn does, and builds the harness prompt from the model's own
@@ -115,6 +129,10 @@ def read_fixture(path: Path = FIXTURE_PATH) -> tuple[list[ReplayTaskV1], str]:
     if len(ids) != len(set(ids)):
         raise ValueError("duplicate task_id in fixture")
     return tasks, hashlib.sha256(raw).hexdigest()
+
+
+def text_sha256(task: ReplayTaskV1) -> str:
+    return hashlib.sha256(json.dumps([task.user_message, task.stance_prompt]).encode()).hexdigest()
 
 
 def dump_tasks(tasks: list[ReplayTaskV1], path: Path = FIXTURE_PATH) -> None:

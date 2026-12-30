@@ -149,7 +149,7 @@ A second, independent review followed, also by hand because the skill was not av
   - Fix: only links to pages that exist are shown.
   - Evidence: `test_the_map_names_no_made_up_link_of_a_page_whose_turn_is_not_known_to_be_clean`
 
-After these fixes: orion/emergence, dig, ways, pursuit, harness, memory pages 2726 passed, 3 skipped; orion-durable-runs 2039 passed, 674 skipped (no database). The replay in "Evals run" was made before these fixes and was not run again.
+After these fixes: orion/emergence, dig, ways, pursuit, harness, memory pages 2726 passed, 3 skipped; orion-durable-runs 2039 passed, 674 skipped (no database). The replay was run again after these fixes, with and without the wiki: same result as in "Evals run".
 
 ## Restart required
 

@@ -60,6 +60,11 @@ About 98 % of the rows in `vision_percept_expectation` were unnamed cars or `lab
 If the bands cannot be read at night, both entries wait and the read is tried three times. After that they go out
 without the bands, and their first line says that those guesses could not be read. The entry never says "not enough days" about the street as a whole.
 
+**The seam in the vision record.** The first `issued_at` in `street_band_forecast` is the date. From then on
+`vision.percept_expectation` ("guesses about what I'll see next") is named individuals only, about 2 % of the rows it
+had, and `vision.street_bands` starts. Its record is a different mix before and after, so a change across that date is
+not Orion getting better or worse. The session that checks the deploy writes the date here: not deployed yet.
+
 ## Not in it
 
 No weekday or weekend split (the hourly test showed no clear gain), no weather, no night, no doorbell camera, no change
@@ -74,4 +79,11 @@ to the "caught my attention" score.
    `decided=0` in the note marks such a day. The self-monitor reads only the 1: this faculty measures writing the entry.
 4. After 14 days, log loss is lower than the flat guess, for people, dogs and the mail truck each on its own. A kind that
    does not beat it is dropped from `SUBJECTS`: no chance in the entries and nothing to the surprise node. If people and
-   the mail truck both fail, the model is retired. (Orion's review: dogs were not in this rule.)
+   the mail truck both fail, the model is retired. (Orion's review: dogs were not in this rule.) Only this check compares
+   with the flat guess. The self-monitor (`vision.street_bands`) asks whether the stated chances hold, so "reliable"
+   there is not proof of skill. The pull request that drops a kind writes the date, the kind and its numbers here. If the
+   model is retired, it also adds `vision.street_bands` to `UNGRADEABLE` in `orion/self_monitor/catalog.py`, with
+   "dropped" and the date, so it never reads as never tried. The graded rows stay.
+
+The session that carries PR #6078 checks 1 to 3 after Juniper's pull and posts the rows on the pull request, with one
+real `select` of the granted columns as `orion_readonly`. Check 4 is due 14 days after the first graded day.

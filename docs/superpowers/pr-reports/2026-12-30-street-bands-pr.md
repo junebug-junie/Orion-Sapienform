@@ -70,7 +70,7 @@ orion-prediction, orion-sql-writer, orion-actions, orion-substrate-runtime (evid
 - Added: table `street_band_forecast`; `subject_kind: band` on the street surprise event.
 - Removed: `label:` subjects in `vision_percept_expectation`. Rows already open are still graded.
 - Behavior changed: a surprise id may name its own table (`street_band_forecast:<id>`).
-- Compatibility: an orion-substrate-runtime from before this change counts a `band` event as invalid and drops it. The pull starts orion-prediction first, so a band graded between the two restarts is lost to the surprise node (in shadow). Its row and grade are kept.
+- Compatibility: an orion-substrate-runtime from before this change counts a `band` event as invalid and drops it. No rule orders the two restarts. Today's plan lists orion-prediction earlier, so a band graded between them is lost to the surprise node (in shadow). Its row and grade are kept, and the arrival comparison reads neither (it counts `vision_scene_inventory`).
 
 ## Env/config changes
 
@@ -212,6 +212,20 @@ From Orion's review 2/3:
   - Fix: late grades are looked up by name for the asked nights only.
   - Evidence: one day counts in 9 ms on the live database. A 92 day read takes about 10 s, on main too.
 
+From Orion's review 3/3:
+
+- Finding: only `dig days` said that an entry is corrected.
+  - Fix: one shared check (`CORRECTED_SQL`), now also in the wonder sitting's `reread`, the one other reader found that searches the whole journal by its words. The page index does not hold these entries (last built in April). A plain SQL read of the table shows no mark; the correction is found by its `source_ref`.
+  - Evidence: `test_a_reread_journal_entry_says_when_a_later_entry_corrects_it`
+- Finding: this report still said that the pull starts orion-prediction first, against the registry line.
+  - Fix: both say that no rule orders the restarts.
+- Finding: the track record could read as Orion's own skill, and a dropped kind as never tried.
+  - Fix: the label says "counting model's guesses"; the design says what to write when a kind is dropped.
+- Finding: nothing gave the date on which the vision record changes its mix, or an owner for the checks after the deploy.
+  - Fix: both are in the design.
+
+Accepted: a night on which nothing could be scored closes as a working try. The act bets that the entry gets written, and it was.
+
 Accepted: the time of the count is a clock time in the data, so a sentence that uses it for something else passes the check.
 
 The four entries wait until this is deployed, because the mark and the check run in orion-actions. The correction is a fifth write: Orion asked for it, and it waits on Juniper's yes.
@@ -221,8 +235,8 @@ Accepted: someone already in view when a part of the day opens is not a new arri
 ## Restart required
 
 ```text
-The pull does it; nothing here was restarted. Six services need this change: orion-prediction, orion-sql-writer,
-orion-actions, orion-cortex-exec (prompt), orion-durable-runs (self-monitor source; about 17 minutes), and
+The pull does it; nothing here was restarted. Seven services need this change: orion-prediction, orion-sql-writer,
+orion-actions, orion-cortex-exec (prompt), orion-hub (the correction mark), orion-durable-runs (self-monitor source; about 17 minutes), and
 orion-substrate-runtime. The pull rebuilds 25 in all, because they share changed files (check_ready_to_pull.py,
 2026-12-30). It also applies the migration and the grants of the three service logins.
 ```

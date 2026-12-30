@@ -98,7 +98,7 @@ def test_a_grade_written_late_counts_under_its_own_night():
     sql = days.counts_sql(a, b)   # by name, for the asked nights only: the cost must not grow with the journal
     assert "source_ref IN ('walkway_grade:walkway:2026-12-21', 'walkway_grade:walkway:2026-12-21:correction')" in sql
     assert "walkway_grade:walkway:2026-12-22" not in sql and "source_ref LIKE" not in sql
-    assert "[corrected by a later entry]" in days.entries_sql(a, b)
+    assert days.CORRECTED_SQL in days.entries_sql(a, b) and "[corrected by a later entry]" in days.entries_sql(a, b)
 
 
 def test_cmd_days_prints_each_day_cites_ids_and_writes_the_full_file(tmp_path: Path, monkeypatch):

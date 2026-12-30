@@ -75,6 +75,11 @@ _JAT = ("(CASE WHEN source_ref ~ '^walkway_grade:[a-z]+:2[0-9]{3}-(0[1-9]|1[0-2]
         f"((left({_NIGHT}, 8) || '01 23:59')::timestamp + (right({_NIGHT}, 2)::int - 1) * interval '1 day') "
         "AT TIME ZONE 'America/Denver') ELSE created_at END)")
 _JDAY = _DAY.format(col=_JAT)
+# True for an entry that a later entry corrects (scripts/backfill_walkway_grade_nights.py --correct). The first entry is never
+# changed, so every reader that shows its words to Orion selects this and says so: here, and Hub's wonder hand ``reread``.
+CORRECTED_SQL = ("(source_ref LIKE 'walkway_grade:%' AND EXISTS (SELECT 1 FROM journal_entries c "
+                 "WHERE c.source_ref = journal_entries.source_ref || ':correction'))")
+CORRECTED_WORDS = "corrected by a later entry"
 # chat_history_log.created_at is a timestamp without time zone holding UTC (the DB runs in UTC)
 _CDAY = _DAY.format(col="created_at AT TIME ZONE 'UTC'")
 
@@ -108,9 +113,7 @@ def entries_sql(a: str, b: str) -> str:
     """The written kinds whole; each high-volume kind as SAMPLES_PER_DAY rows spread over the day."""
     hv = ", ".join(f"'{k}'" for k in HIGH_VOLUME)
     body = f"left(regexp_replace(body, '[[:space:]]+', ' ', 'g'), {BODY_CHARS})"
-    # An entry with a correction beside it says so, or a reader who sees only the first one would trust it.
-    title = ("coalesce(title, '') || CASE WHEN source_ref LIKE 'walkway_grade:%' AND EXISTS (SELECT 1 FROM journal_entries c "
-             "WHERE c.source_ref = journal_entries.source_ref || ':correction') THEN ' [corrected by a later entry]' ELSE '' END")
+    title = f"coalesce(title, '') || CASE WHEN {CORRECTED_SQL} THEN ' [{CORRECTED_WORDS}]' ELSE '' END"
     return f"""
 SELECT entry_id, created_at, coalesce(source_kind, '?') AS kind, {title} AS title, {body} AS body
   FROM journal_entries

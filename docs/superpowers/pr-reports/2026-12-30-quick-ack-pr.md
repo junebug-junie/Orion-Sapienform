@@ -118,7 +118,7 @@ services/orion-hub/evals/continuer_browser.py: all checks pass in Chromium, Fire
 Firefox and WebKit ran in the Playwright image with a silent sound card: this host has no sound output.
 ```
 
-The words of the two prompts were read by one session: 90 calls on invented messages. Juniper then set a new frame for the ack; 39 calls with it answered, and 12 got a 503 from the gateway, which was busy. The reworded prompt had 66 more calls after Orion's first review: none failed and none was over 12 words. By one session's reading, 6 promised an act ("will remind you about the fern soon") and 2 claimed to be doing something that nobody was doing. There is no standing eval of the lines, on purpose. The design says that nothing grades them.
+The words of the two prompts were read by one session: 90 calls on invented messages. Juniper then set a new frame for the ack; 39 calls with it answered, and 12 got a 503 from the gateway, which was busy. The reworded prompt had 66 more calls after Orion's first review: none failed and none was over 12 words. Juniper saw these numbers and approved the prompt as it is. By one session's reading, 6 promised an act ("will remind you about the fern soon") and 2 claimed to be doing something that nobody was doing. There is no standing eval of the lines, on purpose. The design says that nothing grades them.
 
 ## Docker/build/smoke checks
 

@@ -26,24 +26,23 @@ MAX_PAGES_SHOWN = 2
 ALLOWED_HOOK_TURN_KINDS: frozenset[str] = frozenset({
     "chat",
     "pursuit",
+    "pursuit-marked",
     "session_roundup",
+    "session_roundup.orion_turn",
     "intention_carry",
     "endogenous_outreach",
-    "consult",
+    "consult_orion_turn",
 })
 
 
 def is_hook_turn_allowed(workflow: str | None) -> bool:
     """True only for the named turn kinds in section 3; new/unknown workflows get no reminder."""
-    if not workflow:
-        return False
-    w = workflow.strip()
-    if w in ALLOWED_HOOK_TURN_KINDS:
-        return True
-    for prefix in ("session_roundup:", "intention_carry:", "consult_orion_turn", "pursuit"):
-        if w.startswith(prefix):
-            return True
-    return False
+    return (workflow or "").strip().split(":", 1)[0] in ALLOWED_HOOK_TURN_KINDS
+
+
+def is_review_turn(workflow: str | None) -> bool:
+    """Orion's round-up of pull requests and coding-session messages. A marked pursuit is not one."""
+    return (workflow or "").strip().split(":", 1)[0] in ("session_roundup", "session_roundup.orion_turn")
 
 
 def _parse_iso(ts: Any) -> datetime | None:
@@ -70,15 +69,10 @@ def _lower80(successes: float, failures: float, *, from_juniper: bool = False) -
 
 
 def _in_cooldown(events: list[dict[str, Any]], spot: str, now: datetime) -> bool:
-    """14-day cooldown in one spot after a skip, or two unanswered offers (where can_answer=True)."""
+    """14-day cooldown in one spot after a skip, or two offers that code recorded as ``unanswered`` when their turn finished.
+    An offer with no closing row (a killed process, a review turn) is no silence."""
     cutoff = now - timedelta(days=COOLDOWN_DAYS)
     spot_events = [e for e in events if (e.get("spot") or "") == spot]
-    # Any use/skip/could_not_answer in the same turn answers/excuses that turn's offer.
-    answered_turns = {
-        str(e.get("turn_id") or "")
-        for e in events
-        if e.get("event") in ("used", "skipped", "could_not_answer")
-    }
     recent_unanswered = 0
     for e in spot_events:
         at = _parse_iso(e.get("at"))
@@ -86,9 +80,8 @@ def _in_cooldown(events: list[dict[str, Any]], spot: str, now: datetime) -> bool
             continue
         if e.get("event") == "skipped":
             return True
-        if e.get("event") == "offered" and e.get("can_answer", True):
-            if str(e.get("turn_id") or "") not in answered_turns:
-                recent_unanswered += 1
+        if e.get("event") == "unanswered":
+            recent_unanswered += 1
     return recent_unanswered >= 2
 
 
@@ -124,11 +117,13 @@ def select_reminders(
     now: datetime | None = None,
     max_ways: int = MAX_WAYS_SHOWN,
     max_pages: int = MAX_PAGES_SHOWN,
+    review_turn: bool = False,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """Return (chosen_ways, chosen_pages) for this spot.
 
     Exact matches only (refs -> pages + 1-hop links; shapes -> ways). No text similarity.
     Marked/unjudged pages and ways, rested ways, how-i-am ways, and already-shown ways are never returned.
+    In a review turn, a way tied to nothing but pull requests is not returned either.
     """
     if is_map_quiet(root):
         return [], []
@@ -174,6 +169,8 @@ def select_reminders(
             continue
         way_ats = set(info.get("at") or ())
         way_shapes = set(info.get("shapes") or ())
+        if review_turn and way_ats and not way_shapes and all(a.startswith("pr:") for a in way_ats):
+            continue
         matched_spot: str | None = None
         for r in sorted(ref_set):
             if r in way_ats:

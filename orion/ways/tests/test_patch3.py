@@ -1,5 +1,5 @@
-"""Patch 3 tests: PostToolUse hook, Door 2 shapes, chat-start/pursuit-start reminders,
-way_moment temporal self, daily letter, dreams, Prime, weekly sitting, and Hub ways/map API.
+"""Patch 3 tests: PostToolUse hook, Door 2 shapes, chat-start reminders,
+way_moment temporal self, daily letter, map sitting, and Hub ways/map API.
 """
 from __future__ import annotations
 
@@ -12,14 +12,12 @@ import pytest
 from orion.fcc.map_reminder_hook import handle_post_tool_use, hook_entry
 from orion.harness.prefix import compile_harness_prefix
 from orion.orion_day.ways_day import WAYS_HEADING, gather_ways_day, strip_ways_section_for_self_now, ways_section
-from orion.prime.ways import PrimeWayMoveV1, ways_for_concern
 from orion.temporal_self.now import HELD_FROM_READERS, now_label
 from orion.temporal_self.sources import adapt
-from orion.ways.chat_start import build_chat_start_reminder, build_pursuit_start_reminder, extract_chat_named_refs
-from orion.ways.dream_material import way_pairs_at_same_spot
+from orion.ways.chat_start import build_chat_start_reminder, extract_chat_named_refs
 from orion.ways.moments import read_way_moments
 from orion.ways.record import add_about, append_way_event, finalize_turn_offers, way_stats
-from orion.ways.sitting import ask_sitting, build_weekly_sitting, decline_sitting, sitting_due
+from orion.ways.sitting import ask_sitting, build_weekly_sitting, decline_sitting, load_sitting_state
 
 
 def _seed_clean_way(root: Path, slug: str, title: str, *, ref: str | None = None, shape: str | None = None, written: str = "2026-12-29T06:00:00Z") -> None:
@@ -125,21 +123,9 @@ def test_chat_start_reminder_max_two_lines_titles_only_and_switches_off(tmp_path
     from orion.ways.spot import _in_cooldown
     from orion.ways.record import way_events
     finalize_turn_offers(root, turn_id="t-chat-1", completed=False)
-    append_way_event(root, "offered", "w1", turn_id="t-cut-2", spot="pr:6014", can_answer=True)
+    append_way_event(root, "offered", "w1", turn_id="t-cut-2", spot="pr:6014")
     finalize_turn_offers(root, turn_id="t-cut-2", completed=False)
     assert not _in_cooldown(way_events(root, "w1"), "pr:6014", datetime.now(timezone.utc))
-
-    # Pursuit start supports Door 2 shapes.
-    pblock = build_pursuit_start_reminder(
-        pursuit_id="pursuit_0123456789ab", shapes=["back_after_rest"],
-        turn_id="t-p1", wiki_root=root,
-        pages_by_slug={
-            "w1": {"slug": "w1", "kind": "way", "title": "First way title", "links": [], "shapes": ["back_after_rest"], "topic": "thing"},
-        },
-        clean_slugs={"w1"},
-        environ={"ORION_WAYS_ENABLED": "true", "ORION_MAP_REMINDER_ENABLED": "true"},
-    )
-    assert pblock == "On your map: [[w1]] First way title"
 
 
 def test_way_moment_temporal_self_and_curiosity_hold(tmp_path: Path) -> None:
@@ -186,7 +172,7 @@ def test_daily_letter_ways_section_and_self_now_strip(tmp_path: Path) -> None:
     assert gather_ways_day(root, lo, hi, environ={"ORION_WAYS_ENABLED": "0"}) is None
 
 
-def test_dream_pairs_prime_ways_and_weekly_sitting_brake(tmp_path: Path) -> None:
+def test_map_sitting_names_and_two_decline_brake(tmp_path: Path) -> None:
     root = tmp_path / "wiki"
     _seed_clean_way(root, "way-a", "Way A", ref="pr:6014")
     _seed_clean_way(root, "way-b", "Way B", ref="pr:6014")
@@ -197,29 +183,15 @@ def test_dream_pairs_prime_ways_and_weekly_sitting_brake(tmp_path: Path) -> None
     }
     clean = {"way-a", "way-b"}
 
-    # Dreams: pair of clean ways at same spot.
-    pairs = way_pairs_at_same_spot(root, pages_by_slug=pages, clean_slugs=clean, environ={"ORION_WAYS_ENABLED": "true"})
-    assert len(pairs) == 1 and pairs[0]["spot"] == "pr:6014"
-
-    # Prime: sees clean ways for concern, move schema validates.
-    chosen, block = ways_for_concern(root, refs=["pr:6014"], pages_by_slug=pages, clean_slugs=clean, environ={"ORION_WAYS_ENABLED": "true"})
-    assert len(chosen) >= 1 and block.startswith("ON YOUR MAP")
-    move = PrimeWayMoveV1(kind="use_way", slug="way-a", turn_id="t-prime", spot="pr:6014", expect="works")
-    assert move.kind == "use_way"
-
     # Weekly sitting: names loose ends, blank spots, marked ways; never unanswered reminders; 2-decline brake.
     now = datetime(2026, 12, 29, 8, 0, tzinfo=timezone.utc)
-    assert sitting_due(root, now=now, environ={"ORION_WAYS_ENABLED": "true"}) is True
     sit = build_weekly_sitting(root, pages_by_slug=pages, clean_slugs=clean, now=now, environ={"ORION_WAYS_ENABLED": "true"})
     assert "missing-spot" in sit["blank_spots"]
     assert "marked-w" in sit["marked_ways"]
     assert "way-b" in sit["loose_ends"]
-    assert sitting_due(root, now=now + timedelta(days=3), environ={"ORION_WAYS_ENABLED": "true"}) is False
-    assert sitting_due(root, now=now + timedelta(days=8), environ={"ORION_WAYS_ENABLED": "true"}) is True
 
     decline_sitting(root, now=now)
-    assert sitting_due(root, now=now + timedelta(days=8), environ={"ORION_WAYS_ENABLED": "true"}) is True
     decline_sitting(root, now=now + timedelta(days=8))
-    assert sitting_due(root, now=now + timedelta(days=30), environ={"ORION_WAYS_ENABLED": "true"}) is False
+    assert load_sitting_state(root)["paused_until_asked"] is True
     ask_sitting(root)
-    assert sitting_due(root, now=now + timedelta(days=30), environ={"ORION_WAYS_ENABLED": "true"}) is True
+    assert load_sitting_state(root)["paused_until_asked"] is False

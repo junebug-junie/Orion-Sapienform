@@ -1333,7 +1333,7 @@ def open_page(slug: str, environ: dict | None = None, marks: Optional[Marks] = N
         lines.append(
             f"record (not a fair comparison): offered={st['offered']} used={st['used']} "
             f"(prompted={st['prompted_used']}, unprompted={st['unprompted_used']}) "
-            f"skipped={st['skipped']} unanswered={st['unanswered']} "
+            f"skipped={st['skipped']} unanswered={st['unanswered']} could-not-answer={st['could_not_answer']} "
             f"worked={st['worked']} did-not={st['did_not']} cannot-tell={st['cannot_tell']} expired={st['expired']}"
         )
         settled_parts = ([f"code={st['code_settled']}"] if st["code_settled"] else []) + [

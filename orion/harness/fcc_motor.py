@@ -796,6 +796,7 @@ def _build_subprocess_env(
     n_ctx: Optional[int] = None,
     gpu_lease: dict | None = None,
     chat_reply: bool = False,
+    turn_workflow: Optional[str] = None,
     correlation_id: Optional[str] = None,
     gh_read_only: bool = False,
     gh_no_merge: bool = False,
@@ -822,10 +823,9 @@ def _build_subprocess_env(
         env[TURN_CORRELATION_ENV] = corr
     else:
         env.pop(TURN_CORRELATION_ENV, None)
-    if chat_reply:
-        env["ORION_TURN_WORKFLOW"] = "chat"
-    elif gh_read_only:
-        env["ORION_TURN_WORKFLOW"] = "session_roundup"
+    label = "chat" if chat_reply else str(turn_workflow or "").strip()
+    if label:
+        env["ORION_TURN_WORKFLOW"] = label
     else:
         env.pop("ORION_TURN_WORKFLOW", None)
     if gpu_lease is not None:
@@ -1175,6 +1175,7 @@ async def run_fcc_turn(
     gpu_lease: dict | None = None,
     pool_state: Mapping[str, Any] | None = None,
     chat_reply: bool = False,
+    turn_workflow: str | None = None,
     resume_key: str | None = None,
     task_anchor: str | None = None,
     gh_read_only: bool = False,
@@ -1459,6 +1460,7 @@ async def run_fcc_turn(
         drive_kwargs["task_anchor_chars"] = len(task_anchor)
     spawn_env = _build_subprocess_env(
         chat_reply=chat_reply,
+        turn_workflow=turn_workflow,
         gpu_lease=gpu_lease,
         correlation_id=correlation_id,
         n_ctx=lane_n_ctx,

@@ -32,7 +32,7 @@ def wiki(tmp_path, monkeypatch):
     monkeypatch.setenv("HARNESS_FCC_WORKING_NOTES_DIR", str(tmp_path / "notes"))
     monkeypatch.setenv("ORION_WAYS_ENABLED", "true")
     monkeypatch.setenv("ORION_MAP_REMINDER_ENABLED", "true")
-    append_way_event(root, "offered", "a-way", turn_id="turn-1", spot="s", can_answer=True)
+    append_way_event(root, "offered", "a-way", turn_id="turn-1", spot="s")
     return root
 
 
@@ -54,11 +54,11 @@ async def _run(motor, turn_id: str = "turn-1", **request_fields) -> None:
     [
         ({"type": "error", "error": "synthetic stop", "error_code": "test"}, ["offered", "could_not_answer"]),
         ({"type": "final", "llm_response": "Prompt is too long"}, ["offered", "could_not_answer"]),
-        ({"type": "final", "llm_response": "A finished answer."}, ["offered"]),
+        ({"type": "final", "llm_response": "A finished answer."}, ["offered", "unanswered"]),
     ],
     ids=["cut-off", "context-overflow", "finished"],
 )
-async def test_turn_end_closes_offers_only_when_the_turn_could_not_answer(wiki, caplog, event, expected):
+async def test_turn_end_closes_each_offer_and_says_if_the_turn_could_answer(wiki, caplog, event, expected):
     async def motor(**_kwargs):
         yield event
 
@@ -66,8 +66,8 @@ async def test_turn_end_closes_offers_only_when_the_turn_could_not_answer(wiki, 
         await _run(motor)
 
     assert "ways_finalize_turn_offers_failed" not in caplog.text
-    closed = len(expected) - 1
-    could_answer = "false" if closed else "true"
+    closed = 1
+    could_answer = "true" if expected[-1] == "unanswered" else "false"
     assert f"ways_turn_end corr=turn-1 lane=read reminder=on could_answer={could_answer} closed={closed}" in caplog.text
     assert [r["event"] for r in way_events(wiki)] == expected
 
@@ -110,7 +110,7 @@ async def test_a_turn_cut_by_a_governor_restart_closes_its_offers(wiki):
     ids=["context-overflow", "finished-in-silence"],
 )
 async def test_two_overflowed_turns_never_rest_a_way_and_two_silent_ones_do(wiki, reply, rested):
-    append_way_event(wiki, "offered", "a-way", turn_id="turn-2", spot="s", can_answer=True)
+    append_way_event(wiki, "offered", "a-way", turn_id="turn-2", spot="s")
 
     async def motor(**_kwargs):
         yield {"type": "final", "llm_response": reply}
@@ -163,10 +163,10 @@ async def test_the_turn_end_line_says_when_orion_quieted_the_map(wiki, caplog):
 
 @pytest.mark.asyncio
 async def test_closed_counts_each_open_offer_of_this_turn_only(wiki, caplog):
-    append_way_event(wiki, "offered", "b-way", turn_id="turn-1", spot="s", can_answer=True)
-    append_way_event(wiki, "offered", "c-way", turn_id="turn-1", spot="s", can_answer=True)
+    append_way_event(wiki, "offered", "b-way", turn_id="turn-1", spot="s")
+    append_way_event(wiki, "offered", "c-way", turn_id="turn-1", spot="s")
     append_way_event(wiki, "skipped", "c-way", turn_id="turn-1", spot="s")
-    append_way_event(wiki, "offered", "a-way", turn_id="other", spot="s", can_answer=True)
+    append_way_event(wiki, "offered", "a-way", turn_id="other", spot="s")
 
     with caplog.at_level(logging.INFO):
         await _run(_cut_off)
@@ -218,3 +218,51 @@ async def test_a_turn_that_dies_before_the_motor_offered_nothing(wiki, chat_star
         await _run(_cut_off, **chat_start_way)
 
     assert _pr_way_events(wiki) == []
+
+
+@pytest.mark.asyncio
+async def test_silence_in_a_finished_review_turn_is_no_answer(wiki):
+    """Juniper's yes of 2026-12-30, issue #6048: silence while Orion reviews never rests a way."""
+    for tid in ("rev-1", "rev-2"):
+        append_way_event(wiki, "offered", "r-way", turn_id=tid, spot="pr:1", review=True)
+
+        async def motor(**_kwargs):
+            yield {"type": "final", "llm_response": "NO QUESTIONS"}
+
+        await _run(motor, tid)
+
+    assert [r["event"] for r in way_events(wiki, "r-way")] == ["offered", "offered"]
+    assert _in_cooldown(way_events(wiki, "r-way"), "pr:1", datetime.now(timezone.utc)) is False
+
+
+@pytest.mark.parametrize(
+    ("workflow", "origin", "label", "reminded"),
+    [
+        (None, "juniper", "chat", True),
+        ("session_roundup:r1", None, "session_roundup", True),
+        ("pursuit:pursuit_aaaaaaaaaaaa", "orion", "pursuit", True),
+        ("pursuit-marked:pursuit_aaaaaaaaaaaa", "orion", "pursuit-marked", True),
+        ("intention_carry:c1", None, "intention_carry", True),
+        ("endogenous_outreach", None, "endogenous_outreach", True),
+        ("consult_orion_turn:t1", None, "consult_orion_turn", True),
+        ("world_pulse_read", None, "world_pulse_read", False),
+        ("curiosity_investigation", "orion", "curiosity_investigation", False),
+        (None, None, None, False),
+    ],
+)
+def test_each_kind_of_turn_carries_its_own_label_into_the_shell(monkeypatch, workflow, origin, label, reminded):
+    from types import SimpleNamespace
+
+    from orion.harness.fcc_motor import _build_subprocess_env
+    from orion.harness.runner import is_chat_reply_request, is_gh_read_only_request, turn_workflow_label
+    from orion.ways.spot import is_hook_turn_allowed, is_review_turn
+
+    monkeypatch.setenv("ORION_TURN_WORKFLOW", "left-over")
+    request = SimpleNamespace(workflow=workflow, utterance_origin=origin)
+    env = _build_subprocess_env(
+        fcc_server_url="http://x", auth_token="t", chat_reply=is_chat_reply_request(request),
+        turn_workflow=turn_workflow_label(request), gh_read_only=is_gh_read_only_request(request),
+    )
+    assert env.get("ORION_TURN_WORKFLOW") == label
+    assert is_hook_turn_allowed(label) is reminded
+    assert is_review_turn(label) is (label == "session_roundup")

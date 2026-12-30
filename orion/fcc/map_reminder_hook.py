@@ -24,6 +24,7 @@ from orion.ways.record import (
 from orion.ways.spot import (
     format_reminder_lines,
     is_hook_turn_allowed,
+    is_review_turn,
     select_reminders,
 )
 
@@ -109,6 +110,7 @@ def reminders_for_tool_call(
         refs=refs,
         shapes=shape_list,
         shown_this_turn=shown_this_turn,
+        review_turn=is_review_turn(workflow),
     )
     if not ways and not pages:
         return []
@@ -128,7 +130,8 @@ def reminders_for_tool_call(
                 turn_id=turn_id,
                 spot=w.get("matched_spot"),
                 seat=w.get("seat"),
-                can_answer=True,
+                by="code",
+                review=is_review_turn(workflow) or None,
             )
 
     return format_reminder_lines(ways, pages)

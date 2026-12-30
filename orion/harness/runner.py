@@ -285,6 +285,14 @@ def is_gh_read_only_request(request: Any) -> bool:
     return workflow == SESSION_ROUNDUP_WORKFLOW or workflow.startswith(SESSION_ROUNDUP_WORKFLOW + ":")
 
 
+def turn_workflow_label(request: Any) -> str | None:
+    """The kind of turn, for ``ORION_TURN_WORKFLOW`` in its shell: Hub's source tag without its id. The map reminder hook
+    decides by it, and refuses a kind it does not know (orion/ways/spot.py is_hook_turn_allowed)."""
+    if is_chat_reply_request(request):
+        return "chat"
+    return str(getattr(request, "workflow", None) or "").strip().split(":", 1)[0] or None
+
+
 def is_gh_no_merge_request(request: Any) -> bool:
     """True for Orion's fix turn on their own pull request (source tag ``orion_pr_fix:<run_id>``): it may push and
     comment, and the gh shim refuses to merge (Orion, PR #6041 r2 Q2). Only Juniper merges."""
@@ -378,6 +386,7 @@ async def default_fcc_runner(
     gpu_lease: dict[str, Any] | None = None,
     pool_state: dict[str, Any] | None = None,
     chat_reply: bool = False,
+    turn_workflow: str | None = None,
     resume_key: str | None = None,
     task_anchor: str | None = None,
     gh_read_only: bool = False,
@@ -396,6 +405,7 @@ async def default_fcc_runner(
     fcc_workspace = chosen if chosen is not None else os.environ.get("HARNESS_FCC_WORKSPACE", os.getcwd())
     async for event in run_fcc_turn(
         chat_reply=chat_reply,
+        turn_workflow=turn_workflow,
         gpu_lease=gpu_lease,
         pool_state=pool_state,
         resume_key=resume_key,
@@ -828,6 +838,7 @@ class HarnessRunner:
                 # Only a Juniper-originated Hub chat reply. Passed only when true so
                 # custom fcc_runner callables that predate it keep working.
                 **({"chat_reply": True} if is_chat_reply_request(request) else {}),
+                **({"turn_workflow": label} if (label := turn_workflow_label(request)) else {}),
                 # Round-up turns are read-only on GitHub. Passed only when true, as above.
                 **({"gh_read_only": True} if is_gh_read_only_request(request) else {}),
                 **({"gh_no_merge": True} if is_gh_no_merge_request(request) else {}),

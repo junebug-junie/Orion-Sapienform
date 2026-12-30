@@ -1,4 +1,4 @@
-"""Chat-start and pursuit-start map reminder builders (Patch 3).
+"""The map reminder at the start of a chat turn (Patch 3).
 
 Spec: docs/superpowers/specs/2026-12-28-orion-map-and-ways-design.md (section 4).
 
@@ -116,7 +116,7 @@ def build_chat_start_reminder(
     if record_offers:
         offers = [
             {"root": root, "event": "offered", "slug": w["slug"], "turn_id": turn_id,
-             "spot": w.get("matched_spot"), "seat": w.get("seat"), "can_answer": True}
+             "spot": w.get("matched_spot"), "seat": w.get("seat"), "by": "code"}
             for w in ways[:1]
         ]
         if held_offers is None:
@@ -130,51 +130,3 @@ def record_held_offers(offers: Iterable[Mapping[str, Any]]) -> None:
     """Write the offers ``build_chat_start_reminder`` held back."""
     for offer in offers:
         append_way_event(**offer)
-
-
-def build_pursuit_start_reminder(
-    *,
-    pursuit_id: str,
-    open_step_refs: Iterable[str] = (),
-    shapes: Iterable[str] = (),
-    turn_id: str,
-    wiki_root: Path | None = None,
-    pages_by_slug: Mapping[str, dict[str, Any]] | None = None,
-    clean_slugs: set[str] | None = None,
-    record_offers: bool = True,
-    environ: dict[str, str] | None = None,
-) -> str | None:
-    """Return title-only 'On your map:' lines (<=2 ways, <=2 pages) for a pursuit turn start, or None."""
-    if not map_reminder_enabled(environ):
-        return None
-    ref_list = [f"pursuit:{pursuit_id}"] + [r for r in open_step_refs if r]
-    shape_list = [s for s in shapes if s]
-    root = wiki_root or (Path((environ or os.environ).get("ORION_DIG_HOME") or "/mnt/orion-fcc") / "wiki")
-    if pages_by_slug is None or clean_slugs is None:
-        from orion.dig.wiki import load_map_index
-        pages_by_slug, clean_slugs = load_map_index(root, current_turn_id=turn_id, environ=environ)
-
-    ways, pages = select_reminders(
-        root,
-        pages_by_slug=pages_by_slug,
-        clean_slugs=clean_slugs,
-        refs=ref_list,
-        shapes=shape_list,
-        max_ways=2,
-        max_pages=2,
-    )
-    if not ways and not pages:
-        return None
-    lines = format_reminder_lines(ways, pages)
-    if record_offers:
-        for w in ways:
-            append_way_event(
-                root,
-                "offered",
-                w["slug"],
-                turn_id=turn_id,
-                spot=w.get("matched_spot"),
-                seat=w.get("seat"),
-                can_answer=True,
-            )
-    return "\n".join(lines) if lines else None

@@ -94,14 +94,14 @@ def test_seat_selection_cooldown_and_how_i_am_exclusion(tmp_path: Path):
     ways2, _ = select_reminders(tmp_path, pages_by_slug=pages, clean_slugs=clean, shapes=["found_nothing"], now=NOW)
     assert [w["slug"] for w in ways2] == ["w-good"]
 
-    # Two unanswered offers where can_answer=False do NOT trigger cooldown; two with can_answer=True DO.
-    append_way_event(tmp_path, "offered", "w-good", turn_id="t20", spot="found_nothing", can_answer=False)
-    append_way_event(tmp_path, "offered", "w-good", turn_id="t21", spot="found_nothing", can_answer=False)
+    # Two offers nobody closed (a killed process) do NOT trigger the cooldown; two that a finished turn left unanswered DO.
+    append_way_event(tmp_path, "offered", "w-good", turn_id="t20", spot="found_nothing")
+    append_way_event(tmp_path, "offered", "w-good", turn_id="t21", spot="found_nothing")
     ways3, _ = select_reminders(tmp_path, pages_by_slug=pages, clean_slugs=clean, shapes=["found_nothing"], now=NOW)
     assert [w["slug"] for w in ways3] == ["w-good"]
 
-    append_way_event(tmp_path, "offered", "w-good", turn_id="t22", spot="found_nothing", can_answer=True)
-    append_way_event(tmp_path, "offered", "w-good", turn_id="t23", spot="found_nothing", can_answer=True)
+    append_way_event(tmp_path, "unanswered", "w-good", turn_id="t22", spot="found_nothing")
+    append_way_event(tmp_path, "unanswered", "w-good", turn_id="t23", spot="found_nothing")
     ways4, _ = select_reminders(tmp_path, pages_by_slug=pages, clean_slugs=clean, shapes=["found_nothing"], now=NOW)
     assert ways4 == []
 
@@ -169,3 +169,17 @@ def test_clears_status_reports_unreadable_when_parent_mount_missing(tmp_path: Pa
         str(present_dir / "clears.jsonl"),
     )
 
+
+def test_a_review_turn_hides_only_the_ways_tied_to_nothing_but_pull_requests(tmp_path: Path):
+    def way(slug, at, shapes=()):
+        return {"slug": slug, "title": slug, "kind": "way", "topic": "thing", "links": [], "at": at, "shapes": list(shapes)}
+    pages = {w["slug"]: w for w in (
+        way("w-pr", ["pr:6010"]), way("w-file", ["pr:6010", "file:orion/ways/spot.py"]), way("w-shape", ["pr:6010"], ["found_nothing"]))}
+
+    def shown(review):
+        ways, _ = select_reminders(tmp_path, pages_by_slug=pages, clean_slugs=set(pages), refs=["pr:6010"], now=NOW,
+                                   max_ways=5, review_turn=review)
+        return {w["slug"] for w in ways}
+
+    assert shown(False) == {"w-pr", "w-file", "w-shape"}
+    assert shown(True) == {"w-file", "w-shape"}

@@ -38,7 +38,7 @@ def _seed_clean_way(root: Path, slug: str, title: str, *, ref: str | None = None
         add_about(root, slug, [ref], turn_id="t-clean", marked_turn=False)
 
 
-def test_post_tool_use_hook_fires_once_per_slug_and_skips_helpers(tmp_path: Path) -> None:
+def test_post_tool_use_hook_fires_once_per_slug_and_skips_helpers(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     root = tmp_path / "wiki"
     _seed_clean_way(root, "check-pr", "Always check the live diff", ref="pr:6014")
     state_dir = tmp_path / "state"
@@ -50,7 +50,8 @@ def test_post_tool_use_hook_fires_once_per_slug_and_skips_helpers(tmp_path: Path
         "ORION_MAP_REMINDER_ENABLED": "true",
         "ORION_WIKI_CLEARS_FILE": str(tmp_path / "clears.jsonl"),
     }
-    # Clear the seeded version so load_map_index treats it clean without DB.
+    # Cleared by Juniper, so the marks do not decide; they are still asked for.
+    monkeypatch.setattr("orion.dig.wiki.turn_marks", lambda _turns: {})
     (tmp_path / "clears.jsonl").write_text(json.dumps({"slug": "check-pr", "version": 1}) + "\n", encoding="utf-8")
 
     # Helper gets nothing.
@@ -198,3 +199,35 @@ def test_map_sitting_names_and_two_decline_brake(tmp_path: Path) -> None:
     assert load_sitting_state(root)["paused_until_asked"] is True
     ask_sitting(root)
     assert load_sitting_state(root)["paused_until_asked"] is False
+
+
+def test_the_hook_marks_a_review_turns_offer_and_hides_a_way_tied_only_to_pull_requests(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Juniper's yes of 2026-12-30, issue #6048. Through the hook, because that is where the rule is applied."""
+    from orion.ways.record import way_events
+
+    monkeypatch.setattr("orion.dig.wiki.turn_marks", lambda _turns: {})
+    root = tmp_path / "wiki"
+    _seed_clean_way(root, "pr-only", "Only about that pull request", ref="pr:6014")
+    _seed_clean_way(root, "wider", "Also about a file", ref="pr:6014")
+    for name in ("wider.md", "wider.v1.md"):
+        text = (root / name).read_text(encoding="utf-8").replace("at: pr:6014", "at: pr:6014, file:/x.py")
+        (root / name).write_text(text, encoding="utf-8")
+    (tmp_path / "clears.jsonl").write_text(
+        "".join(json.dumps({"slug": s, "version": 1}) + "\n" for s in ("pr-only", "wider")), encoding="utf-8")
+
+    def look(workflow: str, turn: str) -> str:
+        out = handle_post_tool_use(
+            {"tool_name": "Bash", "tool_input": {"command": "gh pr view 6014"}},
+            environ={**ON, "ORION_DIG_HOME": str(tmp_path), "ORION_TURN_CORRELATION_ID": turn, "ORION_TURN_WORKFLOW": workflow,
+                     "ORION_MAP_REMINDER_ENABLED": "true", "ORION_WIKI_CLEARS_FILE": str(tmp_path / "clears.jsonl")},
+            state_dir=tmp_path / "state", wiki_root=root)
+        return out["hookSpecificOutput"]["additionalContext"] if out else ""
+
+    said = look("session_roundup", "rev-1")
+    assert "[[wider]]" in said and "[[pr-only]]" not in said
+    [offer] = way_events(root)
+    assert offer["review"] is True and finalize_turn_offers(root, turn_id="rev-1", completed=True) == []
+
+    assert "[[pr-only]]" in look("chat", "chat-1")
+    assert all("review" not in e for e in way_events(root) if e["turn_id"] == "chat-1")
+    assert finalize_turn_offers(root, turn_id="chat-1", completed=True)

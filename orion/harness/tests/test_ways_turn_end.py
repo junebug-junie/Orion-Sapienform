@@ -347,3 +347,39 @@ async def test_a_chat_start_knows_what_the_last_turn_touched_and_never_what_a_me
 
     assert seen == [[], ["pr:6014", "file:/x/notes.md"], []]
     assert [k for k in redis.rows if "last_turn_refs" in k] == []
+
+
+@pytest.mark.asyncio
+async def test_a_second_cancel_during_the_refs_write_does_not_cost_the_working_notes(wiki, monkeypatch):
+    from orion.harness import runner as runner_module
+
+    settled: list[str] = []
+    writing, started = asyncio.Event(), asyncio.Event()
+
+    async def settle(_self, **kwargs):
+        settled.append(kwargs["correlation_id"])
+
+    async def slow_write(*_args, **_kwargs):
+        writing.set()
+        await asyncio.sleep(60)
+
+    monkeypatch.setattr(HarnessRunner, "_settle_working_notes", settle)
+    monkeypatch.setattr(runner_module, "publish_last_turn_refs", slow_write)
+    monkeypatch.setattr(runner_module, "is_chat_reply_request", lambda _request: True)
+    monkeypatch.setattr(runner_module.working_notes, "enabled", lambda: True)
+
+    async def motor(**_kwargs):
+        started.set()
+        await asyncio.sleep(60)
+        yield  # pragma: no cover -- makes this an async generator
+
+    thought = make_thought()
+    turn = asyncio.create_task(_run(motor, thought_event=thought.model_copy(update={"session_id": "sess-1"})))
+    await asyncio.wait_for(started.wait(), 10)
+    turn.cancel()
+    await asyncio.wait_for(writing.wait(), 10)
+    turn.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await turn
+
+    assert settled == ["turn-1"]

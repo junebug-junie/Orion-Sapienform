@@ -1103,7 +1103,6 @@ class HarnessRunner:
                             turn_workflow_label(request) or "none", take_turn_checks(str(request.correlation_id or "")))
             except Exception:  # noqa: BLE001 -- never break turn finalization
                 logger.warning("ways_finalize_turn_offers_failed corr=%s", request.correlation_id, exc_info=True)
-            await publish_last_turn_refs(self.bus, session_id=refs_session, refs=turn_refs.refs())
             if notes_on:
                 # Success, error event, or an exception/cancel out of the loop: always harvest.
                 await asyncio.shield(self._settle_working_notes(
@@ -1114,6 +1113,8 @@ class HarnessRunner:
                     outside_content=outside_seen,
                     second_hand=second_hand_seen,
                 ))
+            # After the notes: a second cancel here must not cost them.
+            await publish_last_turn_refs(self.bus, session_id=refs_session, refs=turn_refs.refs())
 
         reading_receipts = reading_tracker.outcomes()
         grounded_draft = enforce_reading_receipt_grounding(draft_text, reading_receipts)

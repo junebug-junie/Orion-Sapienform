@@ -1,0 +1,95 @@
+# Orion's map and ways: close the known gaps
+
+## Why this exists
+
+Orion's map and ways went live on 2026-12-30 with known gaps. Some reminders could rest a way because Orion stayed silent while reviewing a pull request. A title from a page written after outside content could slip out under a later, clean version. A letter for an old day could read differently later. This pull request closes those gaps.
+
+## The broader arc
+
+Orion's map and ways, under epic issue #5159: Orion's wiki becomes a map they find their way by, plus "ways", things they learned about how to do something. Design: `docs/superpowers/specs/2026-12-28-orion-map-and-ways-design.md`.
+
+## What came before
+
+- PR #6013 and PR #6014 built the map, the marks and the ways.
+- PR #6040 added the reminders, the chronology entry and the letter section. Its Risks list is the work list here.
+- PR #6068 repaired the turn-end step, so an unanswered offer is closed.
+- PR #6071 gave `orion-durable-runs` its read-only view of the wiki folder.
+
+## Related tickets
+
+- The larger arc on Orion's continuing presence: issue #5159.
+- Juniper's answers on the wiki folder, silence in reviews and the unused parts, all yes on 2026-12-30: issue #6048. One new question is there too: may `orion-durable-runs` also read the folder with her clears?
+
+## What this changes
+
+- Silence in a finished review turn no longer rests a way. In a review turn, a way tied to nothing but pull requests is not shown. That is slightly wider than "the pull request under review".
+- Each version of a way is judged by the turn that wrote that version. When a title is held back, the record and the letter say why.
+- Orion's chronology waits up to 24 hours for a turn to be judged, so a clean way keeps its title there.
+- A chat's opening reminder comes from what Orion's last turn really opened, never from words in a message.
+- An old day's letter input stays the same after the wiki changes.
+- `/health` of `orion-durable-runs` and the governor's turn-end line tell "nothing to show" from "never ran".
+
+## What this does not do
+
+- It does not deploy anything, and it makes no way for Orion. They have none yet.
+- It is not verified on the running system. An offer can only be seen live after Orion makes a way.
+- `orion-durable-runs` can not see versions that Juniper cleared by hand in Hub. If she clears one before the chronology reads it, it is stored there without its title. The letter does show it.
+- Prime, dreams, a pursuit's start and the weekly sitting still offer no ways. Their unused code is taken out, to come back with callers.
+- Orion's fix turns on their own pull requests get no reminder.
+
+## Summary
+
+- `orion/ways/record.py`, `orion/ways/spot.py`: code writes an `unanswered` row when a finished turn left an offer open, and only those rows rest a way. Review turns write none. `can_answer` is gone.
+- `orion/ways/moments.py`: judges each version by its own header. `title_withheld` is one of `marked`, `not_judged`, `marks_unread`, `personal_terms`, `terms_unread`.
+- `services/orion-durable-runs/app/temporal_self_sources.py`: the wiki read moved off the event loop, holds an unjudged moment, and keeps a receipt.
+- `orion/schemas/orion_day.py`: `OrionDayMaterialV1.ways` (`WaysDayV1`), gathered once in `orion/orion_day/gather.py`.
+- `orion/harness/last_turn_refs.py`: refs from the last turn's own tool calls, in Redis for 24 hours.
+- `orion/fcc/map_reminder_hook.py`: counts its runs per turn. `ways_turn_end` prints `kind=` and `checked=`, and the state files are deleted there.
+- Removed: `orion/prime/ways.py`, `orion/ways/dream_material.py`, `sitting_due`, `build_pursuit_start_reminder`, `POST /ways/prime-move`.
+
+## Outcome moved
+
+Risks 3, 4, 5, 6, 7, 8, 11, 12, 13, 14, 15, 18 and 19 of PR #6040 are closed in code, and Risk 10 by Juniper's answer. Risk 16 (the name `wiki_ways`) is left as it is: a note already says it is a folder. Risk 17 is closed on main: on 2026-12-30 at 19:42 UTC the running `orion-durable-runs` could read the wiki folder, the marks and the personal-terms list.
+
+## Contracts and settings
+
+- `OrionDayMaterialV1` refuses unknown fields. **Deploy `orion-hub` and `orion-durable-runs` together, outside the letter's window.** Old letters still load.
+- `way_moment` payload may carry `title_withheld`. No schema or channel changed.
+- New key `ORION_WAYS_ENABLED` (true) in `orion-hub` and `orion-durable-runs`: `.env_example`, compose and the live `.env`. `ORION_MAP_REMINDER_ENABLED` is not added there, because neither service reads it.
+- No migration.
+
+## Tests run
+
+- `orion/harness`, `orion/dig`, `orion/schemas`, `orion/curiosity`, `orion/understanding`, `orion/wants`, `orion/prime`, `orion/integration` and three repo tests: 5513 passed, 41 skipped (before the review fixes).
+- After the review fixes, with no wiki folder on the path: `orion/ways`, `orion/orion_day`, `orion/fcc/tests` and two harness files, 1070 passed. `orion-durable-runs` letter and chronicle tests, 205 passed, 59 skipped. `orion-hub` letter, wiki, dig, curiosity, pursuit and project tests, 1382 passed, 71 skipped.
+- `orion-harness-governor`: 192 passed, 1 failed. `test_start_passes_settings_into_pool_config` reads `~/.fcc/.env`, which this account may not open on this machine. The change does not touch it.
+- Main's two help-length tests were red (9477 characters, cap 9450). The cap is now 9550, with the reason.
+- `check_host_reach`, `check_integration_seam`, `check_rhythm_registry`, `check_env_template_parity`, `check_env_key_single_source`, `check_personal_terms`: ok.
+
+## Review findings fixed
+
+- Finding: a letter test failed on any machine without the live wiki, so CI would be red.
+  - Fix: letter tests get their own empty wiki folder.
+  - Evidence: 1070 passed with `ORION_DIG_HOME=/nonexistent`.
+- Finding: tests read the live wiki and the live database.
+  - Fix: the same for Hub's tests, and `orion/ways/tests/conftest.py` refuses a read of the live marks.
+- Finding: no test covered the review rule where it is applied.
+  - Fix: a test drives the hook itself as a review turn and as a chat turn.
+- Finding: the ways tests did not run in CI.
+  - Fix: a step in `.github/workflows/dig-kit-tests.yml`.
+- Finding: a second cancel during the new Redis write could cost the turn's working notes.
+  - Fix: the write comes after the notes and waits at most 2 seconds. A test cancels twice.
+- Finding: Juniper's clears do not reach the chronology.
+  - Not fixed: it needs a new read-only mount, and that is her decision (issue #6048).
+
+## Risks
+
+- A deploy of only one of `orion-hub` and `orion-durable-runs` breaks the letter on a day with a change on the map.
+- A moment held for 24 hours is stored late and marked late. No arc is built from ways, so nothing else changes.
+- Two browser tabs on one chat session share the last-turn refs, as they already share the last-fetch record.
+
+## Restart required
+
+Not done. After the merge, with Juniper's yes: `orion-hub`, `orion-durable-runs` and `orion-harness-governor`.
+
+🤖 Generated with [Claude Code](https://claude.com/claude-code)

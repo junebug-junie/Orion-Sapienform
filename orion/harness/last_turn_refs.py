@@ -10,6 +10,7 @@ nothing, because "the last turn" is one turn. Never raises.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 from typing import Any
@@ -22,6 +23,7 @@ logger = logging.getLogger("orion.harness.last_turn_refs")
 _KEY_PREFIX = "orion:harness:last_turn_refs"
 TTL_SEC = 24 * 3600
 MAX_REFS = 40
+REDIS_WAIT_SEC = 2.0  # both calls sit in a chat turn's path, and the client's own timeout is 60 s
 
 
 class TurnRefs:
@@ -51,9 +53,9 @@ async def publish_last_turn_refs(bus: Any, *, session_id: str | None, refs: list
     key = f"{_KEY_PREFIX}:{session_id}"
     try:
         if refs:
-            await bus.redis.setex(key, TTL_SEC, json.dumps(refs))
+            await asyncio.wait_for(bus.redis.setex(key, TTL_SEC, json.dumps(refs)), REDIS_WAIT_SEC)
         else:
-            await bus.redis.delete(key)
+            await asyncio.wait_for(bus.redis.delete(key), REDIS_WAIT_SEC)
     except Exception:  # noqa: BLE001 -- the record is never worth a failed turn
         logger.warning("last_turn_refs_write_failed key=%s", key, exc_info=True)
 
@@ -63,7 +65,7 @@ async def read_last_turn_refs(bus: Any, *, session_id: str | None) -> list[str]:
         return []
     key = f"{_KEY_PREFIX}:{session_id}"
     try:
-        raw = await bus.redis.get(key)
+        raw = await asyncio.wait_for(bus.redis.get(key), REDIS_WAIT_SEC)
         parsed = json.loads(raw) if raw else []
     except Exception:  # noqa: BLE001 -- no record means no reminder
         logger.warning("last_turn_refs_read_failed key=%s", key, exc_info=True)

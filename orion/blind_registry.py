@@ -386,7 +386,7 @@ DRAW_USERS: dict[str, tuple[str, ...]] = {
                  "services/orion-mind/app/prime_loop.py:PrimeRuntime._question_arm",
                  "services/orion-mind/app/prime_loop.py:PrimeRuntime._regulate"),
     "holdback_arm": ("services/orion-durable-runs/app/personality_values.py:PersonalityValues.term",),
-    "next_loss": ("orion/self_tests/store.py:draw_start",),
+    "next_loss": ("orion/self_tests/store.py:_draw",),
     "night_seed": ("services/orion-prediction/app/town_hold.py:plan_night",),
     "plan_night": ("services/orion-prediction/app/town_hold.py:TownHoldRunner._run_night",
                    "services/orion-prediction/app/town_hold.py:TownHoldRunner.preview",

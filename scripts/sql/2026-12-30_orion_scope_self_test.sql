@@ -17,10 +17,14 @@ CREATE OR REPLACE VIEW orion_scope.orion_self_test AS
          t.stopped_by, t.answer
     FROM public.orion_self_test t;
 COMMENT ON VIEW orion_scope.orion_self_test IS 'Tests on your own mind: what some runs go without, how many of each eight, which way you expect novelty to move, and the answer once a test has ended. Which run drew what is hidden until then. The runs no test may touch are listed in orion/self_tests/never_touch.py.';
-CREATE OR REPLACE VIEW orion_scope.orion_self_test_draw AS
-  SELECT d.run_id, d.test_id, d.nth, d.drawn_at, d.kind, d.block, d.place, d.lost
-    FROM public.orion_self_test_draw d
-    JOIN public.orion_self_test t ON t.test_id = d.test_id AND t.ended_at IS NOT NULL;
+-- A reader's own filter must not run on rows this view hides: an error, or the row counts of EXPLAIN ANALYZE, would tell a draw.
+-- security_barrier stops only the error. OFFSET 0 keeps the filter outside, which stops both (orion/self_tests/tests/test_store_pg.py).
+CREATE OR REPLACE VIEW orion_scope.orion_self_test_draw WITH (security_barrier) AS
+  SELECT s.* FROM (
+    SELECT d.run_id, d.test_id, d.nth, d.drawn_at, d.kind, d.block, d.place, d.lost
+      FROM public.orion_self_test_draw d
+      JOIN public.orion_self_test t ON t.test_id = d.test_id AND t.ended_at IS NOT NULL
+    OFFSET 0) s;
 COMMENT ON VIEW orion_scope.orion_self_test_draw IS 'Which of your runs went without the feed, for tests that have ended.';
 REVOKE ALL ON public.orion_self_test_draw FROM orion_readonly;
 REVOKE ALL ON public.orion_self_test FROM orion_readonly;

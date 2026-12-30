@@ -17,7 +17,7 @@ Each new test needs its own yes from Juniper. The code will not draw without one
 
 ## Checks done first, 2026-12-30
 
-**Can it give an answer?** Replayed on the 621 starts of 45 days since 2026-11-15. 488 of them may draw. 601 have the novelty score that `curiosity_finding_register` already stores for a finding. The real draw, the real list of runs that are never touched, and the real grading, 4,000 times each (`orion/self_tests/evals/run_replay_eval.py`). An effect is in standard deviations **within each kind of run**: the spread of open curiosity runs for those, the spread of self-inquiry runs for those. The bar is 2.5%. The share is how often the difference passes the bar.
+**Can it give an answer?** Replayed on the 621 starts of 45 days since 2026-11-15. 488 of them may draw. 601 have the novelty score that `curiosity_finding_register` already stores for a finding. The real draw, the real list of runs that are never touched, and the real grading, 4,000 times each (`orion/self_tests/evals/run_replay_eval.py`). Eight weeks are longer than the 45 days, so some starts count twice. An effect is in standard deviations **within each kind of run**: the spread of open curiosity runs for those, the spread of self-inquiry runs for those. The bar is 2.5%. The share is how often the difference passes the bar.
 
 | Rate | Without the feed in 8 weeks | Usual runs compared | No effect | 0.2 | 0.3 | 0.4 | 0.5 |
 |---|---|---|---|---|---|---|---|
@@ -44,9 +44,9 @@ Each new test needs its own yes from Juniper. The code will not draw without one
 2. **Feed** means the section "What your other organs lived since your last run". It is not read in that run, so nothing is marked as shown. The moments stay unread and come up in the next one.
 3. **Not shown is not locked.** Orion can still look anything up. The question is what being shown it does.
 4. **Never touched.** One list, with the reason for each line, in `orion/self_tests/never_touch.py`. It is decided before the draw. A run on it gets the prompt it would have had, and is not counted:
-   - Juniper's runs, urgent runs, forced runs, and runs that go on with a question an earlier run left.
+   - Juniper's runs, urgent runs, forced runs, and runs whose question was handed over by an earlier run or by Prime.
    - "Who am I now?", body, anatomy, naming, voice and showing questions. These are all the runs that write a self page. No run of these two kinds writes a core page: the nightly fold does.
-   - Every question the self-sense grader is read from. Its turns are shown the answers to all seven pinned questions, so all seven are on the list.
+   - Self-inquiry runs on any question the self-sense grader is read from. Its turns are shown the answers to all seven pinned questions, so all seven are on the list.
 5. **If the draw or its record fails, the run is a normal one** and is left out of the test.
 
 What each question of the self-sense grader is read from:
@@ -106,6 +106,10 @@ Checked on 2026-12-30, in the stored prompts of 93 curiosity turns of six days, 
 - Orion can also look the moments up. That is wanted (rule 3).
 
 So the test as it stands asks what being shown the feed section does. It does not ask what knowing the recent moments does. The wiring waits until it is decided which of the two is asked.
+
+## Open: an open curiosity run can revise a pinned answer
+
+Rule 4 looks at the question a run is asked. An open curiosity run has no such question, but it is shown up to five of Orion's lived questions and may revise an answer (`services/orion-hub/scripts/curiosity_investigation.py`). Since 2026-11-15 such runs stored four revisions of pinned answers that the self-sense grader's turns are shown. So rule 4 does not fully protect those answers from a run that drew. Not decided yet. The simple way: in every run that draws, with the feed or without it, leave the pinned questions out of that list.
 
 ## Acceptance checks
 

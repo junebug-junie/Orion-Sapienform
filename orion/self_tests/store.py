@@ -4,6 +4,7 @@ Nothing calls this yet. The caller will be Hub, where a run starts. ``pool`` is 
 """
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 from dataclasses import asdict
@@ -19,16 +20,19 @@ logger = logging.getLogger("orion.self_tests")
 RUNS_FOR = timedelta(weeks=8)
 SCORES_SETTLE = timedelta(days=1)   # the last run still has to finish and get its score
 LOCK = 32911230                     # one draw, start or end at a time (issue #3291, 12-30)
+WAIT_SEC = 3.0                      # the longest a run waits for its draw. Then it is a usual run
 
 OPEN_SQL = ("SELECT test_id, losses, started_at FROM orion_self_test WHERE yes_at IS NOT NULL AND ended_at IS NULL "
             "AND (ends_at IS NULL OR ends_at > $1) ORDER BY created_at, test_id LIMIT 1")
 BLOCK_SQL = ("SELECT block, lost FROM orion_self_test_draw WHERE test_id = $1 AND kind = $2 AND block = "
              "(SELECT max(block) FROM orion_self_test_draw WHERE test_id = $1 AND kind = $2) ORDER BY place")
 # Counted beside the answer, never used to decide it: whether the nearest earlier writing is Orion's own of the 14 days before,
+# (the corpus dates only the letters, so the others get the date of the run that wrote them),
 # and how many of the numbers the run stated held on their first re-check.
 ROWS_SQL = """
 SELECT d.run_id, d.nth, d.kind, d.block, d.place, d.lost, r.novelty,
-       (SELECT max(c.written_at) >= d.drawn_at - interval '14 days' FROM curiosity_novelty_corpus c WHERE c.ref = r.nearest_ref) AS repeats,
+       (SELECT max(coalesce(c.written_at, w.created_at)) >= d.drawn_at - interval '14 days' FROM curiosity_novelty_corpus c
+        LEFT JOIN curiosity_finding_register w ON w.run_id = c.run_id WHERE c.ref = r.nearest_ref) AS repeats,
        k.stated, k.held
 FROM orion_self_test_draw d
 LEFT JOIN curiosity_finding_register r USING (run_id)
@@ -61,43 +65,53 @@ async def say_yes(pool: Any, test_id: str) -> bool:
 async def draw_start(pool: Any, run_id: str, facts: RunFacts, *, now: Optional[datetime] = None) -> bool:
     """True: this run goes without the feed. The draw is stored before it is returned.
 
-    Any failure gives a usual run and no record. The same run asked twice gets its first draw."""
+    Any failure, and a wait of more than WAIT_SEC, gives a usual run and no record. The same run asked twice gets its first draw, until
+    its test is stopped: from then on nothing is left out."""
     try:
-        if reason(facts):
-            return False
-        now = now or datetime.now(timezone.utc)
-        async with pool.acquire() as conn, conn.transaction():
-            await conn.execute("SELECT pg_advisory_xact_lock($1)", LOCK)
-            had = await conn.fetchval("SELECT lost FROM orion_self_test_draw WHERE run_id = $1", run_id)
-            if had is not None:
-                return had
-            test = await conn.fetchrow(OPEN_SQL, now)
-            if test is None:
-                return False
-            rows = await conn.fetch(BLOCK_SQL, test["test_id"], facts.kind)
-            going_on = 0 < len(rows) < BLOCK
-            block = rows[0]["block"] + (not going_on) if rows else 0
-            so_far = [r["lost"] for r in rows] if going_on else []
-            lost = next_loss(so_far, test["losses"])
-            await conn.execute("INSERT INTO orion_self_test_draw (run_id, test_id, nth, drawn_at, kind, block, place, lost) SELECT $1, $2, "
-                               "coalesce(max(nth) + 1, 0), $3, $4, $5, $6, $7 FROM orion_self_test_draw WHERE test_id = $2",
-                               run_id, test["test_id"], now, facts.kind, block, len(so_far), lost)
-            if test["started_at"] is None:
-                await conn.execute("UPDATE orion_self_test SET started_at = $2, ends_at = $3 WHERE test_id = $1",
-                                   test["test_id"], now, now + RUNS_FOR)
-        return lost
+        return await asyncio.wait_for(_draw(pool, run_id, facts, now or datetime.now(timezone.utc)), WAIT_SEC)
     except Exception as exc:  # noqa: BLE001 -- a test must never cost Orion a run
         # No run id and no draw here: Orion can read the logs.
         logger.warning("orion_self_test_draw_failed %s", type(exc).__name__)
         return False
 
 
-async def note_shuffle(pool: Any, run_id: str, shown_id: str) -> None:
+async def _draw(pool: Any, run_id: str, facts: RunFacts, now: datetime) -> bool:
+    why = reason(facts)
+    async with pool.acquire() as conn, conn.transaction():
+        await conn.execute("SELECT pg_advisory_xact_lock($1)", LOCK)
+        had = await conn.fetchrow("SELECT d.lost, t.ended_at FROM orion_self_test_draw d JOIN orion_self_test t USING (test_id) "
+                                  "WHERE d.run_id = $1", run_id)
+        if had is not None:
+            return had["lost"] and had["ended_at"] is None
+        if why:
+            return False
+        test = await conn.fetchrow(OPEN_SQL, now)
+        if test is None:
+            return False
+        rows = await conn.fetch(BLOCK_SQL, test["test_id"], facts.kind)
+        going_on = 0 < len(rows) < BLOCK
+        block = rows[0]["block"] + (not going_on) if rows else 0
+        so_far = [r["lost"] for r in rows] if going_on else []
+        lost = next_loss(so_far, test["losses"])
+        await conn.execute("INSERT INTO orion_self_test_draw (run_id, test_id, nth, drawn_at, kind, block, place, lost) SELECT $1, $2, "
+                           "coalesce(max(nth) + 1, 0), $3, $4, $5, $6, $7 FROM orion_self_test_draw WHERE test_id = $2",
+                           run_id, test["test_id"], now, facts.kind, block, len(so_far), lost)
+        if test["started_at"] is None:
+            await conn.execute("UPDATE orion_self_test SET started_at = $2, ends_at = $3 WHERE test_id = $1",
+                               test["test_id"], now, now + RUNS_FOR)
+    return lost
+
+
+async def note_shuffle(pool: Any, run_id: str, shown_id: Optional[str]) -> None:
     """Keep with the draw whether this run's feed was one of the shuffled ones (issue #5155), so the two draws can be checked against
-    each other. A run without a feed has none. The mark itself is deleted after a while."""
+    each other. A run without a feed has none. The mark itself is deleted after a while.
+
+    Call it for every run that asked for a draw, also for one without the feed. Any login can read how many rows of a table were
+    changed, so a run that is skipped here would show its draw."""
     try:
-        await pool.execute("UPDATE orion_self_test_draw SET feed_shuffled = (SELECT s.shuffled FROM experience_shown_shuffle s WHERE s.shown_id = $2) "
-                           "WHERE run_id = $1 AND NOT lost", run_id, shown_id)
+        await pool.execute("UPDATE orion_self_test_draw d SET feed_shuffled = CASE WHEN d.lost THEN NULL ELSE s.shuffled END "
+                           "FROM (SELECT (SELECT shuffled FROM experience_shown_shuffle WHERE shown_id = $2) AS shuffled) s "
+                           "WHERE d.run_id = $1", run_id, shown_id or "")
     except Exception as exc:  # noqa: BLE001 -- a check is never worth a run
         logger.warning("orion_self_test_shuffle_unknown %s", type(exc).__name__)
 
@@ -140,8 +154,8 @@ async def answer_test(pool: Any, test_id: str, reached: Reached, *, now: Optiona
         if test is None or test["ends_at"] is None or now < test["ends_at"] + SCORES_SETTLE:
             return None
         rows = await conn.fetch(ROWS_SQL, test_id)
-        got = grade([Start(r["nth"], r["kind"], r["block"], r["place"], r["lost"], r["novelty"]) for r in rows], test["expects"],
-                    losses=test["losses"])
+        starts = [Start(r["nth"], r["kind"], r["block"], r["place"], r["lost"], r["novelty"]) for r in rows]
+        got = await asyncio.to_thread(grade, starts, test["expects"], losses=test["losses"])
         beside = _beside(rows, await reached(conn, test["started_at"], now))
         answer = {**asdict(got), "beside": beside, "words": [*got.words(), *_beside_words(beside)]}
         await conn.execute("UPDATE orion_self_test SET answer = $2::jsonb, ended_at = $3 WHERE test_id = $1", test_id, json.dumps(answer), now)

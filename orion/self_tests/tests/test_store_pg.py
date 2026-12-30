@@ -136,7 +136,10 @@ def test_the_shuffle_of_a_feed_is_kept_with_the_draw_and_a_run_without_a_feed_ha
         lost = [await store.draw_start(pool, f"r{i}", PLAIN, now=T0) for i in range(8)]
         for i in range(8):
             await pool.execute("INSERT INTO experience_shown_shuffle VALUES ($1, $2, 0.1, '{}', '{}', '{}', now())", f"s{i}", i % 2 == 0)
-            await store.note_shuffle(pool, f"r{i}", f"s{i}")
+            # Any login can read a table's count of changed rows. So every run changes one row.
+            before = await pool.fetchval("SELECT xmin::text FROM orion_self_test_draw WHERE run_id = $1", f"r{i}")
+            await store.note_shuffle(pool, f"r{i}", None if lost[i] else f"s{i}")
+            assert await pool.fetchval("SELECT xmin::text FROM orion_self_test_draw WHERE run_id = $1", f"r{i}") != before
         got = [r["feed_shuffled"] for r in await pool.fetch("SELECT feed_shuffled FROM orion_self_test_draw ORDER BY nth")]
         assert got == [None if lost[i] else i % 2 == 0 for i in range(8)]
         await store.stop_test(pool, "t", by="orion")
@@ -168,6 +171,52 @@ def test_orion_cannot_read_a_draw_until_its_test_has_ended_and_the_live_check_ag
         assert len(await as_orion(pool, VIEW)) == 8 and await pool.fetchval(self_test_sql(table, view)) == "0|8|8"
         await pool.execute(f"CREATE OR REPLACE VIEW {view} AS SELECT run_id, test_id, nth, drawn_at, kind, block, place, lost FROM {table}")
         assert await pool.fetchval(self_test_sql(table, view)) == "1|9|8"
+    run(body)
+
+
+def test_a_question_that_fails_or_counts_does_not_tell_orion_a_hidden_draw():
+    """The view returned no row, and still told every draw: the reader's filter ran on the hidden rows (review of 2026-12-30)."""
+    async def body(pool):
+        await open_test(pool, "ended")      # with a row to show, the draws are really read
+        await store.draw_start(pool, "shown", PLAIN, now=T0)
+        await store.stop_test(pool, "ended", by="orion")
+        await open_test(pool)
+        for i in range(16):
+            await store.draw_start(pool, f"r{i}", PLAIN, now=T0)
+        view = "orion_scope.orion_self_test_draw"
+        for i in range(16):
+            assert await as_orion(pool, f"SELECT 1 FROM {view} WHERE run_id = 'r{i}' AND 1 / (1 - lost::int) = 1") == []
+        plans = []
+        for _ in range(2):      # the same question, before and after every hidden draw is turned round
+            plans.append(await as_orion(pool, f"EXPLAIN (ANALYZE, COSTS OFF, TIMING OFF, SUMMARY OFF) SELECT 1 FROM {view} WHERE lost"))
+            await pool.execute("UPDATE orion_self_test_draw SET lost = NOT lost WHERE test_id = 't'")
+        assert plans[0] == plans[1]
+    run(body)
+
+
+def test_a_retry_after_the_test_was_stopped_leaves_nothing_out_and_a_changed_fact_does_not_change_a_draw():
+    async def body(pool):
+        await open_test(pool)
+        first = [await store.draw_start(pool, f"r{i}", PLAIN, now=T0) for i in range(8)]
+        again = [await store.draw_start(pool, f"r{i}", replace(PLAIN, carried_over=True), now=T0) for i in range(8)]
+        assert again == first and sum(first) == 2
+        await store.stop_test(pool, "t", by="orion")
+        assert not any([await store.draw_start(pool, f"r{i}", PLAIN, now=T0) for i in range(8)])
+    run(body)
+
+
+def test_a_run_never_waits_long_for_its_draw(monkeypatch):
+    monkeypatch.setattr(store, "WAIT_SEC", 0.3)
+
+    async def body(pool):
+        await open_test(pool)
+        async with pool.acquire() as other, other.transaction():
+            await other.execute("SELECT pg_advisory_xact_lock($1)", store.LOCK)
+            assert await asyncio.wait_for(store.draw_start(pool, "r", PLAIN, now=T0), 3) is False
+        assert await pool.fetchval("SELECT count(*) FROM orion_self_test_draw") == 0
+        for i in range(8):
+            await store.draw_start(pool, f"r{i}", PLAIN, now=T0)
+        assert await pool.fetchval("SELECT count(*) FROM orion_self_test_draw") == 8
     run(body)
 
 
@@ -210,10 +259,11 @@ def test_the_whole_life_of_a_test_ends_in_the_right_answer_once():
             if i % 40:      # a run without a score is counted
                 await pool.execute("INSERT INTO curiosity_finding_register (run_id, line, novelty, nearest_ref) VALUES ($1, 'x', $2, $3)",
                                    f"r{i}", 0.4 + 0.01 * (i * 7 % 10) - (0.06 if lost[-1] else 0), f"w{i % 2}")
-        # w1 was written days before the last runs, w0 long before all of them.
-        for ref, at in (("w0", T0 - timedelta(days=90)), ("w1", T0 + timedelta(hours=4 * 318))):
-            await pool.execute("INSERT INTO curiosity_novelty_corpus (ref, text_sha256, kind, written_at, embed_model, embedding) "
-                               "VALUES ($1, 'x', 'finding', $2, 'm', '{1}')", ref, at)
+        # Only a letter has its own date. A finding has the date of the run that wrote it. w0 is long before every run here.
+        for ref, kind, run_id, at in (("w0", "letter", None, T0 - timedelta(days=90)), ("w1", "finding", "writer", None)):
+            await pool.execute("INSERT INTO curiosity_novelty_corpus (ref, text_sha256, kind, run_id, written_at, embed_model, embedding) "
+                               "VALUES ($1, 'x', $2, $3, $4, 'm', '{1}')", ref, kind, run_id, at)
+        await pool.execute("INSERT INTO curiosity_finding_register (run_id, line, created_at) VALUES ('writer', 'x', $1)", T0 + timedelta(hours=4 * 318))
         first = next(i for i in range(320) if lost[i])
         await pool.execute("INSERT INTO self_answer_check (check_id, run_id, question_id, slot, written_at, claim, query, expected_op, expected_a) "
                            "VALUES ('c', $1, 'q', 0, now(), 'c', 'SELECT 1', '==', 1)", f"r{first}")

@@ -38,7 +38,7 @@ def test_a_known_effect_gives_the_right_one_of_the_three_answers(losses):
     assert got("down", effect=0.8).verdict == "was_wrong"
     assert got("down", effect=-0.8).verdict == "held_up"
     assert got("up", blocks=200).verdict == "was_wrong"
-    few = got("up", blocks=2)
+    few = got("up", blocks=4)
     assert few.verdict == "could_not_tell" and few.effect_sd is not None
 
 
@@ -80,7 +80,8 @@ def by_hand(rows, losses):
 
 @pytest.mark.parametrize("seed", range(3))
 @pytest.mark.parametrize("losses,blocks", [(1, 3), (2, 2)])
-def test_the_chance_is_the_share_of_all_possible_draws(seed, losses, blocks):
+def test_the_chance_is_the_share_of_all_possible_draws(seed, losses, blocks, monkeypatch):
+    monkeypatch.setattr(g, "ENOUGH", 2)     # every draw can be tried only for a few starts
     rows = made(seed, blocks=blocks, kinds=("a",), losses=losses)
     real, p = by_hand(rows, losses)
     got = g.grade(rows, "up", losses=losses, redraws=100_000)
@@ -120,6 +121,15 @@ def test_nothing_to_compare_is_could_not_tell():
     unscored = [g.Start(s.nth, s.kind, s.block, s.place, s.lost, None) for s in made(1, blocks=2, kinds=("a",))]
     got = g.grade(unscored, "up", losses=2, redraws=200)
     assert got.verdict == "could_not_tell" and got.kinds_left_out == ("a",) and got.missing.lost_without_score == 4
+
+
+def test_a_kind_with_a_handful_of_scores_does_not_swamp_the_answer_and_is_named():
+    rows = made(1, effect=0.8, kinds=("a",))
+    n = len(rows)
+    few = [g.Start(n + i, "self_inquiry", 0, i, i in (3, 7), 9.0 if i in (3, 7) else 1.0 + i * 1e-6) for i in range(8)]
+    alone, both = (g.grade(x, "up", losses=2, redraws=1000) for x in (rows, rows + few))
+    assert both.verdict == alone.verdict == "held_up" and abs(both.effect_sd - alone.effect_sd) < 0.05
+    assert both.kinds_left_out == ("self_inquiry",) and any("Self inquiry runs were left out" in line for line in both.words())
 
 
 def test_the_spread_is_taken_within_each_kind_of_run():

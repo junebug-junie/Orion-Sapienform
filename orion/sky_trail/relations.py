@@ -39,7 +39,7 @@ SCOPED_VIEWS = frozenset({
     "juniper_guess",  # Orion's guesses of Juniper's answers; the stranger's guess hidden until her tap (scripts/sql/2026-12-29_grant_orion_readonly_juniper_guess.sql)
     "juniper_card_words",  # her answers and corrections, for the privacy filter; one empty row says there are marks of what she took back (same file)
     "orion_self_test",  # issue #3291: Orion's tests on their own mind, and the answers (scripts/sql/2026-12-30_orion_scope_self_test.sql)
-    "orion_self_test_draw",  # which run went without what: hidden until every test that run drew for has ended (same file)
+    "orion_self_test_draw",  # which run went without what: hidden until its test has ended (same file)
     "orion_day_correction",  # issue #5519: letter corrections, named columns only (scripts/sql/2026-12-19_grant_orion_readonly_orion_day_correction.sql)
     "act_links",  # Layer A4: 90-day act-to-act links view for orion_readonly
     "model_call_budget_event",  # Step 7a: shared model-call counter events view for orion_readonly

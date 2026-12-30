@@ -31,6 +31,7 @@ BAR = 0.025
 MATTERS_SD = 0.4
 REDRAWS = 20_000
 CHUNK = 1000     # redraws held in memory at once
+ENOUGH = 2 * BLOCK    # usual scores a kind needs. With fewer, their spread says too little to divide by
 
 Verdict = Literal["held_up", "was_wrong", "could_not_tell"]
 
@@ -85,6 +86,8 @@ class Grade:
             if self.verdict == "was_wrong":
                 result += f" A change of {MATTERS_SD} or more that way is ruled out. A smaller one is not."
         notes = [f"{self.left_out_after} runs right after a run without the feed were not compared: the held moments came up in them.",
+                 *(f"{name.replace('_', ' ').capitalize()} runs were left out: they had too few scores." for name in self.kinds_left_out
+                   if self.effect_sd is not None),
                  "You knew that a test was running, and you could notice a missing feed. Which runs drew it was hidden from you.",
                  "Novelty is not worth: a new finding can be useless."]
         if m.differs:
@@ -156,7 +159,7 @@ def grade(starts: Iterable[Start], expects: Literal["up", "down"], *, losses: in
         mine = kind == name
         absent.append((1 - has, mine.astype(float)))
         plain = score[usual[0] & mine & (has > 0)]
-        if not (lost[0] & mine & (has > 0)).any() or len(plain) < 2 or plain.std(ddof=1) <= 0:
+        if not (lost[0] & mine & (has > 0)).any() or len(plain) < ENOUGH or plain.std(ddof=1) <= 0:
             left_out.append(name)
             continue
         compared |= mine

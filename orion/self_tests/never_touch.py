@@ -1,6 +1,8 @@
 """Runs that no test on Orion's own mind may touch. One list, so that Orion can read it (issue #3291, Orion's review of 2026-12-30).
 
 A run on this list never draws. It gets the prompt it would have had without a test, and it is not counted.
+
+Not covered yet: an open curiosity run is shown some of these questions too, and may revise an answer (see the design, "Open").
 """
 from __future__ import annotations
 
@@ -28,7 +30,7 @@ FAMILIES = {"anatomy": "Any question about Orion's body or self page, also one a
 PREFIXES = {"showing.": "Any showing question, also one added later."}
 
 # Each question of the self-sense grader (orion/schemas/self_sense.py), and the lived questions whose answers it is read from.
-# Empty: it is read from records of what happened, and no run here writes those.
+# Empty: it is read from records of what Orion did. A run is one such record, with the feed or without it.
 SELF_SENSE_READ_FROM: dict[str, tuple[str, ...]] = {
     "what_are_you": ("self.now", "anatomy.as_one"),
     "last_day_unasked": (),
@@ -49,7 +51,7 @@ class RunFacts:
     from_juniper: bool
     urgent: bool
     forced: bool
-    carried_over: bool    # it goes on with a question an earlier run left
+    carried_over: bool    # its question was handed to it: by an earlier run, or by Prime
     naming: bool          # Orion chooses a name
 
 

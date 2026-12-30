@@ -1,6 +1,8 @@
 """scripts/backfill_walkway_grade_nights.py: a late entry says so and is stamped manual, counts only up to its
 night, reads over TCP, refuses to send at all until the deployed consumer can mark, and --write tracks its own
-act by entry_id / correlation id -- never by "the newest walkway act since I sent"."""
+act by entry_id / correlation id -- never by "the newest walkway act since I sent". A night nothing stands for is
+MISSING and exits 1 (a send the consumer skipped lands there, never at 0), and a seed over the cap gives up this
+script's own rules line before it refuses the night."""
 
 from __future__ import annotations
 
@@ -224,6 +226,94 @@ def test_check_still_fails_a_backfill_entry_that_landed_unmarked(monkeypatch, ca
     monkeypatch.setattr(sys, "argv", ["x", "2026-12-21", "--check"])
     assert bf.main() == 1
     assert "NOT MARKED" in capsys.readouterr().out
+
+
+def test_check_reports_missing_when_nothing_stands_for_the_night(monkeypatch, capsys) -> None:
+    """No entry AND no act is the state a skipped send leaves, and it must not read as cleared: exit 0 here is
+    exactly what the runbook ("do not run the next night until --check clears this one") would walk straight past."""
+    async def never(*_a):
+        raise AssertionError("sent")
+    monkeypatch.setattr(bf, "send", never)
+    monkeypatch.setattr(bf, "read", lambda q: [])
+    monkeypatch.setattr(sys, "argv", ["x", "2026-12-21", "--check"])
+    assert bf.main() == 1
+    out = capsys.readouterr().out
+    assert "MISSING" in out and "no journal_entries row" in out and "NOT MARKED" not in out
+    assert "self_monitor gate refused" in out and "TRACK_RECORD_FAILING_REASON" in out
+    assert "journal cooldown" in out and "21,600" in out
+
+
+def test_a_write_whose_send_was_skipped_exits_missing_not_cleared(monkeypatch, capsys) -> None:
+    """The pre-check passed and the send published, but the consumer took a skip path: verify must name the
+    causes instead of reporting a slow close, and must not exit as though the night were cleared."""
+    async def fake_send(*_a):
+        return "corr-1"
+    monkeypatch.setattr(bf, "send", fake_send)
+    monkeypatch.setattr(bf, "VERIFY_POLL_SEC", 0)
+    monkeypatch.setenv("ORION_BUS_URL", "redis://unused")
+
+    def nothing_lands(q: str) -> list[dict]:
+        if "written_late" in q and "grammar_acts" in q:
+            return [{"act_id": "act_old"}]  # the pre-send probe: some marked act already stands
+        if "expectation_id" in q:
+            return [ROW]
+        return []
+    monkeypatch.setattr(bf, "read", nothing_lands)
+    monkeypatch.setattr(sys, "argv", ["x", "2026-12-21", "--write", "--wait", "0"])
+    assert bf.main() == 1
+    out = capsys.readouterr().out
+    assert "MISSING" in out and "journal cooldown" in out and "self_monitor gate refused" in out
+    assert "still not closed" not in out  # nothing was ever opened: a timeout is not the honest word here
+
+
+def test_an_entry_with_no_act_yet_is_not_reported_as_a_skip(monkeypatch, capsys) -> None:
+    """The compose ran, so the skip paths did NOT fire -- naming them here would send the operator to the wrong
+    door. An entry without its act keeps its own word."""
+    state = {"sent": False}
+
+    async def fake_send(*_a):
+        state["sent"] = True
+        return "corr-1"
+    monkeypatch.setattr(bf, "send", fake_send)
+    monkeypatch.setattr(bf, "VERIFY_POLL_SEC", 0)
+    monkeypatch.setenv("ORION_BUS_URL", "redis://unused")
+    entry = {"entry_id": "e-1", "created_at": "2026-12-30 13:00:30+00", "source_kind": "manual"}
+
+    def entry_only(q: str) -> list[dict]:
+        if "written_late" in q and "grammar_acts" in q:
+            return [{"act_id": "act_old"}]
+        if "journal_entries" in q:
+            return [entry] if state["sent"] and ":correction" not in q else []
+        if "expectation_id" in q:
+            return [ROW]
+        return []
+    monkeypatch.setattr(bf, "read", entry_only)
+    monkeypatch.setattr(sys, "argv", ["x", "2026-12-21", "--write", "--wait", "0"])
+    assert bf.main() == 1
+    out = capsys.readouterr().out
+    assert "but its act is not" in out and "MISSING" not in out and "journal cooldown" not in out
+
+
+def test_the_rules_line_gives_before_the_seed_cap_does() -> None:
+    """The builder returns its seed already inside GRADE_SEED_MAX_CHARS and this script prepends two lines onto
+    that, so the heaviest night can cross with nothing left but its own caveat to trim."""
+    seed = {"lines": ["This entry is written late, on 2026-12-30.", "Rules in force that night: every sighting "
+                      "counted, cars I had no name for included.", "confirmed: vehicle #1b9205 (around 05:53)"],
+            "written_late": True, "graded": [{"verdict": "confirmed"}] * 4}
+    cap = bf._seed_chars(seed) - 1
+    assert bf._fit_to_cap(seed, NIGHT, cap) is True
+    assert not any(line.startswith("Rules in force") for line in seed["lines"])
+    assert seed["lines"][0].startswith("This entry is written late") and seed["written_late"] is True
+    assert bf._fit_to_cap(seed, NIGHT, cap=bf._seed_chars(seed)) is False  # already fitting: nothing more is cut
+
+
+def test_a_night_too_heavy_for_even_the_late_note_is_refused_by_name() -> None:
+    """No silent truncation and no silent night: if even the seed minus this script's rules line cannot fit,
+    the refusal carries both numbers."""
+    seed = {"lines": ["This entry is written late, on 2026-12-30.", "Rules in force that night: x.",
+                      "confirmed: " + "vehicle #1b9205 " * 60], "written_late": True}
+    with pytest.raises(SystemExit, match="nothing is left here to trim"):
+        bf._fit_to_cap(seed, NIGHT, cap=200)
 
 
 def test_a_correction_lands_beside_the_entry_it_corrects() -> None:

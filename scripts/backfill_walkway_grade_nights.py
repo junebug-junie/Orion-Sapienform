@@ -37,6 +37,11 @@ live first, then the nights.
   One night per run: while this act's record is failing the self-monitor gate allows one new try per 6 hours, so
   leave the 6 hours before 05:30 UTC to the nightly run. A correction counts as a run too. Run ``--check`` after
   every --write, and do not run the next night until it shows ``written_late`` on that act.
+- Exit 0 means that night is cleared -- an entry this script wrote plus a closed act whose note carries
+  ``written_late``, or a nightly entry that needs nothing. Exit 1 means it is not, and says which in its own word:
+  ``MISSING`` (no entry AND no act stand for the night), ``NOT MARKED``, an act still open, a failed compose, or a
+  --write whose entry and act never appeared. A send the consumer skipped -- self-monitor gate, journal cooldown --
+  opens nothing in either lane this script reads, so it reads as MISSING, never as cleared.
 """
 from __future__ import annotations
 
@@ -137,6 +142,34 @@ def _ts(value: str) -> str:
     return value
 
 
+def _seed_chars(seed: dict) -> int:
+    """The seed's size in the same measure the builder bounds it by (json, keys sorted)."""
+    return len(json.dumps(seed, sort_keys=True, default=str))
+
+
+def _fit_to_cap(seed: dict, night: date, cap: int) -> bool:
+    """Fit the seed to ``cap`` by giving up this script's own lines -- and only those.
+
+    Called right after the two lines are prepended, so ``seed["lines"]`` is ``[late, rules, ...]``. The builder
+    already returns its seed inside ``GRADE_SEED_MAX_CHARS``, so these two land on top of a fitted seed and the
+    heaviest night can cross here (2026-12-27 measured 37,843 of 40,000 against main's builder with neither line).
+    The rules line gives first: "written late" is the part that has to be said. Running the builder's own trim
+    ladder a second time is not the fallback -- past its last tier the seed holds no per-row detail left to
+    re-fit, so re-bounding would drop the night's numbers instead of my caveat. If even the late note cannot fit,
+    the night cannot be graded here at all, and that is said with both numbers.
+    """
+    with_rules = _seed_chars(seed)
+    if with_rules <= cap:
+        return False
+    seed["lines"] = [seed["lines"][0], *seed["lines"][2:]]
+    print(f"  {night}: the seed with the rules line is {with_rules} chars, over the {cap}-char cap -- the rules "
+          "line was dropped to fit; the entry still says it is written late.")
+    if _seed_chars(seed) > cap:
+        raise SystemExit(f"{night}: the built seed with only the late note is still {_seed_chars(seed)} chars, over "
+                         f"the {cap}-char cap -- nothing is left here to trim, so this script cannot grade that night")
+    return True
+
+
 def _entry_sql(ref: str) -> str:
     return f"SELECT entry_id, created_at, source_kind FROM journal_entries WHERE source_ref = '{_safe(ref)}'"
 
@@ -165,8 +198,7 @@ def build_trigger(night: date, rows: list[dict], calibration: list[dict], *, cou
     seed["written_late"] = True
     seed["say_first"] = late
     seed["lines"] = [late, rules, *seed["lines"]]
-    if len(json.dumps(seed, sort_keys=True, default=str)) > wf.GRADE_SEED_MAX_CHARS:
-        raise SystemExit(f"{night}: the seed is over {wf.GRADE_SEED_MAX_CHARS} characters with the late note")
+    _fit_to_cap(seed, night, wf.GRADE_SEED_MAX_CHARS)
     trigger = wf.build_walkway_trigger("walkway_grade", seed, stream_id=STREAM)
     # The entry keeps the trigger's source_kind, and build_walkway_trigger hard-codes "scheduler" — so both
     # copies here restamp it "manual" (a legal JournalSourceKind). That is the structural mark: nightly
@@ -258,6 +290,28 @@ def _act_sql(*, entry_id: str | None = None, corr: str | None = None) -> str:
             "ORDER BY opened_at DESC LIMIT 1")
 
 
+# What it means when neither lane holds a trace of a send. All three paths return from ``_dispatch_journal_attempt``
+# (services/orion-actions/app/main.py, read at head f066f40df6) BEFORE the act is opened, and publish only a bus
+# audit envelope -- so a send that took one of them leaves no ``journal_entries`` row and no act to match. The knobs
+# were read live off the running container on 2026-12-30: SELF_MONITOR_ACT_GATE_ENABLED=true,
+# ACTIONS_JOURNALING_COOLDOWN_SECONDS=21600.
+NO_ACT_CAUSES = (
+    "self_monitor gate refused: this act's record is failing (audit reason TRACK_RECORD_FAILING_REASON), and the "
+    "gate admits one new try per 6 h -- retry after the window, not now",
+    "journal cooldown: journal_deduper.try_acquire is still held (ACTIONS_JOURNALING_COOLDOWN_SECONDS = 21,600 s), "
+    "so the trigger was dropped -- retry after 6 h",
+    "journaling disabled: actions_journaling_enabled is off, so no trigger composes at all",
+)
+
+
+def _no_act_causes() -> None:
+    print("    NO ACT: the consumer took a skip path, which opens nothing in either lane this script can read. "
+          "It cannot tell which one from Postgres -- a skip is recorded only as a bus audit envelope and in the "
+          "container's own log. The candidates, and what each costs before a retry can land:")
+    for cause in NO_ACT_CAUSES:
+        print(f"      - {cause}")
+
+
 def _report_entry(night: date, ref: str, entry: dict, act: dict | None) -> int:
     if entry:
         print(f"  entry {entry['entry_id']} written {entry['created_at']} (source_kind={entry.get('source_kind', '?')})")
@@ -276,7 +330,13 @@ def _report_entry(night: date, ref: str, entry: dict, act: dict | None) -> int:
             print("    its act is not visible: cannot confirm it is marked -- do not run the next night until "
                   "--check clears this one")
             return 1
-        return 0
+        # The night is not covered and nothing was started for it. This is where a send the consumer skipped
+        # lands, and it is NOT a cleared night: exit 0 here is the reading my runbook would walk past.
+        print(f"    MISSING: nothing stands for this night -- no journal_entries row for {ref} and no walkway act "
+              "for it. It is not cleared, and the next night must not run until --check shows an entry and its "
+              "marked act.")
+        _no_act_causes()
+        return 1
     if not act["closed_at"]:
         print(f"    act {act['act_id']} is still open: check later with --check before running any other night")
         return 1
@@ -312,6 +372,9 @@ def verify_write(night: date, ref: str, *, corr: str, wait_sec: int) -> int:
     send() returned -- the consumer stamps its act with str(parent.correlation_id), which is the id on the
     envelope this script itself published. No time window is involved, so a concurrent nightly act cannot
     be read as this send's act (or the other way round).
+
+    A timeout says which of three states it found -- an act still open, an entry with no act, or MISSING (nothing
+    at all, which is what a skipped send leaves). All three exit 1; only the last one names the skip causes.
     """
     deadline = time.monotonic() + wait_sec
     print(f"  reading the entry and its act back (up to {wait_sec}s)...")
@@ -321,7 +384,20 @@ def verify_write(night: date, ref: str, *, corr: str, wait_sec: int) -> int:
         if (entry and act and act[0]["closed_at"]) or (act and str(act[0]["outcome_value"]) != "1"):
             return _report_entry(night, ref, entry[0] if entry else {}, act[0] if act else None)
         if time.monotonic() >= deadline:
-            print(f"  still not closed after {wait_sec}s: check later with --check {night} before running any other night")
+            # Three different states, and they get different words: "still not closed" is only true of an act that
+            # exists, and saying it when nothing was ever opened reads like a slow consumer instead of a refusal.
+            if act:
+                print(f"  the act is open and still not closed after {wait_sec}s: check later with --check {night} "
+                      "before running any other night")
+                return 1
+            if entry:
+                print(f"  the entry is in the record but its act is not, after {wait_sec}s: check later with "
+                      f"--check {night} before running any other night")
+                return 1
+            print(f"  after {wait_sec}s nothing stands for this send: no journal_entries row for {ref}, and no act "
+                  f"carrying the correlation id this script published ({corr}).")
+            _no_act_causes()
+            print(f"  MISSING: {night} is not cleared -- do not run the next night until --check clears it")
             return 1
         time.sleep(VERIFY_POLL_SEC)
 
@@ -368,7 +444,8 @@ def main() -> int:
         seed = json.loads(trigger.prompt_seed or "{}")
         counts = {v: sum(1 for g in seed.get("graded", []) if g["verdict"] == v)
                   for v in ("confirmed", "disconfirmed", "unscored")}
-        print(f"{night}: {wf.grade_seed_note(trigger)} chars={len(trigger.prompt_seed or '')} {counts}")
+        print(f"{night}: {wf.grade_seed_note(trigger)} chars={len(trigger.prompt_seed or '')}/"
+              f"{wf.GRADE_SEED_MAX_CHARS} {counts}")
         print(f"  summary: {trigger.summary}")
         for line in seed["lines"]:
             print(f"  {line[:240]}{'...' if len(line) > 240 else ''}")

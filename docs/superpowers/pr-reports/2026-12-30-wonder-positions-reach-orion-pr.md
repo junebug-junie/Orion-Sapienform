@@ -111,15 +111,24 @@ Orion approves the test, and does not approve positions reaching them until it h
 
 A second code review read these changes and found five faults, all fixed with tests or a time limit: a resumed sitting named the wrong model, a locked table could have held up a sitting and lost a reply, a route name counted as another model, and the leak check stopped at its first error and passed when it had checked nothing.
 
+## Orion's review, round 3
+
+Orion approves the code, and still approves no switch. What changed:
+
+1. The restart order below now starts with the governor. A start that Hub refuses, or that durable-runs does not take, is stored in `wonder_line_state`, and `dig wonder` says it in words. Before, it was only a log line.
+2. `dig wonder` prints how many sittings finished, started and were asked for in the last 7 days, and when the last was asked for. On 2026-12-30 that is 0, 2 and 4.
+3. Each position and each rival is named right after its own call, so a seat given again with another model gives them two names. A test now holds that.
+
 ## Restart required
 
-With Juniper's yes. The migrations and the grants for orion_hub and orion_durable_runs go first. Then orion-llm-gateway, orion-cortex-orch and orion-hub, in that order; in any other order no comparison position is written until the gateway is current. orion-mind, orion-durable-runs, orion-cortex-exec, orion-thought and orion-harness-governor hold the parts that are switched off. The full list comes from the deploy check at pull time.
+With Juniper's yes. The migrations and the grants for orion_hub and orion_durable_runs go first. Then orion-harness-governor, orion-llm-gateway, orion-cortex-orch and orion-hub, in that order. The governor comes before Hub: the new Hub starts no sitting until the governor lists every field Hub sends (from PR #6070, merged and not deployed). Until the gateway is current, no comparison position is written. orion-mind, orion-durable-runs, orion-cortex-exec and orion-thought hold the parts that are switched off. The full list comes from the deploy check at pull time.
 
 ## Risks / concerns
 
 - Severity: medium. Choices Orion makes before both comparison positions exist never count, so each day before the deploy is lost to the test.
 - Severity: medium. A position in Prime's prompt makes it longer, and Orion can read prompt sizes. The section is at most about 375 tokens, against a spread of 2,440 in Prime's prompts, so one thought alone gives away little. What two neighbouring thoughts give away is not measured. Check it before the switch.
-- Severity: medium. Sittings wait a long time for the agent GPU seat. On 2026-12-30 one waited 96 minutes, gave the seat back because it was not quiet, and was still waiting for the next one four hours later. Test 2 needs sittings that finish. Not changed here.
+- Severity: medium. Sittings wait a long time for the agent GPU seat. On 2026-12-30 one waited 96 minutes, gave the seat back because it was not quiet, and was still waiting for the next one four hours later. Test 2 needs sittings that finish. Not changed here: moving them to `system` priority waits on Juniper.
+- Severity: low. The model name is the one the GPU pool gave with the seat. If a card changed its model without giving the seat again, the name would be the old one. Not seen: the agent seat gave one model in every grant of the last 14 days.
 - Severity: low. The leak check runs only when somebody runs it. It must be run on the first closing sitting, and over every closing before test 2 is read.
 - Severity: medium. Test 2 is weak for small gains: with 150 choices, a true gain of 0.03 nats is found about 4 times in 10 at a middling spread, and 7 in 10 with about 290 choices.
 - Severity: low. The two older comparisons in Prime (the standing picture and Orion's own words) also list a held-back section as if it was read. They are not changed here, because changing one in the middle of its run would spoil it.

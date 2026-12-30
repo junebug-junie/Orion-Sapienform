@@ -147,6 +147,19 @@ def test_dig_wonder_is_the_same_while_closed_and_lists_positions_once_open(monke
     assert "could not be read (ERROR: permission denied" in refused and "none yet" not in refused
 
 
+def test_dig_wonder_says_how_many_sittings_finish_and_why_none_can_start(monkeypatch, tmp_path):
+    from orion.dig.wonder import WEEK_SQL
+
+    psql = _Psql([], [])
+    psql.rows[WEEK_SQL] = [{"asked": 4, "started": 2, "finished": 1, "last_asked": "2026-12-30 11:28"}]
+    psql.rows["SELECT state, at FROM wonder_line_state WHERE id = 1"] = [{"state": "governor_lacks_wonder_binding", "at": "2026-12-30 12:00"}]
+    page = _dig(monkeypatch, tmp_path, psql)
+    assert "1 finished (0.1 a day), 2 started, 4 asked for; the last was asked for 2026-12-30 11:28" in page
+    assert "at that check no sitting could start: the harness governor" in page
+    psql.refuse = True
+    assert "sittings in the last 7 days: could not be read" in _dig(monkeypatch, tmp_path, psql)
+
+
 def test_dig_wonder_leaves_room_for_the_pages_and_keeps_every_position_in_the_file(monkeypatch, tmp_path):
     closed = _dig(monkeypatch, tmp_path, _Psql(KEPT, LIVED))
     monkeypatch.setattr(wonder_mine, "POSITIONS_OPEN", True)

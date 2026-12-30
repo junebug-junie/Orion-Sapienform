@@ -304,6 +304,51 @@ def test_tick_wonder_skips_cleanly_before_migration_and_recovers_stale_sitting(m
     assert res == "tables_missing"
     assert any("wonder_skipped reason=tables_missing" in r.getMessage() for r in caplog.records)
 
+    # A governor that is too old refuses every sitting. That leaves a state Orion can read, not only a log line.
+    states = []
+
+    class _LinePool:
+        async def execute(self, sql, *args):
+            states.append((sql.split()[2], args[0]))
+
+    monkeypatch.setattr(wonder_run, "governor_supports_wonder_binding", lambda url: asyncio.sleep(0, result=False))
+    loop._pool_provider = lambda: _LinePool()
+    assert asyncio.run(loop.tick_wonder(now=T0)) == "governor_lacks_wonder_binding"
+    assert states == [("wonder_line_state", "governor_lacks_wonder_binding")]
+    loop._pool_provider = lambda: _NoTablePool()
+    assert asyncio.run(loop.tick_wonder(now=T0)) == "governor_lacks_wonder_binding", "no table yet is not an error"
+    monkeypatch.setattr(wonder_run, "governor_supports_wonder_binding", _gov_ok)
+
+    # Once the governor is current, a start that durable-runs does not take replaces that state: the old cause never stays up.
+    class _DuePool(_LinePool):
+        async def fetch(self, sql, *args):
+            return []
+
+        async def fetchval(self, sql, *args):
+            return None
+
+    async def yes(*_a, **_k):
+        return True
+
+    async def none(*_a, **_k):
+        return None
+
+    async def due(*_a, **_k):
+        return {"thread_id": "t1"}
+
+    from orion.curiosity.wonder_sitting import PostgresWonderStore
+    with monkeypatch.context() as m:
+        m.setattr(wonder_run, "one_want_went_the_whole_way", yes)
+        m.setattr(PostgresWonderStore, "find_thread_due_for_closing", due)
+        for name in ("seed_threads", "save_sitting", "last_started_at"):
+            m.setattr(PostgresWonderStore, name, none)
+        m.setattr(PostgresWonderStore, "count_started_today", lambda self, now: asyncio.sleep(0, result=0))
+        loop._pool_provider = lambda: _DuePool()
+        loop._wonder_is_idle = yes
+        loop._dispatch_durable_run = lambda **_k: asyncio.sleep(0, result=False)
+        assert asyncio.run(loop.tick_wonder(now=T0)) == "dispatch_failed"
+    assert states[-1] == ("wonder_line_state", "dispatch_failed")
+
     # Also verify stale mid-sitting recovery when Hub restarted without an active sitting token.
     updated, waited = [], []
 

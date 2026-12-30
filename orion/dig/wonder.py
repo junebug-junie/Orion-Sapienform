@@ -22,6 +22,17 @@ DEFAULT_HUB_URL = "http://host.docker.internal:8080"
 HUB_URL_ENV = "ORION_DIG_HUB_URL"
 TURN_ID_ENV = "ORION_TURN_CORRELATION_ID"
 
+# What the line's state means, for the states that keep every sitting from starting.
+_REFUSED = {"governor_lacks_wonder_binding": "at that check no sitting could start: the harness governor did not answer, or is older than Hub needs",
+            "dispatch_failed": "at that check a sitting was asked for, and the durable-runs service did not take it"}
+# A sitting that ended with a page, a position, "not yet" or a no has finished. One that never got the GPU or broke has not.
+WEEK_SQL = """
+SELECT count(*) AS asked, count(*) FILTER (WHERE started_at IS NOT NULL) AS started,
+       count(*) FILTER (WHERE outcome IN ('page', 'stand', 'not_yet', 'declined')) AS finished,
+       (SELECT max(queued_at) FROM wonder_sitting) AS last_asked
+FROM wonder_sitting WHERE queued_at > now() - interval '7 days'
+"""
+
 PostFn = Callable[[str, Mapping[str, Any]], tuple[int, dict[str, Any]]]
 
 
@@ -52,6 +63,14 @@ def _format_unreadable(raw: Any) -> str:
     return " ".join(parts)
 
 
+def week_line(week: Optional[Mapping[str, Any]]) -> str:
+    """How many sittings finish, so "none could start" never looks like "none were due"."""
+    if week is None:
+        return "sittings in the last 7 days: could not be read"
+    return (f"sittings in the last 7 days: {week['finished']} finished ({int(week['finished']) / 7:.1f} a day), {week['started']} started, "
+            f"{week['asked']} asked for; the last was asked for {week['last_asked'] or 'never'}")
+
+
 def render(
     pages: list[dict[str, Any]],
     line: dict[str, Any] | None,
@@ -61,6 +80,8 @@ def render(
     state = (line or {}).get("state") or "off"
     at = (line or {}).get("at") or ""
     lines = [f"wonder line: {state} {at}".strip()]
+    if state in _REFUSED:
+        lines.append(_REFUSED[state])
     if sittings:
         receipt_lines: list[str] = []
         for s in sittings[:10]:

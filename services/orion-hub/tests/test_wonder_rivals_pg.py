@@ -140,10 +140,15 @@ def test_rivals_follow_the_sittings(monkeypatch, caplog, positions_open):
 
         # The next sitting's seat writes the one that is missing, and the one that is there stays as it was.
         fail.clear()
+        # The seat was given again with another model since: each side keeps the name it had when it was written.
+        await pool.execute("INSERT INTO gpu_pool_events VALUES ('SEAT', 'granted', now() + interval '1 second', $1)",
+                           json.dumps({"grant": {"model_file": "other-file.gguf"}}))
         first = await pool.fetchval("SELECT created_at FROM wonder_rival WHERE rival = 'bare'")
         assert await sit("w3", ["PICK: none\nno"]) == "declined"
         assert [r[:2] for r in await rivals()] == [(1, "bare"), (1, "notes")] and len(asked) == 1
         assert await pool.fetchval("SELECT created_at FROM wonder_rival WHERE rival = 'bare'") == first
+        assert [r[3] for r in await rivals()] == ["seat-file.gguf", "other-file.gguf"]
+        assert await pool.fetchval("SELECT served_model FROM wonder_sitting WHERE sitting_id = 'w2'") == "seat-file.gguf"
         refs = json.loads(await pool.fetchval("SELECT material FROM wonder_rival WHERE rival = 'notes'"))
         assert {"wonder_page:page-w1", "orion_ask:mine", "camera:cam0:x.jpg"} <= set(refs["left_out"])
 

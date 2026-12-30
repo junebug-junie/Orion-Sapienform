@@ -5250,7 +5250,7 @@ class CuriosityInvestigation:
         )
         if not await governor_supports_wonder_binding(gov_url):
             logger.info("wonder_skipped reason=governor_lacks_wonder_binding url=%s", gov_url)
-            return "governor_lacks_wonder_binding"
+            return await _mark("governor_lacks_wonder_binding")  # `dig wonder` says it; a refused start is no sitting row
 
         def _is_missing_relation(exc: Exception) -> bool:
             cls = type(exc).__name__
@@ -5362,7 +5362,7 @@ class CuriosityInvestigation:
                     "outcome_reason": "durable_dispatch_refused",
                 }
             )
-            return "dispatch_failed"
+            return await _mark("dispatch_failed")
         request = CuriosityTurnRequestV1(
             run_id=run_id,
             correlation_id=correlation_id,

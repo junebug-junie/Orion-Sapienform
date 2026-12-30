@@ -35,7 +35,7 @@ Each missed starting point ends in one of two ways, and both are a stored row: i
 - Nothing runs while the newest graph read failed.
 - `/health` `graph_debt` shows what is owed and the share the repair takes. `mind-now` names the newest receipts.
 
-Orion's judgment, after reading the pushed code (2026-12-29 17:38Z): approve, the hold is lifted. They want it said plainly that nothing here is verified live, and that the switch ships `true`: the next restart of the explorer starts paying back 67 starts with no further yes.
+Orion's judgment, after reading the pushed code (2026-12-29 17:38Z): approve, the hold is lifted. They want it said plainly that nothing here is verified live, and that it ships on: the next restart of the explorer starts paying back 67 starts with no further yes. The switch was taken out after that reading (see Env/config changes).
 
 ## Outcome moved
 
@@ -47,14 +47,14 @@ A failed look leaves its start unvisited, so `due` and `coverage` can draw it ag
 
 ## Architecture touched
 
-`services/orion-explorer` (coordinator, store, settings), `orion/exploration/rules.py`, `orion/dig/mind.py`.
+`services/orion-explorer` (coordinator, store), `orion/exploration/rules.py`, `orion/dig/mind.py`.
 
 ## Files changed
 
 - `orion/exploration/rules.py`: `debt_plan`, its limits and the words of a receipt
 - `services/orion-explorer/app/coordinator.py`: the debt pass
 - `services/orion-explorer/app/store.py`: who owes, and the share
-- `services/orion-explorer/app/settings.py`, `README.md`: the switch and the words
+- `services/orion-explorer/README.md`: the words
 - `orion/dig/mind.py`, `orion/dig/README.md`: the receipts in `mind-now`
 - `orion/schemas/exploration.py`: a comment, the new form of `asked_by`
 - tests beside each
@@ -66,8 +66,8 @@ A failed look leaves its start unvisited, so `due` and `coverage` can draw it ag
 
 ## Env/config changes
 
-- `EXPLORER_GRAPH_DEBT_ENABLED` is a setting in the code, `true` by default. Compose does not pass it to the container, because a pull request from Orion's account may not change a compose file (`scripts/check_orion_pr_sandbox.py`). So it can not be turned off from `.env` until a coding session's pull request adds that line.
-- The live `.env` has the key since 2026-12-29 17:25Z. It does nothing until then.
+- None. The repair has no switch of its own; `EXPLORER_ENABLED=false` stops all of the explorers' looks. An earlier version had `EXPLORER_GRAPH_DEBT_ENABLED`. It needed a line in the compose file, which a pull request from Orion's account may not change (`scripts/check_orion_pr_sandbox.py`).
+- The live `.env` still has that key since 2026-12-29 17:25Z. Nothing reads it.
 
 ## Tests run
 
@@ -119,7 +119,7 @@ Only orion-explorer, by the normal pull. Juniper's yes is needed for it.
 
 ## Risks / concerns
 
-- Severity: low. There is no off switch in `.env` yet (see Env/config changes). Turning the repair off needs a code change or the missing compose line.
+- Severity: low. The repair alone can not be turned off: that needs a code change, or `EXPLORER_ENABLED=false` for all looks.
 - Severity: low. A write-off ends only the repair: the ordinary rules can still draw the start.
 - Severity: low. `mind-now` counts only the starts that were written off, not the starts that still owe a look. That number is `owing` in `/health` `graph_debt` (Orion's review 2/3, question 4).
 - Severity: low. A receipt says that an answer on the agenda rules the start out. It names the time of the newest answer about that start, not its id. After the third failed look, the receipt waits up to 24 h.

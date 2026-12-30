@@ -513,8 +513,6 @@ class Coordinator:
         One look and one write-off every DEBT_SPACING, oldest failure first, never from a start the agenda rules out, and never from one that was looked at or
         asked for in the last day. Nothing happens while the newest graph read fails: a look would only spend itself on the login. "not read
         yet" proves no login either, so it waits too, and the daily graph look makes the first read."""
-        if not self.s.graph_debt_enabled:
-            return None
         if (state := self.readers.graph_state()) != "ok":
             self.graph_debt_error = f"the graph can not be read: {state}"
             return None

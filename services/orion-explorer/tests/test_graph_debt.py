@@ -156,16 +156,6 @@ def test_a_graph_read_that_started_failing_holds_the_debt_too(db):
     assert held is None and len(seen) == 1
 
 
-@needs_pg
-def test_the_switch_leaves_only_the_ordinary_rules(db):
-    async def go(c, world, clock, presence):
-        owe(db, "referent:f")
-        readable(world)
-        return await c._graph_debt(NOW), asked(db, "referent:f")
-
-    assert play(go, EXPLORER_GRAPH_DEBT_ENABLED="false") == (None, [])
-
-
 # --- the whole pass: what the debt goes before, and what goes before it ------------------------------------------------------------
 
 

@@ -40,9 +40,6 @@ class Settings(BaseSettings):
     # What a model that picks a next step reads of a record, and GET /exploration/chain of a finding (issues #5717 and #5744). false: only the
     # labels the chronicle holds, as before.
     words_enabled: bool = Field(False, alias="EXPLORER_WORDS_ENABLED")
-    # A start whose graph look failed while the graph login was gone is looked at again, one every 2 h, or written off in its own row by
-    # reason (issue #6025). false: only the ordinary rules bring such a start back.
-    graph_debt_enabled: bool = Field(True, alias="EXPLORER_GRAPH_DEBT_ENABLED")
 
     pass_sec: float = Field(15.0, gt=0, alias="EXPLORER_PASS_SEC")
     workers: int = Field(1, ge=1, le=4, alias="EXPLORER_WORKERS")

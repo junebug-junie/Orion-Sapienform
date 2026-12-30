@@ -135,7 +135,8 @@ def normalize_url_text(text: str) -> str:
 def _names(token: str, hay: str) -> bool:
     """``token`` appears in ``hay`` as a whole: not as the prefix of a longer path or id
     ("nasa.gov/maxpower" does not name "nasa.gov/maxpower-x" or "nasa.gov/maxpower/sub")."""
-    return re.search(re.escape(token) + r"/?(?![a-z0-9_\-/])", hay) is not None
+    # The plain substring test first: almost no token is present, and compiling a pattern per token is slow.
+    return token in hay and re.search(re.escape(token) + r"/?(?![a-z0-9_\-/])", hay) is not None
 
 
 def _obj(raw: Any) -> Any:
@@ -252,17 +253,19 @@ def belief_findings(
 ) -> list[ReadingFindingV1]:
     """A move is credited to every read its run's own text names, if the read came first. Pure."""
     out: dict[tuple[str, str], ReadingFindingV1] = {}
+    # Normalize each string once, not once per (move, read): this runs on Hub's event loop, and a week
+    # of reads against its moves froze every Hub page for about 2.5 s a tick (2026-12-30).
+    read_tokens = [(read, [(t, normalize_url_text(t)) for t in read.tokens()]) for read in reads]
     for move in moves:
-        texts = _run_texts(move, prior_texts.get(move.prior_id) or ())
+        texts = [(field_name, text, normalize_url_text(text), copy)
+                 for field_name, text, copy in _run_texts(move, prior_texts.get(move.prior_id) or ())]
         if not texts:
             continue
-        for read in reads:
+        for read, tokens in read_tokens:
             if read.occurred_at > move.completed_at:
                 continue
-            tokens = read.tokens()
-            for field_name, text, copy in texts:
-                hay = normalize_url_text(text)
-                hit = next((t for t in tokens if _names(normalize_url_text(t), hay)), None)
+            for field_name, text, hay, copy in texts:
+                hit = next((t for t, needle in tokens if _names(needle, hay)), None)
                 if hit is None:
                     continue
                 claim = _clip(copy.get("claim"), CLAIM_CHARS) or move.prior_id

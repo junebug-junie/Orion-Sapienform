@@ -4719,6 +4719,13 @@ Trace per row: `door`, `door_reason`, `door_judged_at`, `door_judge_model`, `doo
 - **Logs.** `reading_finding_outreach_result seed=<id> reason=<sent|orion_passed|...>`,
   `reading_finding_outreach_blocked seed=<id> reason=<gate>`,
   `reading_finding_beliefs_unchecked reason=<...>`.
+- **Speed.** Belief matching runs on Hub's event loop, so it must stay fast: each text is
+  normalized once (`belief_findings`). On 2026-12-30 it held every Hub page for about 2.5 s a tick.
+
+### Hub freezes with nothing in the log (`scripts/gc_pause_log.py`)
+
+A garbage collection of 0.5 s or more is logged as `hub_gc_pause sec=<n> generation=<g> collected=<n>`.
+Every Hub page waits for that long. A freeze with no such line next to it has another cause.
 
 ### Office visits get attention and one curious message (`scripts/office_reach_out.py`)
 

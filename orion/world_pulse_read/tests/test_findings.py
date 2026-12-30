@@ -156,3 +156,21 @@ def test_two_reads_making_the_same_link_each_show_it():
 def test_a_link_belongs_to_the_moment_it_was_accepted():
     [f] = wf.link_findings([_link_row(projected_at=T0 + timedelta(days=1))])
     assert f.observed_at == T0 and f.projected is True
+
+
+def test_a_week_of_reads_normalizes_each_text_once(monkeypatch):
+    """This runs on Hub's event loop. Normalizing per (move, read) froze every Hub page for about
+    2.5 s a tick (live 2026-12-30: 236 reads x 138 moves = 70,880 calls)."""
+    reads = [_read(seed_id=f"reading:seed-number-{i}", request_id=f"request-number-{i}",
+                   url=f"https://example.com/article/{i}") for i in range(50)]
+    row = {**MOVE_ROW, "per_prior": json.dumps(
+        [{"kind": "tested", "before": 0.1, "after": 0.2, "prior_id": f"self:p{i}"} for i in range(40)])}
+    texts = {f"self:p{i}": [{"prior_id": f"self:p{i}", "claim": "c", "last_run_id": "e5eb9cfcf7ea",
+                             "why": f"per https://example.com/article/{i}."}] for i in range(40)}
+    calls, real = [], wf.normalize_url_text
+    monkeypatch.setattr(wf, "normalize_url_text", lambda t: calls.append(t) or real(t))
+    found = wf.belief_findings(reads, wf.prior_moves([row]), texts)
+    assert sorted((f.seed_id, f.prior_id) for f in found) == sorted(
+        (f"reading:seed-number-{i}", f"self:p{i}") for i in range(40))
+    # Per read: its url (once in tokens(), once as a needle), seed id, request id. Per move: its one text.
+    assert len(calls) <= 50 * 4 + 40

@@ -535,6 +535,9 @@ jobs:
           # Every attempt is found from the message id, read as orion_readonly (issue #5655).
           PYTHONPATH=.:services/orion-sql-writer python -m pytest -q -rs -p no:cacheprovider \
             tests/test_chat_turn_attempts_pg.py | tee -a one_reply_pg.out
+          # Who spoke each turn, before and after its migration. This file DROPs the chat tables too.
+          PYTHONPATH=.:services/orion-sql-writer python -m pytest -q -rs -p no:cacheprovider \
+            services/orion-sql-writer/tests/test_chat_speaker_pg.py | tee -a one_reply_pg.out
           if grep -q "SKIPPED" one_reply_pg.out; then
             echo "one-reply-per-message Postgres tests skipped -- ORION_TEST_PG_URI wiring is broken" >&2
             exit 1

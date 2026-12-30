@@ -97,6 +97,10 @@ jobs:
       - name: No new reader of the values Prime named, or of the vector store of replies
         run: python -m pytest tests/test_prime_values_stay_records.py -q -p no:cacheprovider
 
+      # Not every stored prompt is Juniper's (orion/schemas/said.py). A new reader that decides it by itself can land in any file.
+      - name: Who spoke a chat turn is decided in one place, and its migrations match the code
+        run: python -m pytest tests/test_who_spoke_no_second_copy.py tests/test_who_spoke_migrations.py -q -p no:cacheprovider
+
       # SQLAlchemy 2.1 opens postgresql:// with psycopg. A service with only psycopg2 must stay on 2.0.
       - name: A service with only psycopg2 stays on SQLAlchemy 2.0
         run: python -m pytest tests/test_sqlalchemy_driver_pin.py -q -p no:cacheprovider

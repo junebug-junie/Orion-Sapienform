@@ -1,0 +1,93 @@
+# Who spoke a stored chat turn (orion/schemas/said.py): the readers that no other workflow runs.
+#
+# Every reader of chat_history_log must tell Juniper's words from another person's. Most of those tests run in their
+# own service's workflow. These seven files had none: recall's readers of the chat table (against a real Postgres),
+# the memory-card extractor, the profiles, the full-answer pick, and the discussion window.
+
+name: who-spoke-tests
+
+on:
+  pull_request:
+    paths: &paths
+      - "orion/schemas/said.py"
+      - "orion/schemas/chat_history.py"
+      - "orion/schemas/discussion_window.py"
+      - "orion/discussion_window/**"
+      - "orion/spark/concept_induction/**"
+      - "services/orion-recall/app/**"
+      - "services/orion-recall/tests/test_who_said_recall.py"
+      - "services/orion-recall/tests/test_sql_adapter_aitown_tagging.py"
+      - "services/orion-recall/tests/test_sql_chat_connection_exclusivity.py"
+      - "services/orion-cortex-orch/app/memory_extractor.py"
+      - "services/orion-cortex-orch/tests/test_memory_extractor.py"
+      - "services/orion-cortex-exec/app/lived_relevance.py"
+      - "services/orion-cortex-exec/app/grounding_capsule.py"
+      - "services/orion-cortex-exec/tests/test_lived_relevance.py"
+      - ".github/workflows/who-spoke-tests.yml"
+  push:
+    branches: [main]
+    paths: *paths
+
+# A newer push to the same PR makes the older run pointless: cancel it.
+# Pushes to main are never cancelled, so every main commit keeps its result.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  readers:
+    name: Readers of the chat table know who spoke
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    # packages: read lets GITHUB_TOKEN pull the private GHCR postgres copy.
+    permissions:
+      contents: read
+      packages: read
+    services:
+      postgres:
+        image: ghcr.io/junebug-junie/postgres:15  # private GHCR copy of postgres:15 (live is 15)
+        credentials:
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: conjourney
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup-orion-python
+        with:
+          python-version: "3.12"
+          cache: "off"
+      - name: Install deps
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r services/orion-recall/requirements.txt -r requirements-dev.txt "orjson>=3.10"
+      - name: Recall, every reader of the chat table (Postgres; must not skip)
+        working-directory: services/orion-recall
+        env:
+          RECALL_TEST_PG_DSN: postgresql://postgres:postgres@localhost:5432/conjourney
+        run: |
+          set -o pipefail
+          PYTHONPATH=.:${{ github.workspace }} python -m pytest -q -rs -p no:cacheprovider \
+            tests/test_who_said_recall.py tests/test_sql_adapter_aitown_tagging.py \
+            tests/test_sql_chat_connection_exclusivity.py | tee /tmp/recall_who_said.out
+          if grep -q "SKIPPED" /tmp/recall_who_said.out; then echo "recall's Postgres test skipped" >&2; exit 1; fi
+      - name: Memory cards come only from her words
+        working-directory: services/orion-cortex-orch
+        run: PYTHONPATH=.:${{ github.workspace }} python -m pytest -q -p no:cacheprovider tests/test_memory_extractor.py
+      - name: The full-answer pick reads only her words
+        working-directory: services/orion-cortex-exec
+        run: PYTHONPATH=.:${{ github.workspace }} python -m pytest -q -p no:cacheprovider tests/test_lived_relevance.py
+      - name: Profiles and the discussion window
+        run: >-
+          PYTHONPATH=. python -m pytest -q -p no:cacheprovider
+          orion/spark/concept_induction/tests/test_resolve_subject_identity.py
+          orion/discussion_window/tests/test_sql_fetch.py

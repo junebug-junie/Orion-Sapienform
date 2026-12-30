@@ -13,11 +13,12 @@ import uuid
 from datetime import datetime, timezone
 from typing import Any, Mapping, Optional, Sequence
 
+from orion.cognition.autopilot import QUICK_ACK_VERB, QUICK_MUTTER_VERB
 from orion.hub.chat_turn_idempotency import FACT_FIRST_REPLY, FACT_MUTTERS, chat_turn_fact, keep_chat_turn_fact
 
 logger = logging.getLogger("orion.hub.quick_ack")
 
-ACK_VERB, MUTTER_VERB = "quick_ack", "quick_mutter"
+ACK_VERB, MUTTER_VERB = QUICK_ACK_VERB, QUICK_MUTTER_VERB
 QUICK_ROUTE = "quick_turn"
 EXEC_REQUEST_CHANNEL = "orion:cortex:exec:request:chat"
 EXEC_RESULT_PREFIX = "orion:exec:result"

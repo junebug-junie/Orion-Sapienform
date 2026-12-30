@@ -708,3 +708,43 @@ def test_a_continuer_does_not_sound_into_her_next_clip():
     threading.Timer(0.3, mic_open.clear).start()
     played, sent = _pump([_heard(), _reply()])
     assert played == ["REPLY"] and sent[0]["reason"] == "mic_open", "the reply came once she had finished"
+
+
+def _aside(kind="ack", index=0, total=1, corr="quick-1"):
+    return {"aside": kind, "audio_response": f"LINE{index}", "correlation_id": corr, "chunk_index": index, "chunk_total": total}
+
+
+def test_a_quick_line_is_played_whole_and_never_into_her_next_clip():
+    import threading
+
+    from app.talk_client import mic_open
+
+    assert _pump([_aside(index=0, total=2), _aside(index=1, total=2)], clip_sec=0.05)[0] == ["LINE0", "LINE1"]
+    mic_open.set()
+    threading.Timer(0.3, mic_open.clear).start()
+    played, sent = _pump([_aside(index=0, total=2), _reply(), _aside(index=1, total=2)])
+    assert played == ["REPLY"] and [r.get("reason") for r in sent] == ["mic_open", None, "part_left_out"]
+
+
+def test_a_quick_line_cut_by_the_talk_button_is_not_played_again(monkeypatch):
+    from app import talk_client
+
+    tries = []
+
+    def cut(b64):
+        tries.append(b64)
+        raise talk_client.CutOff()
+
+    async def _main():
+        sent = []
+
+        class _WS:
+            async def send(self, raw):
+                sent.append(json.loads(raw))
+
+        player = talk_client._Player(_WS(), cut, None)
+        await asyncio.wait_for(player._clip(_aside("mutter"), __import__("time").monotonic()), 2)
+        return sent
+
+    (report,) = asyncio.run(_main())
+    assert tries == ["LINE0"] and report["reason"] == "mic_open"

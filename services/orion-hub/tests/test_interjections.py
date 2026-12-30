@@ -33,9 +33,9 @@ def world(monkeypatch):
 
     monkeypatch.setattr(interjections, "_ask", ask)
 
-    def offer(message, joins=lambda a, b: True):
+    def offer(message, joins=lambda a, b: True, words="and the blue one?", outreach=None):
         return asyncio.create_task(interjections.offer(
-            message, "and the blue one?", joins=joins, bus=object(), settings=None,
+            message, words, joins=joins, outreach=outreach, bus=object(), settings=None,
             lane_of=lambda m: lane if m is lane.current or any(m is w for w in lane.waiting) else None))
 
     return SimpleNamespace(lane=lane, running=running, asked=asked, answers=answers, offer=offer)
@@ -98,8 +98,8 @@ async def test_a_turn_it_does_not_belong_to_never_gets_it(world):
 
 @pytest.mark.asyncio
 async def test_stop_takes_an_offered_message_back(world):
-    second = _message("second", offered_to="first")
-    await interjections.withdraw(second, bus=object(), settings=None)
+    second = _message("second", asked_to="first")
+    assert await interjections.withdraw(second, bus=object(), settings=None)
     assert [(r.op, r.message_id, r.chat_correlation_id) for r in world.asked] == [("withdraw", "second", "first")]
 
 
@@ -110,3 +110,95 @@ def test_only_what_the_reply_names_is_answered():
     assert read.answered_in == "first" and unread.answered_in is None
     failed = _message("read")
     assert interjections.answered_with([{"type": "turn_error"}], [failed], chat_id="first") == [] and failed.answered_in is None
+
+
+@pytest.mark.asyncio
+async def test_a_message_too_long_for_the_mailbox_waits_for_its_own_turn(world):
+    second = _message("second")
+    world.lane.waiting.append(second)
+    await asyncio.wait_for(world.offer(second, words="x" * (interjections.TEXT_MAX_CHARS + 1)), 1)
+    assert world.asked == [] and second.asked_to is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("running_answers, offered", [(None, False), ("out-1", True), ("out-0", False)])
+async def test_her_answer_to_something_orion_sent_meanwhile_gets_its_own_turn(world, running_answers, offered):
+    async def outreach():
+        return "out-1"
+
+    world.running.answers_outreach = running_answers
+    second = _message("second")
+    world.lane.waiting.append(second)
+    task = world.offer(second, outreach=outreach)
+    await asyncio.sleep(0.05)
+    assert bool(world.asked) is offered
+    task.cancel()
+
+
+@pytest.mark.asyncio
+async def test_stop_takes_it_back_when_the_governors_answer_was_lost(world, monkeypatch):
+    asked = []
+
+    async def lost(_bus, _settings, request):
+        asked.append(request.op)
+        if request.op == "put":
+            second.stopped = True
+        return None
+
+    monkeypatch.setattr(interjections, "_ask", lost)
+    second = _message("second")
+    world.lane.waiting.append(second)
+    await asyncio.wait_for(world.offer(second), 1)
+    assert asked == ["put", "withdraw"] and second.offered_to is None
+    assert await interjections.withdraw(second, bus=object(), settings=None) is False, "nobody can say"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("given_back, read, told", [(True, False, ["second"]), (False, True, []), (False, False, ["second"])])
+async def test_when_the_page_goes_she_is_told_only_what_nobody_answers(given_back, read, told):
+    from scripts.turn_lanes import ConnectionLanes
+
+    dropped, end = [], asyncio.Event()
+
+    async def run_lane(lane):
+        async for message in lanes.messages(lane):
+            await end.wait()
+            if read:
+                interjections.answered_with([{"type": "final", "interjections": [{"id": "second", "text": "x"}]}],
+                                            [*lane.waiting, *lane.gone], chat_id="first")
+
+    async def nothing(*_a):
+        return None
+
+    async def take_back(_message):
+        return given_back
+
+    lanes = ConnectionLanes(run_lane=run_lane, send=nothing, on_crash=nothing, on_idle=lambda: None,
+                            on_drop=lambda m: dropped.append(m.turn_id), take_back=take_back)
+    lanes.submit("chat", {})
+    await asyncio.sleep(0.01)
+    second = lanes.submit("chat", {})
+    second.turn_id, second.asked_to = "second", "first"
+    closing = asyncio.create_task(lanes.close())
+    await asyncio.sleep(0.01)
+    assert dropped == (["second"] if given_back else [])
+    end.set()
+    await asyncio.wait_for(closing, 1)
+    assert dropped == told
+
+
+@pytest.mark.asyncio
+async def test_a_saved_reply_shown_again_names_what_it_answered(monkeypatch):
+    from unittest.mock import AsyncMock
+
+    from orion.schemas.harness_finalize import HarnessRunV1
+    from scripts import durable_chat_delivery as delivery
+
+    run = HarnessRunV1(correlation_id="a", final_text="Both.", finalize_ran=True, step_count=1, compliance_verdict="completed",
+                       grounding_status="grounded", interjections=[{"id": "m1", "text": "and the blue one?"}])
+    monkeypatch.setattr(delivery, "attempt_run", AsyncMock(return_value=run))
+    monkeypatch.setattr(delivery, "shown_pictures_of", AsyncMock(return_value=[]))
+    async with delivery.message_for("chat-1", "s") as message:
+        await delivery.show_saved(message, object(), None, "Both.", turn_id="a", attempt=1)
+        (frame,) = message.outcome.result()[1]
+    assert [m["id"] for m in frame["interjections"]] == ["m1"]

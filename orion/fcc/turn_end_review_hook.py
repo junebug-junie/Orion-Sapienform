@@ -368,13 +368,15 @@ def turn_correlation_id(env: Optional[dict] = None) -> str | None:
 
 
 def heard_this_turn(env: Optional[dict] = None, *, root: Path | None = None) -> str | None:
-    """What Juniper typed to start this turn. "" outside a turn, or in one she did not start; None when the turn's
-    record cannot be read, so nobody can say."""
+    """What Juniper typed to start this turn, and what she said while it ran (orion/fcc/interject.py). "" outside a turn, or
+    in one she did not start; None when any of it cannot be read, so nobody can say."""
     corr = turn_correlation_id(env)
     if not corr:
         return ""
+    root = root or state_dir()
     try:
-        return TurnRecordV1.model_validate_json(_record_path(corr, root or state_dir()).read_text(encoding="utf-8")).heard
+        first = TurnRecordV1.model_validate_json(_record_path(corr, root).read_text(encoding="utf-8")).heard
+        return "\n\n".join(part for part in (first, *interject.said_during_turn(corr, root=root)) if part)
     except (OSError, ValueError):
         return None
 

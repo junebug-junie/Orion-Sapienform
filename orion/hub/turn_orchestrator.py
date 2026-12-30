@@ -611,6 +611,18 @@ def _harness_error_frame(
     return base
 
 
+def reply_extras(run: HarnessRunV1 | None) -> dict[str, Any]:
+    """What the final frame says about the reply beside its words, also when a saved reply is shown again."""
+    interjections = list(getattr(run, "interjections", None) or [])
+    if interjections:
+        # Messages of hers that this reply answers too. Hub starts no turn for them (scripts/interjections.py).
+        return {"interjections": [m.model_dump(mode="json") for m in interjections]}
+    if getattr(getattr(run, "reflection", None), "adds_to_first_reply", None) is False:
+        # The judge says that the quick ack was enough. The page shows a small note, and nothing is spoken.
+        return {"adds_to_first_reply": False}
+    return {}
+
+
 def _success_frames(
     run: HarnessRunV1,
     *,
@@ -638,7 +650,6 @@ def _success_frames(
             }
         )
     final_text = _with_overflow_hint(run.final_text) or run.final_text
-    interjections = list(getattr(run, "interjections", None) or [])
     final_frame: dict[str, Any] = {
         "type": "final",
         "correlation_id": correlation_id,
@@ -655,12 +666,7 @@ def _success_frames(
         # legs on either side of this one.
         "harness_fcc_elapsed_sec": run.fcc_elapsed_sec,
     }
-    if interjections:
-        # Messages of hers that this reply answers too. Hub starts no turn for them (scripts/interjections.py).
-        final_frame["interjections"] = [m.model_dump(mode="json") for m in interjections]
-    elif run.reflection is not None and getattr(run.reflection, "adds_to_first_reply", None) is False:
-        # The judge says that the quick ack was enough. The page shows a small note, and nothing is spoken.
-        final_frame["adds_to_first_reply"] = False
+    final_frame.update(reply_extras(run))
     if run.self_definition_entry_id:
         final_frame["self_definition_entry_id"] = run.self_definition_entry_id
     if run.self_definition_hydrated_version is not None:

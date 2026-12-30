@@ -233,13 +233,24 @@ def _final_frame(message: ChatMessage, text: str, *, turn_id: Optional[str], att
             "mode": "orion", "llm_response": text, "finalize_ran": True, **extra}
 
 
+async def _known_extras(pool: Any, turn_id: Optional[str]) -> dict[str, Any]:
+    """From the attempt's own record: which other messages this reply answers, or that it has nothing to add."""
+    from orion.hub.turn_orchestrator import reply_extras
+
+    try:
+        return reply_extras(await attempt_run(pool, turn_id))
+    except Exception:  # noqa: BLE001 -- the reply is shown all the same, and a message it read may get a turn of its own
+        logger.warning("durable_chat_reply_extras_unread turn=%s", turn_id, exc_info=True)
+        return {}
+
+
 async def show_saved(message: ChatMessage, pool: Any, bus: Any, text: str, *, turn_id: Optional[str], attempt: Optional[int],
                      **extra: Any) -> None:
     """A reply that exists without an attempt running now: an earlier one saved it, or the run ended holding it."""
     async with message.deciding:
         if message.over:
             return
-        frame = _final_frame(message, text, turn_id=turn_id, attempt=attempt, **extra)
+        frame = _final_frame(message, text, turn_id=turn_id, attempt=attempt, **await _known_extras(pool, turn_id), **extra)
         pictures = await shown_pictures_of(bus, chat_correlation_id=message.chat_id)
         if pictures:
             frame["attachments"] = pictures

@@ -168,7 +168,7 @@ async def cancel_turns_for_connection(
 
     stopped = await lanes.stop(_cancel, correlation_id=correlation_id, client_turn_id=client_turn_id)
     for message in stopped:
-        if message.offered_to:
+        if message.asked_to:
             _keep_task(asyncio.create_task(interjections.withdraw(message, bus=bus, settings=settings)))
     for message in unjoined:
         if message in stopped:
@@ -1300,7 +1300,7 @@ async def websocket_endpoint(websocket: WebSocket):
         reply_text = extract_unified_turn_final_text(frames)
         if reply_text:
             message.stopped = False
-            later = interjections.answered_with(frames, lane.waiting, chat_id=chat_id)
+            later = interjections.answered_with(frames, [*lane.waiting, *lane.gone], chat_id=chat_id)
             if later and not restored:
                 her_item["content"] = "\n\n".join([her_item["content"], *later])
             if page.open and not nothing_to_add(frames):
@@ -1325,8 +1325,13 @@ async def websocket_endpoint(websocket: WebSocket):
         if settings.HUB_QUICK_ACK_ENABLED:
             message.ack = _keep_task(asyncio.create_task(_quick_ack(message, words, spoken=spoken)))
         if settings.HUB_INTERJECT_ENABLED and not message.data.get("attachments") and match_pr_review_claim(words) is None:
+            async def outreach() -> Optional[str]:
+                if not bus or bool(message.data.get("no_write", settings.HUB_DEFAULT_NO_WRITE)):
+                    return None    # its turn would get no stamp either
+                return (await reply_stamp_for_session(message.data.get("session_id"))).get("in_reply_to")
+
             _keep_task(asyncio.create_task(interjections.offer(
-                message, words, joins=_joins, bus=rpc_bus or bus, settings=settings,
+                message, words, joins=_joins, outreach=outreach, bus=rpc_bus or bus, settings=settings,
                 lane_of=lambda m: next((ln for ln in lanes.lanes.values() if m is ln.current or m in ln.waiting), None))))
 
     def _joins(running: LaneMessage, waiting: LaneMessage) -> bool:
@@ -2037,7 +2042,7 @@ async def websocket_endpoint(websocket: WebSocket):
                 reply_text = extract_unified_turn_final_text(orion_turn_frames)
                 if reply_text:  # A Stop that came too late: the whole reply is on her page.
                     message.stopped = False
-                    later = interjections.answered_with(orion_turn_frames, lane.waiting, chat_id=trace_id)
+                    later = interjections.answered_with(orion_turn_frames, [*lane.waiting, *lane.gone], chat_id=trace_id)
                     if later:    # as its saved row
                         her_item["content"] = "\n\n".join([her_item["content"], *later])
                 # Orion's reply joins history (see append_live_assistant_reply).
@@ -2866,6 +2871,7 @@ async def websocket_endpoint(websocket: WebSocket):
         on_crash=_report_lane_crash,
         on_idle=_note_connection_idle,
         on_drop=lambda message: _keep_unanswered_voice(message, connection_id=connection_id),
+        take_back=lambda message: interjections.withdraw(message, bus=rpc_bus or bus, settings=settings),
     )
     lanes.history = history
     # The stop endpoint and the car's quiet clock find this connection's turns here.

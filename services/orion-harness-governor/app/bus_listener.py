@@ -129,7 +129,8 @@ _FCC_PRESPAWN_CODES = frozenset({"fcc_bad_model_label", "fcc_lane_context_too_sm
 # `fcc_draft_length_ceiling_exceeded` is the pre-2026-10-02 name of
 # `fcc_context_ceiling_exceeded`; kept so a mixed-version deploy stays excluded.
 _FCC_SELF_KILL_CODES = frozenset(
-    {"fcc_stream_line_limit", FCC_CONTEXT_CEILING_ERROR_CODE, LEGACY_FCC_CONTEXT_CEILING_ERROR_CODE}
+    {"fcc_stream_line_limit", FCC_CONTEXT_CEILING_ERROR_CODE, LEGACY_FCC_CONTEXT_CEILING_ERROR_CODE,
+     interject.LATE_CUT_ERROR_CODE}
 )
 
 
@@ -638,7 +639,7 @@ async def handle_harness_run_request(
         )
     if not interrupted_for_resume(request, motor):
         # What she said while the motor worked is part of the question from here on: the checks and the judge read it.
-        request = await _heard_during_the_turn(request)
+        request = await _heard_during_the_turn(request, motor)
     # The reply gate's pairs: none when Juniper's own message says a former name (a turn about the name).
     reply_name_aliases = reply_aliases(name_aliases, _her_message(request))
     user_named_former = bool(name_aliases) and not reply_name_aliases
@@ -1055,25 +1056,35 @@ async def _open_mailbox(request: Any) -> None:
         logger.warning("interject_mailbox_failed corr=%s", request.correlation_id, exc_info=True)
 
 
-async def _taken_interjections(request: Any) -> list[dict[str, Any]]:
-    if request is None or not _reads_interjections(request):
-        return []
-    try:
-        return await asyncio.to_thread(interject.taken_messages, _chat_id(request))
-    except Exception:  # noqa: BLE001
-        logger.warning("interject_read_failed corr=%s", getattr(request, "correlation_id", None), exc_info=True)
-        return []
+def _answered_by(motor: Any) -> str | None:
+    """Which of the messages the motor read its answer covers. None when the answer never came to an end: a message must not
+    count as answered then, or she would get no reply to it at all."""
+    from orion.fcc.turn_end_review_hook import REVIEW_CEILING_ERROR_CODE
+
+    if not getattr(motor, "draft_text", None) or getattr(motor, "cut_short_reason", None):
+        return None
+    code = str(getattr(motor, "grounding_status", "") or "")
+    if code == interject.LATE_CUT_ERROR_CODE:
+        return interject.BEFORE_THE_HOLD
+    # A cut code without a cut-short draft: the CLI had said that the turn is complete, and only hung on its way out. The
+    # review's ceiling keeps the whole answer from before the review.
+    if (getattr(motor, "compliance_verdict", None) == "completed" or is_cut_short_code(code)
+            or code == REVIEW_CEILING_ERROR_CODE):
+        return interject.ALL
+    return None
 
 
-async def _heard_during_the_turn(request: HarnessRunRequestV1) -> HarnessRunRequestV1:
-    """The motor is done: nothing more is taken, and what it took stands under the message it started with."""
+async def _heard_during_the_turn(request: HarnessRunRequestV1, motor: Any) -> HarnessRunRequestV1:
+    """The motor is done: nothing more is taken, and what its answer covers stands under the message it started with."""
     if not _reads_interjections(request):
         return request
     try:
-        await asyncio.to_thread(interject.close, _chat_id(request))
-    except Exception:  # noqa: BLE001
-        logger.warning("interject_close_failed corr=%s", request.correlation_id, exc_info=True)
-    later = [str(m["text"]).strip() for m in await _taken_interjections(request)]
+        answered = await asyncio.to_thread(
+            interject.settle, str(request.correlation_id), _chat_id(request), _answered_by(motor))
+    except Exception:  # noqa: BLE001 -- Hub runs every one of them as its own turn
+        logger.warning("interject_settle_failed corr=%s", request.correlation_id, exc_info=True)
+        return request
+    later = [str(m["text"]).strip() for m in answered]
     if not later:
         return request
     logger.info("interject_taken corr=%s chat=%s messages=%s", request.correlation_id, _chat_id(request), len(later))
@@ -1084,15 +1095,18 @@ async def _heard_during_the_turn(request: HarnessRunRequestV1) -> HarnessRunRequ
 
 
 async def _hand_back_interjections(run: HarnessRunV1, request: Any) -> None:
-    """Tell Hub which messages this turn read, and drop the mailbox. An interrupted durable attempt keeps it: the next
+    """Tell Hub which messages this turn answered (_heard_during_the_turn), and drop the mailbox. An interrupted durable attempt keeps it: the next
     attempt offers the same messages again. Never raises."""
     if request is None or run.grounding_status == INTERRUPTED_RESUMABLE or not _reads_interjections(request):
         return
-    taken = await _taken_interjections(request)
-    if taken:
-        run.interjections = [HarnessInterjectionV1.model_validate(m) for m in taken]
+    turn_id, chat_id = str(request.correlation_id), _chat_id(request)
+    try:
+        run.interjections = [HarnessInterjectionV1.model_validate(m)
+                             for m in await asyncio.to_thread(interject.answered_messages, turn_id, chat_id)]
+    except Exception:  # noqa: BLE001
+        logger.warning("interject_read_failed corr=%s", turn_id, exc_info=True)
     with suppress(Exception):
-        await asyncio.to_thread(interject.forget, str(request.correlation_id), _chat_id(request))
+        await asyncio.to_thread(interject.forget, turn_id, chat_id)
 
 
 async def _write_turn_end_record(request: Any) -> None:

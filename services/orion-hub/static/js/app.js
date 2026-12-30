@@ -13322,10 +13322,14 @@ document.addEventListener("DOMContentLoaded", () => {
     },
   });
 
+  const noVoiceNow = () => {
+    if (!textToSpeechToggle || !textToSpeechToggle.checked) return 'voice_off';
+    return voiceCapture.starting || (pcmCapture && pcmCapture.capturing) ? 'mic_open' : null;
+  };
   asides = window.OrionQuickAck.createAsides({
     blockedBy: () => {
-      if (!textToSpeechToggle || !textToSpeechToggle.checked) return 'voice_off';
-      if (voiceCapture.starting || (pcmCapture && pcmCapture.capturing)) return 'mic_open';
+      const silent = noVoiceNow();
+      if (silent) return silent;
       return isPlayingAudio || audioQueue.length || speechGate.isPending() ? 'voice_busy' : null;
     },
     play: (clip) => {
@@ -13422,8 +13426,9 @@ document.addEventListener("DOMContentLoaded", () => {
         for (let i = 0; i < bin.length; i += 1) arr[i] = bin.charCodeAt(i);
         const buf = await audioContext.decodeAudioData(arr.buffer.slice(0));
         console.info('[tts] decoded', { duration: buf.duration, sampleRate: buf.sampleRate });
-        // Turned off while this clip was being decoded, or a continuer that something newer has replaced.
-        if (speechGate.isHushed(item.corr) || (item.continuer && !continuer.wanted(item.continuer))) {
+        // Turned off while this clip was being decoded, a quick line while she pressed the mic, or a continuer that
+        // something newer has replaced.
+        if (speechGate.isHushed(item.corr) || (item.aside && noVoiceNow()) || (item.continuer && !continuer.wanted(item.continuer))) {
           if (item.continuer) continuer.ended(item.continuer);
           isPlayingAudio = false;
           speechGate.ended(audioQueue);

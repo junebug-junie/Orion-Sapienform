@@ -31,9 +31,13 @@ def apply_interject(request: HarnessRunInterjectV1) -> HarnessRunInterjectResult
 
     chat_id, message_id = request.chat_correlation_id, request.message_id
     if request.op == "withdraw":
-        interject.withdraw(chat_id, message_id)
-        return result(False, "too_late") if interject.status(chat_id, message_id) == "taken" else result(True)
-    if request.message is None or request.message.id != message_id:
+        if interject.withdraw(chat_id, message_id):
+            return result(True)
+        state = interject.status(chat_id, message_id)
+        # not_started: there is no mailbox, so the turn that had one may be over and may have read it.
+        return result(False, "too_late") if state == "taken" else result(True, "not_started" if state == "absent" else None)
+    if (request.message is None or request.message.id != message_id
+            or len(request.message.text) > interject.TEXT_MAX_CHARS):
         return result(False, "invalid")
     if interject.put(chat_id, request.message.model_dump(mode="json")):
         return result(True)

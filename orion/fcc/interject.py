@@ -7,6 +7,8 @@ message, the mailbox, under <state>/interjections/chats/<chat id>/:
 
     open/<id>.json    she said this, and the turn has not read it
     taken/<id>.json   the turn has read it
+    answered/         taken/ once the motor is done, less what its reply does not answer
+    turn              the turn that owns the mailbox. A later attempt at the same chat message takes it over
 
 * The governor opens the mailbox when the turn starts, and puts her message in.
 * A PostToolUse hook gives what is open to the running turn, beside the result of the step that just ended.
@@ -34,9 +36,15 @@ SUBDIR = "interjections"
 CORRELATION_ENV = "ORION_TURN_CORRELATION_ID"    # = fcc_motor.TURN_CORRELATION_ENV
 HOOK_TIMEOUT_SEC = 10
 KEEP_SEC = 24 * 3600
+# A longer message is not offered: it runs as its own turn, whole.
 TEXT_MAX_CHARS = 8000
 # The Stop hook's push starts with this. The motor then keeps the answer Orion had, and adds the one to this message.
 LATE_MARKER = "Juniper spoke while you were finishing:"
+# The motor's code when that second answer did not come to an end: she gets the first one, and the late message stays
+# unanswered, so Hub gives it a turn.
+LATE_CUT_ERROR_CODE = "fcc_late_message_cut"
+# What a reply answers of the messages the turn read (settle).
+ALL, BEFORE_THE_HOLD = "all", "before_the_hold"
 
 
 def _safe(value: Any) -> str:
@@ -72,10 +80,12 @@ def open_mailbox(turn_id: str, chat_id: str, *, root: Optional[Path] = None) -> 
     box = _chat_dir(chat_id, root)
     offered, taken, closed = box / "open", box / "taken", box / "closed"
     taken.mkdir(parents=True, exist_ok=True)
+    _write(box / "turn", str(turn_id))
+    (box / "late").unlink(missing_ok=True)
     if closed.is_dir() and not offered.exists():
         os.rename(closed, offered)
     offered.mkdir(exist_ok=True)
-    for message in taken.glob("*.json"):
+    for message in [*taken.glob("*.json"), *(box / "answered").glob("*.json")]:
         os.replace(message, offered / message.name)
     turn = _turn_file(turn_id, root)
     turn.parent.mkdir(parents=True, exist_ok=True)
@@ -85,8 +95,10 @@ def open_mailbox(turn_id: str, chat_id: str, *, root: Optional[Path] = None) -> 
 
 def put(chat_id: str, message: dict[str, Any], *, root: Optional[Path] = None) -> bool:
     """Offer one message ({"id", "text", "said_at", "ack"}). False: this turn reads nothing any more."""
+    if len(str(message.get("text") or "")) > TEXT_MAX_CHARS:
+        raise ValueError("message too long to be read inside a turn")
     box, name = _chat_dir(chat_id, root), f"{_safe(message['id'])}.json"
-    if (box / "taken" / name).exists():
+    if _was_read(box, name):
         return True
     try:
         _write(box / "open" / name, json.dumps(message))
@@ -107,9 +119,20 @@ def withdraw(chat_id: str, message_id: str, *, root: Optional[Path] = None) -> b
 def status(chat_id: str, message_id: Optional[str] = None, *, root: Optional[Path] = None) -> str:
     """"taken" (the turn has read that message), "open", "closed", or "absent": no turn has a mailbox under this id."""
     box = _chat_dir(chat_id, root)
-    if message_id and (box / "taken" / f"{_safe(message_id)}.json").exists():
+    if message_id and _was_read(box, f"{_safe(message_id)}.json"):
         return "taken"
     return "open" if (box / "open").is_dir() else "closed" if (box / "closed").is_dir() else "absent"
+
+
+def _was_read(box: Path, name: str) -> bool:
+    return (box / "taken" / name).exists() or (box / "answered" / name).exists()
+
+
+def _owns(turn_id: str, chat_id: str, root: Optional[Path]) -> bool:
+    try:
+        return (_chat_dir(chat_id, root) / "turn").read_text(encoding="utf-8") == str(turn_id)
+    except (OSError, ValueError):
+        return False
 
 
 def close(chat_id: str, *, root: Optional[Path] = None) -> None:
@@ -125,11 +148,40 @@ def taken_messages(chat_id: str, *, root: Optional[Path] = None) -> list[dict[st
     return _read_all(_chat_dir(chat_id, root) / "taken")
 
 
+def settle(turn_id: str, chat_id: str, answered: Optional[str], *, root: Optional[Path] = None) -> list[dict[str, Any]]:
+    """The motor is done, and nothing more is taken. Returns the messages its reply answers: ``ALL`` it read, those it read
+    ``BEFORE_THE_HOLD`` for a late one, or none (its answer never came to an end). The others get a turn of their own."""
+    if not _owns(turn_id, chat_id, root):
+        return []    # a later attempt took the mailbox over: its reply answers them
+    close(chat_id, root=root)
+    box = _chat_dir(chat_id, root)
+    ids = {str(m.get("id")) for m in taken_messages(chat_id, root=root)} if answered else set()
+    if answered == BEFORE_THE_HOLD:
+        ids &= _read_before_the_hold(box)
+    (box / "answered").mkdir(exist_ok=True)
+    for message_id in ids:
+        os.replace(box / "taken" / f"{_safe(message_id)}.json", box / "answered" / f"{_safe(message_id)}.json")
+    return answered_messages(turn_id, chat_id, root=root)
+
+
+def answered_messages(turn_id: str, chat_id: str, *, root: Optional[Path] = None) -> list[dict[str, Any]]:
+    """What ``settle`` found answered. Nothing before it ran."""
+    return _read_all(_chat_dir(chat_id, root) / "answered") if _owns(turn_id, chat_id, root) else []
+
+
+def _read_before_the_hold(box: Path) -> set[str]:
+    try:
+        return {str(i) for i in json.loads((box / "late").read_text(encoding="utf-8"))}
+    except (OSError, ValueError, TypeError):
+        return set()
+
+
 def forget(turn_id: str, chat_id: str, *, root: Optional[Path] = None) -> None:
-    """The turn is over and answered."""
+    """The turn is over. The mailbox stays when a later attempt at the same chat message has it now."""
     try:
         _turn_file(turn_id, root).unlink(missing_ok=True)
-        shutil.rmtree(_chat_dir(chat_id, root), ignore_errors=True)
+        if _owns(turn_id, chat_id, root):
+            shutil.rmtree(_chat_dir(chat_id, root), ignore_errors=True)
     except (OSError, ValueError):
         pass
 
@@ -183,22 +235,51 @@ def _env_file_value(path: Optional[str], key: str) -> Optional[str]:
     return value
 
 
+def _turn_id(env: dict) -> Optional[str]:
+    return str(env.get(CORRELATION_ENV) or "").strip() or _env_file_value(env.get("CLAUDE_ENV_FILE"), CORRELATION_ENV)
+
+
 def chat_of_turn(env: Optional[dict] = None, *, root: Optional[Path] = None) -> Optional[str]:
-    """The chat message this motor answers, or None when its turn has no mailbox."""
-    env = dict(os.environ) if env is None else env
-    turn_id = str(env.get(CORRELATION_ENV) or "").strip() or _env_file_value(env.get("CLAUDE_ENV_FILE"), CORRELATION_ENV)
+    """The chat message this motor answers, or None when its turn has no mailbox, or no longer has it."""
+    turn_id = _turn_id(dict(os.environ) if env is None else env)
     if not turn_id:
         return None
     try:
-        return _turn_file(turn_id, root).read_text(encoding="utf-8").strip() or None
+        chat_id = _turn_file(turn_id, root).read_text(encoding="utf-8").strip()
     except (OSError, ValueError):
         return None
+    return chat_id if chat_id and _owns(turn_id, chat_id, root) else None
+
+
+def said_during_turn(turn_id: str, *, root: Optional[Path] = None) -> list[str]:
+    """Her words that this turn can know from its mailbox, for the check on what Orion publishes. What waits there unread
+    counts too: an earlier attempt can have read it. Raises OSError or ValueError when they can not be read, so that nobody
+    takes a gap for "she said nothing"."""
+    try:
+        chat_id = _turn_file(turn_id, root).read_text(encoding="utf-8").strip()
+    except FileNotFoundError:
+        return []    # this turn has no mailbox
+    box = _chat_dir(chat_id, root)
+    (box / "turn").stat()    # a mailbox that is gone while its turn runs can not be read
+    words: dict[str, str] = {}
+    # In the order a message moves. One that has left a folder since it was listed is in the next one.
+    for folder in ("open", "closed", "taken", "answered"):
+        for path in sorted((box / folder).glob("*.json")):
+            try:
+                words[path.name] = str(json.loads(path.read_text(encoding="utf-8"))["text"])
+            except FileNotFoundError:
+                if folder in ("taken", "answered"):
+                    raise
+            except (KeyError, TypeError) as exc:
+                raise ValueError("unreadable message") from exc
+    return list(words.values())
 
 
 def take(chat_id: str, *, root: Optional[Path] = None, late: bool = False) -> list[dict[str, Any]]:
     """What she said since the last step. Each message is given out once."""
     box = _chat_dir(chat_id, root)
-    out = []
+    out: list[dict[str, Any]] = []
+    before = [str(m.get("id")) for m in taken_messages(chat_id, root=root)] if late else []
     for message in _read_all(box / "open"):
         name = f"{_safe(message.get('id'))}.json"
         try:
@@ -206,11 +287,11 @@ def take(chat_id: str, *, root: Optional[Path] = None, late: bool = False) -> li
         except OSError:
             continue    # another hook was first, or she took it back
         out.append(message)
-        if late:
-            try:
-                (box / "late").touch()
-            except OSError:
-                pass
+    if late and out:
+        try:    # the answer Orion just wrote is to these, and not to what holds the turn now
+            _write(box / "late", json.dumps(before))
+        except OSError:
+            pass
     return out
 
 
@@ -240,7 +321,7 @@ def is_late_feedback(event: Any) -> bool:
 def _said(messages: list[dict[str, Any]]) -> str:
     parts = []
     for message in messages:
-        parts.append(f"<juniper_said>\n{str(message['text']).strip()[:TEXT_MAX_CHARS]}\n</juniper_said>")
+        parts.append(f"<juniper_said>\n{str(message['text']).strip()}\n</juniper_said>")
         ack = str(message.get("ack") or "").strip()
         if ack:
             parts.append(f'(On autopilot you already said to that: "{ack}")')

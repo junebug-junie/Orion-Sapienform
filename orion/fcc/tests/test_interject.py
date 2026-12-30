@@ -113,3 +113,59 @@ def test_her_late_message_keeps_the_answer_that_was_there():
     assert mailbox.is_late_feedback(event) and not stop_hook.is_review_feedback(event)
     assert mailbox.join_answers("First answer. ", "And to that: yes.") == "First answer.\n\nAnd to that: yes."
     assert mailbox.join_answers("First answer.", "") == "First answer."
+
+
+def ids(messages):
+    return [m["id"] for m in messages]
+
+
+def test_what_a_reply_answers_when_it_was_cut_after_a_late_message(root, capsys):
+    mailbox.put(CHAT, message(1), root=root)
+    step(root, capsys)
+    mailbox.put(CHAT, message(2), root=root)
+    stop(root, capsys)    # the answer so far is to m1; m2 holds the turn
+    mailbox.put(CHAT, message(3), root=root)
+    step(root, capsys)
+    assert ids(mailbox.settle(TURN, CHAT, mailbox.BEFORE_THE_HOLD, root=root)) == ["m1"]
+    assert not mailbox.put(CHAT, message(4), root=root), "nothing more is taken"
+
+
+@pytest.mark.parametrize("answered, expected", [(mailbox.ALL, ["m1"]), (None, [])])
+def test_only_a_finished_answer_answers_what_was_read(root, capsys, answered, expected):
+    mailbox.put(CHAT, message(1), root=root)
+    step(root, capsys)
+    assert mailbox.answered_messages(TURN, CHAT, root=root) == []
+    assert ids(mailbox.settle(TURN, CHAT, answered, root=root)) == expected
+
+
+def test_an_attempt_that_was_overtaken_leaves_the_new_ones_mailbox_alone(root, capsys):
+    mailbox.open_mailbox("attempt-2", CHAT, root=root)
+    mailbox.put(CHAT, message(1), root=root)
+    assert step(root, capsys) == "", "the old motor reads nothing any more"
+    assert mailbox.settle(TURN, CHAT, mailbox.ALL, root=root) == []
+    mailbox.forget(TURN, CHAT, root=root)
+    assert ids(mailbox.take(CHAT, root=root)) == ["m1"]
+    assert ids(mailbox.settle("attempt-2", CHAT, mailbox.ALL, root=root)) == ["m1"]
+
+
+def test_a_message_too_long_is_refused_and_a_long_one_is_read_whole(root, capsys):
+    with pytest.raises(ValueError):
+        mailbox.put(CHAT, message(1, text="x" * (mailbox.TEXT_MAX_CHARS + 1)), root=root)
+    mailbox.put(CHAT, message(2, text="y" * (mailbox.TEXT_MAX_CHARS - 4) + " end"), root=root)
+    assert " end" in step(root, capsys)
+
+
+def test_the_check_on_posts_hears_what_she_said_mid_turn(root, capsys):
+    stop_hook.write_turn_record(stop_hook.build_turn_record(
+        correlation_id=TURN, turn_kind="chat", juniper_text="the first message", budget_sec=60.0, cwd=None,
+        shared_checkout=False), root=root)
+    assert stop_hook.heard_this_turn(root=root) == "the first message"
+    mailbox.put(CHAT, message(1), root=root)
+    step(root, capsys)
+    assert stop_hook.heard_this_turn(root=root) == "the first message\n\ninvented message 1"
+    mailbox.open_mailbox("attempt-2", CHAT, root=root)
+    assert "invented message 1" in stop_hook.heard_this_turn(root=root), "it has read it, also when overtaken"
+    (root / "interjections/chats" / CHAT / "taken/broken.json").write_text("{")
+    assert stop_hook.heard_this_turn(root=root) is None, "a gap is not silence"
+    mailbox.forget("attempt-2", CHAT, root=root)
+    assert stop_hook.heard_this_turn(root=root) is None

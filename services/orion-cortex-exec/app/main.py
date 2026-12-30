@@ -35,6 +35,7 @@ from orion.schemas.cortex.exec import CortexExecResultPayload
 from orion.schemas.cortex.schemas import PlanExecutionRequest, PlanExecutionResult
 from orion.schemas.platform import CoreEventV1
 from orion.schemas.telemetry.cognition_trace import CognitionTracePayload
+from orion.cognition.autopilot import is_autopilot_verb
 from orion.cognition.cortex_payload_extract import cortex_payload_truncated, looks_like_error_text
 from orion.schemas.metacognitive_trace import MetacognitiveTraceEnvelope, MetacognitiveTraceV1
 from orion.observability.otel_ids import valid_trace_id
@@ -227,6 +228,8 @@ async def _publish_cognition_trace_for_plan_result(
 
     await svc.bus.publish(settings.channel_cognition_trace_pub, trace_envelope)
     logger.info("Published CognitionTrace to %s", settings.channel_cognition_trace_pub)
+    if is_autopilot_verb(res.verb_name):
+        return    # stored and embedded below as Orion's reasoning, and it is not
 
     reasoning_trace = next(
         (
@@ -798,7 +801,9 @@ async def handle_trace(env: BaseEnvelope) -> None:
                 source_service=env.source.name,
                 source_node=env.source.node,
             )
-        get_trace_cache().append(trace)
+        # The last few of these are read back to Orion as what they just thought.
+        if not is_autopilot_verb(trace.verb):
+            get_trace_cache().append(trace)
     except Exception as e:
         logger.warning(f"Failed to cache trace: {e}")
 

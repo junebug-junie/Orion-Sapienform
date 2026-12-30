@@ -82,7 +82,7 @@ async def test_after_the_motor_a_message_is_refused():
     from app import bus_listener
 
     interject.open_mailbox(TURN, CHAT)
-    await bus_listener._heard_during_the_turn(_request())
+    await bus_listener._heard_during_the_turn(_request(), HarnessMotorResult(draft_text="an answer"))
     assert _put(1).reason == "closed"
 
 
@@ -127,3 +127,32 @@ async def test_the_listener_answers_on_the_reply_channel():
     channel, reply = bus.publish.await_args.args
     assert channel == env.reply_to and reply.correlation_id == env.correlation_id
     assert reply.payload["accepted"] is False and reply.payload["reason"] == "invalid"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("motor, answered", [
+    (dict(compliance_verdict="partial", grounding_status="fcc_timeout", cut_short_reason="fcc_timeout"), []),
+    (dict(compliance_verdict="partial", grounding_status="fcc_nonzero_exit", exit_code=1), []),
+    (dict(draft_text="", compliance_verdict="failed", grounding_status="fcc_provider_error"), []),
+    (dict(compliance_verdict="partial", grounding_status=interject.LATE_CUT_ERROR_CODE), ["m1"]),
+    (dict(compliance_verdict="partial", grounding_status="fcc_timeout"), ["m1", "m2"]),    # complete, and hung on exit
+    (dict(compliance_verdict="partial", grounding_status="fcc_turn_end_review_ceiling"), ["m1", "m2"]),
+])
+async def test_only_an_answer_that_came_to_an_end_answers_what_was_read(motor, answered):
+    def during():
+        _put(1), interject.take(CHAT)
+        _put(2), interject.take(CHAT, late=True)
+
+    run, judged = await _turn(_request(), during, **{"draft_molecule": _molecule(), **motor})
+    assert [m.id for m in run.interjections] == answered
+    if judged:
+        assert judged["user_message"].count("invented message") == len(answered)
+
+
+def test_a_message_too_long_is_refused_for_good():
+    interject.open_mailbox(TURN, CHAT)
+    assert _put(1, text="x" * (interject.TEXT_MAX_CHARS + 1)).reason == "invalid"
+
+
+def test_taking_back_from_a_mailbox_that_is_gone_says_so():
+    assert _take_back(1).reason == "not_started"

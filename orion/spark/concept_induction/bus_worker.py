@@ -10,6 +10,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Awaitable, Callable, Dict, List, Optional, Set
 from uuid import uuid4
 
+from orion.cognition.autopilot import is_autopilot_verb
 from orion.core.bus.async_service import OrionBusAsync
 from orion.core.bus.bus_schemas import BaseEnvelope, ServiceRef
 from orion.core.bus.resilience import run_subscription, subscription_health
@@ -567,6 +568,8 @@ class ConceptWorker:
         return payload if isinstance(payload, dict) else {}
 
     async def handle_envelope(self, env: BaseEnvelope, intake_channel: str) -> None:
+        if "cognition:trace" in intake_channel and is_autopilot_verb(self._payload_dict(env).get("verb")):
+            return    # a line said on autopilot is no event of Orion's
         text = self._extract_text(env)
 
         if env.kind == "action.outcome.emit.v1":

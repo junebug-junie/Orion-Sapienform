@@ -2184,6 +2184,16 @@ async def _drive_fcc_turn(
     def all_said() -> str:
         return interject.join_answers(said_before, accumulated) if said_before else accumulated
 
+    def late_message_cut(why: str, metadata: Dict[str, object]) -> Dict[str, object]:
+        """Her late message held the turn, and what Orion was writing to it never came to an end. The answer from before it
+        is a finished one: she gets that, unmarked, and the late message gets a turn of its own."""
+        logger.info("interject_late_cut corr=%s answer_chars=%s why=%s", correlation_id, len(said_before), why[:200])
+        return {
+            "type": "error", "error": f"the answer to a late message was cut ({why}); the one before it is kept",
+            "error_code": interject.LATE_CUT_ERROR_CODE, "steps_seen": steps_seen, "llm_response": said_before,
+            "metadata": metadata,
+        }
+
     pre_block_answer: Optional[str] = None
     # Set when the review push is seen. The next loop cuts the turn if the review
     # is still running at this clock. The hook sentence alone does not stop it.
@@ -2275,6 +2285,10 @@ async def _drive_fcc_turn(
                 else:
                     error_code = "fcc_timeout"
                     error_msg = f"fcc turn timed out after {timeout_sec}s"
+                if said_before and not saw_result:
+                    yield late_message_cut(error_msg, _stamp_continuation(
+                        {"fcc_served_model": served_model, "fcc_result_seen": False}))
+                    return
                 yield {
                     "type": "error",
                     "error": error_msg,
@@ -2294,6 +2308,10 @@ async def _drive_fcc_turn(
                 return
             except asyncio.LimitOverrunError as exc:
                 io.kill()
+                if said_before and not saw_result:
+                    yield late_message_cut(f"stream line over the read limit: {exc}", _stamp_continuation(
+                        {"fcc_served_model": served_model, "fcc_result_seen": False}))
+                    return
                 yield {
                     "type": "error",
                     "error": f"fcc stream line exceeded read limit: {exc}",
@@ -2404,6 +2422,11 @@ async def _drive_fcc_turn(
             # fire in time. That is the runaway this guard exists for.
             if ptype != "result" and budget_chars >= ceiling_chars:
                 io.kill()
+                if said_before and not saw_result:
+                    yield late_message_cut(f"live context over the lane ceiling ({budget_chars} chars)", _stamp_continuation({
+                        "fcc_served_model": served_model, "fcc_compactions": compactions,
+                        "fcc_degenerate_compactions": degenerate_compactions, "fcc_result_seen": False}))
+                    return
                 yield {
                     "type": "error",
                     "error": (
@@ -2442,6 +2465,8 @@ async def _drive_fcc_turn(
                 )
             output_cap.observe(parsed)
             text, sid, _dur = extract_final_from_stream_event(parsed, accumulated=accumulated)
+            if ptype == "user" and interject.is_late_feedback(parsed):
+                text = ""    # the hook's words are never Orion's answer, also when Orion writes nothing after them
             if pre_block_answer is not None and ptype == "assistant" and parsed.get("parent_tool_use_id"):
                 # After a turn-end review push only: the review agent's report is never Orion's answer.
                 # Other turns keep today's draft behaviour.
@@ -2556,6 +2581,16 @@ async def _drive_fcc_turn(
         "fcc_spawn_or_acquire_ms": init_ms,
         "fcc_first_event_ms": first_event_ms,
     })
+
+    if said_before and (
+            exit_code != 0 or not accumulated.strip() or is_provider_error_envelope(accumulated)
+            or (cli_wrote_last is not False and is_cli_error_line(accumulated)) or is_context_overflow_text(accumulated)
+            or text_tool_call(accumulated) or output_cap.lost_head(accumulated)):
+        # Looked at on its own: under the first answer an error line would pass every check below, and be Orion's words.
+        if cancel_reason is not None:
+            metadata["cancel_reason"] = cancel_reason
+        yield late_message_cut(f"exit code {exit_code}, {len(accumulated)} chars", metadata)
+        return
 
     accumulated = all_said()
     if pre_block_answer is not None:

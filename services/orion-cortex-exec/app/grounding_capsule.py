@@ -31,6 +31,7 @@ from orion.self_state.reader import (
 from orion.curiosity.self_showing import SHOWING_CHAT_CONCEPT_ID
 from orion.substrate.relational.adapters.self_definition_ctx import hydrated_definition_stamp
 from orion.curiosity.self_question_pool import is_voice_question
+from orion.curiosity.wonder_shown import POSITIONS_CTX_KEY
 from orion.thought.json_extract import extract_first_json_object_text
 from orion.thought.stance_quality import stance_flag_supplied
 
@@ -386,6 +387,7 @@ def build_grounding_capsule(
         showing_note=showing_note,
         self_body=self_body,
         operational_self=operational_self,
+        positions=list((ctx.get(POSITIONS_CTX_KEY) or {}).get("lines") or []),
         identity_summary=_str_list(ctx.get("orion_identity_summary")),
         relationship_summary=_str_list(ctx.get("juniper_relationship_summary")),
         response_policy_summary=_str_list(ctx.get("response_policy_summary")),

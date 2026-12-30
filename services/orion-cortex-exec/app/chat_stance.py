@@ -911,6 +911,22 @@ LIVED_TRACE_CTX_KEY = "orion_lived_trace"
 LIVED_FULL_CTX_KEY = "orion_lived_full"
 
 
+def _positions(ctx: Dict[str, Any]) -> Dict[str, Any]:
+    """This turn's positions that are *mine*, or {} while they may not leave the sittings (orion/curiosity/wonder_mine.py)."""
+    from orion.curiosity.wonder_mine import positions_open
+    from orion.curiosity.wonder_shown import POSITIONS_CTX_KEY, read_failed_payload
+
+    if not positions_open():
+        return {}
+    if not isinstance(ctx.get(POSITIONS_CTX_KEY), dict):
+        from app.substrate_felt_state_reader import hydrate_felt_state_ctx
+
+        hydrate_felt_state_ctx(ctx, lanes=(POSITIONS_CTX_KEY,))
+        if not isinstance(ctx.get(POSITIONS_CTX_KEY), dict):  # the reader is off, or has no database
+            ctx[POSITIONS_CTX_KEY] = read_failed_payload("not_read")
+    return ctx[POSITIONS_CTX_KEY]
+
+
 def _strip_lived_answer_lines(lines: list[str]) -> list[str]:
     return [line for line in lines if not str(line).startswith(LIVED_MARKER_PREFIX)]
 
@@ -1004,6 +1020,11 @@ def apply_lived_self_to_ctx(ctx: Dict[str, Any]) -> bool:
             ctx[LIVED_ANSWERS_CTX_KEY] = []
     raw = ctx.get(LIVED_ANSWERS_CTX_KEY)
     answers = [row for row in raw if isinstance(row, dict)] if isinstance(raw, list) else []
+    positions = _positions(ctx)
+    if positions.get("stepped_back"):
+        # Out of ctx too, so the relevance pick can not bring one back as the full answer. The stored rows stay.
+        answers = [a for a in answers if a.get("question_id") not in positions["stepped_back"]]
+        ctx[LIVED_ANSWERS_CTX_KEY] = answers
     current = ctx.get("orion_identity_summary")
     if isinstance(current, list):
         stripped = _strip_lived_answer_lines([str(v) for v in current])
@@ -1050,6 +1071,10 @@ def apply_lived_self_to_ctx(ctx: Dict[str, Any]) -> bool:
     }
     if reason == "read_failed":
         ctx[LIVED_TRACE_CTX_KEY]["read_error"] = str(ctx.get(LIVED_ANSWERS_READ_ERROR_KEY) or "unknown")
+    if positions:
+        from orion.curiosity.wonder_shown import positions_trace
+
+        ctx[LIVED_TRACE_CTX_KEY]["positions"] = positions_trace(positions)
     return bool(gists)
 
 
@@ -2898,7 +2923,8 @@ async def build_chat_stance_inputs(ctx: Dict[str, Any]) -> Dict[str, Any]:
         # Orion's 7 short lived answers, the same lines WHO YOU ARE shows; stance_react.j2 renders
         # them as their own block. Never the full answer: the relevance pick runs after the stance
         # step (spec 2026-12-02, section 5, Juniper's answer to missing question 4).
-        "lived_gists": lived_gist_lines(ctx.get(LIVED_GISTS_CTX_KEY) or []),
+        # Then the positions Orion holds as theirs, when those may be shown here.
+        "lived_gists": lived_gist_lines(ctx.get(LIVED_GISTS_CTX_KEY) or []) + list(_positions(ctx).get("lines") or []),
     }
     # memory_graph disposition hints (inputs["memory_graph"]) removed
     # 2026-07-22: both producers (fetch_chat_stance_memory_graph_hints's

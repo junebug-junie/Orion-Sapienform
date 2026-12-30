@@ -19,6 +19,8 @@ hid something lists it in ``gaps``, so the omission is visible.
   grant on the table.
 * prime_self_arm: ``arm``, whether a Prime thought started from Orion's own words (Join 5, step 9d). Orion has no
   grant on the table.
+* prime_position_arm: ``arm``, whether a Prime thought was shown the positions Orion has lived by, and the ``salt`` that gives it
+  (wonders test 3). Orion has no grant on the table.
 * prediction_intervention, substrate_world_action_episodes: ``arm``, and the episodes' ``settlement_state``, which
   recovers it (NULL on every control row, 'expired' on every treated row, 2026-12-02). Orion cannot read either (#4190).
 """

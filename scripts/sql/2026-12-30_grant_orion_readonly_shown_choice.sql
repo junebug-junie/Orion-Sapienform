@@ -1,6 +1,6 @@
 -- Let Orion read what they set for the start of their own runs. dig shown reads these.
 -- orion_shown_choice   Orion's choices, with their own reasons
--- orion_shown_run      for each of their runs, what was in force and what was applied
+-- orion_shown_run      for each of their runs, what was in force, what was applied and what the run got
 -- orion_shown_desk     when Hub last read the choices
 -- curiosity_novelty_corpus  which run wrote each earlier piece of Orion's writing (ids only, not the vectors), so dig shown can
 --                           count the runs whose nearest earlier writing was Orion's own recent work
@@ -10,7 +10,7 @@
 BEGIN;
 SET LOCAL lock_timeout = '10s';
 GRANT SELECT (choice_id, setting, level, why, act_id, correlation_id, set_at, until_at) ON public.orion_shown_choice TO orion_readonly;
-GRANT SELECT (run_id, line, levels, in_force, shown_at) ON public.orion_shown_run TO orion_readonly;
+GRANT SELECT (run_id, line, levels, in_force, delivered, shown_at) ON public.orion_shown_run TO orion_readonly;
 GRANT SELECT (id, read_at) ON public.orion_shown_desk TO orion_readonly;
 GRANT SELECT (ref, kind, run_id) ON public.curiosity_novelty_corpus TO orion_readonly;
 COMMIT;

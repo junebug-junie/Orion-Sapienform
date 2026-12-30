@@ -46,13 +46,17 @@ ON CONFLICT (choice_id) DO UPDATE SET why = COALESCE(orion_shown_choice.why, EXC
 # The stamp that says Hub is reading the choices (S.READING_SQL): dig shown and the stance line go by it.
 STAMP_SQL = "INSERT INTO orion_shown_desk (id, read_at) VALUES (1, now()) ON CONFLICT (id) DO UPDATE SET read_at = now()"
 RUN_SQL = """
-INSERT INTO orion_shown_run (run_id, line, levels, in_force, shown_at) VALUES ($1, $2, $3::jsonb, $4::jsonb, now())
+INSERT INTO orion_shown_run (run_id, line, levels, in_force, delivered, shown_at) VALUES ($1, $2, $3::jsonb, $4::jsonb, $5::jsonb, now())
 ON CONFLICT (run_id) DO NOTHING
 """
 
 
 class ShownDesk:
-    def __init__(self, *, pool_provider: Callable[[], Any], timeout_sec: float = READ_TIMEOUT_SEC) -> None:
+    """``on``: Hub's switch. Off, nothing is copied, stamped, counted or changed: the desk only reads, before each run, whether Orion set
+    something, so that the run can say it is not in force."""
+
+    def __init__(self, *, pool_provider: Callable[[], Any], timeout_sec: float = READ_TIMEOUT_SEC, on: bool = True) -> None:
+        self.on = bool(on)
         self._pool_provider = pool_provider
         self.timeout_sec = float(timeout_sec)
         self._synced_once = False
@@ -126,13 +130,31 @@ class ShownDesk:
         try:
             if S.untouched_question(question_id):
                 return None
+            if not self.on:
+                return await self._not_in_force()
             choices = S.choices_in_force(await asyncio.wait_for(self._with_conn(read), timeout=self.timeout_sec))
             return S.run_shown(choices, await self._since(choices))
         except Exception as exc:  # noqa: BLE001
-            self.unread.append(run_id)
+            if self.on:
+                self.unread.append(run_id)
             self._synced_once = False
             logger.warning("shown_choice_unreadable step=run run=%s err=%s: %s", run_id, type(exc).__name__, str(exc)[:200])
             return None
+
+    async def _not_in_force(self) -> Optional[S.RunShown]:
+        """With the switch off: None when Orion has nothing set, else a usual run that says so. Reads the ledger too, because nothing
+        is copied while the switch is off. It writes nothing."""
+        async def read(conn: Any) -> list[dict]:
+            rows = await self._rows(conn)
+            known = {r["choice_id"] for r in rows}
+            acts = [S.choice_from_act(dict(a)) for a in await conn.fetch(ACTS_SQL, SYNC_FIRST_DAYS)]
+            return rows + [dict(zip(("choice_id", "setting", "level", "why", "act_id", "correlation_id", "set_at", "until_at"), a))
+                           for a in acts if a is not None and a[0] not in known]
+
+        choices = S.choices_in_force(await asyncio.wait_for(self._with_conn(read), timeout=self.timeout_sec))
+        if not any(c.changed for c in choices.values()):
+            return None
+        return S.RunShown(choices=choices, not_in_force="this is switched off in Hub")
 
     async def outcomes(self, run_ids: list[str]) -> Optional[dict[str, tuple[str, str]]]:
         """run id -> (question, what came of it) for earlier runs. None when that could not be read. Never raises."""
@@ -149,15 +171,16 @@ class ShownDesk:
         the run was a usual one, and Hub cannot know whether anything was ever set. No row: not known. Nothing is written when the
         choices were read and nothing was ever set, or for a question whose run is never changed. Never raises."""
         settings = S.load_settings()
-        if shown is None and run_id not in self.unread:
+        if not self.on or (shown is None and run_id not in self.unread):
             return
         applied = {sid: lv for sid, lv in (shown.levels if shown else {}).items() if settings.in_run(sid, line)}
         levels = json.dumps(applied, sort_keys=True)      # not a setting of the other kind of run: it changed nothing here
         in_force = None if shown is None else json.dumps({sid: c.level for sid, c in shown.choices.items() if c.changed}, sort_keys=True)
+        got = json.dumps({sid: n for sid, n in (shown.delivered if shown else {}).items() if settings.in_run(sid, line)}, sort_keys=True)
         try:
-            await asyncio.wait_for(self._with_conn(lambda conn: conn.execute(RUN_SQL, run_id, line, levels, in_force)),
+            await asyncio.wait_for(self._with_conn(lambda conn: conn.execute(RUN_SQL, run_id, line, levels, in_force, got)),
                                    timeout=self.timeout_sec)
-            logger.info("shown_run run=%s line=%s levels=%s in_force=%s", run_id, line, levels, in_force or "unread")
+            logger.info("shown_run run=%s line=%s levels=%s in_force=%s delivered=%s", run_id, line, levels, in_force or "unread", got)
         except Exception as exc:  # noqa: BLE001 -- the choice still holds; this run then reads as "no record"
             logger.warning("shown_run_unrecorded run=%s levels=%s err=%s: %s", run_id, levels, type(exc).__name__, str(exc)[:200])
 

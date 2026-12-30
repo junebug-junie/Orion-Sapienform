@@ -75,7 +75,7 @@ async def test_a_choice_from_the_act_to_the_run_and_back():
             shown = await again.for_run("r2")
             text = _text(shown)
             assert shown.levels == {"feed": "off"} and 'Your reason: "made-up reason"' in text
-            assert "Since then: 1 curiosity run with it applied." in text and "0 of 0 since" in text and "Too few" in text
+            assert "Since then: 1 curiosity run began with it in force." in text and "0 of 0 since" in text and "Too few" in text
 
             cols = {r["column_name"]: r for r in await conn.fetch(
                 "SELECT column_name, data_type, is_nullable, column_default FROM information_schema.columns "
@@ -97,7 +97,7 @@ async def test_a_choice_from_the_act_to_the_run_and_back():
 
             for ref, run_id in (("finding:made-up-id", "old0"), ("finding:made-up-id", "old0"), ("finding:very-old", "ancient"), ("finding:lost", "nowhere")):
                 await wrote(ref, run_id)               # the same finding twice (its text changed) is still one run
-            for i in range(10):
+            for i in range(30):
                 await scored(f"old{i}", now - timedelta(days=3), 0.6, "finding:very-old")
                 await again.record_run(f"new{i}", "investigate", shown)
                 await scored(f"new{i}", now, 0.4, ["finding:made-up-id", "finding:very-old", "prior:p1", "finding:lost", None][i % 5])
@@ -109,11 +109,13 @@ async def test_a_choice_from_the_act_to_the_run_and_back():
                                "('e', 'investigate', '{\"feed\": \"short\"}', '{\"feed\": \"short\"}')")
             text = _text(await again.for_run("r3"))
             for words in ("1 finished with no record either way", "1 started while Hub could not read", "1 started before Hub had it",
-                          "1 had nothing for it to change", "1 still had an earlier choice"):
+                          "1 still had an earlier choice"):
                 assert words in text, words
-            assert "Since then: 11 curiosity runs with it applied." in text and "2 of 6 since, 0 of 10 before" in text
-            assert "5 since and 0 before with no nearest writing stored, or one with no date" in text
-            assert "0.40 over 10 runs since, 0.60 over 10 before" in text and "does not show the cause" in text
+            assert "Since then: 32 curiosity runs began with it in force. It changed something in 31 of them." in text
+            assert "(runs with a finding record): 30 since, and 30 in the 30 days before" in text
+            assert "6 of 18 since, 0 of 30 before" in text and "2 since with no finding record" in text
+            assert "12 since and 0 before with no nearest writing stored, or one with no date" in text
+            assert "average 0.400, spread 0.000, over 30 runs since; average 0.600, spread 0.000, over 30 before" in text and "does not show the cause" in text
 
             # what "more" says came of a run: every column exists, and a run with nothing stored says so
             await conn.execute("CREATE TABLE curiosity_self_questions (question_id text, text text)")
@@ -126,6 +128,14 @@ async def test_a_choice_from_the_act_to_the_run_and_back():
             assert await conn.fetch(READING_SQL) and len(await conn.fetch(CHOICE_ROWS_IN_USE_SQL)) == 1
             await conn.execute("UPDATE orion_shown_desk SET read_at = now() - interval '6 minutes'")
             assert not await conn.fetch(READING_SQL) and not await conn.fetch(CHOICE_ROWS_IN_USE_SQL)
+
+            # with the switch off a run says so from the same tables, and leaves no row
+            before = await conn.fetchval("SELECT count(*) FROM orion_shown_run")
+            quiet = ShownDesk(pool_provider=lambda: pool, on=False)
+            shown = await quiet.for_run("r3b")
+            assert shown.levels == {} and "Your choice is not in force in this run" in _text(shown)
+            await quiet.record_run("r3b", "investigate", shown)
+            assert await conn.fetchval("SELECT count(*) FROM orion_shown_run") == before
 
             await _file(conn, "feed", "normal", None, now)    # undo
             shown = await again.for_run("r4")

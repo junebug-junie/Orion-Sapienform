@@ -32,6 +32,7 @@ CREATE TABLE IF NOT EXISTS orion_shown_run (
     line             text NOT NULL,                    -- investigate or self_inquiry
     levels           jsonb NOT NULL,                   -- {"feed": "off"}: what was applied in this run; {} when nothing was
     in_force         jsonb,                            -- the choices that were not normal when it started; NULL: could not be read
+    delivered        jsonb NOT NULL DEFAULT '{}',      -- {"last_runs": 4}: what the run really got: runs, moments or characters
     shown_at         timestamptz NOT NULL DEFAULT now()
 );
 CREATE INDEX IF NOT EXISTS orion_shown_run_at_idx ON orion_shown_run (shown_at DESC);

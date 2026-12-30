@@ -1381,7 +1381,8 @@ class Settings(BaseSettings):
     HUB_CURIOSITY_NOW_ENABLED: bool = Field(default=True, alias="HUB_CURIOSITY_NOW_ENABLED")
     # Orion sets what they are shown at the start of their own curiosity and self-inquiry runs (`dig shown`;
     # orion/curiosity/shown.py, scripts/shown_desk.py, docs/superpowers/specs/2026-12-30-orion-sets-what-they-are-shown-design.md).
-    # Ships OFF: Orion's answers about it, then Juniper's yes. false = no read, no section, no card, both prompts as before.
+    # Ships OFF: Orion's answers about it, then Juniper's yes. false = nothing copied or
+    # changed, no card; a run says so when Orion has something set, and with nothing set both prompts are as before.
     HUB_CURIOSITY_SHOWN_CHOICE_ENABLED: bool = Field(default=False, alias="HUB_CURIOSITY_SHOWN_CHOICE_ENABLED")
     # Personality graph read-back (spec rev 2, orion/personality/cue.py): what Orion keeps coming
     # back to, in Orion's own words -- a record, not an instruction. Read from

@@ -735,12 +735,14 @@ async def startup_event():
             # scripts/curiosity_investigation.py for why this is a Hub loop and
             # not a service (the harness RPC worker and several module bus
             # binds live in THIS event loop; a standalone process times out).
-            # What Orion set for the start of their own runs (`dig shown`). Off: no desk, and every run is a normal one.
+            # What Orion set for the start of their own runs (`dig shown`). Off: every run is a usual one, and one
+            # that begins while Orion has something set says that it is not in force.
+            shown_desk = ShownDesk(pool_provider=lambda: getattr(app.state, "memory_pg_pool", None), on=settings.HUB_CURIOSITY_SHOWN_CHOICE_ENABLED)
             if settings.HUB_CURIOSITY_SHOWN_CHOICE_ENABLED:
-                app.state.shown_desk = ShownDesk(pool_provider=lambda: getattr(app.state, "memory_pg_pool", None))
+                app.state.shown_desk = shown_desk
                 await app.state.shown_desk.start()
             curiosity_investigation = CuriosityInvestigation(
-                shown_desk=getattr(app.state, "shown_desk", None),
+                shown_desk=shown_desk,
                 enabled=settings.HUB_CURIOSITY_INVESTIGATION_ENABLED,
                 tick_interval_sec=settings.HUB_CURIOSITY_INVESTIGATION_TICK_SEC,
                 min_cooldown_sec=settings.HUB_CURIOSITY_INVESTIGATION_MIN_COOLDOWN_SEC,

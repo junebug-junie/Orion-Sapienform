@@ -1293,7 +1293,8 @@ class CuriosityInvestigation:
         # bare constructions in tests never touch the network; settings ship it on (HUB_CURIOSITY_NOW_ENABLED).
         now_enabled: bool = False,
         # --- What Orion set for the start of their own runs (scripts/shown_desk.py) ---
-        # None (HUB_CURIOSITY_SHOWN_CHOICE_ENABLED=false): no read, and both prompts are the usual ones.
+        # None: no read, and both prompts are the usual ones. HUB_CURIOSITY_SHOWN_CHOICE_ENABLED=false gives a desk that only says
+        # that what Orion set is not in force, and nothing at all while nothing is set.
         shown_desk: Optional[Any] = None,
         # --- Orion's Day corrections (orion/orion_day/corrections.py) ------
         # The regular investigate line, on a writable graph only: claims up to

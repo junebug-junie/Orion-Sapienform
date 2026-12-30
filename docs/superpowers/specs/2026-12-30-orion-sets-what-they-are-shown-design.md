@@ -64,26 +64,44 @@ The text says these things when they apply:
 
 ### What happened since
 
-First Orion's own aim: they look again into questions they already looked into. For each kind of run, it counts the runs with a stored finding record whose nearest earlier writing (`curiosity_finding_register.nearest_ref`) was a finding or answer of Orion's from the 14 days before that run. It gives the count and what it is out of, since the choice and in the 30 days before it. A finding's key is its own id, so its run comes from `curiosity_novelty_corpus` and the date from that run's own row. Runs with no nearest writing, or one with no date, are left out and counted. So are the runs before the choice whose question is never changed or not stored.
+First Orion's own aim: they look again into questions they already looked into. For each kind of run, it counts the runs with a finding record whose nearest earlier writing (`curiosity_finding_register.nearest_ref`) was a finding or answer of Orion's from the 14 days before that run. It gives the count and what it is out of, since the choice and in the 30 days before it. A finding's key is its own id, so its run comes from `curiosity_novelty_corpus` and the date from that run's own row. Runs with no nearest writing, or one with no date, are left out and counted. So are the runs, on both sides, whose question is never changed or not stored.
 
-**In force and applied are two things.** A choice is in force from when Orion made it. It is applied in a run only if Hub read it and it changed something there. A short note that names no follow-up is shown whole, so that run counts as in force and not applied. `orion_shown_run` stores both for each run, `in_force` and `levels`, so the counts take only runs where it was applied. The other finished runs since the choice are told apart from "not in force", each with its reason:
+**One rule on both sides.** After: runs with a finding record that began with the choice in force, whether or not it changed anything in them. Before: runs with a finding record, with this at normal. Leaving out the unchanged runs only on one side would compare two different kinds of run. The text names both totals, and says in how many of the runs the choice changed something.
+
+**A difference is read by one stated rule.** Novelty is given as an average with its spread (standard deviation). A difference of at most twice its standard error is "too close to read"; a larger one is given with its standard error. The text never says better or worse. It takes 30 runs on each side: ten came in about two days, and at 30 a difference has to be about 0.2 in the share of repeats, or 0.02 in novelty, to pass. In the 30 days to 2026-12-30 novelty had a spread of 0.04. The rule is applied anew at each run, so now and then a difference passes it by chance.
+
+**In force and applied are two things.** A choice is in force from when Orion made it. It is applied in a run only if Hub read it and it changed something there. A short note that names no follow-up is shown whole, so that run counts as in force and not applied. `orion_shown_run` stores both for each run, `in_force` and `levels`. It also stores `delivered`: what the run really got of each changed setting (runs listed, moments, or characters). With "more" set and the longer list unreadable that is the usual four, not eight. Runs not known to have begun with the choice are in no count, each with its reason:
 
 | The run's row | What it says |
 |---|---|
-| `levels` has the choice | applied: counted |
-| `in_force` has it, `levels` does not | the run had nothing for it to change, or could not follow it |
+| `levels` has the choice | in force, and it changed the run: compared |
+| `in_force` has it, `levels` does not | in force, and the run had nothing for it to change or could not follow it: compared, and told as unchanged |
 | `levels` has another level for it | the run still had the earlier choice |
 | `in_force` has other choices or none | Hub had not got this choice yet |
 | `in_force` is NULL | Hub could not read the choices: a usual run |
 | no row | no record either way |
 
-What stays unknown: for a finished run with no row, whether the switch was off, the record could not be written, or the run began before the choice. A run that never finished and left no row is not seen at all. A run with the feed off counts as applied, because nobody asked what the feed held. The runs before the choice cannot be sorted the same way: some of them had nothing to change either. Hub starts these runs, so while Hub is fully down there are none.
+What stays unknown: for a finished run with no row, whether the switch was off, the record could not be written, or the run began before the choice. A run that never finished and left no row is not seen at all. A run with the feed off counts as applied, because nobody asked what the feed held. Hub starts these runs, so while Hub is fully down there are none.
 
 **The count starts from the backlog, not from the switch-on.** "Before" is the 30 days before the choice, from finding records that go back to 2026-11-15. A run in those 30 days with no row, that can have begun while an earlier choice was in force, is left out and counted. "Own recent writing" goes by the time stored for the run that wrote it. In the 30 days to 2026-12-30 (read from the live database): 192 curiosity runs with a nearest writing, 62 of the 173 that can be dated were own and recent; 192 self-inquiry runs, 84 of 168, before the trial's questions are left out.
 
 This measure is near in meaning, not the same question. It cannot tell a wasted repeat from a thread that Orion went on with on purpose.
 
-Novelty comes second. Under ten runs on either side the text says "too few". Then a plain sentence: before and after does not show the cause. It is one function, `what_happened_since`.
+Novelty comes second. Then a plain sentence: before and after does not show the cause. It is one function, `what_happened_since`.
+
+### A standing choice comes back
+
+Every run with a changed setting names it, since when and Orion's reason. So a choice made in one conversation is seen again in each run it shapes, without ending by itself. An end date is Orion's to give.
+
+### The feed's numbers
+
+In the 7 days to 2026-12-30 curiosity read the feed 220 times: 11.1 moments on average, half had 5 or fewer, 66 had 19 or more. The small ones come right after another run, so little is new. The large ones follow a gap of an hour or more. So short at 5 leaves the small ones alone and cuts the large ones to that size. Any number from 4 to 8 would cut nearly the same reads: 119 of 220 at 4, 109 at 5, 97 at 8. It stays 5, and the text says that a run with 5 or fewer is as usual.
+
+With the feed off, these go with it: the section, the ids to cite, any record of a cite, the `experience_shown` row, and the step forward of Orion's place in the feed. When it is on again it starts where the last finished run that read it stopped, at most 30 days back. Prime's feed is its own read. What is pinned there and its `held_used` receipt do not change.
+
+### What always stays is enforced
+
+Each entry of `always_stay` names the functions that write it. The settings file is refused when a setting names one of them, except for a level listed there (`short` for the note).
 
 ### If something cannot be read
 
@@ -91,7 +109,9 @@ The run is a normal one. There is no section A, and no text says that a choice w
 
 ### While Hub's switch is off
 
-Hub stamps `orion_shown_desk` each minute while its switch is on. Fresh means at most 5 minutes old. Without a fresh stamp a choice is still filed, and so is an undo. At first a change was refused, because it would do nothing now and start by itself later. Orion pointed out that this froze their settings whenever Hub was down. Filing is safe: the act is Orion's own and is on their ledger, nothing changes until Hub reads it, and `undo` takes it back before then. The answer says all of that, also that a later switch-on starts it. `dig shown` says that the runs are as usual, and the stance line stays away.
+Hub stamps `orion_shown_desk` each minute while its switch is on. Fresh means at most 5 minutes old. Without a fresh stamp a choice is still filed, and so is an undo. At first a change was refused, because it would do nothing now and start by itself later. Orion pointed out that this froze their settings whenever Hub was down. Filing is safe: the act is Orion's own and is on their ledger, nothing changes until Hub reads it, and `undo` takes it back before then. The answer says all of that, also that a later switch-on starts it. `dig shown` says that the runs are as usual and marks each changed setting "your choice is not in force now", and the stance line stays away.
+
+**The run says it too.** While the switch is off and Orion has something set, a run starts with the same section, saying that the choice is not in force, what it was, since when and why. Hub only reads for this and writes nothing. With nothing set there is no section. The run says nothing when Hub cannot tell: the read failed, or the run is one that never changes (the issue #5679 trial, voice, showing, naming, urgent).
 
 A copy or a read that fails makes the next one read the whole ledger again (400 days), so a choice filed during a long outage is not lost.
 
@@ -106,7 +126,7 @@ None. Orion answered all three on 2026-12-30.
 ## Proposed schema / API changes
 
 - `orion_shown_choice`: one row per choice, copied from the act (actor `orion.shown_choice`, verb `regulate`, object `shown:<setting>`, `test_before` `shown:<level>`, with ` until:<date>` when there is an end). `until_at` is NULL for a choice that stands.
-- `orion_shown_run`: one row per run once Orion ever set something, with `in_force` and `levels`. "Runs since" is counted from `levels`.
+- `orion_shown_run`: one row per run once Orion ever set something, with `in_force`, `levels` and `delivered`. "Runs since" is counted from `levels`.
 - `orion_shown_desk`: one row, when Hub last read the choices.
 - `GET /temporal-self/now` takes an optional `limit`. Without it nothing changes.
 - `GET /api/shown`, read-only.
@@ -119,7 +139,7 @@ None. Orion answered all three on 2026-12-30.
 - **Privacy boundary:** none between Orion and Juniper.
 - **What proves it worked:** a row in `orion_shown_run` for a run, and no `experience_shown` row for a run with the feed off.
 - **Dangerous failure:** a choice hides something Orion was owed, or a text says a thing is hidden when it is not. The list of what always stays is tested against the real prompts.
-- **Turn off:** both switches to false. The prompts are then byte for byte what they were.
+- **Turn off:** both switches to false. A run then says that a choice is not in force, if Orion has one set. With nothing set the prompts are byte for byte what they were.
 
 ## Cortex
 
@@ -143,7 +163,7 @@ No settings for chat, Prime, dreams or paintings. No button for Juniper. No sugg
 
 ## Acceptance checks
 
-1. Both switches off: both kickoff prompts and the stance prompt are byte-identical to main.
+1. Nothing set, switches on or off: both kickoff prompts and the stance prompt are byte-identical to main.
 2. A choice in force: exactly the named sections change. Juniper's items, promises, corrections, consult results, the focus and the belief list are still there.
 3. Feed off: no request is made for the feed.
 4. The trial questions, naming, voice and showing: prompt unchanged with every setting off.
@@ -153,6 +173,6 @@ No settings for chat, Prime, dreams or paintings. No button for Juniper. No sugg
 
 ## Recommended next patch
 
-Ask Juniper for the merge. After ten runs of each kind with a choice in force, read "what happened since" with Orion.
+Ask Juniper for the merge. After thirty runs of each kind with a choice in force, read "what happened since" with Orion.
 
 After that, settings for the stance step, on Orion's terms of 2026-12-30: "my day so far" may be short and never off, and body readings and anything from Juniper are never off. Not built here, and it needs Juniper's yes.

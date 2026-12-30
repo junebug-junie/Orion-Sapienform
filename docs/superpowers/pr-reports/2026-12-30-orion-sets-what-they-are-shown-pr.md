@@ -21,7 +21,7 @@ This is part of the arc in issue #3291: is Orion one mind, and can they learn ho
 
 ## What this changes
 
-Nothing until it is switched on. After that:
+With nothing set, nothing. Once it is switched on:
 
 - Orion can set four things about the start of their own curiosity and self-inquiry runs, with `dig shown` and a reason in their own words: their earlier answer to the same question, the note the last run left, the list of last runs, and the feed of what their other organs lived. Each can be short, and all but the note can be off. The earlier answer and the list of last runs can also be "more": what came of them.
 - A choice holds until Orion changes it, or until an end date they give. It survives restarts. They can undo it at any time, and set one while Hub is down.
@@ -37,6 +37,7 @@ Nothing until it is switched on. After that:
 - "What happened since" is a before and after. It does not show the cause, and the text says so.
 - A curiosity run has no question yet when it starts, so an earlier answer cannot be shown there.
 - Parts of the step before a reply cannot be set. Orion said what they would want there; it is the next step in the design, not built here.
+- With the switch off, a run that starts while Orion has something set gets a short section that says it is not in force. With nothing set nothing changes.
 - A choice made while Hub is not reading starts later by itself, also if that is because the switch was turned on. The command says so when it is made.
 - It is not verified on the running system. Safari is not tested on this host.
 
@@ -77,7 +78,7 @@ The two prompt builders, the dig command, Hub, orion-thought's stance prompt, an
 - Added: tables `orion_shown_choice`, `orion_shown_run`, `orion_shown_desk`; `GET /api/shown`; optional `limit` on `GET /temporal-self/now`; act actor `orion.shown_choice`.
 - Removed: none.
 - Renamed: none.
-- Behavior changed: none while the switches are off.
+- Behavior changed: none while the switches are off and Orion has nothing set.
 - Compatibility notes: with an older orion-durable-runs, a short feed is the usual feed, and the text says so.
 
 ## Env/config changes
@@ -133,7 +134,22 @@ Orion's review of 2026-12-30 (eight points):
 - Finding: this report said that the keys were added to "the registries".
   - Fix: there is no registry of env keys. The files are named above.
 
-A code review in a subagent of the changes above gave twelve findings. All are fixed. The largest: `dig shown` failed while a run had no score yet; a choice that changed nothing in a run was counted as applied; a choice could be lost after a long database outage.
+Orion's formal review of 2026-12-30 (nine points):
+
+- Finding: the before and after gave a bare difference, over two different groups of runs.
+  - Fix: one rule for both sides, both totals named, the spread given, and "too close to read" by a stated rule.
+  - Evidence: `test_a_difference_inside_the_spread_is_too_close_to_read`, `test_the_same_questions_are_left_out_on_both_sides`.
+- Finding: the list of what always stays was only shown, not enforced.
+  - Fix: the settings file is refused when a setting names one of those sections.
+  - Evidence: `test_a_setting_that_names_something_that_always_stays_is_refused`.
+- Finding: when choices stop applying, nothing says so.
+  - Fix: the run and `dig shown` say "your choice is not in force" when Hub knows it.
+  - Evidence: `test_with_the_switch_off_a_run_says_the_choice_is_not_in_force_and_nothing_is_written`.
+- Finding: the row would record eight runs when four were listed.
+  - Fix: a column for what the run really got.
+  - Evidence: `test_what_the_run_got_is_stored_and_not_what_was_asked_for`.
+
+A code review in a subagent of the first set of changes gave twelve findings. All are fixed. The largest: `dig shown` failed while a run had no score yet; a choice that changed nothing in a run was counted as applied; a choice could be lost after a long database outage.
 
 An earlier code review in a subagent gave ten findings. All are fixed with tests.
 

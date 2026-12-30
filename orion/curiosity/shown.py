@@ -13,7 +13,7 @@ from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from functools import lru_cache
 from pathlib import Path
-from statistics import median
+from statistics import mean, stdev
 from typing import Any, Iterable, Mapping, Optional, Sequence
 
 SETTINGS_PATH = Path(__file__).resolve().parents[2] / "config" / "curiosity" / "shown_settings.yaml"
@@ -94,8 +94,21 @@ def _say(raw: Any, limits: Mapping[str, int]) -> Say:
     return Say(str(text).format(**limits), str(only))
 
 
+def _always_stay(raw: Any) -> tuple[tuple[str, ...], dict[str, frozenset[str]]]:
+    """What always stays, as told, and what holds it: each function that writes one of these -> the levels it may still have."""
+    says, kept = [], {}
+    for item in raw or ():
+        says.append(str(item["say"]))
+        for at in item["at"]:
+            kept[str(at)] = frozenset(str(lv) for lv in item.get("may_be") or ())
+    if any(OFF in may for may in kept.values()):
+        raise ValueError("something that always stays may never be off")
+    return tuple(says), kept
+
+
 def parse_settings(raw: Mapping[str, Any]) -> Settings:
-    """The settings file, checked. A section in two settings, or one that no function writes, is refused."""
+    """The settings file, checked. A section in two settings, one that no function writes, or one that always stays is refused."""
+    always_stay, kept = _always_stay(raw.get("always_stay"))
     sections = {str(k): Section(str(v["at"]), tuple(str(r) for r in v["runs"])) for k, v in (raw.get("sections") or {}).items()}
     if any(r not in LINE_NAMES for s in sections.values() for r in s.runs):
         raise ValueError("a section names a kind of run that does not exist")
@@ -115,12 +128,15 @@ def parse_settings(raw: Mapping[str, Any]) -> Settings:
         levels = [lv for lv in CHANGES if lv in body]
         if not levels or set(levels) != set(body["card"]):
             raise ValueError(f"setting {sid}: its levels {levels} and its card do not match")
+        for at in (sections[s].at for s in mine):
+            if at in kept and not set(levels) <= kept[at]:
+                raise ValueError(f"setting {sid}: {at} always stays, so it cannot be {', '.join(sorted(set(levels) - kept[at]))}")
         text = {lv: tuple(_say(t, limits) for t in body[lv]) for lv in levels}
         card = {lv: str(body["card"][lv]).format(**limits) for lv in levels}
         settings[str(sid)] = Setting(str(sid), str(body["label"]), str(body.get("card_label") or body["label"]), mine, limits, text, card)
     since = raw.get("since") or {}
     return Settings(sections=sections, settings=settings,
-                    always_stay=tuple(str(s) for s in raw.get("always_stay") or ()),
+                    always_stay=always_stay,
                     untouched_questions={str(k): str(v) for k, v in (raw.get("untouched_questions") or {}).items()},
                     min_scored_runs=int(since["min_scored_runs"]), before_days=int(since["before_days"]),
                     own_days=int(since["own_days"]))
@@ -247,7 +263,7 @@ RUN_HOURS = 6      # the longest of 385 runs in the 30 days to 2026-12-30 took 5
 
 
 def since_sql(choice: Choice, settings: Optional[Settings] = None) -> str:
-    """One read for ``what_happened_since``: side, line, question_ref, novelty, nearest, held. "after" is every run since the choice
+    """One read for ``what_happened_since``: side, line, held, recorded, question_ref, novelty, nearest. "after" is every run since the choice
     began. "before" is the scored runs of the days before it that had the setting normal.
 
     ``held``: in force and applied are two things. applied: the run's row says this level changed it (before: it was normal).
@@ -286,7 +302,7 @@ runs AS (
   FROM curiosity_finding_register f
   WHERE f.created_at < {at} AND f.created_at >= {at} - interval '{int(settings.before_days)} days'
     AND NOT EXISTS (SELECT 1 FROM orion_shown_run r WHERE r.run_id = f.run_id AND r.levels ->> '{choice.setting}' IS NOT NULL))
-SELECT runs.side, runs.line, runs.held, f.question_ref, f.novelty,
+SELECT runs.side, runs.line, runs.held, (f.run_id IS NOT NULL)::int AS recorded, f.question_ref, f.novelty,
   CASE WHEN f.nearest_ref IS NULL THEN NULL
        WHEN split_part(f.nearest_ref, ':', 1) NOT IN ('finding', 'lived_answer', 'self_definition') THEN 'other'
        WHEN own.at IS NULL THEN 'undated'
@@ -305,20 +321,33 @@ def _count(n: int, noun: str) -> str:
 
 
 _NOT_COUNTED = {
-    "as_usual": "had nothing for it to change or could not follow it, so they were as usual (the count before cannot leave such runs out)",
     "earlier": "still had an earlier choice for this, not this one",
     "late": "started before Hub had it, so they were as usual",
     "unread": "started while Hub could not read the choices, so they were as usual",
     "no_record": "finished with no record either way: this was switched off in Hub, the record could not be written, the run started before the choice, or it was an urgent run, which no choice changes",
 }
+READ = ("applied", "as_usual")      # the run began with the choice in force. as_usual: it changed nothing in it
+
+
+def _reading(diff: float, error: float, places: int) -> str:
+    """The one rule for a difference, stated each time: twice its standard error. It says how far apart, never better or worse."""
+    if abs(diff) <= 2 * error:
+        return f"Too close to read: the difference, {abs(diff):.{places}f}, is not more than twice its standard error, {error:.{places}f}."
+    return f"The difference, {abs(diff):.{places}f}, is more than twice its standard error, {error:.{places}f}."
 
 
 def what_happened_since(rows: Iterable[Mapping[str, Any]], settings: Optional[Settings] = None) -> list[str]:
     """What a choice's section says happened since it was made, from ``since_sql`` rows. One function on purpose.
     First Orion's own aim (2026-12-30: they look again into questions they already looked into), as counts with what they are out
-    of. Novelty second. It reads the same to Orion and to Juniper. A run while the choice was in force that is not known to have
-    had it applied is in neither count, and is said with the reason."""
+    of. Novelty second, with its spread. It reads the same to Orion and to Juniper, and says nothing is better or worse.
+
+    Both sides follow one rule: runs of that kind with a finding record, whose question a choice can change. After: they began with
+    the choice in force, whether or not it changed anything in them. Leaving those out only here would compare two different kinds
+    of run. Before: at normal. A run that is not known to have had the choice is in no count, and is said with the reason."""
     settings = settings or load_settings()
+    need = settings.min_scored_runs
+    began: dict[str, int] = {}
+    changed: dict[str, int] = {}
     ran: dict[tuple[str, str], int] = {}
     fixed: dict[tuple[str, str], int] = {}
     nearest: dict[tuple[str, str], list[str]] = {}
@@ -329,55 +358,72 @@ def what_happened_since(rows: Iterable[Mapping[str, Any]], settings: Optional[Se
         if key[0] not in LINE_NAMES:
             continue
         ref, held = str(r.get("question_ref") or ""), str(r.get("held") or "applied")
-        known_question = ref.startswith("self_question:")
-        never = known_question and untouched_question(ref.partition(":")[2], settings)
-        if held == "no_record" and key == ("self_inquiry", "after") and never:
+        known_question = key[0] != "self_inquiry" or ref.startswith("self_question:")
+        never = key[0] == "self_inquiry" and known_question and untouched_question(ref.partition(":")[2], settings)
+        if held == "no_record" and key[1] == "after" and never:
             continue                                   # no choice could change it
-        if key == ("self_inquiry", "before") and (never or not known_question):
-            fixed[key] = fixed.get(key, 0) + 1         # not known to be a run that a choice can change: no comparison
-            continue
-        if held != "applied":
+        if held not in READ and not (key[1] == "before" and (never or not known_question)):
             gaps.setdefault(key, {})[held] = gaps.get(key, {}).get(held, 0) + 1
+            continue
+        if key[1] == "after":
+            began[key[0]] = began.get(key[0], 0) + 1
+            changed[key[0]] = changed.get(key[0], 0) + (held == "applied")
+        if str(r.get("recorded")) != "1":              # no finding record: not finished, or none was written
+            continue
+        if never or not known_question:
+            fixed[key] = fixed.get(key, 0) + 1
             continue
         ran[key] = ran.get(key, 0) + 1
         if r.get("nearest"):
             nearest.setdefault(key, []).append(str(r["nearest"]))
         if r.get("novelty") not in (None, ""):         # psql (dig shown) gives "" for a run that has no score
             scores.setdefault(key, []).append(float(r["novelty"]))
-    out, days = [], settings.before_days
+    out = []
     for line, name in LINE_NAMES.items():
         after, before = (line, "after"), (line, "before")
         gap = gaps.get(after, {})
         apart = "; ".join(f"{gap[k]} {why}" for k, why in _NOT_COUNTED.items() if gap.get(k))
         apart = [f"Other {name} since then, in no count here: {apart}."] if apart else []
-        if not ran.get(after):
+        if not began.get(line):
             if apart:
-                out += [f"Since then: no {name[:-1]} is known to have had it applied.", *apart]
+                out += [f"Since then: no {name[:-1]} is known to have had it in force.", *apart]
             continue
-        out.append(f"Since then: {_count(ran[after], name)} with it applied. Before: the runs with a stored finding record in the {days} days before it, with this at normal.")
+        out.append(f"Since then: {_count(began[line], name)} began with it in force. It changed something in {changed[line]} of them.")
+        out.append(f"Compared, by one rule on both sides (runs with a finding record): {ran.get(after, 0)} since, and {ran.get(before, 0)} in "
+                   f"the {settings.before_days} days before, with this at normal.")
         own, known = {}, {}
         for side in (after, before):
             found = nearest.get(side, [])
             own[side], known[side] = found.count("own_recent"), len(found) - found.count("undated")
-        out.append(f"Nearest earlier writing was an own finding or answer from the {settings.own_days} days before the run: "
-                   f"{own[after]} of {known[after]} since, {own[before]} of {known[before]} before.")
-        blank = ran[after] - known[after], ran.get(before, 0) - known[before]
-        left = [f"{blank[0]} since and {blank[1]} before with no nearest writing stored, or one with no date"] if any(blank) else []
-        if fixed.get(before):
-            left.append(f"{fixed[before]} before whose question is never changed or not stored")
+        text = (f"Nearest earlier writing was an own finding or answer from the {settings.own_days} days before the run: "
+                f"{own[after]} of {known[after]} since, {own[before]} of {known[before]} before.")
+        if min(known.values()) < need:
+            text += f" Too few to compare: it takes {need} on each side."
+        else:
+            both = (own[after] + own[before]) / (known[after] + known[before])
+            error = (both * (1 - both) * (1 / known[after] + 1 / known[before])) ** 0.5
+            text += " As shares of 1: " + _reading(own[after] / known[after] - own[before] / known[before], error, 2)
+        out.append(text)
+        blank = ran.get(after, 0) - known[after], ran.get(before, 0) - known[before]
+        left = []
+        if began[line] - ran.get(after, 0) - fixed.get(after, 0):
+            left.append(f"{began[line] - ran.get(after, 0) - fixed.get(after, 0)} since with no finding record (not finished, or none was written)")
+        if any(blank):
+            left.append(f"{blank[0]} since and {blank[1]} before with no nearest writing stored, or one with no date")
+        if fixed.get(after) or fixed.get(before):
+            left.append(f"{fixed.get(after, 0)} since and {fixed.get(before, 0)} before whose question is never changed or not stored")
         if gaps.get(before):
             left.append(f"{sum(gaps[before].values())} before that can have started while an earlier choice was in force, with no record of whether it was applied")
         if left:
-            out.append("Left out of these counts: " + "; ".join(left) + ".")
+            out.append("Left out: " + "; ".join(left) + ".")
         out += apart
         a, b = scores.get(after, []), scores.get(before, [])
-        if min(known[after], known[before]) < settings.min_scored_runs:
-            out.append(f"Too few to compare: it takes {settings.min_scored_runs} on each side.")
-        if min(len(a), len(b)) >= settings.min_scored_runs:
-            out.append(f"Novelty, 0 to 1 (how far a finding is from all earlier writing that is stored): middle score {median(a):.2f} over "
-                       f"{len(a)} runs since, {median(b):.2f} over {len(b)} before.")
+        if min(len(a), len(b)) < need:
+            out.append(f"Novelty: too few scores to say ({len(a)} since, {len(b)} before; it takes {need} on each side).")
         else:
-            out.append(f"Novelty: too few scores to say ({len(a)} since, {len(b)} before).")
+            error = (stdev(a) ** 2 / len(a) + stdev(b) ** 2 / len(b)) ** 0.5
+            out.append(f"Novelty, 0 to 1 (how far a finding is from all earlier writing that is stored): average {mean(a):.3f}, spread {stdev(a):.3f}, over "
+                       f"{len(a)} runs since; average {mean(b):.3f}, spread {stdev(b):.3f}, over {len(b)} before. " + _reading(mean(a) - mean(b), error, 3))
     if not out:
         return ["Since then: no run has started with it yet."]
     return [*out, "Before and after does not show the cause: other things changed too."]
@@ -445,6 +491,10 @@ class RunShown:
     since: Mapping[str, Sequence[str]] = field(default_factory=dict)
     settings: Optional[Settings] = None
     as_usual: tuple[str, ...] = ()
+    # Why none of it is in force in this run, when Hub knows that. The run is then a usual one with a section that says so.
+    not_in_force: str = ""
+    # What this run really got of each changed setting (really_changed): runs listed, moments, or characters.
+    delivered: Mapping[str, int] = field(default_factory=dict)
     # Read only for "more". runs: the longer list (orion.curiosity.worldview.RecentRun). outcomes: run id -> (question, outcome).
     # None: not read.
     # not_here: settings this run's question has nothing for.
@@ -482,7 +532,8 @@ class RunShown:
     def really_changed(self, *, view: Any, now: Any, feed_on: bool, graph_enabled: bool, previous: Any = None) -> "RunShown":
         """This run once its prompt is written: ``levels`` keeps only the settings that changed something in it. The rest were in
         force and not applied (a note short enough already, an answer that does not exist, a feed nobody could read). ``view``: the
-        worldview as read. ``previous``: the last answer. A feed that is off counts as applied: nobody asked what was in it."""
+        worldview as read. ``previous``: the last answer. A feed that is off counts as applied: nobody asked what was in it.
+        ``delivered`` is what the run got, also when that is not what the setting asks for (a longer list that could not be read)."""
         read = graph_enabled and view is not None and not view.is_unavailable
         seen = shown_view(view, self)
         answer = " ".join(str(getattr(previous, "content", "") or "").split()) if graph_enabled else ""
@@ -495,9 +546,17 @@ class RunShown:
             "previous_lived": bool(answer) and (len(answer) > cap if cap is not None else self.level("previous_lived") == OFF
                                                 or self.outcomes is not None),
         }
+        note = seen.continuation if read else None
+        got = {
+            "continuation": len(note.continue_note or "") if note is not None and note.continue_line else 0,
+            "thread": len(seen.recent_runs) if read and len(seen.recent_runs) >= 2 else 0,
+            "now": len(now.items) if now is not None else 0,
+            "previous_lived": 0 if self.level("previous_lived") == OFF else len(answer) if cap is None else min(len(answer), cap),
+        }
         settings = self.settings or load_settings()
-        return replace(self, levels={sid: lv for sid, lv in self.levels.items()
-                                     if any(changed.get(s, True) for s in settings.settings[sid].sections)})
+        sections = {sid: settings.settings[sid].sections for sid in (*self.levels, *self.as_usual)}
+        return replace(self, levels={sid: lv for sid, lv in self.levels.items() if any(changed[s] for s in sections[sid])},
+                       delivered={sid: sum(got[s] for s in mine) for sid, mine in sections.items()})
 
     def fell_back(self, section: str) -> "RunShown":
         """This run could not shorten a section: it is a normal one there, and part A says that and nothing else about it."""
@@ -510,6 +569,8 @@ class RunShown:
     def section(self, line: str, *, graph: bool, missing: Optional[Mapping[str, Sequence[str]]] = None) -> list[str]:
         """Part A for one run. ``line``: investigate or self_inquiry. ``graph``: Orion's own graph can be written in it.
         ``missing``: ``what_is_missing``."""
+        if self.not_in_force:
+            return not_in_force_lines(self.choices, self.not_in_force, self.settings)
         return section_lines(self.choices, self.since, self.settings, line=line, graph=graph, as_usual=self.as_usual, missing=missing,
                              not_here=self.not_here)
 
@@ -591,6 +652,15 @@ def section_lines(choices: Mapping[str, Choice], since: Mapping[str, Sequence[st
     return [*lines, "", "  To see or change them: python -P -m orion.dig shown", ""]
 
 
+def not_in_force_lines(choices: Mapping[str, Choice], why: str, settings: Optional[Settings] = None) -> list[str]:
+    """The section of a run in which Orion's choices do not hold, and Hub knows it. Never written on a guess."""
+    settings = settings or load_settings()
+    lines = [f"{HEADER}. Your choice is not in force in this run: {why}. This run is as usual.", ""]
+    lines += [f"  - {settings.settings[sid].label} ({sid}): you set it to {c.level} on {_when(c.since)}{end_words(c)}. {reason_words(c)}"
+              for sid, c in choices.items() if c.changed]
+    return [*lines, "", "  To see or change them: python -P -m orion.dig shown", ""]
+
+
 def run_shown(choices: Mapping[str, Choice], since: Mapping[str, Sequence[str]],
               settings: Optional[Settings] = None) -> Optional[RunShown]:
     """The choices in force -> what one run is shown differently. None when nothing was ever changed."""
@@ -654,6 +724,6 @@ CHOICE_ROWS_SQL = "SELECT choice_id, setting, level, why, set_at, until_at FROM 
 CHOICE_ROWS_IN_USE_SQL = CHOICE_ROWS_SQL.replace(" ORDER BY", f" WHERE EXISTS ({READING_SQL}) ORDER BY")
 
 __all__ = ["CHOICE_ACTOR", "CHOICE_ROWS_IN_USE_SQL", "CHOICE_ROWS_SQL", "READING_SQL", "Say", "reason_words", "Choice", "HEADER", "LEVELS", "MORE", "NORMAL", "OUTCOMES_SQL", "run_outcome", "Section", "OBJECT_PREFIX", "OFF", "RunShown", "SHORT",
-           "Setting", "Settings", "TEST_PREFIX", "WHY_MAX", "WHY_MIN", "choice_from_act", "choices_in_force", "end_of", "end_words", "follow_up", "load_settings",
+           "Setting", "Settings", "TEST_PREFIX", "WHY_MAX", "WHY_MIN", "choice_from_act", "choices_in_force", "end_of", "end_words", "follow_up", "load_settings", "not_in_force_lines",
            "parse_settings", "run_shown", "section_lines", "shown_view", "since_sql", "stance_line", "test_words", "untouched_question",
            "valid_level", "what_happened_since"]

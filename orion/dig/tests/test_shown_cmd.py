@@ -155,7 +155,9 @@ def test_status_says_what_holds_and_what_hub_has_not_copied():
 
 def test_status_while_hub_is_not_reading_says_the_runs_are_as_usual_first():
     lines, _ = sh.status(rows=_rows([ROW], reading=False))
-    assert lines[0] == sh.NOT_READING
+    assert lines[0] == sh.NOT_READING and "YOUR CHOICE IS NOT IN FORCE NOW" in "\n".join(lines)
+    assert "NOT IN FORCE" not in "\n".join(sh.status(rows=_rows([ROW]))[0])
+    assert sh.status(rows=_rows([{**ROW, "level": "normal"}], reading=False))[0].count("NOT IN FORCE") == 0
     assert sh.NOT_READING not in sh.status(rows=_rows([ROW]))[0]
 
 

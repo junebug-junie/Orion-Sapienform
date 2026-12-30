@@ -72,12 +72,12 @@ def test_a_choice_changes_the_run_and_a_run_it_changed_is_written_down():
     assert shown.levels == {"feed": "off"} and "no run has started with it yet" in _text(shown)
     asyncio.run(desk.record_run("r1", "investigate", shown))
     off = json.dumps({"feed": "off"})
-    assert conn.writes == [(D.STAMP_SQL, ()), (D.RUN_SQL, ("r1", "investigate", off, off))]
+    assert conn.writes == [(D.STAMP_SQL, ()), (D.RUN_SQL, ("r1", "investigate", off, off, "{}"))]
     asyncio.run(desk.record_run("r2", "investigate", None))
     asyncio.run(desk.record_run("r3", "investigate", S.run_shown(S.choices_in_force([ROW, {**ROW, "choice_id": "act:2", "level": "normal",
                                                                                         "set_at": T + timedelta(hours=1)}]), {})))
     # back to normal: nothing in force and nothing applied, which is not the same as no row
-    assert conn.writes[2:] == [(D.RUN_SQL, ("r3", "investigate", "{}", "{}"))]
+    assert conn.writes[2:] == [(D.RUN_SQL, ("r3", "investigate", "{}", "{}", "{}"))]
 
 
 def test_a_run_whose_choices_could_not_be_read_is_written_as_unread_not_as_not_in_force():
@@ -86,13 +86,32 @@ def test_a_run_whose_choices_could_not_be_read_is_written_as_unread_not_as_not_i
     assert asyncio.run(desk.for_run("r1")) is None
     asyncio.run(desk.record_run("r1", "investigate", None))
     asyncio.run(desk.record_run("r2", "investigate", None))        # one that was read, with nothing ever set
-    assert conn.writes[1:] == [(D.RUN_SQL, ("r1", "investigate", "{}", None))]
+    assert conn.writes[1:] == [(D.RUN_SQL, ("r1", "investigate", "{}", None, "{}"))]
 
 
 def test_a_feed_that_could_not_be_made_shorter_is_in_force_and_not_applied():
     conn = _Conn()
     asyncio.run(_desk(conn).record_run("r1", "investigate", _choices(feed="short").fell_back("now")))
-    assert conn.writes == [(D.RUN_SQL, ("r1", "investigate", "{}", json.dumps({"feed": "short"})))]
+    assert conn.writes == [(D.RUN_SQL, ("r1", "investigate", "{}", json.dumps({"feed": "short"}), "{}"))]
+
+
+def test_with_the_switch_off_a_run_says_the_choice_is_not_in_force_and_nothing_is_written():
+    act = {"act_id": "act_9", "object_ref": "shown:last_runs", "test_before": "shown:short", "outcome_note": "shown last_runs short: made up",
+           "session_id": "c", "set_at": T}
+    off = lambda conn: D.ShownDesk(pool_provider=lambda: SimpleNamespace(acquire=lambda: conn), on=False)      # noqa: E731
+    conn = _Conn([ROW], acts=[act])                    # one from before the switch went off, one only on the ledger
+    desk = off(conn)
+    shown = asyncio.run(desk.for_run("r1"))
+    assert shown.levels == {} and "Your choice is not in force in this run: this is switched off in Hub." in _text(shown)
+    assert "you set it to off" in _text(shown) and "you set it to short" in _text(shown)
+    asyncio.run(desk.record_run("r1", "investigate", shown))
+    assert conn.writes == []
+    assert asyncio.run(off(_Conn()).for_run("r1")) is None                                                    # nothing set: the usual run
+    ended = {**ROW, "set_at": T - timedelta(days=60), "until_at": T - timedelta(days=30)}
+    assert asyncio.run(off(_Conn([ended])).for_run("r1")) is None                                             # it ended: nothing is set
+    broken = off(_Conn([ROW], fail=("rows",)))
+    assert asyncio.run(broken.for_run("r1")) is None and not broken.unread                                    # not known: it says nothing
+    assert asyncio.run(desk.for_run("r1", question_id="anatomy.as_one")) is None
 
 
 def test_a_choice_past_its_end_date_is_a_usual_run_and_the_card_says_it_ended():
@@ -212,7 +231,8 @@ def test_it_ships_off_and_main_builds_the_desk_only_behind_the_switch():
     assert re.search(rf"{key}[=:].*\$\{{{key}:-false\}}", (HUB / "docker-compose.yml").read_text())
     src = (HUB / "scripts" / "main.py").read_text()
     guarded = [n for n in ast.walk(ast.parse(src)) if isinstance(n, ast.If) and key in ast.unparse(n.test)]
-    assert guarded and "ShownDesk(" in ast.unparse(guarded[0])
+    # off: no copy loop and no card, and the desk that the runs get only reads
+    assert guarded and "app.state.shown_desk.start()" in ast.unparse(guarded[0]) and f"on=settings.{key})" in src
     assert src.count("ShownDesk(") == 1
 
 
@@ -339,11 +359,11 @@ def test_more_of_the_earlier_answer_looks_up_the_run_that_wrote_it(monkeypatch):
 def test_a_choice_of_the_other_kind_of_run_is_not_counted_as_applied():
     conn = _Conn()
     asyncio.run(_desk(conn).record_run("r1", "investigate", _choices(previous_answer="more")))
-    assert conn.writes == [(D.RUN_SQL, ("r1", "investigate", "{}", json.dumps({"previous_answer": "more"})))]
+    assert conn.writes == [(D.RUN_SQL, ("r1", "investigate", "{}", json.dumps({"previous_answer": "more"}), "{}"))]
     conn.writes.clear()
     asyncio.run(_desk(conn).record_run("r1", "self_inquiry", _choices(previous_answer="more", last_runs="off")))
     assert conn.writes == [(D.RUN_SQL, ("r1", "self_inquiry", json.dumps({"previous_answer": "more"}),
-                                        json.dumps({"last_runs": "off", "previous_answer": "more"})))]
+                                        json.dumps({"last_runs": "off", "previous_answer": "more"}), "{}"))]
 
 
 def test_outcomes_that_cannot_be_read_are_none_and_not_no_outcome():

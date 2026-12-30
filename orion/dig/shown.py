@@ -196,7 +196,9 @@ def status(*, rows: Rows) -> tuple[list[str], dict]:
             lines.append(f"  {sid} ({setting.label}): normal, never changed. Can be {levels}")
         else:
             lines.append(f"  {sid} ({setting.label}): {c.level} since {_at(c.since.isoformat())}"
-                         + f"{S.end_words(c)}. {S.reason_words(c)}")
+                         + f"{S.end_words(c)}. {S.reason_words(c)}"
+                         + ("" if reading or not c.changed else " YOUR CHOICE IS NOT IN FORCE NOW: Hub is not reading it." if reading is False else
+                            " Whether it is in force now could not be checked."))
             if c.changed:
                 try:
                     since = S.what_happened_since(rows(S.since_sql(c, settings)), settings)

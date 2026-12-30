@@ -65,6 +65,7 @@ from orion.curiosity.self_inquiry import (
     lived_answer_merge_cypher,
     lived_gist_retire_merge_cypher,
 )
+from orion.curiosity.shown import RunShown, shown_view
 from orion.curiosity.study_material import StudyMaterial
 from orion.curiosity.worldview import (
     CLOSED_STATUSES,
@@ -1627,8 +1628,12 @@ def build_kickoff_prompt(
     now=None,
     prior_finding_bets: Sequence = (),
     readable_tables: Sequence[str] = (),
+    shown: Optional[RunShown] = None,
 ) -> str:
     """Assemble the whole invitation.
+
+    ``shown`` (orion.curiosity.shown.RunShown): what Orion set to short or off for the start of their own runs, and the
+    section that says so. None (nothing ever changed, the switch off, or unreadable) is the usual prompt.
 
     ``prior_finding_bets`` (orion-hub curiosity_finding_bets.PriorFindingBet): settled finding bets for the
     thread this run continues (same nearest_ref), else the most recent. Shown on every graph state; the
@@ -1683,7 +1688,7 @@ def build_kickoff_prompt(
     the WRITE sections on readability -- an earlier version gated both on the
     same flag, which silenced the very notice that discloses the failure.
     """
-    view = view or WorldviewSnapshot()
+    view = shown_view(view or WorldviewSnapshot(), shown)
     writable = graph_enabled and not view.is_unavailable and bool(run_id)
     lines = [_HEADER, ""]
     from orion.curiosity.ask_juniper import answers_section, cards_section
@@ -1693,6 +1698,8 @@ def build_kickoff_prompt(
 
     lines += answers_section(juniper_answers)
     lines += cards_section(juniper_cards)
+    if shown is not None:
+        lines += shown.section
     if graph_enabled:
         if writable:
             lines += _focus_section(focus, can_ask_juniper=can_ask_juniper)

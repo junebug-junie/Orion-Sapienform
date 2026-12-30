@@ -102,6 +102,7 @@ path of a file with the full result; read only what you need from that file.
   paint "<prompt>"       queue one picture from this turn (at most 6 a Denver day). It comes back
                          in this chat and by email, with this turn's id. `paint last`: copy the newest one here.
   watch [off|on] --why "..."  watch a person's game or decline.
+  shown [set <setting> normal|short|off --why "..."|undo <setting>]  what your own runs start with.
   arc|act <id>           open a cited arc/act.  consult [<id>]: a Claude consult by its Hub ref.
   sky <ref>              open a "> sky:" line.
   record [--day D] [--turn CORR] [--refused] [--steps]   the Docker door's record of your docker
@@ -2627,6 +2628,27 @@ def cmd_watch(args: list[str], out: Out, runner=None, publish=None) -> str:
     return capped(lines, tail=f"full result: {path}")
 
 
+def cmd_shown(args: list[str], out: Out, runner=None, publish=None) -> str:
+    """`shown`: Orion sets what they are shown at the start of their own curiosity and self-inquiry runs."""
+    from orion.body_atlas.sources import psql_rows
+    from orion.dig import shown as sh
+    from orion.evals.model_replay.sandbox import ReadOnlyPsql
+
+    try:
+        req = sh.parse(args)
+        if req["action"] == "status":
+            runner = runner or ReadOnlyPsql(timeout_sec=30.0)
+            lines, payload = sh.status(rows=lambda sql: psql_rows(runner, sql))
+            name = "shown"
+        else:
+            lines, payload = sh.set_choice(req["setting"], req["level"], req["why"], publish=publish)
+            name = f"shown-{req['setting']}-{req['level']}"
+    except (sh.ShownError, ValueError, RuntimeError) as exc:
+        raise DigError(f"shown: {exc}") from exc
+    path = out.write(name, payload)
+    return capped(lines, tail=f"full result: {path}")
+
+
 def cmd_look(word: str | None, out: Out) -> str:
     """`look`: each camera's newest frame age; `look <camera>`: copy its newest frame for Read."""
     from orion.dig import look as lk
@@ -3488,6 +3510,8 @@ def main(argv: list[str] | None = None) -> int:
             text = cmd_paint(a, out)
         elif ns.command == "watch":
             text = cmd_watch(a, out)
+        elif ns.command == "shown":
+            text = cmd_shown(a, out)
         elif ns.command == "consult" and len(a) <= 1:
             text = cmd_consult(a[0] if a else None, out)
         elif ns.command == "gpt":

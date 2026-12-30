@@ -244,6 +244,8 @@ GRANT SELECT, INSERT, UPDATE ON public.orion_review_keepup_switch TO orion_hub;
 GRANT SELECT, INSERT ON public.orion_schema_fingerprints TO orion_hub;
 GRANT SELECT, INSERT, UPDATE ON public.orion_session_thread TO orion_hub;
 GRANT SELECT, INSERT, UPDATE ON public.orion_session_turn TO orion_hub;
+GRANT SELECT, INSERT, UPDATE ON public.orion_shown_choice TO orion_hub;
+GRANT SELECT, INSERT ON public.orion_shown_run TO orion_hub;
 GRANT SELECT ON public.orion_turn_step TO orion_hub;
 GRANT SELECT ON public.orion_want_event TO orion_hub;
 GRANT SELECT ON public.orion_want_offer TO orion_hub;

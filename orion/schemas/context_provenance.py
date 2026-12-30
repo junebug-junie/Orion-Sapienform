@@ -259,6 +259,13 @@ CONTEXT_PROVENANCE_REGISTRY: dict[str, ContextKeyProvenance] = {
             "(app/personality_cue.py) and by Hub for curiosity kickoff and outreach.",
         ),
         _entry(
+            "shown_choice",
+            "derived_summary",
+            "What Orion set to short or off for the start of their own curiosity and self-inquiry runs: one line, no "
+            "LLM, from orion_shown_choice (orion/curiosity/shown.py stance_line), with their own reason. Set by "
+            "orion-thought for stance_react on Juniper's turns (app/shown_choice_cue.py).",
+        ),
+        _entry(
             "admission",
             "live_runtime_projection",
             "Whether Orion's background LLM work was made to wait: windowed read of gpu_pool_events "

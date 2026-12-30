@@ -89,6 +89,7 @@ GRANT SELECT ON public.harness_turn_trace TO orion_thought;
 GRANT SELECT ON public.journal_entries TO orion_thought;
 GRANT SELECT ON public.memory_crystallization_history TO orion_thought;
 GRANT SELECT ON public.memory_crystallizations TO orion_thought;
+GRANT SELECT ON public.orion_shown_choice TO orion_thought;
 GRANT SELECT ON public.person TO orion_thought;
 GRANT SELECT ON public.person_fact TO orion_thought;
 GRANT SELECT ON public.prediction_turn_self_bet TO orion_thought;

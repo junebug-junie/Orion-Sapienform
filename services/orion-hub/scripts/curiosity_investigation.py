@@ -319,6 +319,7 @@ from orion.curiosity.self_inquiry_prompt import (
     build_self_inquiry_prompt,
     build_self_naming_prompt,
 )
+from orion.curiosity.shown import OFF as SHOWN_OFF, RunShown, shown_view
 from orion.curiosity.self_question_pool import (
     SELECT_ALL_SQL,
     UPSERT_ASK_SQL,
@@ -1291,6 +1292,9 @@ class CuriosityInvestigation:
         # POST /temporal-self/now/use with the turn's [experience:<id>] cites at its end. Off here so
         # bare constructions in tests never touch the network; settings ship it on (HUB_CURIOSITY_NOW_ENABLED).
         now_enabled: bool = False,
+        # --- What Orion set for the start of their own runs (scripts/shown_desk.py) ---
+        # None (HUB_CURIOSITY_SHOWN_CHOICE_ENABLED=false): no read, and both prompts are the usual ones.
+        shown_desk: Optional[Any] = None,
         # --- Orion's Day corrections (orion/orion_day/corrections.py) ------
         # The regular investigate line, on a writable graph only: claims up to
         # MAX_CORRECTIONS_PER_RUN recorded letter corrections once, shows them
@@ -1491,6 +1495,7 @@ class CuriosityInvestigation:
         self.personality_cue_enabled = bool(personality_cue_enabled)
         self._now_reader = CuriosityNow(enabled=now_enabled, durable_runs_url=durable_runs_url,
                                  pool_provider=pool_provider)
+        self._shown_desk = shown_desk
         self.orion_day_corrections_enabled = bool(orion_day_corrections_enabled)
         self.focus_enabled = bool(focus_enabled)
         self.ask_juniper_enabled = bool(ask_juniper_enabled)
@@ -2015,16 +2020,40 @@ class CuriosityInvestigation:
     # Orion's now (scripts/curiosity_now.py). Class-level so a loop built without __init__ (tests) reads
     # no now and records no cites, instead of failing.
     _now_reader: Optional[CuriosityNow] = None
+    # What Orion set for the start of their own runs (scripts/shown_desk.py). None: every run is a normal one.
+    _shown_desk: Optional[Any] = None
 
-    async def _read_now(self, run_id: str):
-        """Orion's now for this run's kickoff, or None. Never raises, bounded by the reader's timeout."""
-        reader = self._now_reader
-        if reader is None:
+    async def _read_shown(self, run_id: str, *, question_id: Optional[str] = None) -> Optional[RunShown]:
+        """What this run is shown differently because Orion chose it, or None for a normal run. Never raises."""
+        if self._shown_desk is None:
             return None
+        return await self._shown_desk.for_run(run_id, question_id=question_id)
+
+    async def _record_shown(self, run_id: str, line: str, shown: Optional[RunShown]) -> None:
+        if self._shown_desk is not None:
+            await self._shown_desk.record_run(run_id, line, shown)
+
+    @staticmethod
+    def _shown_after_now(shown: Optional[RunShown], now_read: Any) -> Optional[RunShown]:
+        """A feed set to short comes back whole from an orion-durable-runs that does not know ``limit`` yet. Then this run
+        has the usual feed, and its section says so."""
+        limit = shown.limit("now", "items") if shown is not None else None
+        if limit is None or now_read is None or (now_read.max_items or len(now_read.items)) <= limit:
+            return shown
+        return shown.fell_back("now")
+
+    async def _read_now(self, run_id: str, shown: Optional[RunShown] = None):
+        """Orion's now for this run's kickoff, or None. Never raises, bounded by the reader's timeout.
+        Not asked for at all when Orion set the feed to off, so nothing is stored as shown."""
+        reader = self._now_reader
+        if reader is None or (shown is not None and shown.level("now") == SHOWN_OFF):
+            return None
+        limit = shown.limit("now", "items") if shown is not None else None
         try:
             # Bounded as a whole: the HTTP call has its own timeout, the Postgres write does too, and this
             # caps both together so an exhausted pool never holds the kickoff.
-            return await asyncio.wait_for(reader.read_for_kickoff(run_id), timeout=2 * reader.timeout_sec + 1.0)
+            return await asyncio.wait_for(reader.read_for_kickoff(run_id, **({"limit": limit} if limit else {})),
+                                          timeout=2 * reader.timeout_sec + 1.0)
         except Exception as exc:  # noqa: BLE001
             logger.info("curiosity_now_unavailable run=%s err=%s", run_id, f"{type(exc).__name__}: {exc}"[:200])
             return None
@@ -3652,9 +3681,13 @@ class CuriosityInvestigation:
         # Both durable-runs reads at once: each is bounded by TEMPORAL_SELF_FACT_TIMEOUT_SEC
         # and neither ever raises, so the kickoff waits for the slower one only.
         # Orion's now joins the same wait (integration patch 3): after the offer row, which carries its shown_id.
+        # First what Orion set for these runs: the today line counts the runs the prompt lists, so it reads the same view.
+        shown = await self._read_shown(run_id)
+        view_shown = shown_view(view, shown)
         today_fact, personality_cue, now_read = await asyncio.gather(
-            self._read_today_fact(view, now), self._read_personality_cue(now), self._read_now(run_id)
+            self._read_today_fact(view_shown, now), self._read_personality_cue(now), self._read_now(run_id, shown)
         )
+        shown = self._shown_after_now(shown, now_read)
         prompt = build_kickoff_prompt(
             material,
             view=view,
@@ -3686,7 +3719,9 @@ class CuriosityInvestigation:
             now=now_read,
             prior_finding_bets=await self._read_prior_finding_bets(view),
             readable_tables=await self._read_readable_tables(),
+            shown=shown,
         )
+        await self._record_shown(run_id, LINE_INVESTIGATE, shown)
         logger.info("curiosity_personality_cue run=%s %s", run_id, cue_status(personality_cue))
         if juniper_answers:
             logger.info("curiosity_juniper_answers_shown run=%s asks=%s", run_id,
@@ -3717,12 +3752,13 @@ class CuriosityInvestigation:
             )
         # Claim is unset at kickoff (Orion has not chosen). Continuation note
         # rides on Mind; the HelpRequest teach block stays on the harness prompt.
-        self._mind_appraisal_by_run_id[run_id] = _investigation_subject_from_view(view)
+        # `view_shown`: a note Orion set to off is not searched with either.
+        self._mind_appraisal_by_run_id[run_id] = _investigation_subject_from_view(view_shown)
         # What recall searches for during the turn. Carried on the durable brief
         # (and the in-process turn request), not only in the in-memory dict
         # above, so a Hub restart mid-run does not lose it.
         # A focus Orion queued is what it chose to look at: recall searches for it first.
-        retrieval_query = focus.question if focus is not None else _standing_question_from_view(view)
+        retrieval_query = focus.question if focus is not None else _standing_question_from_view(view_shown)
         if peer_briefs:
             # Hub is RO on worldview; peer service MERGEs consumed=true.
             await publish_peer_briefs_consumed(
@@ -5682,7 +5718,8 @@ class CuriosityInvestigation:
         )
         # After the decision row, which carries the shown_id (integration patch 3). Started now, awaited
         # just before the prompt, so it overlaps the reads below instead of adding its wait.
-        now_task = asyncio.create_task(self._read_now(run_id))
+        shown = await self._read_shown(run_id, question_id=picked.question_id)
+        now_task = asyncio.create_task(self._read_now(run_id, shown))
 
         logger.info(
             "curiosity_self_inquiry_starting run=%s definitions=%s self_priors=%s/%s "
@@ -5706,6 +5743,7 @@ class CuriosityInvestigation:
                 checks = await read_answer_checks(self._pool_provider(), picked.question_id)
                 previous_lived = replace(previous_lived, checks=checks)
         now_read = await now_task
+        shown = self._shown_after_now(shown, now_read)
         await mark_returned(self._pool_provider(), run_id, view)
         prompt = build_self_inquiry_prompt(
             view=view,
@@ -5730,7 +5768,9 @@ class CuriosityInvestigation:
             voice_readout=voice_readout,
             showing_readout=showing_readout,
             current_gists=await self._read_current_gists_for_prompt(run_id),
+            shown=shown,
         )
+        await self._record_shown(run_id, LINE_SELF_INQUIRY, shown)
         # The run id the previous-definition section actually rendered.
         rendered_prior = rendered_definition_run_id(
             latest,
@@ -5739,7 +5779,7 @@ class CuriosityInvestigation:
         # Claim is unset at kickoff (Orion has not chosen). Continuation note
         # rides on Mind; the SelfDefinition / HelpRequest teach stays on the
         # harness prompt. Same subject builder as world-curiosity.
-        self._mind_appraisal_by_run_id[run_id] = _investigation_subject_from_view(view)
+        self._mind_appraisal_by_run_id[run_id] = _investigation_subject_from_view(shown_view(view, shown))
         # The picked question is this run's standing question: what recall
         # searches for. Durable on the brief / turn request, not the dict above.
         retrieval_query = cap_retrieval_query(picked.text)

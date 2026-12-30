@@ -80,12 +80,17 @@ strip_block
 mkdir -p "$conf_dir"
 repo=$(cd "$here/.." && pwd)
 # Placeholders, not sed: a checkout path may contain #, &, or backslashes.
+# A new file renamed over the old one: every open session has a "track" process still reading
+# this script, and bash would run whatever text landed at its old place in a rewritten file.
 python3 -c '
-import pathlib, sys
+import os, pathlib, sys
 src, dest, hook, repo = sys.argv[1:5]
 text = pathlib.Path(src).read_text()
 text = text.replace("@HOOK@", hook).replace("@REPO@", repo)
-pathlib.Path(dest).write_text(text)
+new = pathlib.Path(dest + ".new")
+new.write_text(text)
+new.chmod(0o755)
+os.replace(new, dest)
 ' "$here/claude_tmux_hook.sh" "$conf_dir/claude-tmux-hook.sh" "$conf_dir/claude-tmux-hook.sh" "$repo"
 chmod 755 "$conf_dir/claude-tmux-hook.sh"
 python3 -c '

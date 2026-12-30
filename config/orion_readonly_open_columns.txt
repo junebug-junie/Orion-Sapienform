@@ -6,7 +6,7 @@ attention_test_progress: counted_at_least counted_needed counted_on guard state 
 body_change_review_event: atlas_unavailable brief_id correlation_id created_at fence_json mapped_head_sha occurred_at payload_json pr_number prompt_body_map prompt_files prompt_organ_ids reason round_index roundup_id status thread_id turn_id updated_at written_at
 bus_fallback_alert_state: id last_alert_sent_at last_alert_status last_alerted_threshold last_count last_evaluated_at updated_at
 bus_tract: calls closed_by correlation_id ended_at enriched_at gpu organ_count segment_started_at step_count steps truncated
-bus_traffic_rollup_5m: bucket_end bucket_start channel_counts decode_failures hops message_count node partial publishes rollup_id self_published tracts_dropped
+bus_traffic_rollup_5m: bucket_end bucket_start channel_counts decode_failures hops message_count node partial publishes rollup_id self_published tracts_dropped writes_dropped
 causal_geometry_snapshots: designed_topology_version divergence edges generated_at insufficient_data notes snapshot_id window_end window_start
 chat_gpt_conversation: branch_count conversation_id create_time current_node_id import_run_id ingested_at message_count metadata session_id title turn_count update_time
 chat_gpt_derived_example: assistant_message_id conversation_id example_id import_run_id metadata model prompt prompt_role prompt_timestamp provider response response_role response_timestamp session_id tags turn_id user_message_id
@@ -99,7 +99,7 @@ prime_agenda_item: chain_id closed_at direction due_at epoch finding_id item_id 
 prime_presence_event: activation at body cause_ref epoch event_id presence reason seq stored_at switched_at switched_by switched_why
 prime_presence_switch: at kind off switched_at switched_by switched_why
 prime_surprise_read: due_at event_id read_at saved_at
-prime_thought_attention: did_something event_refs line_absent line_label line_loop_id prime_reads recorded_at thought_at thought_id woke_ref
+prime_thought_attention: did_something event_refs line_absent line_label line_loop_id prime_reads recorded_at thought_at thought_id wants_listed woke_ref
 reading_durable_turn: attempt consumed_at created_at request_json run_id seed_id stage
 recall_telemetry: backend_counts belief_authorship candidates_fetched candidates_kept corr_id created_at deadline_hit id latency_ms lived_status lived_trace node_id profile query query_chars retrieval_query_source selected_ids session_id sub_query_count timings_ms verb
 reference_document: author content_sha256 document_id ingested_at source_class source_path title

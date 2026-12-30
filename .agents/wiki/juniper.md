@@ -35,6 +35,7 @@ A worked example is in [response-style-examples.md](response-style-examples.md).
 - Give a GitHub link, never a path inside a worktree. She cannot open those.
 - Give one command per line, short enough to paste. Her terminal breaks multi-line blocks.
 - After a handoff to another session, give the full attach command: `tmux -L <cc-name> attach`.
+- When she asks which terminals she last touched, or which are orphaned, run `scripts/universe touched --days <N>` (add `--orphans` for the ones she left). It only lists. Close one only when she says so, and never one that says `busy`.
 - Do not hand her secrets to create or a runbook to follow. A deploy is "merge, then the normal rebuild". One `sudo` line is the most to ask for, and only when nothing else works.
 - Do not design anything that needs her to remember an exact phrase. Route on the topic, in any wording.
 

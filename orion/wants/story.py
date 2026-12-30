@@ -16,7 +16,7 @@ from __future__ import annotations
 import json
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from typing import Any, Iterable, Optional
+from typing import Any, Iterable, Mapping, Optional
 
 from orion.schemas.orion_want import WAIT_AT_PREFIX, WAIT_JUNIPER_CHAT, WAIT_NEXT_TOUCH, WANT_NEEDS
 
@@ -212,7 +212,7 @@ def held_wants(events: Iterable[dict[str, Any]], offers: Iterable[dict[str, Any]
 class StoryLine:
     at: Optional[datetime]
     # said | changed | held | waiting | rested | met | dropped | expected | still open | touched | linked | offered |
-    # tried | came back | need | need quiet | goal
+    # tried | came back | need | need quiet | goal | pursuit
     what: str
     text: str
     ref: str  # the row it was read from
@@ -232,6 +232,18 @@ def open_try(events: Iterable[dict[str, Any]]) -> Optional[dict[str, Any]]:
         elif e.get("action") in ANSWERS:
             got = None
     return got
+
+
+# Never "never shown": this says that nobody could look (orion/wants/shown.py).
+SHOWN_UNREAD = "how often it was shown could not be read"
+# Said on the trail and in the story, and worked out from the rows each time: nothing stores it and code never answers for Orion.
+PURSUIT_ENDED_UNANSWERED = "the pursuit ended and the want has no answer"
+
+
+def answered_since(events: Iterable[dict[str, Any]], since: Any) -> bool:
+    """Whether Orion answered one want (met, changed, still open, dropped) at or after ``since``, such as when a pursuit for it opened."""
+    start = as_time(since) or _EPOCH
+    return any(e.get("action") in ANSWERS and _stored_key(e)[0] >= start for e in events)
 
 
 def wait_words(wait_for: Any) -> str:
@@ -285,18 +297,24 @@ def _event_text(e: dict[str, Any]) -> str:
 def fold_story(events: Iterable[dict[str, Any]], touches: Iterable[dict[str, Any]] = (),
                marks: Iterable[dict[str, Any]] = (), offers: Iterable[dict[str, Any]] = (),
                acts: Iterable[dict[str, Any]] = (), reaches: Iterable[dict[str, Any]] = (),
-               projects: Iterable[dict[str, Any]] = ()) -> list[StoryLine]:
+               projects: Iterable[dict[str, Any]] = (), pursuits: Iterable[dict[str, Any]] = (),
+               shown: Optional[Mapping[str, str]] = None) -> list[StoryLine]:
     """One want's rows -> its story, oldest first. A touch Orion marked as not about this want stays, and says so.
     An act that finished is "came back", never "met": only Orion's own met event says that. When the result is also
     stored as a touch, the touch says it once (it is the line Orion can mark).
 
     ``reaches``: rows of orion_need_reach for this want, and the open need it answers. That a need is quiet is told by the time
-    it was seen, which can be later than when it became so, and never as caused by the want. ``projects``: those opened from it, which are its goals."""
+    it was seen, which can be later than when it became so, and never as caused by the want. ``projects``: those opened from it, which are its goals.
+    ``pursuits``: those opened for it; one that ended with no answer to the want since it opened gets a line. ``shown``: how often Prime saw each
+    offer, in words, by the id of its row (orion/wants/shown.py). A row missing from it could not be read. None: this reader does not say."""
     marks, touches, events = list(marks), list(touches), list(events)
     answers_to = _answers_to(events)
     marked, stored = newest_marks(marks), {str(t.get("touch_id")) for t in touches}
     came_home = {str(t.get("record_ref")) for t in touches}
     rows: list[tuple[StoryLine, tuple]] = []
+
+    def seen(row_id: Any) -> str:
+        return "" if shown is None else f"; {shown.get(str(row_id), SHOWN_UNREAD)}"
 
     def add(at: Any, order: Any, step: int, what: str, text: str, ref: Any) -> None:
         when = as_time(at)
@@ -320,7 +338,7 @@ def fold_story(events: Iterable[dict[str, Any]], touches: Iterable[dict[str, Any
         add(m.get("at"), m.get("stored_at") or m.get("at"), 1, "linked", f"by Orion to [{m['record_ref']}]{said}", touch_id)
     for o in offers:
         why = {"touch": "something touched it", "plan": "its plan came due"}.get(str(o.get("reason")), str(o.get("reason")))
-        add(o.get("offered_at"), None, 2, "offered", f"to Prime, because {why}", o.get("offer_id"))
+        add(o.get("offered_at"), None, 2, "offered", f"to Prime, because {why}{seen(o.get('offer_id'))}", o.get("offer_id"))
     for a in acts:
         ref = f"act:{a.get('act_id')}"
         did = " ".join(str(a[k]) for k in ("actor", "verb", "object_ref") if a.get(k))
@@ -333,12 +351,15 @@ def fold_story(events: Iterable[dict[str, Any]], touches: Iterable[dict[str, Any
     for r in reaches:
         ref, need = r.get("reach_id"), r.get("need")
         how = "was open, and no held want was for it" if str(ref) in answers_to else "reached for this want, which was offered to Prime"
-        add(r.get("reached_at"), None, -1, "need", f'{need} {how}: "{_one_line(r.get("line"))}"', ref)
+        add(r.get("reached_at"), None, -1, "need", f'{need} {how}{seen(ref)}: "{_one_line(r.get("line"))}"', ref)
         if r.get("quiet_at"):
             add(r.get("quiet_at"), None, 5, "need quiet", f"{need}: the need was seen to be quiet {stamp(r['quiet_at'])}", ref)
     for p in projects:
         add(p.get("opened_at"), None, 3, "goal", f'the project "{_one_line(p.get("title"))}" was opened from it ({p.get("status")})',
             p.get("project_id"))
+    for p in pursuits:
+        if p.get("ended_at") and not answered_since(events, p.get("opened_at")):
+            add(p["ended_at"], None, 4, "pursuit", f"{PURSUIT_ENDED_UNANSWERED} (it was {str(p.get('state')).replace('_', ' ')})", p.get("pursuit_id"))
     return [line for line, _key in sorted(rows, key=lambda r: r[1])]
 
 

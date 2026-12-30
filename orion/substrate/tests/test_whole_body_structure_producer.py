@@ -86,6 +86,59 @@ def test_too_little_history_is_insufficient_with_a_reason():
     assert row.notes
 
 
+def _with_bus_holes(share: float, *, hours: int, days: int = 21):
+    """Every bus reading missing in ``share`` of the buckets of the last ``hours``, spread evenly."""
+    raw, names, group, idx = _levels(days=days)
+    raw, names = raw[:, :-1], names[:-1]  # as live: only bus channels are steady enough on the mind side
+    rows = np.arange(len(idx) - hours * 12, len(idx))
+    bad = rows[np.floor(np.arange(len(rows)) * share) != np.floor((np.arange(len(rows)) + 1) * share)]
+    raw[np.ix_(bad, [j for j, n in enumerate(names) if n.startswith("bus:")])] = np.nan
+    return raw, names, group, idx
+
+
+def test_an_hour_emptied_by_bus_holes_says_when_the_number_can_return():
+    raw, names, group, idx = _with_bus_holes(0.25, hours=72)  # 216 of 2,016 buckets, 14 too many
+    row = prod.build_structure(raw, names, group, idx, window_end=END, source_row_counts={})
+    assert row.body_coupling is not None and row.body_mind_coupling is None
+    [note] = [n for n in row.notes if "the bus record has holes" in n]
+    assert "89.3% of the last 7 days (needs 90%), 75.0% of the last 24 h (needs 75%)" in note
+    promised = datetime.strptime(note.split("with a number: ")[1][:17], "%Y-%m-%d %H:%MZ").replace(tzinfo=timezone.utc)
+    # The first hole is 72 h old, so none leaves the 7 days for 96 h. 15 more must go: 5 hours.
+    assert promised == END + timedelta(hours=96 + 5)
+
+    def scored_at(end: datetime) -> bool:
+        """The same history with a perfect bus from END on, scored by the real rule."""
+        more = int((end - END).total_seconds() // 300)
+        full = _levels(days=30)[0][:, :-1]
+        later = np.concatenate([raw, full[:more]])
+        later_idx = np.arange(idx[0], idx[0] + len(later))
+        return prod.build_structure(
+            later, names, group, later_idx, window_end=end, source_row_counts={}
+        ).body_mind_coupling is not None
+
+    assert scored_at(promised)
+    assert not scored_at(promised - timedelta(hours=1))
+
+
+def test_a_gap_in_the_body_record_is_named_and_can_set_the_date():
+    raw, names, group, idx = _with_bus_holes(0.25, hours=72)
+    raw[-120 * 12:, [j for j, n in enumerate(names) if n.startswith("body:")]] = np.nan  # five days
+    row = prod.build_structure(raw, names, group, idx, window_end=END, source_row_counts={})
+    [note] = [n for n in row.notes if "holes" in n]
+    assert "the bus and body records have holes" in note
+    # 1,440 of 2,016 rows: 1,239 must leave the 7 days, and the oldest is 5 days old: 48 h + 104 h.
+    assert f"with a number: {END + timedelta(hours=48 + 104):%Y-%m-%d %H:%M}Z" in note
+
+
+def test_the_return_note_is_only_about_holes_in_the_bus_record():
+    raw, names, group, idx = _levels()
+    row = prod.build_structure(raw, names, group, idx, window_end=END, source_row_counts={})
+    assert not [n for n in row.notes if "holes" in n]  # scored
+    raw[:, [j for j, n in enumerate(names) if n.startswith("body:")]] = np.nan
+    row = prod.build_structure(raw, names, group, idx, window_end=END, source_row_counts={})
+    assert row.body_mind_coupling is None and not [n for n in row.notes if "holes" in n]
+
+
 # 06:02 on 11 Dec. The live cycle owns 06:00. The backlog is the 48 hours before that.
 _NOW = datetime(2026, 12, 11, 6, 2, tzinfo=timezone.utc)
 _BACKLOG_START = datetime(2026, 12, 9, 6, tzinfo=timezone.utc)

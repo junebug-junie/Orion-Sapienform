@@ -7,9 +7,11 @@ from __future__ import annotations
 
 import json
 import re
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterable, Mapping
 
+from orion.dig import wiki
 from orion.emergence.model import EmergenceGraph, GraphEdge, GraphNode
 
 # Matches SQL table references in Orion's psql tool invocations.
@@ -22,10 +24,6 @@ _COMMAND_SPLIT_RE = re.compile(r"\n|;|&&|\|\|")
 _READ_TOOL_RE = re.compile(r"^[\s(]*(?:\w+=\S*\s+|timeout\s+\S+\s+|rtk\s+)*(rg|grep|git\s+(?:grep|show)|sed|head|tail|cat|nl)\b(?!\s*>)", re.IGNORECASE)
 _SOURCE_FILE_RE = re.compile(r"\.(?:py|sql|ya?ml|tsx?|jsx?|sh|toml)\b", re.IGNORECASE)
 _NOT_SOURCE_FILE_RE = re.compile(r"\.(?:md|txt|jsonl?|log|csv)\b", re.IGNORECASE)
-_WIKI_LINK_RE = re.compile(r"\[\[([a-z0-9][a-z0-9-]{0,62})\]\]")
-_WIKI_META_RE = re.compile(
-    r"^wiki:([a-z0-9][a-z0-9-]{0,62})\s+v(\d+)\s+turn:(\S+)\s+written:(\S+)(?:\s+kind:(\w+))?",
-)
 # Blind-arm words that must never enter the projection. Covers every word the view orion_scope.act_links hides:
 # the loop reads the raw table public.act_links. tests/test_projector.py checks these words against that view's own file.
 _BLIND_ARM_RE = re.compile(
@@ -907,99 +905,96 @@ def project_self_concept_revisions(graph: EmergenceGraph, rows: Iterable[Mapping
             )
 
 
-def project_scratch_wiki(graph: EmergenceGraph, wiki_dir: Path | str) -> None:
-    """Read-only projection of Orion's scratch wiki pages, versions, links, and opens."""
-    root = Path(wiki_dir)
-    if not root.exists() or not root.is_dir():
-        return
+def project_scratch_wiki(graph: EmergenceGraph, wiki_dir: Path | str, *, since: datetime | None = None) -> str | None:
+    """Read-only projection of Orion's scratch wiki: writes, links, reopens, what a finding came from, and ``wiki worked``.
 
-    version_counts: dict[str, int] = {}
-    for md in sorted(root.rglob("*.md")):
-        if md.name.startswith("."):
+    The wiki's own code reads its files (``orion/dig/wiki.py:trail_records``), so there is one copy of its format. Nodes carry no words of a page.
+    With ``since``, only what was written, opened or marked after it counts. Returns why the wiki was not read in full, or None.
+    """
+    root = Path(wiki_dir)
+    try:
+        records = wiki.trail_records(root)
+    except wiki.WikiError as exc:
+        return "scratch wiki not found" if "not found" in str(exc) else "scratch wiki not read"
+    except OSError:         # a log that says how pages moved: without it, names and counts would be wrong
+        return "scratch wiki not read"
+    if not records["pages"] and not records["unread"]:      # Docker makes an empty folder when the host folder of a mount is not there
+        return "scratch wiki has no pages"
+
+    def in_window(row: Mapping[str, Any]) -> bool:
+        at = _wiki_time(row.get("at"))
+        return since is None or (at is not None and at > since)
+
+    def add(src: str, rel: str, dst: str, row: Mapping[str, Any], source_id: str, *, log: str = "", **meta: Any) -> None:
+        for ref in (src, dst):
+            if ref.startswith("turn:"):     # which surface a turn belongs to is not in the wiki, so it is not guessed here
+                graph.ensure_node(ref, kind="episode", ts=row["at"])
+            elif not ref.startswith("wiki:"):
+                graph.ensure_node(ref, surface=surface_for_ref(ref), ts=row["at"])
+        graph.add_edge(
+            GraphEdge(
+                src=src,
+                dst=dst,
+                rel=rel,
+                layer="observed",
+                ts=row["at"],
+                source_table=f"scratch_wiki{log}",
+                source_id=source_id,
+                meta={"carried_by": "self", **meta},
+            )
+        )
+
+    opens = [row for row in records["opens"] if in_window(row)]
+    worked = [row for row in records["worked"] if in_window(row)]
+    touched = {row["slug"] for row in (*opens, *worked)}
+    wrote: set[tuple[str, int, str]] = set()
+    for slug, versions in records["pages"].items():
+        wrote |= {(slug, row["version"], row["turn_id"]) for row in versions}
+        recent = [row for row in versions if in_window(row)]
+        if since is not None and not recent and slug not in touched:
             continue
-        try:
-            text = md.read_text(encoding="utf-8", errors="replace")
-        except OSError:
-            continue
-        first_line = text.splitlines()[0] if text else ""
-        m = _WIKI_META_RE.match(first_line)
-        rel_slug = md.stem.split(".v")[0]
-        if m:
-            slug, ver_s, turn_corr, written_at, page_kind = m.groups()
-            ver = int(ver_s)
-        else:
-            slug, ver, turn_corr, written_at, page_kind = rel_slug, 1, "", None, None
         wref = f"wiki:{slug}"
-        version_counts[slug] = max(version_counts.get(slug, 0), ver)
-        title = text.splitlines()[1].strip() if len(text.splitlines()) > 1 else slug
+        newest = versions[-1] if versions else {}
         graph.add_node(
             GraphNode(
                 ref=wref,
                 kind="wiki",
                 surface="wiki",
-                ts=written_at,
-                label=title[:100],
+                ts=newest.get("at"),
+                label=f"{slug} v{newest['version']}" if newest else slug,
                 source_table="scratch_wiki",
-                source_id=f"{slug}@v{ver}",
-                meta={"kind": page_kind or "note", "max_version": version_counts[slug]},
+                source_id=f"{slug}@v{newest['version']}" if newest else slug,
+                meta={"kind": newest.get("kind", "page"), "max_version": newest.get("version")},
             )
         )
-        if turn_corr:
-            tref = f"turn:{turn_corr}"
-            graph.ensure_node(tref, kind="episode", surface="chat", ts=written_at)
-            graph.add_edge(
-                GraphEdge(
-                    src=tref,
-                    dst=wref,
-                    rel="REVISED_WIKI" if ver > 1 else "AUTHORED_WIKI",
-                    layer="observed",
-                    ts=written_at,
-                    source_table="scratch_wiki",
-                    source_id=f"write:{slug}:v{ver}",
-                    meta={"carried_by": "self", "version": ver},
-                )
-            )
-        for linked in _WIKI_LINK_RE.findall(text):
-            if linked != slug:
-                graph.add_edge(
-                    GraphEdge(
-                        src=wref,
-                        dst=f"wiki:{linked}",
-                        rel="CITES",
-                        layer="observed",
-                        ts=written_at,
-                        source_table="scratch_wiki",
-                        source_id=f"link:{slug}->{linked}",
-                        meta={"carried_by": "self"},
-                    )
-                )
+        for row in recent:
+            ver = row["version"]
+            add(f"turn:{row['turn_id']}", "REVISED_WIKI" if ver > 1 else "AUTHORED_WIKI", wref, row, f"write:{slug}:v{ver}", version=ver)
+            for linked in row["links"]:
+                if linked != slug:
+                    target = f"page:{linked}" if linked in wiki.CORE_PAGE_SLUGS else f"wiki:{linked}"
+                    add(wref, "CITES", target, row, f"link:{slug}->{linked}")
+            origin = wiki.finding_origin(row["from"]) if row["kind"] == "finding" else None
+            if origin:
+                # An unlock is ``emergence_unlock:<id>`` everywhere else (a pursuit's about_ref, a wake), so the edge meets that node.
+                target = f"{'emergence_unlock' if origin[0] == 'unlock' else origin[0]}:{origin[1]}"
+                add(wref, "CITES", target, row, f"from:{slug}->{target}", found_in=origin[0])
 
-    opens = root / ".opens.jsonl"
-    if opens.exists():
-        try:
-            for idx, line in enumerate(opens.read_text(encoding="utf-8", errors="replace").splitlines()):
-                if not line.strip():
-                    continue
-                rec = json.loads(line)
-                slug = str(rec.get("slug") or "").strip()
-                tcorr = str(rec.get("turn_id") or rec.get("turn") or "").strip()
-                ts = str(rec.get("at") or rec.get("ts") or "") or None
-                if slug and tcorr:
-                    wref = f"wiki:{slug}"
-                    tref = f"turn:{tcorr}"
-                    graph.ensure_node(wref, kind="wiki", surface="wiki", ts=ts)
-                    graph.ensure_node(tref, kind="episode", surface="chat", ts=ts)
-                    graph.add_edge(
-                        GraphEdge(
-                            src=wref,
-                            dst=tref,
-                            rel="OPENED_WIKI",
-                            layer="observed",
-                            ts=ts,
-                            source_table="scratch_wiki:.opens.jsonl",
-                            source_id=f"open:{idx}:{slug}",
-                            meta={"carried_by": "self"},
-                        )
-                    )
-        except (OSError, ValueError):
-            pass
+    # A turn that opens a page three times carried it once, so the turn is in the id and not the line of the log.
+    for row in opens:
+        if (row["slug"], row["version"], row["turn_id"]) in wrote:
+            continue        # the turn that wrote it looked at it again: nothing was carried to a later turn
+        graph.ensure_node(f"wiki:{row['slug']}", kind="wiki", surface="wiki", ts=row["at"])
+        add(f"wiki:{row['slug']}", "OPENED_WIKI", f"turn:{row['turn_id']}", row, f"open:{row['slug']}:{row['turn_id']}", log=":.opens.jsonl", version=row["version"])
+    for row in worked:
+        graph.ensure_node(f"wiki:{row['slug']}", kind="wiki", surface="wiki", ts=row["at"])
+        add(f"turn:{row['turn_id']}", "MARKED_WORKED", f"wiki:{row['slug']}", row, f"worked:{row['slug']}:v{row['version']}:{row['turn_id']}", log=":.worked.jsonl", version=row["version"])
+    return "scratch wiki not read in full" if records["unread"] else None
+
+
+def _wiki_time(raw: Any) -> datetime | None:
+    try:
+        at = datetime.fromisoformat(str(raw).replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return at if at.tzinfo else at.replace(tzinfo=timezone.utc)

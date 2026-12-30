@@ -113,12 +113,16 @@ class CuriosityNow:
 
     # --- the two calls -------------------------------------------------------------------------------
 
-    async def read_for_kickoff(self, run_id: str) -> Optional[TemporalNowV1]:
+    async def read_for_kickoff(self, run_id: str, *, limit: Optional[int] = None) -> Optional[TemporalNowV1]:
         """What curiosity is shown for this run, or None (off, unreachable, slow, malformed). The run's
-        decision row must already exist for the shown_id to be stored with it."""
+        decision row must already exist for the shown_id to be stored with it. ``limit``: Orion set the feed to
+        short (orion/curiosity/shown.py), so the endpoint picks at most this many and stores only those as shown.
+        An endpoint from before ``limit`` ignores it; ``max_items`` in its answer says which cap it used."""
         if not (self.enabled and self.root and run_id):
             return None
         params = {"organ": ORGAN, "run_ref": run_id}
+        if limit is not None:
+            params["limit"] = str(int(limit))
         try:
             async with self._client_factory() as client:
                 resp = await client.get(f"{self.root}{NOW_ROUTE}", params=params)

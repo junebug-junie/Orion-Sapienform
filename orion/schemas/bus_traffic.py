@@ -136,6 +136,10 @@ class BusTrafficRollupV1(BaseModel):
     decode_failures: int = Field(default=0, ge=0)
     # Closed thought-path segments dropped because the publish queue was full.
     tracts_dropped: int = Field(default=0, ge=0)
+    # Raw-log rows plus graph writes the mirror dropped because that store's queue was full.
+    # The messages themselves are in message_count. A floor: writes lost at a stop or a crash
+    # are not in it. Consumer first, like publishes.
+    writes_dropped: int = Field(default=0, ge=0)
     # This mirror's own orion:bus:tract messages. Kept off channel_counts and hops
     # so the tract channel cannot become a concept member.
     self_published: int = Field(default=0, ge=0)
@@ -164,6 +168,7 @@ BUS_TRAFFIC_ROLLUP_SQL_COLUMNS: tuple[str, ...] = (
     "publishes",
     "decode_failures",
     "tracts_dropped",
+    "writes_dropped",
     "self_published",
     "partial",
 )

@@ -215,9 +215,13 @@ class MindLoopRuntime:
         except Exception as exc:  # noqa: BLE001
             self.log.warning(f"{self.identity.name}_state_unreadable err=%s (starting empty)", str(exc)[:200])
 
+    _state_saved = False        # whether the last save of the state went through
+
     async def save(self) -> None:
+        self._state_saved = False
         try:
             await self.bus.redis.set(self.identity.state_key, self.state.model_dump_json())
+            self._state_saved = True
         except Exception as exc:  # noqa: BLE001
             self.log.warning(f"{self.identity.name}_state_save_failed err=%s", type(exc).__name__)
 

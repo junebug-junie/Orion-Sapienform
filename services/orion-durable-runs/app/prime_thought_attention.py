@@ -17,9 +17,9 @@ logger = logging.getLogger("orion.durable_runs.prime_thought_attention")
 INSERT_SQL = """
 INSERT INTO prime_thought_attention
     (thought_id, thought_at, woke_ref, event_refs, line_loop_id, line_label, line_absent, did_something,
-     prime_reads)
+     prime_reads, wants_listed)
 VALUES (%(thought_id)s, %(thought_at)s, %(woke_ref)s, %(event_refs)s, %(line_loop_id)s, %(line_label)s, %(line_absent)s,
-        %(did_something)s, %(prime_reads)s)
+        %(did_something)s, %(prime_reads)s, %(wants_listed)s)
 ON CONFLICT (thought_id) DO NOTHING
 """
 

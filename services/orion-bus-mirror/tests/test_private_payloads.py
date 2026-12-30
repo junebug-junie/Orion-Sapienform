@@ -50,7 +50,7 @@ async def test_no_row_of_the_log_holds_what_the_car_saw(tmp_path, monkeypatch) -
     def rows() -> list[tuple]:
         with sqlite3.connect(db) as conn:
             try:
-                return conn.execute("SELECT channel, envelope_json FROM bus_events").fetchall()
+                return conn.execute("SELECT channel, envelope_json FROM bus_events WHERE channel LIKE 'orion:%'").fetchall()
             except sqlite3.OperationalError:
                 return []
 

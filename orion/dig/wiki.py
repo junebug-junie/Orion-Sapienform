@@ -28,7 +28,7 @@ SLUG_RE = re.compile(SLUG_PATTERN)
 LINK_RE = re.compile(rf"\[\[({SLUG_PATTERN})\]\]")
 META_RE = re.compile(
     rf"^wiki:({SLUG_PATTERN}) v(\d+) turn:(\S+) written:(\S+)"
-    r"(?: kind:(skill|way))?(?: from:(\S+))?(?: topic:(thing|question|making|how-i-am))?\n"
+    r"(?: kind:(skill|way|finding))?(?: from:(\S+))?(?: topic:(thing|question|making|how-i-am))?\n"
 )
 TURN_ID_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,127}")
 MAX_BYTES = 8000
@@ -42,7 +42,7 @@ FLAG_ENV = "ORION_DIG_WIKI_ENABLED"
 ARCHIVE_FLAG_ENV = "ORION_WIKI_ARCHIVE_ENABLED"
 ARCHIVE_DAYS_ENV = "ORION_WIKI_ARCHIVE_DAYS"
 # These are commands, so a page with one of these names (or under one as a top-level folder) could never be opened cleanly.
-RESERVED_SLUGS = frozenset({"write", "history", "skill", "worked", "find", "move", "help", "about", "map", "way", "ways", "wrong"})
+RESERVED_SLUGS = frozenset({"write", "history", "skill", "finding", "worked", "find", "move", "help", "about", "map", "way", "ways", "wrong"})
 # 'pending' is reserved at top level (both page and folder) for Swing 6 graduation reviews.
 # 'versions' is reserved in any segment so /api/wiki/<slug>/versions/<n> is never ambiguous.
 # Core memory page slugs are reserved at top level so [[origin]] / [[lately]] / [[juniper]] / [[anchor]]
@@ -54,7 +54,11 @@ CORE_PAGE_SLUGS = frozenset({"juniper", "origin", "lately", "anchor"})
 # atomic write (.slug.md.tmp.<pid>) stays inside guard_files() and _guard_audit() so private text never vanishes.
 KNOWN_LEDGER_FILES = frozenset({".lock", ".opens.jsonl", ".status.jsonl", ".worked.jsonl", ".moves.jsonl", ".map_prefs.json"})
 _ATOMIC_TMP_RE = re.compile(r"^\..+\.tmp\.\d+$")
-# First in what an opened skill or way page prints when the turn that wrote it took in outside content. The harness looks for it
+# Kinds whose words can steer a later turn. They carry the first-hand mark, and are not shown while nobody can judge the turn that wrote them.
+FIRST_HAND_KINDS = frozenset({"skill", "way", "finding"})
+# Kinds whose title is left out of a list or a search until the turn that wrote them is known to be clean.
+JUDGED_IN_LISTS = frozenset({"skill", "finding"})
+# First in what an opened skill, way or finding page prints when the turn that wrote it took in outside content. The harness looks for it
 # in every tool result (orion/harness/working_notes.py), so a turn that reads the page is marked too.
 MARKED_PAGE = "MARKED PAGE {}"
 # The same for a page whose writing turn has no known answer, and never the same words: "nobody knows" is not "it was contaminated".
@@ -89,13 +93,16 @@ USAGE = (
     "usage: wiki [--include-archived] [<folder>/]\n"
     "       wiki <slug> [--unchecked]\n"
     "            <slug> may include folders (up to 4 segments, e.g. notes/my-page)\n"
-    "            --unchecked: show a skill page that has no known answer on outside content. It counts as outside content for this turn\n"
+    "            --unchecked: show a skill or finding page that has no known answer on outside content. It counts as outside content for this turn\n"
     '       wiki write <slug> "<title>" "<body>"\n'
     "       wiki move <old-slug> <new-slug>\n"
     "            move or rename a page and all its versions while keeping open, archive, and worked history\n"
     "       wiki history <slug> [<n>] [--unchecked]\n"
     '       wiki skill <slug> "<what it is for>" "<the steps>" [--worked]\n'
     "            keep a way of doing something. --worked: you did it this way in this turn and it worked\n"
+    '       wiki finding <slug> "<what happened>" "<what I found>" [--from unlock:<id>|pursuit:<id>]\n'
+    "            keep what you found out about how you work. --from: the emergence unlock or the pursuit it came from, looked up before\n"
+    "            anything is written. A new version keeps the --from it had; --from none drops it\n"
     "       wiki worked <slug>[@<n>]\n"
     "            you used that skill page in this turn, as it is now or in version n, and it worked again\n"
     "       wiki find <words>\n"
@@ -377,15 +384,22 @@ def _slug_from_path(root: Path, path: Path) -> str | None:
 
 
 def _current_pages(root: Path) -> list[Path]:
+    return [path for path in _shelf_files(root)[0] if _slug_from_path(root, path) is not None]
+
+
+def _shelf_files(root: Path) -> tuple[list[Path], int]:
+    """(the regular files in every folder a page can be in, how many folders could not be read)."""
     if not root.is_dir() or root.is_symlink():
-        return []
+        return [], 0
     out: list[Path] = []
+    unread = 0
     stack: list[tuple[Path, int]] = [(root, 0)]
     while stack:
         folder, depth = stack.pop()
         try:
             entries = list(folder.iterdir())
         except OSError:
+            unread += 1
             continue
         for path in entries:
             if path.name.startswith(".") or path.is_symlink():
@@ -398,9 +412,9 @@ def _current_pages(root: Path) -> list[Path]:
                 if path.name in RESERVED_SEGMENTS or not SEG_RE.fullmatch(path.name):
                     continue
                 stack.append((path, depth + 1))
-            elif path.is_file() and _slug_from_path(root, path) is not None:
+            elif path.is_file():
                 out.append(path)
-    return out
+    return out, unread
 
 
 def _is_guarded_filename(name: str) -> bool:
@@ -720,7 +734,7 @@ def _file_mark(slug: str, version: int, printed: list[str], own: bool, *, kind: 
 
 def check_wiki_file_mark(path_str: str, *, current_turn_id: str | None = None, marks: Optional[Marks] = None) -> tuple[str, str]:
     """Judge a direct Read or Bash read of a wiki markdown file. Returns (strength, token) where strength is
-    'clean', 'first_hand' (skill/way), or 'second_hand' (ordinary page)."""
+    'clean', 'first_hand' (FIRST_HAND_KINDS), or 'second_hand' (ordinary page)."""
     path = Path(path_str)
     if not path.is_file():
         return ("clean", "")
@@ -740,19 +754,19 @@ def check_wiki_file_mark(path_str: str, *, current_turn_id: str | None = None, m
         verdict = _verdicts({wrote}, current_turn_id or "", marks or turn_marks)[wrote]
     if verdict == CLEAN:
         return ("clean", "")
-    strength = "first_hand" if page_kind in ("skill", "way") else "second_hand"
+    strength = "first_hand" if page_kind in FIRST_HAND_KINDS else "second_hand"
     token = f"page:{slug}@{version}" if verdict == MARKED else f"unchecked_page:{slug}@{version}"
     return (strength, token)
 
 
 def _for_file(rows: list[dict], me: str) -> list[dict]:
-    """Rows as the saved file keeps them: the words of this turn's own skill pages are left out, because a later turn may read the file."""
-    return [{**row, "title": TITLE_NOT_KEPT, "verdict": NOT_JUDGED_YET} if row["kind"] == "skill" and row["turn_id"] == me else row for row in rows]
+    """Rows as the saved file keeps them: the words of this turn's own skill and finding pages are left out, because a later turn may read the file."""
+    return [{**row, "title": TITLE_NOT_KEPT, "verdict": NOT_JUDGED_YET} if row["kind"] in JUDGED_IN_LISTS and row["turn_id"] == me else row for row in rows]
 
 
 def _not_read_line(rows: list[dict]) -> list[str]:
     n = sum(row.get("verdict") == NOT_READ for row in rows)
-    return [f"The turn records could not be read just now, so {n} skill page{' has' if n == 1 else 's have'} no title here. That is not a mark."] if n else []
+    return [f"The turn records could not be read just now, so {n} skill or finding page{' has' if n == 1 else 's have'} no title here. That is not a mark."] if n else []
 
 
 def _moves_with_errors(root: Path) -> tuple[list[tuple[str, str, datetime]], int]:
@@ -978,8 +992,10 @@ def find(words: str, environ: dict | None = None, marks: Optional[Marks] = None)
 
 
 def _row_line(row: dict) -> str:
-    skill = f"  skill, {row['worked']}" if row["kind"] == "skill" else ""
-    return f"{row['slug']}  {row['title']}  opens:{row['opens']}{skill}{' ARCHIVED' if row['archived'] else ''}{' STALE' if row['stale'] else ''}"
+    about = f"  skill, {row['worked']}" if row["kind"] == "skill" else ""
+    if row["kind"] == "finding":
+        about = "  finding" + (f", from {row['from']}" if row.get("from") else "")
+    return f"{row['slug']}  {row['title']}  opens:{row['opens']}{about}{' ARCHIVED' if row['archived'] else ''}{' STALE' if row['stale'] else ''}"
 
 
 def _open_counts(root: Path, pages: list[Path] | None = None) -> dict[str, int]:
@@ -1107,6 +1123,7 @@ def _page_record(
         "title": title,
         "version": version,
         "kind": _kind(text),
+        "from": _meta_extra(text)[0],
         "turn_id": _turn,
         "opens": counts.get(slug, 0),
         "stale": slug in stale,
@@ -1131,10 +1148,11 @@ def _rows(environ: dict | None = None, marks: Optional[Marks] = None) -> list[di
     statuses = _statuses(root, cur_pages)
     pages = [_page_record(path, counts, stale, hashes, statuses, root=root) for path in cur_pages]
     pages.sort(key=lambda row: row["written_at"], reverse=True)
-    skills = [row for row in pages if row["kind"] == "skill"]
-    said, verdicts = _worked(root, cur_pages), _verdicts({row["turn_id"] for row in skills}, tid, marks or turn_marks)
-    for row in skills:
-        row["worked"] = _worked_words(said.get(row["slug"]), row["version"])
+    judged = [row for row in pages if row["kind"] in JUDGED_IN_LISTS]
+    said, verdicts = _worked(root, cur_pages), _verdicts({row["turn_id"] for row in judged}, tid, marks or turn_marks)
+    for row in judged:
+        if row["kind"] == "skill":
+            row["worked"] = _worked_words(said.get(row["slug"]), row["version"])
         row["verdict"] = verdicts[row["turn_id"]]
         row["title"] = TITLE_NOT_SHOWN.get(row["verdict"], row["title"])      # this list leaves no mark on the turn; opening the page does
     return pages
@@ -1263,6 +1281,8 @@ def open_page(slug: str, environ: dict | None = None, marks: Optional[Marks] = N
     if skill:
         lines.append(_worked_words(_worked(root).get(slug), version))
         lines.append(f"On a pursuit's trail it is named with --kind skill --ref {page_ref(slug, version)}")
+    if page_kind == "finding":
+        lines.append(f"On a pursuit's trail it is named with --ref {page_ref(slug, version)}")
     if links:
         lines.append("links: " + ", ".join(links))
     if core_links:
@@ -1298,7 +1318,7 @@ def open_page(slug: str, environ: dict | None = None, marks: Optional[Marks] = N
     # In the body itself too: a search of the saved file for one of the page's words prints the whole line, and so the mark.
     kept = _file_mark(slug, version, mark, wrote == tid, kind=page_kind)
     if kept:
-        if skill or page_kind == "way":
+        if page_kind in FIRST_HAND_KINDS:
             title = WORDS_WITHHELD
         body = f"{kept}\n{body}"
     return lines, {**({"mark": kept} if kept else {}), **({"moved_links": moved_links} if moved_links else {}),
@@ -1315,9 +1335,9 @@ def write_page(slug: str, title: str, body: str, environ: dict | None = None, *,
         raise WikiError(f"{first_seg!r} is a wiki command, so a page under that name could never be opened; use another slug")
     title = (title or "").strip()
     body = (body or "").strip()
-    max_title = MAX_WAY_TITLE if kind == "way" else MAX_TITLE
+    max_title = MAX_WAY_TITLE if kind in ("way", "finding") else MAX_TITLE
     if not title or "\n" in title or "\r" in title or len(title) > max_title:
-        raise WikiError(f"{'what it is for' if kind == 'skill' else 'title'} must be 1 to {max_title} characters, with no newline")
+        raise WikiError(f"{ {'skill': 'what it is for', 'finding': 'what happened'}.get(kind, 'title')} must be 1 to {max_title} characters, with no newline")
     if not body:
         raise WikiError("body must not be empty")
     hashes = _denylist(environ)
@@ -1353,12 +1373,10 @@ def write_page(slug: str, title: str, body: str, environ: dict | None = None, *,
         if not exists and len(live) >= MAX_PAGES:
             raise WikiError(f"wiki already holds {MAX_PAGES} pages; page {MAX_PAGES + 1} is refused")
         prev_text = target_path.read_text(encoding="utf-8", errors="replace") if exists else None
-        if exists and kind == "page":
-            existing_kind = _kind(prev_text or "")
-            if existing_kind == "skill":
-                raise WikiError(f"{slug} is a skill page: keep a new version with `wiki skill`, or use another slug")
-            if existing_kind == "way":
-                raise WikiError(f"{slug} is a way page: keep a new version with `wiki way`, or use another slug")
+        existing_kind = _kind(prev_text or "")
+        # An ordinary write never takes a kind away, and a finding never turns into another kind or replaces one.
+        if exists and existing_kind not in ("page", kind) and (kind == "page" or "finding" in (kind, existing_kind)):
+            raise WikiError(f"{slug} is a {existing_kind} page: keep a new version with `wiki {existing_kind}`, or use another slug")
         inferred_moves: list[tuple[str, str]] = []
         if prev_text is not None:
             try:
@@ -1389,7 +1407,7 @@ def write_page(slug: str, title: str, body: str, environ: dict | None = None, *,
             raise WikiError(f"{version_path.name} already exists; a write never overwrites a version")
         now_str = _utc_now()
         meta_parts = [f"wiki:{slug} v{next_n} turn:{tid} written:{now_str}"]
-        if kind in ("skill", "way"):
+        if kind != "page":
             meta_parts.append(f"kind:{kind}")
         if from_who:
             meta_parts.append(f"from:{from_who}")
@@ -1414,6 +1432,80 @@ def write_page(slug: str, title: str, body: str, environ: dict | None = None, *,
         [f"wrote wiki:{slug} v{next_n} ({size} bytes), named {page_ref(slug, next_n)}", *said, f"full: {target_path}"],
         {"slug": slug, "folder": _folder_of(slug), "version": next_n, "bytes": size, "path": str(target_path)},
     )
+
+
+# --- findings (docs/superpowers/specs/2026-12-28-emergence-graph-and-locked-door-design.md, "Scratch wiki extension") ----------
+
+
+def finding_origin(ref: str | None) -> tuple[str, str] | None:
+    """(unlock | pursuit, id) for the ``from:`` of a finding, or None when it does not name one. ``emergence_unlock:<id>``, the name the
+    emergence door prints, is the same thing."""
+    from orion.schemas.emergence import UNLOCK_ID_RE
+    from orion.schemas.orion_pursuit import PURSUIT_ID_RE
+
+    kind, _, ident = str(ref or "").partition(":")
+    if kind in ("unlock", "emergence_unlock") and UNLOCK_ID_RE.fullmatch(ident):
+        return "unlock", ident
+    return ("pursuit", ident) if kind == "pursuit" and PURSUIT_ID_RE.fullmatch(ident) else None
+
+
+def _pursuit_on_record(pursuit_id: str) -> bool | None:
+    """None when it could not be looked up. Reads the row, not the trail: a trail read would mark this turn."""
+    from orion.evals.model_replay.sandbox import ReadOnlyPsql
+
+    try:
+        out, _err, code = ReadOnlyPsql(timeout_sec=15.0).run_csv(
+            f"SELECT pursuit_id FROM orion_pursuit WHERE pursuit_id = '{pursuit_id}'", ["-At"])
+    except Exception as exc:  # noqa: BLE001 -- said as "could not check", never as an answer
+        logger.warning("wiki_finding_pursuit_unread err=%s", type(exc).__name__)
+        return None
+    if code != 0 or out.strip() not in ("", pursuit_id):
+        return None
+    return bool(out.strip())
+
+
+def _check_origin(kind: str, ident: str, environ: dict | None) -> None:
+    """Raise unless the unlock can be read now, or the pursuit is on record. No answer is never a yes."""
+    unread = f"could not check --from {kind}:{ident}"
+    after = "Nothing was written. Try again, or keep the page without --from"
+    if kind == "pursuit":
+        there = _pursuit_on_record(ident)
+        if there is None:
+            raise WikiError(f"{unread}: the pursuits could not be read. {after}")
+        if not there:
+            raise WikiError(f"no pursuit {ident} is on record. Nothing was written")
+        return
+    from orion.dig import emergence
+
+    answer, why = emergence.look_for_unlock(ident, environ=environ)
+    if answer == "could_not_check":
+        raise WikiError(f"{unread}: {why}. {after}")
+    if answer == "closed":
+        raise WikiError(f"unlock {ident} cannot be read any more ({why}). Nothing was written. If a pursuit came of it, name that: --from pursuit:<id>")
+    if answer != "readable":
+        raise WikiError(f"no unlock {ident} is on record. Nothing was written")
+
+
+def finding(slug: str, happened: str, found: str, from_ref: str | None = None, environ: dict | None = None) -> tuple[list[str], dict]:
+    """Keep what Orion found out about how they work. Without ``from_ref`` a new version keeps the origin the page already had."""
+    _require_ready(environ)
+    slug = _check_slug(slug)
+    path = _safe_page_path(wiki_root(environ), slug)
+    text = path.read_text(encoding="utf-8", errors="replace") if path is not None and path.is_file() else ""
+    had = finding_origin(_meta_extra(text)[0]) if _kind(text) == "finding" else None
+    if from_ref is None:
+        origin = had
+    elif from_ref == "none":
+        origin = None
+    elif (origin := finding_origin(from_ref)) is None:
+        raise WikiError(f"--from takes unlock:<eun_ and 12 hex>, pursuit:<pursuit_ and 12 hex>, or none, got {from_ref!r}. Nothing was written")
+    elif origin != had:      # one that this page already names was looked up when that version was written
+        _check_origin(*origin, environ)
+    ref = ":".join(origin) if origin else None
+    lines, payload = write_page(slug, happened, found, environ, kind="finding", from_who=ref)
+    said = f"from {ref}" + (", kept from the version before" if origin == had else ", looked up just now") if ref else "from: nothing named"
+    named = f'to put it on a pursuit\'s trail: pursue note "<words>" --because "<why>" --ref {page_ref(slug, payload["version"])}'
+    return [lines[0], said, named, *lines[1:]], {**payload, "kind": "finding", "from": ref}
 
 
 def move_page(old_slug: str, new_slug: str, environ: dict | None = None) -> tuple[list[str], dict]:
@@ -1843,6 +1935,12 @@ def run(args: list[str], environ: dict | None = None) -> tuple[str, list[str], d
             raise WikiError(USAGE)
         lines, payload = write_page(words[0], words[1], words[2], environ, kind="skill", did_work=did_work)
         return _dig_stem("wiki", words[0]), lines, payload
+    if args[0] == "finding":
+        words, from_ref = (args[1:-2], args[-1]) if len(args) > 2 and args[-2] == "--from" else (args[1:], None)
+        if len(words) != 3 or any(w.startswith("--") for w in words):
+            raise WikiError(USAGE)
+        lines, payload = finding(words[0], words[1], words[2], from_ref, environ)
+        return _dig_stem("wiki", words[0]), lines, payload
     if args[0] == "worked":
         if len(args) != 2:
             raise WikiError(USAGE)
@@ -1888,6 +1986,74 @@ def run(args: list[str], environ: dict | None = None) -> tuple[str, list[str], d
         lines, payload = open_page(target, environ, unchecked=unchecked)
         return _dig_stem("wiki", target), lines, payload
     raise WikiError(USAGE)
+
+
+def trail_records(root: Path) -> dict:
+    """Who wrote, opened and marked which page, for a reader outside a turn (orion/emergence/projector.py). No title and no body. Writes nothing.
+
+    A page has the name it has now: moves are followed. A copy of a page is not a second page, so one write counts once. ``unread`` counts what
+    could not be read. Raises ``WikiError`` when the folder itself cannot be read or is not there.
+    """
+    if not _require_readable_shelf(root):
+        raise WikiError("wiki folder not found")
+    files, unread = _shelf_files(root)
+    current = [p for p in files if _slug_from_path(root, p) is not None]
+    moves = _moves(root)
+    hand, claimed_twice = _hand_move_aliases_with_collisions(root, current)
+    pages: dict[str, dict[int, dict]] = {}
+    for path in sorted(files, key=lambda p: (_slug_from_path(root, p) is not None, p)):      # a saved version before the file it became
+        kept = VERSION_NAME.fullmatch(path.name)
+        disk = _slug_from_path(root, path.with_name(f"{kept.group(1)}.md") if kept else path)
+        if disk is None:
+            continue
+        try:
+            text = path.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            unread += 1
+            continue
+        try:
+            wrote_as, version, turn, written, _title, body = _parse_page_full(text)
+        except WikiError:       # put there by hand: a page, and nobody knows whose write it was
+            pages.setdefault(disk, {})
+            continue
+        now_at = _resolve_slug_alias(wrote_as, _parse_utc(written), moves, hand)
+        if disk in (wrote_as, now_at):
+            slug = disk
+        elif now_at == wrote_as and wrote_as in claimed_twice:      # copies, and the page itself is gone: one write, under its own name
+            slug = wrote_as
+        else:
+            continue            # a copy of a page that is somewhere else
+        pages.setdefault(slug, {}).setdefault(version, {
+            "version": version, "turn_id": turn, "at": written, "kind": _kind(text), "from": _meta_extra(text)[0], "links": LINK_RE.findall(body)})
+    for versions in pages.values():
+        for row in versions.values():
+            row["links"] = [name if name in pages or name in CORE_PAGE_SLUGS else _follow_moved_slug(root, name) for name in row["links"]]
+
+    def log(name: str, time_key: str) -> list[dict]:
+        nonlocal unread
+        path, rows = root / name, []
+        if path.is_symlink():
+            return rows
+        try:
+            lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+        except FileNotFoundError:
+            return rows
+        except OSError:
+            unread += 1
+            return rows
+        for line in lines:
+            try:
+                row = json.loads(line)
+                turn, at = row["turn_id"], row[time_key]
+                if isinstance(turn, str) and turn.strip():
+                    rows.append({"slug": _resolve_slug_alias(str(row["slug"]), _parse_utc(at), moves, hand), "version": int(row["version"]),
+                                 "turn_id": turn.strip(), "at": at})
+            except (ValueError, KeyError, TypeError):
+                continue
+        return rows
+
+    return {"pages": {slug: [versions[n] for n in sorted(versions)] for slug, versions in sorted(pages.items())},
+            "opens": log(".opens.jsonl", "opened_at"), "worked": log(".worked.jsonl", "at"), "unread": unread}
 
 
 def strip_metadata(text: str) -> str:

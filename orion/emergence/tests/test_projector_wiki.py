@@ -1,0 +1,163 @@
+"""The projector reads the wiki that ``orion.dig wiki`` really writes. Made-up pages, temp folder, no live disk and no database.
+
+The pages are written with the wiki's own code, so its format and the projector's reading of it cannot drift apart.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import shutil
+from datetime import datetime, timezone
+from pathlib import Path
+
+import pytest
+
+from orion.dig import wiki
+from orion.emergence.model import EmergenceGraph
+from orion.emergence.projector import project_scratch_wiki
+
+UNLOCK, PURSUIT = "eun_0123456789ab", "pursuit_0123456789ab"
+
+
+@pytest.fixture
+def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    deny = tmp_path / "repo" / "config" / "privacy" / "personal_terms.sha256"
+    deny.parent.mkdir(parents=True)
+    deny.write_text(hashlib.sha256(b"zzsecretname").hexdigest() + "\n")
+    (tmp_path / "home").mkdir()
+    monkeypatch.setenv("ORION_DIG_HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("ORION_DIG_NOW_ROOT", str(tmp_path / "repo"))
+    monkeypatch.setattr(wiki, "turn_marks", lambda turns: {t: False for t in turns})
+    return tmp_path / "home"
+
+
+def as_turn(turn: str, *args: str) -> None:
+    import os
+
+    wiki.run(list(args), {**os.environ, "ORION_TURN_CORRELATION_ID": turn})
+
+
+def projected(home: Path, **kw) -> tuple[EmergenceGraph, set[tuple[str, str, str]]]:
+    graph = EmergenceGraph()
+    project_scratch_wiki(graph, home / "wiki", **kw)
+    return graph, {(e.src, e.rel, e.dst) for e in graph.edges}
+
+
+def test_a_page_in_a_folder_keeps_its_name_turn_date_version_and_links(home: Path) -> None:
+    as_turn("t1", "write", "bugs/clock-skew", "A clock runs late", "See [[notes/clocks]].")
+    as_turn("t2", "write", "bugs/clock-skew", "A clock runs late", "Checked again.")
+    graph, rels = projected(home)
+    assert ("turn:t1", "AUTHORED_WIKI", "wiki:bugs/clock-skew") in rels
+    assert ("turn:t2", "REVISED_WIKI", "wiki:bugs/clock-skew") in rels
+    assert ("wiki:bugs/clock-skew", "CITES", "wiki:notes/clocks") in rels
+    assert "wiki:clock-skew" not in graph.nodes
+    node = graph.nodes["wiki:bugs/clock-skew"]
+    assert node.meta["max_version"] == 2 and node.ts
+
+
+def test_an_open_in_a_later_turn_has_its_time_and_an_open_by_the_writer_is_no_reopen(home: Path) -> None:
+    as_turn("t1", "write", "cats", "Cats", "The office cat.")
+    as_turn("t1", "cats")
+    as_turn("t2", "cats")
+    graph, rels = projected(home)
+    assert ("wiki:cats", "OPENED_WIKI", "turn:t2") in rels
+    assert ("wiki:cats", "OPENED_WIKI", "turn:t1") not in rels
+    assert all(e.ts for e in graph.edges)
+
+
+def test_a_moved_page_an_archived_page_and_a_copy_are_each_counted_once(home: Path) -> None:
+    as_turn("t1", "write", "old-name", "A page", "Words.")
+    as_turn("t1", "write", "pointer", "Points at it", "See [[old-name]].")
+    as_turn("t2", "old-name")
+    as_turn("t3", "move", "old-name", "shelf/new-name")
+    as_turn("t4", "write", "shelf/new-name", "A page", "More words.")
+    root = home / "wiki"
+    with (root / ".status.jsonl").open("a") as fh:
+        fh.write(json.dumps({"slug": "pointer", "status": "archived", "at": "2026-12-30T00:00:00Z", "reason": "unused_30d"}) + "\n")
+    (root / "copies").mkdir()
+    shutil.copy(root / "pointer.md", root / "copies" / "pointer.md")
+    graph, rels = projected(home)
+    assert {ref for ref in graph.nodes if ref.startswith("wiki:")} == {"wiki:shelf/new-name", "wiki:pointer"}
+    writes = [(e.src, e.dst) for e in graph.edges if e.rel in ("AUTHORED_WIKI", "REVISED_WIKI")]
+    assert sorted(writes) == [("turn:t1", "wiki:pointer"), ("turn:t1", "wiki:shelf/new-name"), ("turn:t4", "wiki:shelf/new-name")]
+    assert ("wiki:shelf/new-name", "OPENED_WIKI", "turn:t2") in rels
+    assert ("wiki:pointer", "CITES", "wiki:shelf/new-name") in rels
+
+
+def test_a_page_moved_by_hand_is_one_page_and_two_hand_copies_still_count_one_write(home: Path) -> None:
+    as_turn("t1", "write", "one", "One", "Words.")
+    root = home / "wiki"
+    (root / "a").mkdir()
+    for name in ("one.md", "one.v1.md"):
+        (root / name).rename(root / "a" / name)
+    assert ("turn:t1", "AUTHORED_WIKI", "wiki:a/one") in projected(home)[1]
+    shutil.copytree(root / "a", root / "b")
+    graph, _ = projected(home)
+    assert [e.dst for e in graph.edges if e.rel == "AUTHORED_WIKI"] == ["wiki:one"], "nobody knows which copy is the page"
+
+
+@pytest.mark.parametrize("ref, node", [(f"unlock:{UNLOCK}", f"emergence_unlock:{UNLOCK}"), (f"pursuit:{PURSUIT}", f"pursuit:{PURSUIT}")])
+def test_a_finding_is_tied_to_where_it_came_from(home: Path, ref: str, node: str) -> None:
+    wiki_env = {"ORION_DIG_HOME": str(home), "ORION_DIG_NOW_ROOT": str(home.parent / "repo"), "ORION_TURN_CORRELATION_ID": "t1"}
+    wiki.write_page("asks/why-twice", "The same question came up twice", "The first answer was never stored.", wiki_env, kind="finding", from_who=ref)
+    graph, rels = projected(home)
+    assert ("wiki:asks/why-twice", "CITES", node) in rels
+    assert graph.nodes["wiki:asks/why-twice"].meta["kind"] == "finding"
+
+
+def test_only_a_finding_with_a_real_shaped_origin_gets_that_edge(home: Path) -> None:
+    root = home / "wiki"
+    root.mkdir()
+    for slug, tail in (("none", "kind:finding"), ("junk", "kind:finding from:somewhere"), ("way", "kind:way from:orion topic:thing")):
+        (root / f"{slug}.md").write_text(f"wiki:{slug} v1 turn:t1 written:2026-12-29T00:00:00Z {tail}\nTitle\nBody\n")
+    assert {rel for _s, rel, _d in projected(home)[1]} == {"AUTHORED_WIKI"}
+
+
+def test_worked_is_projected_only_from_a_record_of_it(home: Path) -> None:
+    as_turn("t1", "skill", "small-picture", "Making a picture smaller", "Resize it.")
+    assert not [r for r in projected(home)[1] if r[1] == "MARKED_WORKED"]
+    as_turn("t2", "small-picture")
+    as_turn("t2", "worked", "small-picture")
+    assert ("turn:t2", "MARKED_WORKED", "wiki:small-picture") in projected(home)[1]
+
+
+def test_what_is_older_than_the_window_is_left_out_and_the_page_text_never_enters_the_graph(home: Path) -> None:
+    root = home / "wiki"
+    root.mkdir()
+    for n, day in ((1, "2026-10-01"), (2, "2026-12-20")):
+        text = f"wiki:cats v{n} turn:t{n} written:{day}T00:00:00Z\nQuiet title\nQuiet body\n"
+        (root / f"cats.v{n}.md").write_text(text)
+        (root / "cats.md").write_text(text)
+    graph, rels = projected(home, since=datetime(2026, 12, 1, tzinfo=timezone.utc))
+    assert rels == {("turn:t2", "REVISED_WIKI", "wiki:cats")}
+    assert "Quiet" not in repr(graph.nodes)
+
+
+def test_a_page_with_no_first_line_is_a_page_with_no_turn_and_a_broken_log_line_costs_only_itself(home: Path) -> None:
+    root = home / "wiki"
+    root.mkdir()
+    (root / "by-hand.md").write_text("# Notes\nWords.\n")
+    (root / ".opens.jsonl").write_text("not json\n" + json.dumps(
+        {"slug": "by-hand", "version": 1, "turn_id": "t9", "opened_at": "2026-12-29T00:00:00Z"}) + "\n")
+    graph, rels = projected(home)
+    assert rels == {("wiki:by-hand", "OPENED_WIKI", "turn:t9")}
+    assert graph.nodes["wiki:by-hand"].ts is None
+
+
+def test_a_wiki_that_cannot_be_read_says_so_and_is_never_an_empty_one(home: Path) -> None:
+    graph = EmergenceGraph()
+    assert project_scratch_wiki(graph, home / "wiki") == "scratch wiki not found"
+    (home / "wiki").mkdir()
+    assert project_scratch_wiki(graph, home / "wiki") is None
+    (home / "wiki" / "closed").mkdir(mode=0)
+    try:
+        assert project_scratch_wiki(graph, home / "wiki") == "scratch wiki not read in full"
+    finally:
+        (home / "wiki" / "closed").chmod(0o755)
+
+
+def test_reading_the_wiki_writes_nothing_into_it(home: Path) -> None:
+    as_turn("t1", "write", "cats", "Cats", "The office cat.")
+    before = {p: p.stat().st_mtime_ns for p in (home / "wiki").rglob("*")}
+    projected(home)
+    assert {p: p.stat().st_mtime_ns for p in (home / "wiki").rglob("*")} == before

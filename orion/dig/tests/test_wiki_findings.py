@@ -1,0 +1,149 @@
+"""`wiki finding`: what Orion found out about how they work, kept with where it came from.
+
+Spec: docs/superpowers/specs/2026-12-28-emergence-graph-and-locked-door-design.md ("Scratch wiki extension"). Made-up text, temp folder,
+no live disk, no database and no Hub.
+"""
+from __future__ import annotations
+
+from datetime import datetime, timezone
+
+import pytest
+
+from orion.dig import emergence, wiki
+from orion.dig.tests.test_wiki import SECRET, run, wiki_dir, world  # noqa: F401 -- world is a fixture
+from orion.dig.tests.test_wiki_skills import as_turn, marks, result  # noqa: F401 -- marks is a fixture
+from orion.harness.working_notes import outside_content_reasons
+from orion.pursuit.trail import trail_text
+from orion.schemas.orion_pursuit import OrionPursuitStepV1, OrionPursuitV1
+
+HAPPENED, FOUND = "The same question came up in two places", "The first answer was never stored, so the second turn asked again."
+UNLOCK, PURSUIT = "eun_0123456789ab", "pursuit_0123456789ab"
+
+
+@pytest.fixture(autouse=True)
+def looked_up(monkeypatch):
+    """What Hub and the database would say. Nothing here reaches either."""
+    said = {"hub": {"unlock": {"unlock_id": UNLOCK, "status": "open"}}, "pursuit": True, "asked": []}
+
+    def call(method, url, body, timeout):
+        said["asked"].append((method, url))
+        if isinstance(said["hub"], Exception):
+            raise said["hub"]
+        return said["hub"]
+
+    monkeypatch.setattr(emergence, "_default_call", call)
+    monkeypatch.setattr(wiki, "_pursuit_on_record", lambda pid: said["pursuit"])
+    return said
+
+
+def test_a_finding_is_kept_with_what_it_came_from(world, capsys, marks, looked_up):
+    code, out, err = run(capsys, "wiki", "finding", "asks/twice", HAPPENED, FOUND, "--from", f"unlock:{UNLOCK}")
+    assert code == 0, err
+    assert f"from unlock:{UNLOCK}, looked up just now" in out and "--ref page:asks/twice@1" in out
+    assert looked_up["asked"][0][1].endswith(f"/api/orion/emergence/unlocks/{UNLOCK}?turn_id=turn-wiki-1")
+    first = (wiki_dir(world) / "asks" / "twice.v1.md").read_text().splitlines()
+    assert first[0].endswith(f" kind:finding from:unlock:{UNLOCK}") and first[1:] == [HAPPENED, FOUND]
+    out = run(capsys, "wiki", "find", "question")[1]
+    assert "asks/twice" in out and f"finding, from unlock:{UNLOCK}" in out
+    assert FOUND in run(capsys, "wiki", "asks/twice")[1]
+
+
+def test_a_finding_without_from_says_that_nothing_is_named(world, capsys, marks, looked_up):
+    assert "from: nothing named" in run(capsys, "wiki", "finding", "twice", HAPPENED, FOUND)[1]
+    assert (wiki_dir(world) / "twice.md").read_text().splitlines()[0].endswith(" kind:finding")
+    assert looked_up["asked"] == []
+
+
+def test_a_new_version_keeps_the_old_one_and_its_origin_after_the_unlock_has_closed(world, capsys, marks, looked_up):
+    run(capsys, "wiki", "finding", "twice", HAPPENED, FOUND, "--from", f"emergence_unlock:{UNLOCK}")
+    looked_up["hub"] = emergence.EmergenceDoorError("Hub refused (410): unlock_expired", status=410, detail="unlock_expired")
+    code, out, err = run(capsys, "wiki", "finding", "twice", HAPPENED, "It was stored, under another name.")
+    assert code == 0, err
+    assert "kept from the version before" in out and FOUND in (wiki_dir(world) / "twice.v1.md").read_text()
+    assert f"v2 " in out and f"from:unlock:{UNLOCK}" in (wiki_dir(world) / "twice.v2.md").read_text()
+    assert "from: nothing named" in run(capsys, "wiki", "finding", "twice", HAPPENED, FOUND, "--from", "none")[1]
+
+
+@pytest.mark.parametrize("hub, why", [
+    (emergence.EmergenceDoorError("Hub refused (404): unlock_not_found", status=404, detail="unlock_not_found"), "no unlock"),
+    (emergence.EmergenceDoorError("Hub refused (410): unlock_revoked", status=410, detail="unlock_revoked"), "cannot be read any more (unlock_revoked)"),
+    (emergence.EmergenceDoorError("Hub refused (404): Not Found", status=404, detail="Not Found"), "could not check"),
+    (emergence.EmergenceDoorError("Hub refused (403): live_turn_required", status=403, detail="live_turn_required"), "could not check"),
+    (emergence.EmergenceDoorError("Hub could not be reached: refused"), "could not check"),
+    ({"unlock": {"unlock_id": "eun_ffffffffffff", "status": "open"}}, "could not check"),
+    ([], "could not check"),
+])
+def test_an_unlock_that_is_not_known_to_be_readable_writes_nothing(world, capsys, looked_up, hub, why):
+    looked_up["hub"] = hub
+    code, out, err = run(capsys, "wiki", "finding", "twice", HAPPENED, FOUND, "--from", f"unlock:{UNLOCK}")
+    assert code != 0 and why in err and "Nothing was written" in err
+    assert not (wiki_dir(world) / "twice.md").exists()
+
+
+@pytest.mark.parametrize("there, why", [(False, "no pursuit"), (None, "could not check")])
+def test_a_pursuit_that_is_not_known_to_be_there_writes_nothing(world, capsys, looked_up, there, why):
+    looked_up["pursuit"] = there
+    code, _out, err = run(capsys, "wiki", "finding", "twice", HAPPENED, FOUND, "--from", f"pursuit:{PURSUIT}")
+    assert code != 0 and why in err and not (wiki_dir(world) / "twice.md").exists()
+    looked_up["pursuit"] = True
+    assert run(capsys, "wiki", "finding", "twice", HAPPENED, FOUND, "--from", f"pursuit:{PURSUIT}")[0] == 0
+
+
+@pytest.mark.parametrize("answer, said", [((f"{PURSUIT}\n", "", 0), True), (("\n", "", 0), False), (("", "down", 2), None), (("odd", "", 0), None)])
+def test_a_pursuit_is_looked_up_by_its_row_and_an_error_is_no_answer(monkeypatch, answer, said):
+    from orion.evals.model_replay import sandbox
+
+    monkeypatch.undo()
+    monkeypatch.setattr(sandbox.ReadOnlyPsql, "run_csv", lambda self, sql, flags: answer)
+    assert wiki._pursuit_on_record(PURSUIT) is said
+
+
+@pytest.mark.parametrize("ref", ["unlock:eun_1", "want:want_1", PURSUIT, "unlock:eun_0123456789ab;x"])
+def test_a_from_of_another_shape_is_refused(world, capsys, looked_up, ref):
+    assert run(capsys, "wiki", "finding", "twice", HAPPENED, FOUND, "--from", ref)[0] != 0
+    assert looked_up["asked"] == [] and not (wiki_dir(world) / "twice.md").exists()
+
+
+@pytest.mark.parametrize("args", [[], ["twice"], ["twice", HAPPENED], ["twice", HAPPENED, FOUND, "--from"], ["--from", "none"]])
+def test_a_half_written_command_prints_the_forms(world, capsys, args):
+    code, _out, err = run(capsys, "wiki", "finding", *args)
+    assert code != 0 and "wiki finding <slug>" in err
+
+
+def test_the_rules_of_every_other_page_hold_for_a_finding(world, capsys, marks, monkeypatch):
+    assert "wiki command" in run(capsys, "wiki", "write", "finding", "A", "B")[2]
+    assert "personal-terms" in run(capsys, "wiki", "finding", "twice", HAPPENED, f"It was {SECRET}.")[2]
+    run(capsys, "wiki", "finding", "twice", HAPPENED, FOUND)
+    for form in ("write", "skill"):
+        assert "is a finding page" in run(capsys, "wiki", form, "twice", "A", "B")[2]
+    run(capsys, "wiki", "skill", "small-picture", "Making a picture smaller", "Resize it.")
+    assert "is a skill page" in run(capsys, "wiki", "finding", "small-picture", HAPPENED, FOUND)[2]
+    assert run(capsys, "wiki", "worked", "twice")[0] != 0
+    monkeypatch.delenv("ORION_TURN_CORRELATION_ID")
+    assert "turn" in run(capsys, "wiki", "finding", "twice", HAPPENED, FOUND)[2]
+
+
+def test_a_finding_from_a_marked_turn_marks_its_reader_and_its_words_are_not_listed(world, capsys, marks, monkeypatch):
+    as_turn(monkeypatch, "writer")
+    run(capsys, "wiki", "finding", "twice", HAPPENED, FOUND)
+    as_turn(monkeypatch, "reader")
+    code, out, err = run(capsys, "wiki", "twice")
+    assert code != 0 and FOUND not in out + err, "nobody has judged the writer's turn yet"
+    marks["writer"] = True
+    assert outside_content_reasons([result(run(capsys, "wiki", "twice")[1])]) == ["page:twice@1"]
+    assert HAPPENED not in run(capsys, "wiki")[1] and HAPPENED not in run(capsys, "wiki", "find", "question")[1]
+    assert wiki.check_wiki_file_mark(str(wiki_dir(world) / "twice.md")) == ("first_hand", "page:twice@1")
+    marks["writer"] = False
+    assert HAPPENED in run(capsys, "wiki")[1]
+
+
+def test_a_step_that_names_a_finding_shows_it_on_the_trail():
+    """A trail names a skill page through the refs of a step. A finding takes the same road, so trail.py has no case of its own for it."""
+    at = datetime(2026, 12, 30, tzinfo=timezone.utc)
+    pursuit = OrionPursuitV1.model_construct(
+        pursuit_id=PURSUIT, words="w", about="question", about_ref=None, why="y", state="paused", turn_no=1, active_turn_id=None, want_id=None,
+        broke_my_rule=False, left_refs=[], ended_at=None, stopped_by=None, stopped_why=None)
+    step = OrionPursuitStepV1.model_construct(
+        step_id="s1", pursuit_id=PURSUIT, turn_no=1, kind="note", words="kept it", because="to have it", refs=["page:asks/twice@1"], act_id=None,
+        closes_step_id=None, closed_as=None, at=at)
+    assert "(on record: page:asks/twice@1)" in trail_text(pursuit, [], [step])

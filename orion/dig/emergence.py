@@ -45,7 +45,11 @@ Call = Callable[[str, str, Optional[dict[str, Any]], float], Any]
 
 
 class EmergenceDoorError(Exception):
-    """Malformed arguments, refused by Hub, expired/revoked, or Hub unreachable."""
+    """Malformed arguments, refused by Hub, expired/revoked, or Hub unreachable. ``status`` and ``detail`` are set only when Hub answered."""
+
+    def __init__(self, message: str, *, status: Optional[int] = None, detail: str = "") -> None:
+        super().__init__(message)
+        self.status, self.detail = status, detail
 
 
 def _default_call(method: str, url: str, body: Optional[dict[str, Any]], timeout: float) -> Any:
@@ -62,7 +66,7 @@ def _default_call(method: str, url: str, body: Optional[dict[str, Any]], timeout
             detail = json.loads(raw).get("detail", raw)
         except Exception:
             detail = raw or str(exc)
-        raise EmergenceDoorError(f"Hub refused ({exc.code}): {detail}") from exc
+        raise EmergenceDoorError(f"Hub refused ({exc.code}): {detail}", status=exc.code, detail=str(detail)) from exc
     except (urllib.error.URLError, TimeoutError, OSError, ValueError) as exc:
         raise EmergenceDoorError(f"Hub could not be reached: {exc}") from exc
 
@@ -90,6 +94,24 @@ def _require_turn(environ: Optional[dict[str, str]] = None) -> str:
     if not tid:
         raise EmergenceDoorError("no live turn id in this shell (ORION_TURN_CORRELATION_ID is unset)")
     return tid
+
+
+def look_for_unlock(unlock_id: str, *, call: Optional[Call] = None, environ: Optional[dict[str, str]] = None) -> tuple[str, str]:
+    """(readable | closed | not_there | could_not_check, why). Only Hub's own answer about this unlock is an answer:
+    a dead Hub, a switched-off door or a turn Hub does not know says nothing about the unlock."""
+    try:
+        url = f"{hub_url(environ).rstrip('/')}{ORION_EMERGENCE_PATH}/unlocks/{unlock_id}?turn_id={urllib.parse.quote(_require_turn(environ))}"
+        data = (call or _default_call)("GET", url, None, HTTP_TIMEOUT_SEC)
+    except EmergenceDoorError as exc:
+        if exc.status == 404 and exc.detail == "unlock_not_found":
+            return "not_there", exc.detail
+        if exc.status == 410:
+            return "closed", exc.detail
+        return "could_not_check", str(exc)
+    unlock = data.get("unlock") if isinstance(data, dict) else None
+    if isinstance(unlock, dict) and unlock.get("unlock_id") == unlock_id and unlock.get("status") == "open":
+        return "readable", ""
+    return "could_not_check", "Hub's answer is not about this unlock"
 
 
 def run(
@@ -226,6 +248,7 @@ def run(
             lines.append(f"- [{s['invariant']} | {s['domain_kind']} | {ver_s} | {hop_s}] {s['seed_ref']}")
             lines.append(f"    scaffolding: {s['scaffolding_account']}")
             lines.append(f"    surplus:     {s['surplus_summary']}")
+        lines.append(f'To keep what you find: wiki finding <slug> "<what happened>" "<what I found>" --from unlock:{uid}')
         return f"emergence-read-{uid}", lines, data
 
     if sub == "decline":

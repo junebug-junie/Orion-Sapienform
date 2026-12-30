@@ -22,8 +22,10 @@ from app.settings import Settings  # noqa: E402
 
 
 @pytest.fixture(autouse=True)
-def _isolate_env(monkeypatch: pytest.MonkeyPatch) -> None:
+def _isolate_env(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     monkeypatch.delenv("DATABASE_URL", raising=False)
+    (tmp_path / "wiki").mkdir()
+    monkeypatch.setenv("ORION_EMERGENCE_WIKI_DIR", str(tmp_path / "wiki"))     # never the live one, which is the default
 
 
 _SIGHTING_ERROR = "boom_sighting"  # a name, so a traceback's source line does not show the text
@@ -340,3 +342,34 @@ async def test_projector_rolls_back_atomic_tx_and_closes_falkor_and_unlocks_on_e
     assert conn.tx_rolled_back == 1
     assert falkor.closed is True
     assert conn.unlocked is True
+
+
+@pytest.mark.asyncio
+async def test_the_loop_reads_the_wiki_inside_its_window_and_says_when_it_could_not(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    for name, day in (("new", "2026-12-20"), ("old", "2026-10-01")):
+        (tmp_path / "wiki" / f"{name}.md").write_text(
+            f"wiki:{name} v1 turn:t-{name} written:{day}T00:00:00Z kind:finding from:pursuit:pursuit_0123456789ab\nTitle\nBody\n")
+
+    async def tick() -> tuple[dict[str, Any], tuple[Any, ...]]:
+        conn = _FakeConn()
+        settings = Settings(_env_file=None, POSTGRES_URI="postgresql://unused", FALKORDB_URI="redis://localhost:6380")
+        loop = EmergenceProjectorLoop(settings=settings, pool=_FakePool(conn), falkor_client_factory=lambda uri: _FakeFalkor(),
+                                      now=lambda: datetime(2026, 12, 28, 12, 0, tzinfo=timezone.utc))
+        res = await loop.tick_once()
+        return res, next(params for sql, params, _ in conn.executed if "INSERT INTO public.emergence_projector_run" in sql)
+
+    with_wiki, run = await tick()
+    assert with_wiki["status"] == "ok" and '"scratch_wiki": "2026-12-20T00:00:00Z"' in run[14]
+    monkeypatch.setenv("ORION_EMERGENCE_WIKI_DIR", "")
+    switched_off, run = await tick()
+    assert switched_off["status"] == "ok" and '"scratch_wiki": null' in run[14]
+    assert with_wiki["edges"] == switched_off["edges"] + 2, "one write and one origin; the old page is outside the window"
+    monkeypatch.setenv("ORION_EMERGENCE_WIKI_DIR", str(tmp_path / "missing"))
+    missing, _run = await tick()
+    assert (missing["status"], missing["error"]) == ("partial", "scratch wiki not found")
+
+
+def test_compose_mounts_the_wiki_read_only_and_an_empty_dir_stays_empty() -> None:
+    text = (SERVICE_DIR / "docker-compose.yml").read_text(encoding="utf-8")
+    assert "${ORION_EMERGENCE_WIKI_HOST:-/mnt/orion-fcc/wiki}:${ORION_EMERGENCE_WIKI_DIR:-/mnt/orion-fcc/wiki}:ro" in text
+    assert "ORION_EMERGENCE_WIKI_DIR=${ORION_EMERGENCE_WIKI_DIR-/mnt/orion-fcc/wiki}" in text

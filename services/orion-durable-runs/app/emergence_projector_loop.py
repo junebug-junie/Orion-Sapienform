@@ -7,7 +7,7 @@ On each tick (default every 1800s):
   2. Loads the rolling N-day window inside a read-only, statement-timeout-bounded
      transaction across all Orion surfaces (filtering blind acts in both SQL and Python),
      plus FalkorDB ``orion_bus_synapse`` via ``GRAPH.RO_QUERY`` (using ``FALKORDB_URI``)
-     and optional scratch wiki. Turns have their own, shorter window (``TURN_WINDOW_DAYS``).
+     and Orion's scratch wiki, read-only, when ``ORION_EMERGENCE_WIKI_DIR`` is set. Turns have their own, shorter window (``TURN_WINDOW_DAYS``).
   3. Projects ``G_designed`` + ``G_observed`` into an in-memory ``EmergenceGraph`` and evaluates all
      six structural invariants.
   4. Validates all models upfront, then atomically writes one ``emergence_projector_run`` row
@@ -322,7 +322,7 @@ def read_back_to(rows: Mapping[str, list[dict[str, Any]]]) -> dict[str, Optional
     return out
 
 
-def run_problems(rows: Mapping[str, list[Any]], bus_rows: Optional[list[Any]]) -> list[str]:
+def run_problems(rows: Mapping[str, list[Any]], bus_rows: Optional[list[Any]], wiki_problem: Optional[str] = None) -> list[str]:
     """Why a run must not be stored as ``ok``. Empty: every read was whole and there were acts to score.
 
     Row limits are compared, not ``read_back_to``: a quiet surface also starts later than the window, and that is no fault.
@@ -339,6 +339,8 @@ def run_problems(rows: Mapping[str, list[Any]], bus_rows: Optional[list[Any]]) -
         problems.append("row limit reached: " + ", ".join(cut))
     if not rows.get("grammar_acts"):
         problems.append("no act was read")  # about 8,800 in a normal window, so none means the read is broken
+    if wiki_problem:
+        problems.append(wiki_problem)
     return problems
 
 
@@ -346,7 +348,6 @@ def assemble_graph(
     rows: dict[str, list[dict[str, Any]]],
     *,
     bus_synapse_rows: list[dict[str, Any]] = (),  # type: ignore[assignment]
-    wiki_dir: str = "",
 ) -> EmergenceGraph:
     """Pure assembly of G_designed + G_observed from loaded rows."""
     g = EmergenceGraph()
@@ -365,8 +366,6 @@ def assemble_graph(
     )
     project_curiosity_outcomes(g, rows.get("curiosity", ()))
     project_self_concept_revisions(g, rows.get("self_concepts", ()))
-    if wiki_dir:
-        project_scratch_wiki(g, wiki_dir)
     return g
 
 
@@ -393,7 +392,7 @@ class EmergenceProjectorLoop:
         run_id = f"emg_{now.strftime('%Y%m%dT%H%M%SZ')}_{uuid.uuid4().hex[:8]}"
         window_days = int(getattr(self.settings, "emergence_projector_window_days", 30))
         turn_window_days = min(window_days, TURN_WINDOW_DAYS)
-        wiki_dir = str(getattr(self.settings, "emergence_projector_wiki_dir", "") or "")
+        wiki_dir = str(getattr(self.settings, "emergence_projector_wiki_dir", "") or "").strip()
         falkor_uri = str(getattr(self.settings, "falkordb_uri", "") or "").strip()
         bus_graph = str(getattr(self.settings, "falkordb_bus_graph", "orion_bus_synapse") or "orion_bus_synapse")
 
@@ -419,10 +418,11 @@ class EmergenceProjectorLoop:
                     assemble_graph,
                     rows,
                     bus_synapse_rows=bus_rows or [],
-                    wiki_dir=wiki_dir,
                 )
+                wiki_problem = await asyncio.to_thread(project_scratch_wiki, graph, wiki_dir, since=since) if wiki_dir else None
+                wiki_times = [str(e.ts) for e in graph.edges if e.source_table.startswith("scratch_wiki") and e.ts]
                 summary = await asyncio.to_thread(evaluate_all_invariants, graph)
-                problem = "; ".join(run_problems(rows, bus_rows)) or None
+                problem = "; ".join(run_problems(rows, bus_rows, wiki_problem)) or None
                 status = "partial" if problem else "ok"
 
                 elapsed = round(time.monotonic() - started, 3)
@@ -441,7 +441,7 @@ class EmergenceProjectorLoop:
                     elapsed_sec=elapsed,
                     status=status,
                     error=problem,
-                    read_back_to=read_back_to(rows),
+                    read_back_to={**read_back_to(rows), "scratch_wiki": min(wiki_times, default=None)},
                     stored_at=now,
                 )
 

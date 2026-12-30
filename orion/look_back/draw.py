@@ -24,7 +24,7 @@ async def draw_day(fetch: Fetch, self_dir: str | Path, *, day: date, now: dateti
 
     def item(act: dict[str, Any], sheet: core.SheetV1, chosen_by: str) -> dict[str, Any]:
         return dict(act_id=act["act_id"], family=core.FAMILIES[(act["actor"], act["verb"])], act_at=act["opened_at"].isoformat(),
-                    chosen_by=chosen_by, sheet=sheet, run_id=run_of(act))
+                    chosen_by=chosen_by, sheet=sheet, page=core.PAGE_VERSION, run_id=run_of(act))
 
     for act_id in core.shuffled(by_id, core.seed_of(day)):
         if len(found) == core.RANDOM_PER_DAY:
@@ -45,7 +45,7 @@ async def draw_day(fetch: Fetch, self_dir: str | Path, *, day: date, now: dateti
     again = core.due_recheck(self_dir, day)
     if again is not None:
         a, old = again
-        found.append(dict(act_id=a.act_id, family=a.family, act_at=a.act_at, chosen_by="random", recheck_of=a.answer_id, sheet=old.sheet, run_id=old.run_id))
+        found.append(dict(act_id=a.act_id, family=a.family, act_at=a.act_at, chosen_by="random", recheck_of=a.answer_id, sheet=old.sheet, page=old.page, run_id=old.run_id))
     # Shuffled, so the place in the day does not say which one is a second asking.
     random.Random(core.seed_of(day) + ":order").shuffle(found)
     return core.LookBackDayV1(day=day.isoformat(), seed=core.seed_of(day), drawn_at=now.isoformat(), cover_until=cover_until.isoformat(),

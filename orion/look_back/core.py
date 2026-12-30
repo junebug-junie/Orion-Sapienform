@@ -94,6 +94,8 @@ class SheetV1(_M):
     meant: str
     came: str
     after: list[AfterRecordV1] = Field(default_factory=list)
+    #: The kinds of record code looked in for what came after, in words. Empty on a page from before page version 2.
+    searched: str = ""
 
 
 class FirstAnswerV1(_M):
@@ -110,6 +112,11 @@ class MarksBackV1(_M):
     answer_id: Optional[str] = None
 
 
+#: 1: the pages up to 2026-12-30, which did not follow a concern to the run that worked on it, or a picture to the chat. 2: they do. Raise it when
+#: what a page can show changes: the report counts the answers by it.
+PAGE_VERSION = 2
+
+
 class DayItemV1(_M):
     n: int = Field(ge=1, le=LOOK_BACK_MAX_ITEMS)
     act_id: str
@@ -118,6 +125,8 @@ class DayItemV1(_M):
     chosen_by: Literal["random", "orion"]
     recheck_of: Optional[str] = None
     sheet: SheetV1
+    #: Which PAGE_VERSION made the sheet. A day stored before there was one reads as 1. A second asking keeps the sheet, and so the version.
+    page: int = Field(default=1, ge=1)
     #: The curiosity run the act was, else None. Its marks are stored by this id.
     run_id: Optional[str] = None
     first: Optional[FirstAnswerV1] = None
@@ -463,7 +472,8 @@ _RULE = "=" * 60
 
 def sheet_text(sheet: SheetV1) -> str:
     after = "\n".join(f"[{r.n}] {r.at}: {r.text}" for r in sheet.after) or (
-        "(The search found no records that mention it afterward. The search does not see everything.)")
+        f"(Code looked for {sheet.searched}. It found no records of any of these. The search does not see everything.)" if sheet.searched
+        else "(The search found no records that mention it afterward. The search does not see everything.)")
     return "\n".join([
         f"This is {sheet.kind}, on {sheet.when}.", "", _RULE, "WHAT YOU MEANT TO DO", sheet.meant, "", "WHAT CAME OUT", sheet.came, "",
         "WHAT CAME AFTER (code found these; it does not say this act caused them)", after, _RULE])

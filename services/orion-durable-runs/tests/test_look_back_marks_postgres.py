@@ -31,6 +31,7 @@ pytestmark = pytest.mark.skipif(not DSN, reason="isolated ORION_ADMISSION_TEST_D
 
 SQL_DIR = ROOT / "scripts" / "sql"
 NEW = (SQL_DIR / "2026-12-29_orion_scope_marks_covered_while_looking_back.sql").read_text()
+RUN = (SQL_DIR / "2026-12-30_orion_scope_cover_the_run_of_a_concern.sql").read_text()
 OLD = (SQL_DIR / "2026-12-11_orion_scope_grammar_acts_hide_replica_plans.sql").read_text()
 _COOLING = (SQL_DIR / "2026-12-24_hide_cooling_arm_markers.sql").read_text()
 #: The two views of that file that the new one replaces.
@@ -204,6 +205,32 @@ def test_the_other_copies_of_the_marks_are_covered_for_the_open_act_only_and_com
     assert {k: v for k, v in events.items() if k != "ao:1"} == {k: v for k, v in told.items() if k != "ao:1"}
     db.execute(marks.CLOSE_SQL, {"ids": [A_NOTE, run]})
     assert copies(db) == before
+
+
+def test_the_run_of_a_concern_is_covered_with_it_everywhere_and_comes_back_with_it(db):
+    """Prime's take-on and the run it started are acts of their own, and code marked them too."""
+    for act_id, actor, ref in (("take", "prime", "intention:k1"), ("ran", "durable.intention", "durable_run:intention-k1"), ("stranger", "prime", "intention:k2")):
+        db.execute("INSERT INTO public.grammar_acts (act_id, actor, verb, object_ref, outcome_value, outcome_note, opened_at) VALUES (%s,%s,'make',%s,1,'carried: it is stored',%s)",
+                   (act_id, actor, ref, AT + timedelta(hours=1)))
+        db.execute("INSERT INTO public.temporal_self_event (event_id, source_kind, source_ref, label, verdict, payload_json, surprise_nats) VALUES"
+                   """ (%s, 'intention_close', %s, 'carried: it is stored', 'produced', '{"outcome_value": 1, "surprise_nats": 0.1, "concern_id": "k"}', .1)""",
+                   (f"ic:{act_id}", act_id))
+    db.execute("UPDATE public.grammar_acts SET object_ref = 'prime_concern:k1' WHERE act_id = %s", (A_NOTE,))
+    db.execute("GRANT SELECT ON orion_scope.temporal_self_event TO orion_readonly")
+    db.execute(NEW)
+    before, told = acts(db), copies(db)["temporal_self_event"]
+    db.execute(RUN), db.execute(RUN)
+    assert copies(db)["temporal_self_event"] == told                # nothing open: the view reads as it did
+    db.execute(marks.OPEN_SQL, {"ids": [A_NOTE, A_MARK], "until": datetime.now(timezone.utc) + timedelta(hours=1)})
+    assert {r["act_id"] for r in db.execute("SELECT act_id FROM public.look_back_open").fetchall()} == {A_NOTE, A_MARK, "take", "ran"}
+    seen, events = acts(db), copies(db)["temporal_self_event"]
+    assert {i for i in seen if seen[i] != before[i]} == {A_NOTE, A_MARK, "take", "ran"} and seen["take"]["outcome_note"] == marks.NOTE_COVERED
+    row_ = events["ic:take"]
+    assert (row_["verdict"], row_["surprise_nats"], sorted(row_["payload_json"])) == (marks.SOURCE_COVERED, None, ["concern_id", "hidden"])
+    assert "carried" not in str(row_) and events["ic:stranger"] == told["ic:stranger"]
+    db.execute(marks.CLOSE_SQL, {"ids": [A_NOTE]})
+    assert {r["act_id"] for r in db.execute("SELECT act_id FROM public.look_back_open").fetchall()} == {A_MARK}
+    assert copies(db)["temporal_self_event"]["ic:take"] == told["ic:take"]
 
 
 def test_the_marks_come_back_after_the_answer_and_after_the_time_is_up(db):

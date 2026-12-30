@@ -55,6 +55,33 @@ Once a day, Orion looks back at three things they did 3 to 10 days ago, and says
 - **A repeat keeps whether the first answer came up** in that turn before the save (`read_earlier`: yes, no or cannot tell). "Yes" needs the first answer's id, or a 40-character piece of its words that was not on the sheet anyway. "Cannot tell" is for a command that names the answer files and shows neither, a cut result, or a missing record. It sees only that turn: an answer Orion read back earlier the same day is not seen. The prompt says this before Orion starts, in every second turn, so it does not give a repeat away.
 - **An act asked about twice is shown as a pair.** Once the second answer is saved, `dig look-back` shows both, and says that the second was a repeat, asked on purpose. The report lists the pairs by act id for Juniper.
 
+### What a page holds
+
+A page has three parts: what Orion meant, what came out, and numbered records of what came after. Each record has a time and an id. All of it is what the database holds. Nothing is looked up on GitHub, and code does not say how it went.
+
+| Kind of act | What can come after |
+|---|---|
+| Something Prime took on | The run it started: Orion's own closing words, the reply, the pull request and when it was merged, the commit, or that it ended before it finished. Then the letter that carried the reply, what Juniper wrote next in that chat, and later commits in the same project. Journal entries that name the concern, its run or its pull request. Later acts that point back to any of its acts. |
+| A curiosity run | Later runs and questions on it, journal entries, other parts of Orion that pointed to it, later acts. |
+| A message to Juniper | Her next messages, journal entries, other parts of Orion that pointed to it, later acts. |
+| A painting | The picture in the chat and what Juniper wrote next, a next picture that started from its description, a daydream question that started from it, journal entries, other parts of Orion that pointed to it, later acts. |
+
+- **The words of a concern** come from Prime's own choice. If they are not there, they come from the project it is about, or from the start that Prime's note quotes. The page says when only the start was kept. A concern with no words anywhere is still passed over.
+- **Prime's work on a concern is two acts of their own,** and code marked those too. They are covered together with the concern, and come back with it. Their line in Orion's chronology (`intention_close`) needs one more view change, `scripts/sql/2026-12-30_orion_scope_cover_the_run_of_a_concern.sql`, with Juniper's yes. Until then that line can be read.
+- **Not covered:** whether a project step produced something (`orion_project_step.produced`), and the chronology lines of project steps and chores. Those are records of the work, and the page itself shows the commit or the pull request.
+- **An empty page says what was looked for.** It also says that the search does not see everything. A concern that Prime let go of often has no run, and the page says that.
+- **Not used for paintings:** the dream that replayed a picture (this service has no read right on that table), and the list of pictures in a day's letter (it lists every picture, so it says nothing about one).
+- **The pages before 2026-12-30 were thin.** They did not follow a concern to its run, so most said that nothing came after. Each day's items now keep the version of their page. `scripts/report_look_back.py` counts the answers on the old and the new pages apart. The 60 takes both. An act that is asked about a second time is shown its first page again, also when that is an old one.
+
+Measured on the live database, read only, with the time fixed at 2026-12-30 04:00 UTC. All acts that could be drawn:
+
+| Kind | Pages before | with nothing after | records | Pages now | with nothing after | records |
+|---|---|---|---|---|---|---|
+| Prime took on | 45 (9 more had no words) | 29 | 19 | 54 | 12 | 155 |
+| Painting | 25 | 20 | 6 | 25 | 3 | 38 |
+| Curiosity run | 48 | 0 | 92 | 48 | 0 | 92 |
+| Message | 33 | 0 | 107 | 33 | 0 | 107 |
+
 ### Where the words of an answer go
 
 An answer can quote what Juniper said in chat, because the sheet and the lookups can show it. This is every place those words can reach:

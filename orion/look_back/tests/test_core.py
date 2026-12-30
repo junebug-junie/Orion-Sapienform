@@ -108,6 +108,20 @@ def test_a_choice_that_cannot_be_shown_is_said_and_not_kept_waiting(tmp_path):
     assert core.is_waiting(act(99)["act_id"], core.load_choices(tmp_path), core.load_days(tmp_path))
 
 
+def test_a_day_says_which_pages_it_was_asked_on_and_an_old_day_still_loads(tmp_path, monkeypatch):
+    d, _ = draw(tmp_path, Life(acts(12)))
+    assert {i.page for i in d.items} == {core.PAGE_VERSION} and core.PAGE_VERSION == 2
+    old = d.model_dump(mode="json")
+    for i in old["items"]:                                      # as every day up to 2026-12-30 was stored
+        del i["page"], i["sheet"]["searched"]
+    core.day_path(tmp_path, DAY).write_text(json.dumps(old))
+    assert {i.page for i in core.load_day(tmp_path, DAY).items} == {1}
+    rec, _ = answered(tmp_path)
+    monkeypatch.setattr(core, "is_rechecked", lambda a: a == rec.act_id)
+    (again,) = draw(tmp_path, Life([]), day=DAY + timedelta(days=14))[0].items
+    assert again.page == 1                                      # the old sheet is shown again as it was
+
+
 def test_one_answered_act_in_ten_is_asked_again_after_14_days_on_the_same_sheet(tmp_path, monkeypatch):
     share = sum(core.is_rechecked(f"act_{i:08x}") for i in range(5000)) / 5000
     assert 0.08 < share < 0.12

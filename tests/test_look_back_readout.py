@@ -104,6 +104,17 @@ def test_drawn_graded_declined_and_lost_are_told_apart_by_family(tmp_path):
     assert "painting: drawn" not in out                      # Orion's own choice is not a draw
 
 
+def test_answers_given_on_the_old_pages_are_told_from_the_ones_on_the_pages_of_now(tmp_path):
+    sheet = core.SheetV1(kind="k", when="w", meant="m", came="c")
+    said = [answer(0, "yes"), answer(1, "partly"), answer(2, "no")]
+    for a, page in zip(said, ({}, {"page": 1}, {"page": core.PAGE_VERSION})):
+        core.save_day(tmp_path, core.LookBackDayV1(day=a.day, seed="s", drawn_at="t", cover_until="2028-01-01T00:00:00+00:00", items=[
+            core.DayItemV1(n=1, act_id=a.act_id, family=a.family, act_at="t", chosen_by="random", sheet=sheet, **page)]))
+    (tmp_path / core.LEDGER_FILE).write_text("".join(a.model_copy(update={"written_at": "2027-01-01T18:00:00+00:00"}).model_dump_json() + "\n" for a in said))
+    out = subprocess.run([sys.executable, str(SCRIPT), "--self-dir", str(tmp_path)], capture_output=True, text=True).stdout
+    assert "although records existed: 2 (yes 1, partly 1)" in out and "the pages of now (version 2): 1 (no 1). The 60 takes both" in out
+
+
 def test_the_grades_are_split_by_what_the_second_turn_shows(tmp_path):
     known = [answer(0, "yes", lookups=0, touched_marks="no"), answer(1, "partly", lookups=3, touched_marks="yes"),
              answer(3, "no", lookups=1, touched_marks="another_act")]

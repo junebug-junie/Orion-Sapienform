@@ -158,6 +158,7 @@ on:
       - "scripts/report_look_back.py"
       - "tests/test_look_back_readout.py"
       - "scripts/sql/2026-12-29_orion_scope_marks_covered_while_looking_back.sql"   # run for real in tests/test_look_back_marks_postgres.py
+      - "scripts/sql/2026-12-30_orion_scope_cover_the_run_of_a_concern.sql"   # the same
       - "orion/schemas/dream_day.py"           # dream.day (the day dream Patch 2)
       - "orion/schemas/integration_measure.py"   # integration.measure (issue #3296)
       - "orion/substrate/integration_*.py"
@@ -304,6 +305,7 @@ on:
       - "scripts/report_look_back.py"
       - "tests/test_look_back_readout.py"
       - "scripts/sql/2026-12-29_orion_scope_marks_covered_while_looking_back.sql"   # run for real in tests/test_look_back_marks_postgres.py
+      - "scripts/sql/2026-12-30_orion_scope_cover_the_run_of_a_concern.sql"   # the same
       - "orion/schemas/dream_day.py"           # dream.day (the day dream Patch 2)
       - "orion/schemas/integration_measure.py"   # integration.measure (issue #3296)
       - "orion/substrate/integration_*.py"

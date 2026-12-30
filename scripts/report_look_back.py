@@ -71,6 +71,14 @@ def pair_report(answers: list[core.LookedBackV1]) -> list[str]:
     return out + [f"  {y.act_id}: {x.worth} on {x.day}, {y.worth} on {y.day}{why.get(id(y), '')}" for x, y in asked]
 
 
+def pages_report(graded: list[core.LookedBackV1], days: list[core.LookBackDayV1]) -> list[str]:
+    """The graded answers by the page they were given on. An old page often listed nothing although records existed, so the two are not alike."""
+    page = {(d.day, i.n): i.page for d in days for i in d.items}
+    old, new = ([a for a in graded if (page.get((a.day, a.n), 1) >= core.PAGE_VERSION) is side] for side in (False, True))
+    return [f"given on the old pages, which often listed nothing although records existed: {len(old)} ({_counts(a.worth for a in old)})",
+            f"given on the pages of now (version {core.PAGE_VERSION}): {len(new)} ({_counts(a.worth for a in new)}). The {ENOUGH} takes both"]
+
+
 def fates(days: list[core.LookBackDayV1], graded: set[tuple[str, int]], declined: set[tuple[str, int]], now: datetime) -> dict[str, Counter]:
     """family -> what became of its drawn acts. "lost": its day is over with no answer from before the marks came back, because a turn
     failed or came late. "open": its day is not over yet."""
@@ -116,6 +124,7 @@ def report(self_dir: Path, now: datetime | None = None) -> list[str]:
     looked = {"none": lambda a: a.lookups == 0, "one or more": lambda a: bool(a.lookups), "not known": lambda a: a.lookups is None}
     out += [f"  looked up before saving, {k}: {_counts(a.worth for a in graded if f(a))}" for k, f in looked.items()]
     out += marks_report(graded)
+    out += pages_report(graded, days)
     both = [a for a in graded if a.first_worth is not None]
     out.append(f"saved grade differs from the first one, before anything could be looked up: {sum(a.first_worth != a.worth for a in both)} of {len(both)}"
                + (f" ({len(graded) - len(both)} first answers named no single grade)" if len(both) < len(graded) else ""))

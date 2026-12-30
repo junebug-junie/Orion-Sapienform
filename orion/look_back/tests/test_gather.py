@@ -43,7 +43,7 @@ def test_a_concern_is_shown_whole_with_when_it_closed():
     long = "Find out whether the greenhouse heater should stay on through the coldest week of the year. " * 12
     s = sheet(act(1), rows={g.CONCERN_WORDS_SQL: [{"text": long, "detail": None}]})
     assert s.meant == long.strip() and s.came.startswith("It closed on 2027-03-15 18:00 UTC")
-    assert sheet(act(1, closed_at=None, outcome_note=None)).came == "It is still open."
+    assert sheet(act(1, closed_at=None, outcome_note=None)).came == "It is still open.\nNo run was started for it."
 
 
 def real_notes():
@@ -73,7 +73,7 @@ def real_notes():
 @pytest.mark.parametrize("n", range(19))
 def test_a_close_note_gives_the_sheet_orions_own_words_and_never_how_code_judged(n):
     note, own = real_notes()[n]
-    came = sheet(act(1, outcome_note=note)).came
+    came = sheet(act(1, outcome_note=note)).came.removesuffix("\nNo run was started for it.")
     first, _, rest = came.partition("\n")
     assert first == "It closed on 2027-03-15 18:00 UTC. How code judged that is left out here."
     assert rest == (f"What you wrote when it closed: {own}" if own else "")
@@ -141,3 +141,102 @@ def test_every_family_makes_a_sheet_that_says_code_found_what_came_after():
 def test_the_module_only_reads():
     text = inspect.getsource(g).upper()
     assert not any(w in text for w in ("INSERT INTO", "DELETE FROM", "UPDATE "))
+
+
+PULL = "https://github.com/some/repo/pull/71"
+WORKED = [{"act_id": "act_take", "actor": "prime", "correlation_id": None, "closed_at": NOW - timedelta(days=4), "outcome_note": None},
+          {"act_id": "act_run", "actor": "durable.intention", "correlation_id": "corr-run", "closed_at": NOW - timedelta(days=4), "outcome_note": "completed"}]
+
+
+def worked(note, **rows):
+    """The page of a concern whose take-on closed with ``note``."""
+    return sheet(act(1), rows={g.CARRIED_SQL: [{**WORKED[0], "outcome_note": note}, WORKED[1]], **{getattr(g, k): v for k, v in rows.items()}})
+
+
+def test_a_concern_shows_the_letter_and_the_words_its_run_left_and_never_how_code_counted_it():
+    at = NOW - timedelta(days=4)
+    s = worked("carried: the reply is stored for my next daily letter (tool calls in that run: 32) | found: The lemon tree has new buds.",
+               LETTER_REPLY_SQL=[{"correlation_id": "corr-run", "stored_at": at, "reply_text": "Long reply.", "letter_date": "2027-03-16",
+                                  "letter_at": at + timedelta(hours=9), "emailed_at": at + timedelta(hours=10)}])
+    text = core.sheet_text(s)
+    assert [r.ref for r in s.after] == ["act:act_take", "letter_input:corr-run", "day_letter:2027-03-16"]
+    assert '"The lemon tree has new buds."' in text and "mailed to Juniper on 2027-03-17 03:00 UTC" in text
+    assert not re.search(r"carried|tool calls|32|completed|No run was started", text)
+
+
+@pytest.mark.parametrize("note,said", [
+    ("nothing to fix: The hinge was already oiled.", "The hinge was already oiled."), ("blocked: The key is missing.", "The key is missing."),
+    ("verified fixed: It swings.", "It swings."), ("not deployed (attempt 2): The old door hangs there.", "The old door hangs there."),
+    ("carried: x | found: (no FOUND line; the reply begins:) I looked at the hinge.", "I looked at the hinge."),
+    ("project step closed produced=1 artifact=abc note='commit: \"x\"'", ""), ("unclear: it said nothing to fix, but 0 of 3 parts were read", ""),
+    ("blocked: no reason given", ""), ("carried: the reply is stored", ""), (None, "")])
+def test_only_orions_words_are_taken_from_the_end_of_a_run(note, said):
+    assert g.end_words(note) == said
+    s = worked(note)
+    assert [r.text for r in s.after] == ([f'What you wrote at the end of the run: "{said}"'] if said else [])
+
+
+def test_the_words_of_a_reply_are_used_when_the_note_has_none_and_a_mark_in_them_is_taken_out():
+    at = NOW - timedelta(days=4)
+    s = worked("carried: the reply is in the chat thread t1 (90 chars; Juniper was not pinged)",
+               CHAT_REPLY_SQL=[{"correlation_id": "corr-run", "created_at": at, "session_id": "t1", "response": "The hinge is dry. outcome_value=1.0 it says. I oiled it."}],
+               NEXT_IN_CHAT_SQL=lambda p: [{"correlation_id": "c9", "created_at": at + timedelta(hours=2), "prompt": "Thank you!"}] if p["session"] == "t1" else [])
+    text = core.sheet_text(s)
+    assert {r.ref for r in s.after} == {"act:act_take", "chat_turn:corr-run", "chat_turn:c9"}
+    assert "The hinge is dry." in text and "I oiled it." in text and g.LEFT_OUT in text and "outcome_value" not in text and '"Thank you!"' in text
+
+
+def test_a_pull_request_a_commit_and_a_run_that_broke_off_are_said_as_they_were():
+    s = worked(f"pull request {PULL}", MERGED_SQL=lambda p: [{"event_id": "chore:x:done", "at": NOW - timedelta(days=3)}] if p["url"] == PULL else [],
+               JOURNAL_AFTER_SQL=lambda p: [{"entry_id": "j1", "created_at": NOW - timedelta(days=2), "title": "Day", "body": "I went back to #71."}]
+               if {"#71", PULL, "intention-c1", "act_take", "corr-run"} <= set(p["keys"]) else [])
+    assert [r.ref for r in s.after] == ["pull_request:71", "chore:x:done", "journal:j1"] and PULL in s.after[0].text and "merged" in s.after[1].text
+    step = {"step_id": "s1", "project_id": "p", "closed_at": NOW - timedelta(days=4), "artifact": "abc123", "note": 'commit: "the hinge swings"'}
+    assert worked(None, STEP_SQL=[step]).after[0].text == 'The run left a commit, "the hinge swings", in a project of yours.'
+    assert "left no commit" in worked("project step closed produced=0 (plan only)", STEP_SQL=[{**step, "artifact": None, "note": "plan only"}]).after[0].text
+    assert "ended before it finished" in worked("not carried", RUN_END_SQL=[{"terminal": "failed"}]).after[0].text
+    assert worked("not carried", RUN_END_SQL=[{"terminal": "completed"}]).after == []
+
+
+def test_a_concern_nobody_worked_on_says_so_and_an_empty_page_says_what_was_looked_for():
+    s = sheet(act(1))
+    text = core.sheet_text(s)
+    assert s.after == [] and s.came.endswith("No run was started for it.")
+    for kind in ("a pull request", "a commit", "daily letters", "found no records of any of these"):
+        assert kind in text, kind
+    assert set(g.SEARCHED) == set(core.FAMILY_WORDS)
+    old = core.SheetV1.model_validate({"kind": "k", "when": "w", "meant": "m", "came": "c"})      # a page stored before the search was named
+    assert "The search found no records that mention it afterward." in core.sheet_text(old)
+
+
+def test_a_project_concern_takes_its_words_and_its_later_commits_from_the_project():
+    from orion.prime.project_concerns import concern_id_for
+    a = act(1, object_ref=f"prime_concern:{concern_id_for('proj_door', NOW, set())}")
+    rows = {g.CONCERN_WORDS_SQL: [], g.PROJECTS_SQL: [{"project_id": "proj_other", "title": "No", "why": "no"},
+                                                      {"project_id": "proj_door", "title": "The garden door", "why": "It squeaks."}],
+            g.STEPS_AFTER_SQL: lambda p: [{"step_id": "s2", "closed_at": NOW - timedelta(days=1), "note": 'commit: "oil"'}] if p["project"] == "proj_door" else []}
+    s = sheet(a, rows=rows)
+    assert s.meant == "The garden door: It squeaks." and s.after[0].text == 'The same project went on: a commit, "oil".'
+
+
+def test_the_start_of_a_concerns_words_in_primes_own_note_is_the_last_place_looked():
+    note = "woke: 1 thing I hold waits for my decision: c1 'A read on Juniper's old door hinges stops being wor' | concerns +0 -1"
+    s = sheet(act(1), rows={g.CONCERN_WORDS_SQL: [], g.CONCERN_QUOTED_SQL: [{"note": note}]})
+    assert s.meant == "A read on Juniper's old door hinges stops being wor … (only the start of the words was kept)"
+
+
+def test_a_painting_shows_the_chat_it_went_to_and_the_picture_that_started_from_it():
+    a, at = act(1, "painting", object_ref="durable_run:paint-1"), NOW - timedelta(days=4)
+    picture = {"chain_id": "v1", "created_at": NOW - timedelta(days=5), "sha256": "f00d", "prompt": "a lit window", "memory_text": None,
+               "description": "A small house at night.", "event_id": "e1"}
+    nxt = {"chain_id": "v2", "created_at": at, "prompt": "A small house at night. A bird.", "description": "A bird on a roof."}
+    rows = {g.PICTURE_SQL: [picture], g.NEXT_PICTURE_SQL: [nxt],
+            g.SHOWN_SQL: lambda p: [{"correlation_id": "c1", "created_at": at, "response": "Look at this.", "source": None}] if p["keys"] == ["f00d", "paint-1"] else [],
+            g.NEXT_CHAT_SQL: [{"correlation_id": "c2", "created_at": at + timedelta(hours=1), "prompt": "Pretty!"}],
+            g.DAYDREAM_QUESTION_SQL: lambda p: [{"question_id": "q1", "created_at": at + timedelta(hours=2), "question": "Who lives there?"}]
+            if p["ref"] == "reverie_visual_chain:v1" else []}
+    s = sheet(a, rows=rows)
+    assert {r.ref for r in s.after} == {"chat_turn:c1", "chat_turn:c2", "picture:v2", "reverie_question:q1"}
+    assert "Look at this." in str(s) and "Pretty!" in str(s) and "A bird on a roof." in str(s) and "Who lives there?" in str(s)
+    fresh = sheet(a, rows={**rows, g.NEXT_PICTURE_SQL: [{**nxt, "prompt": "A bird."}]})
+    assert "picture:v2" not in [r.ref for r in fresh.after]           # that one started from something else

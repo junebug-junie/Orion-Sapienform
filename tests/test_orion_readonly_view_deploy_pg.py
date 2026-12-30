@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import importlib.util
 import shlex
+import subprocess
 import uuid
 from pathlib import Path
 
@@ -63,6 +64,19 @@ def _view(adm, cols):
     _exec(adm, f"CREATE VIEW orion_scope.substrate_action_outcomes AS SELECT {', '.join(cols)} "
                "FROM public.substrate_action_outcomes")
     _exec(adm, "GRANT SELECT ON orion_scope.substrate_action_outcomes TO orion_readonly")
+
+
+@pytest.mark.parametrize("live,ran", [("ff", 1), ("tf", 2), ("tt", 3)])
+def test_a_repair_puts_back_only_the_covers_that_were_live_and_the_run_of_a_concern_last(monkeypatch, live, ran):
+    mod, files, asked = _mod(), [], iter(live)
+
+    def run(cmd, **kw):
+        if "stdin" in kw:
+            files.append(Path(kw["stdin"].name).name)
+        return subprocess.CompletedProcess(cmd, 0, stdout="" if "stdin" in kw else f"{next(asked)}\n", stderr="")
+    monkeypatch.setattr(mod.subprocess, "run", run)
+    mod.apply_grant_file()
+    assert files == [p.name for p in (mod.GRANT_FILE, mod.COVER_FILE, mod.COVER_RUN_FILE)][:ran]
 
 
 def test_real_apply_creates_the_view_then_reads_ok(admin):

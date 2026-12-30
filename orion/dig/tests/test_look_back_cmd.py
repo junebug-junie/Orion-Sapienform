@@ -210,3 +210,16 @@ def test_choose_reads_the_act_and_keeps_its_id_only(home, capsys, monkeypatch):
 
 def test_help_names_it(capsys):
     assert "look-back [<date>]" in dig.HELP and "look-back write <n>" in run(capsys, "look-back", "help")[1]
+
+
+def test_after_the_stop_rule_no_question_is_promised(home, capsys, monkeypatch):
+    core.choose(home / "self", act(7, "curiosity"), TODAY)
+    _, before, _ = run(capsys, "look-back")
+    assert "waiting to be asked, your choice: act_00000007" in before and "has ended" not in before
+    monkeypatch.setattr(core, "stopped", lambda _dir: True)
+    _, out, _ = run(capsys, "look-back")
+    assert "the daily question has ended" in out and "waiting to be asked" not in out and "act_00000007 was not asked about" in out
+    saved = core.load_choices(home / "self")
+    with pytest.raises(core.LookBackError, match="the daily question has ended.*Nothing was saved"):
+        look_back.choose(["act_00000008"], home=home, today=TODAY, find=lambda i: act(8, "curiosity"))
+    assert core.load_choices(home / "self") == saved

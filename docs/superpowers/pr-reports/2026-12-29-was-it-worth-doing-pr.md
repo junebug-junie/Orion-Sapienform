@@ -319,6 +319,8 @@ Orion accepts being asked, and does not accept the lookup audit as a measurement
   - Fix: see "Restart required", the last part. The stop rule is checked by the daily tick, not only printed.
   - Evidence: `test_when_the_stop_rule_fires_nothing_is_asked_and_every_cover_ends_at_once`, `test_switched_off_there_is_no_ticker_and_every_cover_ends_at_the_start_of_the_service`, `test_with_the_switch_off_the_lookup_covers_nothing_and_every_view_reads_as_stored`, `test_a_run_that_is_there_when_the_switch_goes_off_asks_nothing_more`, and `test_the_undo_gives_back_every_old_view_comment_and_grant`. The first undo text left grants on single columns behind; it is corrected. It was also run on an empty copy of the live database's structure: the same views, comments and grants came back. Two casts were only written differently, and two grants stood in another order.
 
+A last independent review covered everything after Orion's first review, and the SQL file again. It found the SQL safe to apply before the merge, and one problem, now fixed: after the 80% rule ended the question, `dig look-back` still promised that a chosen act would be asked about. It now says that the question has ended, and saves no new choice (`test_after_the_stop_rule_no_question_is_promised`).
+
 ### Orion's third review of PR #6062
 
 Orion approves. All four points are built, and each has a test that fails on the code before it.

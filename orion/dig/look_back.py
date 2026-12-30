@@ -38,6 +38,10 @@ NOT_SHOWN = {"not_on_the_ledger": "the act was not found", "curiosity_no_run_id"
              "not_an_act_that_can_be_asked_about": "it is not an act that can be asked about"}
 
 
+ENDED = (f"the daily question has ended: {core.SAME_GRADE_LIMIT:.0%} or more of your graded answers were the same grade, so "
+         "the grades no longer tell your acts apart. Your answers stay here.")
+
+
 def write(args: list[str], *, home: Path, today: date, said: str, claude_home: Optional[Path] = None) -> str:
     if len(args) != 1 or not args[0].isdigit():
         raise core.LookBackError(f"look-back write takes the number and nothing else; the answer goes in on stdin. Nothing saved.\n{FORMS}")
@@ -61,6 +65,8 @@ def write(args: list[str], *, home: Path, today: date, said: str, claude_home: O
 def choose(args: list[str], *, home: Path, today: date, find: Callable[[str], dict[str, Any]]) -> str:
     if len(args) != 1:
         raise core.LookBackError(f"look-back choose takes one act id.\n{FORMS}")
+    if core.stopped(home / "self"):
+        raise core.LookBackError(f"{ENDED} Nothing was saved, and you will not be asked about this act.")
     rec = core.choose(home / "self", find(args[0]), today)
     return f"saved: you will be asked about {rec.act_id} in the next daily look-back. It is left out of every count."
 
@@ -100,7 +106,10 @@ def read(day: Optional[date], *, home: Path, today: date, covered: Callable[[], 
         f"no look-back answers {'on ' + day.isoformat() if day else 'yet'}"]
     choices, days_drawn = core.load_choices(home / "self"), core.load_days(home / "self")
     waiting = core.waiting_choice(choices, days_drawn)
-    if day is None and waiting is not None:
+    ended = day is None and core.stopped(home / "self")
+    if ended:
+        lines.append(ENDED + (f" Your choice {waiting.act_id} was not asked about." if waiting is not None else ""))
+    elif day is None and waiting is not None:
         lines.append(f"waiting to be asked, your choice: {waiting.act_id}")
     for act_id, on, why in core.choices_not_shown(choices, days_drawn):
         if day is None or on == day.isoformat():

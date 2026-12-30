@@ -59,6 +59,32 @@ Person crops are not pruned (`VISION_CROP_RETENTION_KEEP_LABELS=person`), so 14 
 [results/2026-12-24-small-faces.json](results/2026-12-24-small-faces.json), read in
 [the design](../../../../docs/superpowers/specs/2026-12-24-recognize-anyone-one-push-design.md). About 25 minutes on 12 cores.
 
+## Few and small faces
+
+`few_small_faces.py <faces.jsonl> [--json out.json]`: how often is a name wrong when a visit has only one or two small faces? It runs the live rule
+(`app/vision_belief.decide`) on every labelled face, with that day's pictures left out of the album. The file comes from the live database, read only:
+
+```sql
+copy (select row_to_json(t) from (select c.crop_id, c.stream_id, c.observed_at, c.adaface_embedding v, c.adaface_face_px px, c.adaface_face_prob prob,
+  split_part(c.adaface_model_id, ':', 2) recipe,
+  (select json_agg(json_build_array(e.person_label, e.polarity, e.source, coalesce(e.source = 'cluster_label' and c.observed_at > i.labeled_at, false)))
+   from vision_person_exemplar e left join vision_individual i on i.individual_id = c.individual_id
+   where e.crop_id = c.crop_id and e.revoked_at is null) ex
+  from vision_crop_observation c where c.adaface_embedding is not null) t) to stdout;
+```
+
+Result of 2026-12-30, live pictures (not saved copies), cameras other than the laptop. "One face": each picture alone. "Visit": as it was.
+
+| | Tried | v1 right | v1 wrong | v2 right | v2 wrong |
+|---|---|---|---|---|---|
+| One face under 60 px | 30 | 1 | 3 | 0 | 0 |
+| One face of 60 px or more | 9 | 5 | 0 | 5 | 0 |
+| Visit, one or two faces under 60 px | 10 | 0 | 3 | 0 | 0 |
+| Visit, three faces or more, or a big one | 7 | 2 | 0 | 2 | 0 |
+
+The laptop does not change (26 of 28 visits right, 0 wrong). Few visits and few people: enough to refuse small lone faces, not enough to
+say what the wrong-name rate is. That is what the sitting measures. Counts: [results/2026-12-30-few-small-faces-v2.json](results/2026-12-30-few-small-faces-v2.json).
+
 ## Result, 2026-12-23 re-run (117 visits every clue could read, 16 people)
 
 `open_set.py` also prints where the labelled visits went, per camera: of 1,305, today's filter found no face in 1,143, 43 had a face

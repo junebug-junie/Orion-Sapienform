@@ -63,6 +63,17 @@ def test_a_near_tie_and_a_weak_match_get_no_name():
     assert b.answer == "unclear" and b.person is None and b.scores["nearest"] == "p1"
 
 
+@pytest.mark.parametrize("sizes, named", [
+    ((27.2,), False), ((25.5,), False),             # Juniper called both of these wrong, 2026-12-28 and 2026-12-29
+    ((59.9,), False), ((60.0,), True), ((89.2,), True), ((20.0, 45.0), False), ((20.0, 75.0), True), ((32.0, 32.0, 32.0), True)])
+def test_one_or_two_small_faces_never_give_a_name(sizes, named):
+    b = vb.decide([look(1, k, near=0.95, px=px) for k, px in enumerate(sizes)], album(1, 2))
+    assert (b.answer, b.person) == (("known", "p1") if named else ("unclear", None))
+    # Without a name it can still be a "Who is this?" card: the Hub reads these two.
+    assert b.scores["nearest"] == "p1" and b.scores["best"] >= vb.KNOWN_AT
+    assert ("not enough for a name" in b.scores.get("why", "")) is not named
+
+
 def test_no_face_is_unclear_and_somebody_unknown_is_new_then_familiar():
     assert vb.decide([], album(1)).answer == "unclear"
     stranger = [look(7, 1)]

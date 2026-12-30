@@ -84,6 +84,12 @@ EVIDENCE_RULES: dict[str, EvidenceRule] = {
     "embodied_action": EvidenceRule("template", ("status",)),
     "embodied_body_event": EvidenceRule("template", ("kind",)),
     "embodied_roam": EvidenceRule("template", ("ended_reason",)),
+    # Who was on camera (Juniper's yes of 2026-12-30). The words say who said it: a camera told a name, or Juniper did. One she took back
+    # supports nothing (_TAKEN_BACK), nor does a name she then called wrong (gather). No live name_told row was there to read: no camera
+    # may tell a name yet. Its words are pinned by a test on the writer's own function.
+    "name_told": _LABEL,
+    "name_correction": _LABEL,
+    "who_told": _LABEL,
     # body and reliability
     "arousal_transition": _LABEL,
     "faculty_status_changed": EvidenceRule("label", ("faculty",)),  # the label is only the new status (issue #5673)
@@ -111,8 +117,6 @@ EXCLUDED_KINDS: frozenset[str] = frozenset({
     "choice_sitting",
     "camera_answer",  # the same: allow it as EvidenceRule("template", ("question", "answer")) once a live row was read
     "integration_measure",  # shadow-only, and a number nothing may use (issue #3296)
-    # The same: allow them as _LABEL once a live row was read (PR #5913's follow-up).
-    "name_told", "name_correction", "who_told",
     "understanding_version",  # an earlier picture is never evidence for a later one (design rule 5)
     "wonder_sitting",  # a sitting is not evidence for a later picture of what is going on
     "look_back_day",  # what Orion said of an act is read by nothing (spec 2026-12-24), and the row holds only that they looked
@@ -124,6 +128,9 @@ EXCLUDED_KINDS: frozenset[str] = frozenset({
 # exploration_finding: its own label is only ids.
 LABEL_DEPENDENT_KINDS: frozenset[str] = frozenset(
     {k for k, r in EVIDENCE_RULES.items() if r.source == "label"} | {"reading_turn", "exploration_finding"})
+
+
+_TAKEN_BACK = frozenset({"name_correction", "who_told"})     # payload.withdrawn_at: the same row, rewritten by the store
 
 
 @dataclass(frozen=True)
@@ -218,6 +225,8 @@ def evidence_text(event: Mapping[str, Any], body: Optional[Mapping[str, Any]] = 
         return no("no_content")
     if kind in LABEL_DEPENDENT_KINDS and not own:
         return no("label_missing")
+    if kind in _TAKEN_BACK and payload.get("withdrawn_at"):
+        return no("no_content")
     worded = any(ch.isalpha() for ch in own)  # a label of digits alone says nothing, on any kind
     if rule.source == "label" and not worded:
         return no("numbers_only")

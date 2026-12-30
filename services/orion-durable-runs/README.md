@@ -1548,6 +1548,8 @@ Spec: `docs/superpowers/specs/2026-11-15-orion-integration-and-a-life-design.md`
   Taken back, the same row says so and the old words go to `payload.supersedes`; taken back before it was stored, it never becomes a moment. It links the
   visit's belief (`vision_visit_belief:<belief_id>`). Without the table or its grant the rest goes on (`temporal_self_source_waits_for_grant`, once per start),
   and an answer from before the grant gets its moment once it is there, up to 14 days later (`LATE_PROBE_OVERRIDES`). Held from the same readers as the two above.
+- **These three may support a claim of the standing picture** (Juniper's yes of 2026-12-30, `orion/understanding/evidence.py`). An answer she took back supports nothing, and a name
+  Orion was told that she then called wrong is not gathered: her correction is. Only Prime reads the picture's words; the event of a new version holds counts, so no name reaches play.
 - **Salience at insert** (`SalienceBook` in the chronicle): the share of the same kind's events in the
   30 days before that were strictly smaller by the kind's declared magnitude
   (`orion.physiology.event_wants.source_salience`). NULL under 20 past events or for a kind with no

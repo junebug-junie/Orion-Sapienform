@@ -70,13 +70,16 @@ def gather(
     unreadable: Counter[str] = Counter()
     too_old: Counter[str] = Counter()
     candidates: list[dict[str, Any]] = []
+    # A name a camera told Orion that Juniper then called wrong: her correction speaks, the wrong name does not.
+    wrong_names = {str(p["told_event_id"]) for r in allowed if str(r["source_kind"]) == "name_correction"
+                   and (p := event_payload(r)).get("told_event_id") and not p.get("withdrawn_at")}
     for row in allowed:
         event_id, kind = str(row["event_id"]), str(row["source_kind"])
         if as_of - row["occurred_at"] > EVIDENCE_MAX_AGE:
             too_old[kind] += 1  # a citation of it would be refused later, so it takes no seat now
             continue
         evidence = evidence_text(row, bodies.get(event_id))
-        if not evidence.readable:
+        if not evidence.readable or event_id in wrong_names:
             unreadable[kind] += 1
             continue
         texts[event_id] = evidence.text

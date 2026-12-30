@@ -39,7 +39,7 @@ from orion.vision.belief_gate import CHECKS_SQL, gate, under_kept_names
 
 logger = logging.getLogger("sql-writer.vision_belief")
 
-MODEL_VERSION = "face-belief-v1"
+MODEL_VERSION = "face-belief-v2"      # v1 (to 2026-12-30) also named from one small face
 KNOWN, FAMILIAR, NEW, UNCLEAR = "known", "familiar", "new", "unclear"
 FACE, FACE_ENLARGED = "face", "face_enlarged"
 # Named from saved copies of old pictures (the backfill), not from what a camera sees live. A clue of its own that no sitting picks,
@@ -48,6 +48,10 @@ FACE_SAVED = "face_saved"
 # On labelled visits, other days only (2026-12-24, evals/face_model_trial): at 0.50 with a lead of 0.05 it names 27 of 102 right,
 # 1 wrong, and 1 of 124 when the person's own album is hidden. At 0.45: 45 right, 2 wrong, 4 of 124.
 KNOWN_AT, KNOWN_LEAD = 0.50, 0.05
+# Fewer faces than FEW, all of them smaller than FEW_MIN_PX, never give a name, however alike. Juniper's first two sittings: 2 of 18
+# names wrong, both from one face of 25 and 27 px. Replayed on every labelled face (evals/face_model_trial/few_small_faces.py): one
+# live face under 60 px named 1 right and 3 wrong of 30; larger ones and longer visits, none wrong.
+FEW, FEW_MIN_PX = 3, 60.0
 NEW_BELOW = 0.30          # under this it looks like nobody labelled
 SAME_FACE_AT = 0.50       # an unnamed visit on another day with this much the same face
 TOP_K = 3
@@ -161,6 +165,8 @@ def decide(faces: Sequence[Face], album: Album, unnamed: Sequence[Tuple[Any, np.
     scores = {"best": round(best, 3), "lead": round(best - second, 3), "faces": len(faces), "nearest": person,
               "face_px": round(float(np.median([f.px for f in faces])), 1)}
     if best >= KNOWN_AT and best - second >= KNOWN_LEAD:
+        if len(faces) < FEW and max(f.px for f in faces) < FEW_MIN_PX:
+            return Belief(UNCLEAR, scores={**scores, "why": "looks like somebody known, but one or two small faces are not enough for a name"})
         return Belief(KNOWN, person, clue, scores=scores)
     if best >= NEW_BELOW:
         return Belief(UNCLEAR, scores={**scores, "why": "too close to somebody known to call it new, not close enough to name"})

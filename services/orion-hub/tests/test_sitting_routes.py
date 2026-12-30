@@ -226,7 +226,8 @@ def test_only_named_unchecked_visits_with_a_picture_are_picked() -> None:
         await _belief(pool, "Ana", crops=["deleted"])
         state = (await client.get("/api/sitting")).json()
         assert state.pop("last_looked") == sr._when(await pool.fetchval("SELECT max(decided_at) FROM vision_visit_belief"))
-        assert state == {"ok": True, "open": None, "ready": 1, "named_visits": 1, "goal": 60, "last_sitting": None, "who": 0, "gate": None}
+        assert state == {"ok": True, "open": None, "ready": 1, "named_visits": 1, "goal": 60, "last_sitting": None, "who": 0,
+                         "gate": {"clue": "Face", "checked": 0, "needed": 60, "wrong": 0, "allowed": 1, "passed": False}}
         assert await pool.fetchval("SELECT count(*) FROM vision_belief_check") == 0       # looking writes nothing
         got = await _start(client)
         row = dict(await pool.fetchrow("SELECT * FROM vision_belief_check"))

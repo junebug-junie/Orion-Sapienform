@@ -351,13 +351,10 @@ async def _checks(conn: Any, kept: Mapping[str, str]) -> list[dict[str, Any]]:
     return under_kept_names(map(dict, rows), kept)
 
 
-def gate_state(checks: Sequence[Mapping[str, Any]]) -> Optional[dict[str, Any]]:
+def gate_state(checks: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
     """How far the clue with the most checks is, over all cameras. A wrong one stays for as long as the rule runs, so past
-    ``allowed`` more checks open nothing. None: no check counts yet."""
-    clues = Counter(r["clue"] for r in checks)
-    if not clues:
-        return None
-    clue = clues.most_common(1)[0][0]
+    ``allowed`` more checks open nothing."""
+    clue = max(Counter(r["clue"] for r in checks).items(), key=lambda x: x[1], default=("face", 0))[0]      # a new rule starts from zero
     mine = _capped(r for r in checks if r["clue"] == clue)
     return {"clue": CLUES.get(clue, clue), "checked": len(mine), "needed": CHECKED, "wrong": sum(r["verdict"] == "wrong" for r in mine), "allowed": WRONG,
             "passed": any(g.passed for g in gate(checks).values())}

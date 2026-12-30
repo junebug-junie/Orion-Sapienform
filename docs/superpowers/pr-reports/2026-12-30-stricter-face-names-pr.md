@@ -1,0 +1,82 @@
+# One small face is no longer enough for a name, and Juniper's answers about people count as evidence
+
+## Why this exists
+
+Orion may say a name from a camera only after Juniper's checks show that names there are right. That could never happen: at most 1 wrong name is allowed over all cameras, 2 were wrong, and a wrong one counts for as long as the same naming rule runs. Both wrong names came from one single face under 30 pixels wide.
+
+## The broader arc
+
+"Recognize anyone": Orion knows who people are, and says so only where it has been shown to be right (`docs/superpowers/specs/2026-12-24-recognize-anyone-build-contract.md`).
+
+## What came before
+
+- PR #5913 built the naming rule, the gate and the sitting. This changes the rule and leaves the gate's numbers alone.
+- PR #6032 made Juniper's "Who is this?" answers moments in Orion's own record. This lets Orion build on them.
+- PR #6069 put the sitting on the Hub home and says there that the gate cannot open. This is the answer to that.
+
+## Related tickets
+
+None. Juniper said yes to both parts on 2026-12-30.
+
+## What this changes
+
+- A visit with only one or two faces, all under 60 pixels, gets no name, however alike they look. It can become a "Who is this?" card.
+- The count of checked face names starts from zero. Nineteen laptop visits she has not checked can count again, up to 10 for one person.
+- Orion may use three kinds of moment as evidence for their picture of what is going on: a name a camera told them, a name Juniper called wrong, and who she said somebody was. An answer she took back supports nothing. A name she later called wrong does not count; her correction does.
+
+## What this does not do
+
+- No camera may say a name yet. It still needs 60 checked names, 8 people, 20 at that camera, at most 1 wrong.
+- It does not change the gate's numbers, or how faces are learned.
+- Names do not reach game turns, where a guest may be playing: those see only counts of the picture.
+- Not verified on the running system.
+
+## Summary
+
+- `services/orion-sql-writer/app/vision_belief.py`: `FEW, FEW_MIN_PX = 3, 60.0` in `decide`; `MODEL_VERSION` is `face-belief-v2`.
+- `orion/understanding/evidence.py`: `name_told`, `name_correction`, `who_told` move from excluded to allowed (44 allowed, 21 excluded). `withdrawn_at` makes one unreadable.
+- `orion/understanding/gather.py`: a `name_told` that a standing correction names (`told_event_id`) takes no seat.
+- `services/orion-hub/scripts/sitting_routes.py`: with no check yet the page says "0 of 60 checks count", not nothing.
+- `evals/face_model_trial/few_small_faces.py` (new): the replay below.
+
+## Env/config changes
+
+None. No table, grant, channel or schema change.
+
+## Tests run
+
+```text
+sql-writer, throwaway Postgres 16: test_vision_belief.py, test_vision_body_match.py: 68 passed
+hub, throwaway Postgres 16: test_sitting_routes.py: 65 passed
+orion/understanding, benchmark prompt, choice hold, adaface silent: 424 passed
+durable-runs test_understanding_health.py: 31 passed
+```
+
+## Evals run
+
+Replay of the real rule on every labelled live face from the cameras other than the laptop, with that day's pictures hidden (read only):
+
+| | Tried | Old: right / wrong | New: right / wrong |
+|---|---|---|---|
+| One face under 60 px | 30 | 1 / 3 | 0 / 0 |
+| One face of 60 px or more | 9 | 5 / 0 | 5 / 0 |
+| Whole visits, one or two small faces | 10 | 0 / 3 | 0 / 0 |
+| Whole visits, more or bigger faces | 7 | 2 / 0 | 2 / 0 |
+
+On the 18 names Juniper checked: the new rule refuses the 2 wrong ones and keeps the 16 right ones. The laptop does not change.
+All 48 live rows of `name_correction` (38) and `who_told` (10) read as evidence. There is no live `name_told` row, because no camera may tell a name.
+
+## Docker/build/smoke checks
+
+Not run. No build input changed.
+
+## Restart required
+
+After the merge, with Juniper's yes: `orion-athena-sql-writer`, `orion-athena-hub`, `orion-athena-durable-runs` (about 17 minutes down). Order does not matter.
+
+## Risks / concerns
+
+- The rule was chosen after seeing which names were wrong, on few visits. The new count from zero is the honest test.
+- Between the writer's restart and its first pass the tile may still show the old rule's count.
+- A claim that already rests on a told name keeps it when Juniper later calls that name wrong, until the model sees her correction and drops the claim. No such row exists yet.
+- Walkway faces are nearly all under 60 px, so the walkway will rarely name anybody. That is the point, and it also means it will hardly reach 20 checks.

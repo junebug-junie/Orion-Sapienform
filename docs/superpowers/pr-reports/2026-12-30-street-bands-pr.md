@@ -145,3 +145,9 @@ After the pull a session applies `scripts/sql/2026-12-30_grant_orion_readonly_st
 - Mitigation: it is in shadow, and nothing acts on it.
 - Severity: low
 - Concern: one winter month of data. If people and the mail truck do not beat the flat guess after 14 days, retire it.
+
+## PR link
+
+https://github.com/junebug-junie/Orion-Sapienform/pull/6078
+
+🤖 Generated with [Claude Code](https://claude.com/claude-code)

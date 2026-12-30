@@ -1284,6 +1284,8 @@ def open_page(slug: str, environ: dict | None = None, marks: Optional[Marks] = N
             restored = True
     counts = _open_counts(root)
     lines = [*mark, text.rstrip("\n"), f"opens: {counts.get(slug, 0)}"]
+    if _slug != slug:       # a move keeps every saved byte, and old opens are followed by the name and time in that line
+        lines.append(f"name now: {slug}. Its first line keeps the name it was written under, {_slug}")
     if restored:
         lines.append("status: restored from archived to draft")
     if was_cleared:
@@ -1407,10 +1409,13 @@ def write_page(slug: str, title: str, body: str, environ: dict | None = None, *,
             versions = _versions(root, slug, raise_oserror=True)
         except OSError as exc:
             raise WikiError("wiki folder unreadable") from exc
-        if kind == "finding" and prev_text is not None and not any(
-                p.read_text(encoding="utf-8", errors="replace") == prev_text for _n, p in reversed(versions)):
-            raise WikiError(f"{slug} holds words that are in no saved version, and a finding would replace them. Nothing was written. "
-                            f"Use another slug, or move that page first: wiki move {slug} <new-slug>")
+        # A page put there or edited by hand has no saved version of its words. Not saved for Orion here: a saved version is what makes a
+        # page count as written by the turn it names (``_has_matching_version``), and a file by hand can name any turn.
+        if prev_text is not None:
+            kept = versions + (_versions(root, prev_hdr_slug) if prev_hdr_slug != slug else [])
+            if not any(p.read_text(encoding="utf-8", errors="replace") == prev_text for _n, p in reversed(kept)):
+                raise WikiError(f"{slug} holds words that are in no saved version, and this write would replace them. Nothing was written. "
+                                f"Use another slug, or move that page first and then write here: wiki move {slug} <new-slug>")
         next_n = (versions[-1][0] if versions else 0) + 1
         if next_n > MAX_VERSIONS:
             raise WikiError(f"wiki page {slug} already holds {MAX_VERSIONS} versions; version {MAX_VERSIONS + 1} is refused")
@@ -1593,6 +1598,8 @@ def move_page(old_slug: str, new_slug: str, environ: dict | None = None) -> tupl
             if old_slug in LINK_RE.findall(other_body):
                 inbound_links.append(other_slug)
     lines = [f"moved wiki:{old_slug} -> wiki:{new_slug} ({moved_versions} version(s) kept)"]
+    if not moved_versions:
+        lines.append("this page had no saved version to bring along: it was not written with `wiki`, so the file itself is the only copy of its words")
     if inbound_links:
         lines.append(f"inbound [[{old_slug}]] links still in {len(inbound_links)} page(s): {', '.join(inbound_links)}")
     lines.append(f"full: {dst_path}")

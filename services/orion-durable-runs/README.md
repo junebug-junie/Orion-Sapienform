@@ -2971,4 +2971,9 @@ The wiki (Swing 3): compose mounts the host folder `ORION_EMERGENCE_WIKI_HOST` r
 `/mnt/orion-fcc/wiki`). The projector takes who wrote, reopened and marked which page inside the window, the links between pages, and what a
 finding page came from (`emergence_unlock:<id>` or `pursuit:<id>`). It takes no title and no text. The wiki's own code reads the files
 (`orion/dig/wiki.py:trail_records`), so a page in a folder, a moved page and a copy are told apart by the same rules as in `wiki` itself.
-An empty `ORION_EMERGENCE_WIKI_DIR` + restart reads no wiki.
+An empty `ORION_EMERGENCE_WIKI_DIR` + restart is the off switch: no wiki is read. The folder stays mounted read-only, because compose cannot
+leave a mount out by a value. An empty `ORION_EMERGENCE_WIKI_HOST` turns nothing off.
+
+`wiki` in the log line and in `GET /health` is `read`, `switched off`, or why it was not read. A missing folder, and a folder with no page
+in it (Docker makes one when the host folder is gone), make the run `partial` and the log line a `WARNING`. Nothing sends an alert.
+`read_back_to.scratch_wiki` is a time, `null` when the wiki was read and had nothing in the window, or those same words.

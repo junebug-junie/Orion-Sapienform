@@ -320,7 +320,8 @@ services:
       - ORION_EMERGENCE_PROJECTOR_ENABLED=${ORION_EMERGENCE_PROJECTOR_ENABLED:-true}
       - ORION_EMERGENCE_PROJECTOR_INTERVAL_SEC=${ORION_EMERGENCE_PROJECTOR_INTERVAL_SEC:-1800.0}
       - ORION_EMERGENCE_PROJECTOR_WINDOW_DAYS=${ORION_EMERGENCE_PROJECTOR_WINDOW_DAYS:-30}
-      # No colon: an empty value stays empty, and then the projector reads no wiki.
+      # The off switch. No colon: an empty value stays empty, and then the projector reads no wiki. The mount above keeps its colon, because
+      # a mount with an empty target would stop compose.
       - ORION_EMERGENCE_WIKI_DIR=${ORION_EMERGENCE_WIKI_DIR-/mnt/orion-fcc/wiki}
 
 networks:

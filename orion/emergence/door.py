@@ -306,11 +306,11 @@ def build_unlock_snapshot(
         if partial_runs:
             warnings.append(
                 f"Warning: contributing projector run(s) {', '.join(partial_runs[:3])} had status=partial "
-                "(one or more source reads hit their row cap; see runs_used.read_back_to)."
+                "(a source read hit its row cap or was not read in full; see runs_used.read_back_to)."
             )
     elif projector_status == "partial":
         warnings.append(
-            "Warning: latest projector run status was partial (one or more source reads hit their row cap; see read_back_to)."
+            "Warning: latest projector run status was partial (a source read hit its row cap or was not read in full; see read_back_to)."
         )
     if len(scoped) > len(selected):
         warnings.append(

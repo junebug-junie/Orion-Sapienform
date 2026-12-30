@@ -153,14 +153,39 @@ def test_a_step_that_names_a_finding_shows_it_on_the_trail():
 BY_HAND = "wiki:twice v1 turn:t-hand written:2026-12-29T00:00:00Z kind:finding from:pursuit:pursuit_ffffffffffff\nLoose title\nLoose words\n"
 
 
-@pytest.mark.parametrize("text", ["# Notes\nLoose words\n", BY_HAND])
-def test_a_finding_never_replaces_words_that_no_saved_version_has(world, capsys, marks, looked_up, text):
+@pytest.mark.parametrize("words", [("finding", "twice", HAPPENED, FOUND), ("write", "twice", "Title", "Body."), ("skill", "twice", "For what", "How.")])
+@pytest.mark.parametrize("text", ["# Notes\nLoose words\n", BY_HAND, BY_HAND.replace(" kind:finding from:pursuit:pursuit_ffffffffffff", "")])
+def test_no_write_replaces_words_that_no_saved_version_has(world, capsys, marks, looked_up, text, words):
     wiki_dir(world).mkdir(parents=True, exist_ok=True)
     page = wiki_dir(world) / "twice.md"
     page.write_text(text)
-    code, _out, err = run(capsys, "wiki", "finding", "twice", HAPPENED, FOUND)
-    assert code != 0 and "no saved version" in err
+    code, _out, err = run(capsys, "wiki", *words)
+    assert code != 0 and ("no saved version" in err or "is a finding page" in err)
     assert page.read_text() == text and not (wiki_dir(world) / "twice.v1.md").exists()
+    code, out, err = run(capsys, "wiki", "move", "twice", "kept-aside")       # the way out that the refusal names
+    assert code == 0 and "no saved version to bring along" in out, err
+    assert run(capsys, "wiki", *words)[0] == 0
+    assert (wiki_dir(world) / "kept-aside.md").read_text() == text
+
+
+def test_a_moved_page_says_its_name_now_keeps_its_first_line_and_takes_a_new_version(world, capsys, marks):
+    run(capsys, "wiki", "write", "first-name", "Title", "Early words.")
+    before = (wiki_dir(world) / "first-name.v1.md").read_bytes()
+    out = run(capsys, "wiki", "move", "first-name", "notes/second-name")[1]
+    assert "1 version(s) kept" in out and "no saved version" not in out
+    assert (wiki_dir(world) / "notes" / "second-name.v1.md").read_bytes() == before
+    assert "name now: notes/second-name. Its first line keeps the name it was written under, first-name" in run(capsys, "wiki", "notes/second-name")[1]
+    code, _out, err = run(capsys, "wiki", "write", "notes/second-name", "Title", "Later words.")
+    assert code == 0, err
+    assert "name now:" not in run(capsys, "wiki", "notes/second-name")[1]
+
+
+def test_a_page_moved_by_hand_without_its_versions_is_not_called_unsaved(world, capsys, marks):
+    run(capsys, "wiki", "write", "first-name", "Title", "Early words.")
+    (wiki_dir(world) / "first-name.md").rename(wiki_dir(world) / "second-name.md")
+    code, _out, err = run(capsys, "wiki", "write", "second-name", "Title", "Later words.")
+    assert code == 0, err
+    assert "Early words." in (wiki_dir(world) / "first-name.v1.md").read_text()
 
 
 def test_an_ordinary_page_can_become_a_finding_and_its_old_words_stay_in_a_version(world, capsys, marks):

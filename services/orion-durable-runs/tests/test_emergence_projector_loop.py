@@ -25,6 +25,7 @@ from app.settings import Settings  # noqa: E402
 def _isolate_env(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     monkeypatch.delenv("DATABASE_URL", raising=False)
     (tmp_path / "wiki").mkdir()
+    (tmp_path / "wiki" / "long-ago.md").write_text("wiki:long-ago v1 turn:t-0 written:2026-01-01T00:00:00Z\nTitle\nBody\n")   # no page at all is a fault
     monkeypatch.setenv("ORION_EMERGENCE_WIKI_DIR", str(tmp_path / "wiki"))     # never the live one, which is the default
 
 
@@ -345,7 +346,9 @@ async def test_projector_rolls_back_atomic_tx_and_closes_falkor_and_unlocks_on_e
 
 
 @pytest.mark.asyncio
-async def test_the_loop_reads_the_wiki_inside_its_window_and_says_when_it_could_not(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+async def test_the_loop_reads_the_wiki_inside_its_window_and_says_when_it_could_not(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
     for name, day in (("new", "2026-12-20"), ("old", "2026-10-01")):
         (tmp_path / "wiki" / f"{name}.md").write_text(
             f"wiki:{name} v1 turn:t-{name} written:{day}T00:00:00Z kind:finding from:pursuit:pursuit_0123456789ab\nTitle\nBody\n")
@@ -362,11 +365,20 @@ async def test_the_loop_reads_the_wiki_inside_its_window_and_says_when_it_could_
     assert with_wiki["status"] == "ok" and '"scratch_wiki": "2026-12-20T00:00:00Z"' in run[14]
     monkeypatch.setenv("ORION_EMERGENCE_WIKI_DIR", "")
     switched_off, run = await tick()
-    assert switched_off["status"] == "ok" and '"scratch_wiki": null' in run[14]
+    assert switched_off["status"] == "ok" and '"scratch_wiki": "switched off"' in run[14]
+    assert (with_wiki["wiki"], switched_off["wiki"]) == ("read", "switched off")
     assert with_wiki["edges"] == switched_off["edges"] + 2, "one write and one origin; the old page is outside the window"
     monkeypatch.setenv("ORION_EMERGENCE_WIKI_DIR", str(tmp_path / "missing"))
-    missing, _run = await tick()
+    caplog.clear()
+    missing, run = await tick()
     assert (missing["status"], missing["error"]) == ("partial", "scratch wiki not found")
+    assert '"scratch_wiki": "scratch wiki not found"' in run[14]
+    done = next(r for r in caplog.records if "emergence_projector_done" in r.getMessage())
+    assert done.levelname == "WARNING" and "'wiki': 'scratch wiki not found'" in done.getMessage()
+    monkeypatch.setenv("ORION_EMERGENCE_WIKI_DIR", str(tmp_path / "wiki"))
+    (tmp_path / "wiki" / "new.md").unlink()
+    quiet, run = await tick()
+    assert (quiet["status"], quiet["wiki"]) == ("ok", "read") and '"scratch_wiki": null' in run[14], "read, and nothing in the window"
 
 
 def test_compose_mounts_the_wiki_read_only_and_an_empty_dir_stays_empty() -> None:

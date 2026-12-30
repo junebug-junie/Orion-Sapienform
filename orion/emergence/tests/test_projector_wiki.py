@@ -184,6 +184,8 @@ def test_a_wiki_that_cannot_be_read_says_so_and_is_never_an_empty_one(home: Path
     graph = EmergenceGraph()
     assert project_scratch_wiki(graph, home / "wiki") == "scratch wiki not found"
     (home / "wiki").mkdir()
+    assert project_scratch_wiki(graph, home / "wiki") == "scratch wiki has no pages", "Docker makes this folder when the mount's source is missing"
+    as_turn("t1", "write", "cats", "Cats", "The office cat.")
     assert project_scratch_wiki(graph, home / "wiki") is None
     moves = home / "wiki" / ".moves.jsonl"
     moves.touch(mode=0)

@@ -70,7 +70,7 @@ _TIME_COLUMN = {
     "experience_edges": "observed_at", "turns": "ts", "wants": "stored_at", "pursuits": "opened_at",
     "pursuit_steps": "at", "pursuit_moments": "at", "curiosity": "completed_at", "self_concepts": "created_at",
 }
-_HEALTH_KEYS = ("at", "run_id", "status", "reason", "error", "elapsed_sec")
+_HEALTH_KEYS = ("at", "run_id", "status", "reason", "error", "wiki", "elapsed_sec")
 
 _TRY_LOCK_SQL = "SELECT pg_try_advisory_lock(%s) AS locked"
 _UNLOCK_SQL = "SELECT pg_advisory_unlock(%s) AS unlocked"
@@ -420,9 +420,13 @@ class EmergenceProjectorLoop:
                     bus_synapse_rows=bus_rows or [],
                 )
                 wiki_problem = await asyncio.to_thread(project_scratch_wiki, graph, wiki_dir, since=since) if wiki_dir else None
+                # ``graph`` is built new in this run, so these are the wiki links this run read and no earlier one.
                 wiki_times = [str(e.ts) for e in graph.edges if e.source_table.startswith("scratch_wiki") and e.ts]
                 summary = await asyncio.to_thread(evaluate_all_invariants, graph)
                 problem = "; ".join(run_problems(rows, bus_rows, wiki_problem)) or None
+                wiki_read = (wiki_problem or "read") if wiki_dir else "switched off"
+                # A time: how far back. None: read, and nothing in the window. Words: why there is no time to give.
+                wiki_back_to = min(wiki_times, default=None if wiki_read == "read" else wiki_read)
                 status = "partial" if problem else "ok"
 
                 elapsed = round(time.monotonic() - started, 3)
@@ -441,7 +445,7 @@ class EmergenceProjectorLoop:
                     elapsed_sec=elapsed,
                     status=status,
                     error=problem,
-                    read_back_to={**read_back_to(rows), "scratch_wiki": min(wiki_times, default=None)},
+                    read_back_to={**read_back_to(rows), "scratch_wiki": wiki_back_to},
                     stored_at=now,
                 )
 
@@ -517,6 +521,7 @@ class EmergenceProjectorLoop:
                     "run_id": run_id,
                     "status": status,
                     "error": problem,
+                    "wiki": wiki_read,
                     "nodes": summary.node_count,
                     "edges": summary.edge_count,
                     "routine_zero_ratio": round(summary.routine_zero_ratio, 4),
@@ -525,7 +530,7 @@ class EmergenceProjectorLoop:
                     "elapsed_sec": elapsed,
                 }
                 # Orion can read this log (`docker logs`), so it gets what GET /health gets and no count.
-                logger.info("emergence_projector_done %s", self.health())
+                logger.log(logging.WARNING if problem else logging.INFO, "emergence_projector_done %s", self.health())
                 return self.last
             finally:
                 if client is not None:

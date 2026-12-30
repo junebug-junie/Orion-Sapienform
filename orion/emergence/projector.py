@@ -918,6 +918,8 @@ def project_scratch_wiki(graph: EmergenceGraph, wiki_dir: Path | str, *, since: 
         return "scratch wiki not found" if "not found" in str(exc) else "scratch wiki not read"
     except OSError:         # a log that says how pages moved: without it, names and counts would be wrong
         return "scratch wiki not read"
+    if not records["pages"] and not records["unread"]:      # Docker makes an empty folder when the host folder of a mount is not there
+        return "scratch wiki has no pages"
 
     def in_window(row: Mapping[str, Any]) -> bool:
         at = _wiki_time(row.get("at"))

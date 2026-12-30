@@ -119,6 +119,34 @@ def test_a_take_up_that_is_refused_late_leaves_no_concern_and_says_nothing_was_t
     assert [h.text for h in taken.took_up] == ["learn how the wall was built"]
 
 
+def told_to_the_gate(prepare=lambda rt: None, **kw):
+    told = []
+
+    def ready(rt):
+        async def keep(request):
+            told.append(request)
+        prepare(rt)
+        rt._tell_gate = keep
+    rt = think(prepare=ready, PRIME_GATE_ENABLED=True, **kw)
+    return rt, [r for r in told if r.what == "refused"]
+
+
+def switched_off(rt):
+    rt._take_on_check = lambda now: lambda move, state: "one is running already"
+
+
+@pytest.mark.parametrize("prepare,says", [(switched_off, "one is running already"), (refuse_at_the_gate, "the gate said no"), (lose_the_act, "was not recorded")])
+def test_a_refused_take_up_reaches_hubs_gate_record_with_the_want_it_was_about(prepare, says):
+    rt, [got] = told_to_the_gate(prepare)
+    assert rt.orders == [] and rt.state.concerns == []
+    assert (got.kind, got.why, got.concern_id, got.concern_name) == (wm.MOVE_KIND, "I keep coming back to it", None, "learn how the wall was built")
+    assert want_id_of(got.event_ref) == WALL and says in got.reason
+
+
+def test_a_take_up_that_went_and_one_that_can_not_be_read_are_no_refusal_in_the_record():
+    assert told_to_the_gate()[1] == [] == told_to_the_gate(answer=taking("want_ffffffffffff"))[1] == told_to_the_gate(answer=taking(why=" "))[1]
+
+
 def test_a_want_that_was_just_carried_is_not_listed_until_its_wait_is_over():
     def ended(hours, outcome="carried"):
         at = T0 - timedelta(hours=hours)

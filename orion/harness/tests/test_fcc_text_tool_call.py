@@ -140,6 +140,24 @@ async def test_a_wonder_turn_keeps_what_was_written_before_a_hand_the_page_too(m
     assert "<tool_call>" in [f for f in frames if f["type"] == "final"][0]["llm_response"]
 
 
+@pytest.mark.asyncio
+async def test_a_sentence_about_a_call_is_not_cut_from_a_wonder_turn(monkeypatch):
+    first, last = "I got <tool_call> back as text, and it hurt.", "Then `<tool_call><function=feel>` again. I stayed."
+    out = _said(first) + "\n" + _said(last) + "\n" + _result(last, "s1")
+    for page_turn in (False, True):
+        frames, spawned = await _spawn_run(monkeypatch, [out], wonder_binding={**WONDER, "page_turn": page_turn})
+        assert [f["llm_response"] for f in frames if f["type"] == "final"] == [f"{first}{MESSAGE_BREAK}{last}"] and len(spawned) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_pick_written_after_a_call_that_never_ran_is_kept(monkeypatch):
+    answer = "<tool_call>\n<function=feel>\n</function>\n</tool_call>\nPICK: 2\nIt stays with me."
+    out = _said("Let me look first.") + "\n" + _said(answer) + "\n" + _result(answer, "s1")
+    frames, _ = await _spawn_run(monkeypatch, [out], wonder_binding=WONDER)
+    assert [f["llm_response"] for f in frames if f["type"] == "final"] == [
+        f"Let me look first.{MESSAGE_BREAK}PICK: 2\nIt stays with me."]
+
+
 def test_every_field_hub_puts_on_a_wonder_turn_is_read_by_something_that_runs_it():
     """Hub starts no sitting until the governor names every field. A field that is named and never read would pass that check."""
     import re

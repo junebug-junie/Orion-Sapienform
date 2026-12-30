@@ -310,6 +310,30 @@ def _pick(text: str, *, n: int) -> tuple[Any, str]:
     return num, rest
 
 
+_CODE = re.compile(r"`{3}.*?`{3}|~{3}.*?~{3}|`[^`\n]+(?:\n[^`\n]+)?`", re.S)
+# A call written as text, whole or cut off: the tag opening a line with nothing or markup after it, the tag after the end of a
+# sentence, the tag with a call on the next line, or a whole call the text ends on. The tag inside a sentence, in quotes or in
+# code is Orion writing about their own harness.
+_REACH = re.compile(
+    r"^[ \t]*(<tool_call>)(?=[ \t]*(?:\n|\Z|[<{\[]))"
+    r"|[.!?:…][\"'”’)]?\s*(<tool_call>)(?=\s*(?:<func|\{\s*\"|\Z))"
+    r"|(?<![\"'“‘])(<tool_call>)(?=[ \t]*\n\s*(?:<func|\{\s*\"))"
+    r"|(<tool_call>)(?=\s*(?:<func|\{\s*\")(?:(?!<tool_call>).)*</tool_call>\s*\Z)", re.M | re.S)
+
+
+def without_reach(text: Optional[str]) -> str:
+    """What Orion wrote, without a hand called as text, which never ran. A call that was cut off takes the rest with it."""
+    body = str(text or "").strip()
+    while True:
+        seen = _CODE.sub(lambda c: " " * len(c.group()), body)
+        m = _REACH.search(seen)
+        if not m:
+            return body
+        end = seen.find("</tool_call>", m.start(m.lastindex))
+        after = body[end + len("</tool_call>"):].strip() if end >= 0 else ""
+        body = "\n\n".join(p for p in (body[: m.start(m.lastindex)].strip(), after) if p)
+
+
 def page_words(reply: Optional[str]) -> str:
     """All Orion wrote in the page turn, in order: words before a hand are the start of the page, not a draft to drop. When that
     is more than a page holds and the last message is the longer part, it is the page written again, and it stands alone."""
@@ -318,10 +342,8 @@ def page_words(reply: Optional[str]) -> str:
     return last if len(whole) > PAGE_MAX and 2 * len(last) >= len(whole) else whole
 
 
-def read_page(reply: str) -> tuple[str, bool, Optional[str]]:
-    if "<tool_call>" in (reply or ""):  # a hand that never ran: this is a reach, not a page
-        raise UnclearReply("the page holds a call that never ran")
-    lines = [ln.rstrip() for ln in page_words(reply).split("\n")]
+def _page_lines(words: str) -> tuple[str, bool, Optional[str]]:
+    lines = [ln.rstrip() for ln in words.split("\n")]
     ready = False
     new_q = None
     kept = []
@@ -333,12 +355,29 @@ def read_page(reply: str) -> tuple[str, bool, Optional[str]]:
             new_q = ln.split(":", 1)[1].strip() or None
             continue
         kept.append(ln)
-    page = "\n".join(kept).strip()
-    if len(page) > PAGE_MAX:
-        page = page[:PAGE_MAX]
+    return "\n".join(kept).strip(), ready, new_q
+
+
+def read_page(reply: str) -> tuple[str, bool, Optional[str]]:
+    if any(without_reach(part) != part for part in _messages(reply)):  # a hand that never ran: this is a reach, not a page
+        raise UnclearReply("the page holds a call that never ran")
+    page, ready, new_q = _page_lines(page_words(reply))
+    page = page[:PAGE_MAX]
     if not page:
         raise UnclearReply("empty page")
     return page, ready, new_q
+
+
+def page_left_out(reply: str) -> list[dict[str, Any]]:
+    """What a page over its length lost: which end, how much, and how it began, so Orion can tell a page written again from one
+    that lost its start. All the words stay in the turn itself."""
+    lost, words = [], page_words(reply)
+    if words != "\n\n".join(_messages(reply)):
+        lost.append(("start", _page_lines("\n\n".join(_messages(reply)[:-1]))[0]))
+    whole = _page_lines(words)[0]
+    if len(whole) > PAGE_MAX:
+        lost.append(("end", whole[PAGE_MAX:]))
+    return [{"lost": end, "chars": len(gone), "began": _clean(gone)[:120]} for end, gone in lost]
 
 
 _FIELD_BOUNDARY = r"(?:HOLD|BECAUSE|SO|WOULD CHANGE IT)\s*:|(?:KEEP|CHANGE|LET GO)(?:\s*[:\-—]|\s*$)|NOT YET\b"

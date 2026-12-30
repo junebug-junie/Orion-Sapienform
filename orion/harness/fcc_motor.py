@@ -1511,19 +1511,20 @@ class _WonderWords:
 
     def take(self, frame: Dict[str, object], *, resumed: bool = False) -> Dict[str, object]:
         """``resumed``: no resume is left, so an answer that still ends on a text call is given without the call."""
-        from orion.curiosity.wonder import MESSAGE_BREAK, MESSAGE_MARK
+        from orion.curiosity.wonder import MESSAGE_BREAK, MESSAGE_MARK, without_reach
 
         if frame.get("type") == "step":
             raw = (frame.get("step") or {}).get("raw") or {}  # type: ignore[union-attr]
             text = _text_blocks_from_assistant(raw) if raw.get("type") == "assistant" else ""
-            text = text.split("<tool_call>", 1)[0].replace(MESSAGE_MARK, " ").strip()  # a call written as text never ran
+            text = without_reach(text.replace(MESSAGE_MARK, " "))  # a call written as text never ran
             if text:
                 self.said.append(text)
             return frame
-        called = text_tool_call(frame.get("llm_response"))
-        if frame.get("type") != "final" or not self.said or (called and (not resumed or self.page_turn)):
+        answer = str(frame.get("llm_response") or "").replace(MESSAGE_MARK, " ").strip()
+        last = without_reach(answer)
+        if (frame.get("type") != "final" or not self.said or (text_tool_call(answer) and not resumed)
+                or (last != answer and self.page_turn)):
             return frame
-        last = "" if called else str(frame.get("llm_response") or "").replace(MESSAGE_MARK, " ").strip()
         if last and last != self.said[-1]:
             self.said.append(last)
         return {**frame, "llm_response": MESSAGE_BREAK.join(self.said)}

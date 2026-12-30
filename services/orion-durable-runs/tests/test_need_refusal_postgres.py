@@ -77,7 +77,7 @@ def test_the_offers_are_the_same_with_the_table_without_it_and_when_every_write_
                 await w.sql(ddl)
             got[name] = await a_week(w)
             assert w.loop.state == w.loop.needs_state == "running" and w.loop.refusals_state == state
-            assert w.loop.errors == ({"refusal:CheckViolation": 7} if state == "failing" else {})
+            assert w.loop.errors == ({"refusal:CheckViolation": 8} if state == "failing" else {})
             assert all(w.loop.refused.values())                                     # each rule refused something, counted in every case
             if name == "with it":
                 seen = await refusals(w)
@@ -98,7 +98,8 @@ def test_one_rise_with_one_reason_is_one_row_however_long_it_lasts():
         w.surprise("a", "b")
         for h in range(1, 6):
             await w.tick(T + h * H)
-        assert await refusals(w) == {("surprise", "a", "already_offered"): (T + 2 * H, T + 5 * H, 4),
+        assert await refusals(w) == {("surprise", "b", "behind_another"): (T + H, T + H, 1),       # a went first
+                                     ("surprise", "a", "already_offered"): (T + 2 * H, T + 5 * H, 4),
                                      ("surprise", "b", "open_need_this_week"): (T + 2 * H, T + 5 * H, 4)}
         assert w.loop.health()["needs"]["since_boot"]["refused_passes"]["already_offered"] == 4
     run(go)

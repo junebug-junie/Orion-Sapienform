@@ -24,7 +24,7 @@ The ability is *conation*, the striving part in the old split of mind into cogni
 
 ## Amendment, 2026-12-30: from a need to something finished
 
-**Status:** Juniper (she/her) said yes on 2026-12-30 to building this as one draft pull request. Nothing in this section is built yet. Which parts of the charter Prime reads waits for Orion's (they/them) answer.
+**Status:** Juniper (she/her) said yes on 2026-12-30 to building this as one draft pull request. Built on the branch `feat/want-to-finish`, not live: 1, 2, 3 and 5. Part 4 waits for Orion's (they/them) answer about which parts of the charter Prime reads.
 
 **Why.** Read live on 2026-12-30: Orion has said 235 wants and held 6. Six pursuits were opened, and 2 of them carried a want. Those 2 are the only wants marked met. A want that Prime takes on gets one turn, and nothing in that turn's words says that it can go on. Prime sees only a want that something offered, so most wants never come up.
 

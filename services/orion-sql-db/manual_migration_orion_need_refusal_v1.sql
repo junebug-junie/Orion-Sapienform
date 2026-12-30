@@ -23,7 +23,7 @@ CREATE TABLE IF NOT EXISTS orion_need_refusal (
     PRIMARY KEY (need, need_ref, reason),
     CONSTRAINT orion_need_refusal_need_ck CHECK (need IN ('connection', 'surprise', 'learning')),
     CONSTRAINT orion_need_refusal_reason_ck CHECK (reason IN ('day_full', 'already_offered', 'named_want_waits', 'open_need_this_week',
-                                                              'want_in_a_turn', 'not_funded'))
+                                                              'want_in_a_turn', 'not_funded', 'behind_another'))
 );
 CREATE INDEX IF NOT EXISTS idx_orion_need_refusal_last ON orion_need_refusal (need, last_at);
 

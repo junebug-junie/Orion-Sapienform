@@ -21,7 +21,7 @@ from orion.prime.wants import FOR_A_NEED, NEED_FAMILY, NEED_OFFERS_A_DAY, need_o
 from orion.schemas.orion_want import WANT_NEEDS, need_reach_id
 from orion.schemas.temporal_self import HUNGER_SURPRISES_CAP
 from orion.wants import offers as wo
-from orion.wants.refusals import ALREADY_OFFERED, DAY_FULL, NAMED_WANT_WAITS, OPEN_NEED_THIS_WEEK, Refusal
+from orion.wants.refusals import ALREADY_OFFERED, BEHIND_ANOTHER, DAY_FULL, NAMED_WANT_WAITS, OPEN_NEED_THIS_WEEK, Refusal
 from orion.wants.story import HeldWant, as_time, stamp
 
 PRODUCER = "orion-durable-runs.need_reach"
@@ -147,8 +147,8 @@ def judge_rises(needs: Sequence[Risen], *, held: Sequence[HeldWant], reaches: Se
     orion_need_reach. ``offers``: the orion_want_offer rows of the last day at least. The need offered longest ago goes first, so a day of
     surprises leaves room for a silence. A want that is named for the need but can not come now means wait: the need is not open.
 
-    A rise that had its offer is refused as that, on a full day too. A rise that only stands behind the one offered now is refused by no rule,
-    and is not listed."""
+    A rise that had its offer is refused as that, on a full day too. One that stands behind the offer of now is listed as that:
+    when the offer in front is held back pass after pass, it would wait as long and leave no trace."""
     last = {need: max((as_time(r["reached_at"]) for r in reaches if r["need"] == need), default=_EPOCH) for need in WANT_NEEDS}
     today = [r for r in reaches if now - as_time(r["reached_at"]) < wo.OFFER_LIFE]
     full = len(today) >= NEED_OFFERS_A_DAY or len(today) + sum(now - as_time(o["offered_at"]) < wo.OFFER_LIFE for o in offers) >= wo.OFFERS_A_DAY
@@ -173,6 +173,8 @@ def judge_rises(needs: Sequence[Risen], *, held: Sequence[HeldWant], reaches: Se
         if reach is None:
             want_id = want.want_id if want else None
             reach = Reach(need_reach_id(need, need_ref, want_id), need, need_ref, line, want_id)
+        else:
+            refused.append((need, need_ref, BEHIND_ANOTHER))
     return reach, refused
 
 

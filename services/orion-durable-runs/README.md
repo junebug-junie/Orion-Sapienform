@@ -2155,7 +2155,7 @@ offer made before is on nobody's list.
 6. **Prime's list** loses the line when the need goes quiet, when Orion answers on the want, or when a want is said or held for an open need.
 7. **The story** (`GET /wants/{want_id}/story`) then also has the needs that brought the want and the projects opened from it. Off, it is as before.
 8. **A refused rise is one `orion_need_refusal` row** for each reason, with its first and last time and how many passes refused it. The reasons
-   (`orion/wants/refusals.py`): `day_full`, `already_offered`, `named_want_waits`, `open_need_this_week`, `want_in_a_turn`, `not_funded`. No rule
+   (`orion/wants/refusals.py`): `day_full`, `already_offered`, `named_want_waits`, `open_need_this_week`, `want_in_a_turn`, `not_funded`, `behind_another`. No rule
    changes. The row is written after the offer, in its own transaction with a 3 s limit, so a failed or missing table costs no offer. A rise
    that only stands behind the one offer of a pass is refused by no rule and gets no row in that pass. `refused_rises` in the story lists the
    newest five for the needs the want is named for.

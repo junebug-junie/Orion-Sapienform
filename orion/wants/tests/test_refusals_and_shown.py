@@ -6,7 +6,7 @@ from datetime import timedelta
 import pytest
 
 from orion.wants import needs as wn
-from orion.wants.refusals import (ALREADY_OFFERED, DAY_FULL, NAMED_WANT_WAITS, NOT_FUNDED, OPEN_NEED_THIS_WEEK, REASONS, WANT_IN_A_TURN,
+from orion.wants.refusals import (ALREADY_OFFERED, BEHIND_ANOTHER, DAY_FULL, NAMED_WANT_WAITS, NOT_FUNDED, OPEN_NEED_THIS_WEEK, REASONS, WANT_IN_A_TURN,
                                   refusal_text)
 from orion.wants.shown import offer_rows, shown_words
 from orion.wants.story import SHOWN_UNREAD, answered_since, fold_story
@@ -38,10 +38,10 @@ def test_each_rule_names_itself(kw, reason):
     assert wn.due_reach([up()], **{"held": [held()], "reaches": [], "now": T, **kw}) is None
 
 
-def test_the_offer_made_now_and_one_that_only_stands_behind_it_are_not_refused():
+def test_the_offer_made_now_is_not_refused_and_one_behind_it_leaves_a_trace():
     first, second = up("surprise", "experience:a", 0.99), up(drive=0.6)
     reach, refused = judge([first, second], held=[])
-    assert reach.need == "surprise" and refused == []
+    assert reach.need == "surprise" and refused == [("connection", "chat_history_log:m1", BEHIND_ANOTHER)]
     reach, refused = judge([first, second], held=[], reaches=[row(at=T - 6 * D)])
     assert reach.need == "surprise" and refused == [("connection", "chat_history_log:m1", OPEN_NEED_THIS_WEEK)]
 
@@ -66,7 +66,7 @@ def test_the_migration_applies_itself_after_a_pull_and_takes_every_reason():
 
 
 def test_every_reason_has_words():
-    assert {WANT_IN_A_TURN, NOT_FUNDED} < set(REASONS) and len(REASONS) == 6
+    assert {WANT_IN_A_TURN, NOT_FUNDED, BEHIND_ANOTHER} < set(REASONS) and len(REASONS) == 7
     said = refusal_text({"need": "surprise", "need_ref": "experience:a", "reason": DAY_FULL, "first_at": T, "last_at": T + H, "passes": 12})
     assert said == "2026-12-20 12:00Z to 2026-12-20 13:00Z surprise [experience:a]: the day's offers were used up (day_full, 12 passes)"
 

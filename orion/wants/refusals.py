@@ -11,6 +11,7 @@ from orion.wants.story import stamp
 
 DAY_FULL, ALREADY_OFFERED, NAMED_WANT_WAITS = "day_full", "already_offered", "named_want_waits"
 OPEN_NEED_THIS_WEEK, WANT_IN_A_TURN, NOT_FUNDED = "open_need_this_week", "want_in_a_turn", "not_funded"
+BEHIND_ANOTHER = "behind_another"
 
 REASON_WORDS = {
     DAY_FULL: "the day's offers were used up",
@@ -19,6 +20,7 @@ REASON_WORDS = {
     OPEN_NEED_THIS_WEEK: "no held want is named for it, and that was said in the last week",
     WANT_IN_A_TURN: "a pursuit holds the want it would have brought",
     NOT_FUNDED: "the market did not fund the offer",
+    BEHIND_ANOTHER: "one offer is made at a time, and another need's went first",
 }
 REASONS = tuple(REASON_WORDS)
 REFUSALS_SHOWN = 5
@@ -33,5 +35,5 @@ def refusal_text(row: Mapping[str, Any]) -> str:
     return f"{when} {row.get('need')} [{row.get('need_ref')}]: {why} ({row.get('reason')}, {passes} pass{'' if passes == 1 else 'es'})"
 
 
-__all__ = ["ALREADY_OFFERED", "DAY_FULL", "NAMED_WANT_WAITS", "NOT_FUNDED", "OPEN_NEED_THIS_WEEK", "REASONS", "REASON_WORDS", "REFUSALS_SHOWN",
+__all__ = ["ALREADY_OFFERED", "BEHIND_ANOTHER", "DAY_FULL", "NAMED_WANT_WAITS", "NOT_FUNDED", "OPEN_NEED_THIS_WEEK", "REASONS", "REASON_WORDS", "REFUSALS_SHOWN",
            "Refusal", "WANT_IN_A_TURN", "refusal_text"]

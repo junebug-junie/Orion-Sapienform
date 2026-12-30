@@ -600,7 +600,7 @@ class ThoughtSettings(BaseSettings):
     open_promises_cue_enabled: bool = Field(False, alias="THOUGHT_OPEN_PROMISES_CUE_ENABLED")
 
     # --- What Orion set for the start of their own runs (app/shown_choice_cue.py; design 2026-12-30) ---
-    # One line of record for stance_react on Juniper's own turns, only while something is set to short or off. Ships OFF
+    # One line of record for stance_react on Juniper's own turns, only while something is changed. Ships OFF
     # with Hub's HUB_CURIOSITY_SHOWN_CHOICE_ENABLED; false = the stance prompt as before.
     shown_choice_cue_enabled: bool = Field(False, alias="SHOWN_CHOICE_CUE_ENABLED")
 

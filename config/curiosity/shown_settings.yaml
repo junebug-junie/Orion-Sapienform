@@ -44,10 +44,10 @@ settings:
     sections: [continuation]
     # No "off": Orion decided on 2026-12-30 that this note always stays. Short never cuts the follow-up: see follow_up in shown.py.
     short:
-      - "The note is shown from its first sentence that starts with \"Next\" to its end. A note with no such sentence is shown whole, because code cannot tell which part of it is the follow-up."
-      - {only: graph, say: "The whole note is still in your graph. When you leave one, start what the next run should pick up with \"Next\"."}
+      - "The note is shown from its first \"Next:\" or \"Next run:\" to its end. A note with no such label is shown whole, because code cannot tell which part of it is the follow-up."
+      - {only: graph, say: "The whole note is still in your graph. When you leave one, start what the next run should pick up with \"Next:\"."}
     card:
-      short: "The note is shown from its first sentence that starts with \"Next\" to its end. A note with no such sentence is shown whole."
+      short: "The note is shown from its first \"Next:\" or \"Next run:\" to its end. A note with no such label is shown whole."
   last_runs:
     label: the list of your last runs
     card_label: the list of their last runs

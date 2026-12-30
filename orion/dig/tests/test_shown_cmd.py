@@ -94,9 +94,19 @@ def test_status_says_when_a_choice_ends_and_that_it_ended():
     assert f"off since 2026-12-30 12:00, ends {soon:%Y-%m-%d %H:%M} UTC." in text and "feed off until" in text
     past = [{**ROW, "set_at": T - timedelta(days=60), "until_at": T - timedelta(days=30)}]
     text = "\n".join(sh.status(rows=_rows(past))[0])
-    assert "normal since 2026-11-30 12:00. off ended by itself then, on the date you gave." in text
-    waiting = {"act_id": "act_2", "object_ref": "shown:last_runs", "test_before": "shown:short until:2027-01-20", "outcome_note": "", "set_at": T}
-    assert "last_runs short, to end 2027-01-20 00:00 UTC, filed" in "\n".join(sh.status(rows=_rows([], [waiting]))[0])
+    assert "normal since 2026-11-30 12:00. off reached the end date you gave." in text
+    waiting = {"act_id": "act_2", "object_ref": "shown:last_runs", "test_before": "shown:short until:2099-01-20", "outcome_note": "", "set_at": T}
+    assert "last_runs short, to end 2099-01-20 00:00 UTC, filed" in "\n".join(sh.status(rows=_rows([], [waiting]))[0])
+    late = {**waiting, "test_before": "shown:short until:2026-01-20"}
+    text = "\n".join(sh.status(rows=_rows([], [late]))[0])
+    assert "never started: last_runs short" in text and "not in force yet" not in text
+
+
+def test_an_undo_is_never_refused_for_its_reason():
+    for why, kept in (("ok", "ok"), ("x" * 300, "x" * S.WHY_MAX), ("  ", None)):
+        sent = []
+        lines, entry = sh.set_choice("feed", "normal", why, publish=sent.extend, now=T, session_id="c1", hub_reading=False)
+        assert entry["why"] == kept and len(sent) == 2 and any("only its start is kept" in t for t in lines) == (len(why) > S.WHY_MAX)
 
 
 def test_more_is_offered_only_where_there_is_more():

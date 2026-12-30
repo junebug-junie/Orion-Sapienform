@@ -106,7 +106,7 @@ def test_the_choice_the_reason_since_when_and_past_changes_and_nothing_to_press(
                   "no run has started with it yet"):
         expect(feed).to_contain_text(words)
     expect(feed).to_contain_text("Ends by itself 2099-01-20 00:00 UTC")
-    for words in ("Normal", "Short ended by itself then, on the date Orion gave.", "Orion's reason for it: “made-up end”"):
+    for words in ("Normal", "Short reached the end date Orion gave.", "Orion's reason for it: “made-up end”"):
         expect(page.locator('[data-shown-id="continue_note"]')).to_contain_text(words)
     expect(page.locator('[data-shown-id="last_runs"]')).to_contain_text("Normal")
     for words in ("Their earlier answer to the same question", "More", "what came of the run that wrote it"):

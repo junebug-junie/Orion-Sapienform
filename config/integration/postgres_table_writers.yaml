@@ -1524,7 +1524,7 @@ services:
     - name: public.orion_review_keepup_switch
       privileges: [INSERT, UPDATE, SELECT]
       ref: services/orion-hub/scripts/review_keepup_routes.py
-    # What Orion set for the start of their own runs, and the runs a choice changed (dig shown).
+    # What Orion set for the start of their own runs, and for each run what was in force and what it changed (dig shown).
     - name: public.orion_shown_choice
       privileges: [INSERT, UPDATE, SELECT]
       ref: services/orion-hub/scripts/shown_desk.py

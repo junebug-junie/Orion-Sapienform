@@ -1637,7 +1637,7 @@ def build_kickoff_prompt(
 ) -> str:
     """Assemble the whole invitation.
 
-    ``shown`` (orion.curiosity.shown.RunShown): what Orion set to short or off for the start of their own runs, and the
+    ``shown`` (orion.curiosity.shown.RunShown): what Orion set for the start of their own runs, and the
     section that says so. None (nothing ever changed, the switch off, or unreadable) is the usual prompt.
 
     ``prior_finding_bets`` (orion-hub curiosity_finding_bets.PriorFindingBet): settled finding bets for the

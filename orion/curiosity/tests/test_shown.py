@@ -213,10 +213,11 @@ def test_a_missing_reason_is_not_told_as_none_given():
 def test_short_never_cuts_the_follow_up_of_a_note():
     # made-up notes in the shapes Orion's real ones have
     assert S.follow_up(NOTE) == FOLLOW_UP                       # its end is far past any cut by length
-    assert S.follow_up("A is closed; next test is whether B holds. Then C.") == "next test is whether B holds. Then C."
+    assert S.follow_up("A is closed; next step: does B hold. Then C.") == "next step: does B hold. Then C."
     assert S.follow_up("A is closed.\nNext: B. Also open: C.") == "Next: B. Also open: C."
     assert S.follow_up("Next: B.") == "Next: B."
-    for whole in ("Two open ends. (1) who writes A. (2) whether B is read at all.", "Still open: what I read next to A.", "", "A " * 400):
+    for whole in ("Two open ends. (1) who writes A. (2) whether B is read at all.", "Still open: what I read next to A.", "", "A " * 400,
+                  "Follow the heat first. Next to that, the log is settled.", "Pull that thread again. Next time do not read B."):
         assert S.follow_up(whole) == whole, whole               # no such sentence: whole, never a guess
 
 
@@ -250,7 +251,7 @@ def test_a_choice_ends_by_itself_for_the_prompt_and_the_stance_line_alike():
     after = S.choices_in_force(rows, now=END)
     shown = S.run_shown(after, {})
     assert after["feed"] == S.Choice("feed", "normal", END, "made up", None, "off") and shown.levels == {"last_runs": "short"}
-    assert 'normal since 2027-01-20 00:00Z. off ended by itself then, on the date you gave. Your reason for it: "made up"' in "\n".join(
+    assert 'normal since 2027-01-20 00:00Z. off reached the end date you gave. Your reason for it: "made up"' in "\n".join(
         shown.section("investigate", graph=True))
     assert "feed" not in S.stance_line(after) and "last runs: short" in S.stance_line(after)
     assert after["last_runs"].until is None                     # no date: it stands
@@ -356,6 +357,7 @@ def test_in_force_is_never_told_as_applied_and_the_rest_is_said_with_its_reason(
     def held(how, n, **kw):
         return [{**r, "held": how} for r in _scored("after", n, 0.9, nearest="own_recent", **kw)]
 
+    assert "2 still had an earlier choice for this, not this one" in " ".join(S.what_happened_since(held("earlier", 2)))
     gaps = held("no_record", 3) + held("unread", 2) + held("late", 1) + held("as_usual", 1)
     lines = S.what_happened_since(gaps)
     assert lines[0] == "Since then: no curiosity run is known to have had it applied."
@@ -366,9 +368,41 @@ def test_in_force_is_never_told_as_applied_and_the_rest_is_said_with_its_reason(
     assert "10 curiosity runs with it applied" in text and "0 of 10 since, 0 of 10 before" in text      # the gaps are in no count
     assert "in no count here" in text and "0.40 over 10 runs since" in text
     assert "2 before while an earlier choice was in force, with no record" in text
+    # one whose question is not stored is not known, and is never told as "no run has started"
+    assert "1 finished with no record" in " ".join(S.what_happened_since(held("no_record", 1, line="self_inquiry")))
     # a trial's sitting with no record is not a gap: no choice could change it
     assert S.what_happened_since(held("no_record", 2, line="self_inquiry", ref="self_question:anatomy.made_of")) == [
         "Since then: no run has started with it yet."]
+
+
+def test_a_run_with_no_score_reads_the_same_from_psql_as_from_hub():
+    blank = {"side": "after", "line": "investigate", "held": "applied", "question_ref": "", "novelty": "", "nearest": ""}     # psql gives "" for NULL
+    assert S.what_happened_since([blank]) == S.what_happened_since([{**blank, "question_ref": None, "novelty": None, "nearest": None}])
+
+
+def _changed(levels, *, view=None, now=NOW, feed_on=True, graph=True, previous=None, **more):
+    shown = replace(_shown(levels), **more)
+    return shown.really_changed(view=view or _view(), now=now, feed_on=feed_on, graph_enabled=graph, previous=previous).levels
+
+
+def test_only_what_really_changed_the_run_is_applied():
+    plain = replace(_view(), continuation=TurnOutcome("r0", True, "made-up note with no label", False, ""))
+    note, unread = {"continue_note": "short"}, WorldviewSnapshot(unavailable_reason="made up")
+    assert _changed(note) == note
+    assert _changed(note, view=plain) == _changed(note, view=unread) == _changed(note, graph=False) == _changed(note, view=WorldviewSnapshot()) == {}
+    runs, two = {"last_runs": "short"}, replace(_view(), recent_runs=_view().recent_runs[:2])
+    assert _changed(runs) == runs and _changed(runs, view=two) == {}
+    assert _changed({"last_runs": "off"}, view=two) == {"last_runs": "off"} and _changed({"last_runs": "off"}, view=WorldviewSnapshot()) == {}
+    longer = {"last_runs": "more"}
+    assert _changed(longer) == {} and _changed(longer, runs=tuple(_view().recent_runs), outcomes={}) == longer
+    cut = NOW.model_copy(update={"dropped_by_total_cap": 3})
+    assert _changed({"feed": "short"}, now=cut) == {"feed": "short"}
+    assert _changed({"feed": "short"}) == _changed({"feed": "short"}, now=None) == _changed(FEED_OFF, now=None, feed_on=False) == {}
+    assert _changed(FEED_OFF, now=None) == FEED_OFF
+    long, small = PreviousLivedAnswer(content=ANSWER, evidence=[]), PreviousLivedAnswer(content="made-up small answer", evidence=[])
+    for level, previous, applied in (("short", long, True), ("short", small, False), ("off", small, True), ("off", None, False), ("more", small, False)):
+        assert bool(_changed({"previous_answer": level}, previous=previous)) is applied, (level, previous)
+    assert _changed({"previous_answer": "more"}, previous=small, outcomes={}) == {"previous_answer": "more"}
 
 
 # --- more -----------------------------------------------------------------------------------------

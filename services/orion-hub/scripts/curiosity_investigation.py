@@ -2049,6 +2049,14 @@ class CuriosityInvestigation:
             run_ids.append(previous_run_id)
         return replace(shown, outcomes=await self._shown_desk.outcomes(run_ids)) if run_ids else shown
 
+    def _really_changed(self, shown: Optional[RunShown], *, view: Any, now: Any, previous: Any = None) -> Optional[RunShown]:
+        """For the run's row only: what was in force and changed nothing in this run is not counted as applied."""
+        if shown is None:
+            return None
+        reader = self._now_reader
+        return shown.really_changed(view=view, now=now, previous=previous, graph_enabled=bool(self.graph_enabled),
+                                    feed_on=reader is not None and bool(reader.enabled))
+
     def _record_shown(self, run_id: str, line: str, shown: Optional[RunShown]) -> None:
         """In the background: the run's start does not wait for its row in the count."""
         if self._shown_desk is None:
@@ -3746,7 +3754,7 @@ class CuriosityInvestigation:
             readable_tables=await self._read_readable_tables(),
             shown=shown,
         )
-        self._record_shown(run_id, LINE_INVESTIGATE, shown)
+        self._record_shown(run_id, LINE_INVESTIGATE, self._really_changed(shown, view=view, now=now_read))
         logger.info("curiosity_personality_cue run=%s %s", run_id, cue_status(personality_cue))
         if juniper_answers:
             logger.info("curiosity_juniper_answers_shown run=%s asks=%s", run_id,
@@ -5798,7 +5806,7 @@ class CuriosityInvestigation:
             current_gists=await self._read_current_gists_for_prompt(run_id),
             shown=shown,
         )
-        self._record_shown(run_id, LINE_SELF_INQUIRY, shown)
+        self._record_shown(run_id, LINE_SELF_INQUIRY, self._really_changed(shown, view=view, now=now_read, previous=previous_lived))
         # The run id the previous-definition section actually rendered.
         rendered_prior = rendered_definition_run_id(
             latest,

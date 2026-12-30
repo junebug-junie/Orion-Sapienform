@@ -261,7 +261,7 @@ CONTEXT_PROVENANCE_REGISTRY: dict[str, ContextKeyProvenance] = {
         _entry(
             "shown_choice",
             "derived_summary",
-            "What Orion set to short or off for the start of their own curiosity and self-inquiry runs: one line, no "
+            "What Orion set for the start of their own curiosity and self-inquiry runs: one line, no "
             "LLM, out of the choices they made with `dig shown` (orion/curiosity/shown.py stance_line), with their reason. Set by "
             "orion-thought for stance_react on Juniper's turns (app/shown_choice_cue.py).",
         ),

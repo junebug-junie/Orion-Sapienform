@@ -1,7 +1,7 @@
 """One line for the stance step: what Orion set for the start of their own curiosity and self-inquiry runs.
 
 Design: docs/superpowers/specs/2026-12-30-orion-sets-what-they-are-shown-design.md, part C. So that a reply can be true
-if it comes up. The line is a record and asks for nothing. Only while something is set to short or off, and only on
+if it comes up. The line is a record and asks for nothing. Only while something is changed, and only on
 Juniper's own turns: the stance step also runs before Orion's own sittings, and some of those are in a trial (issue #5679)
 whose prompts must stay the same.
 

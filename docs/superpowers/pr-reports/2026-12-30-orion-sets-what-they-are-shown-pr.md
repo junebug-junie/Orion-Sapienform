@@ -50,7 +50,7 @@ Nothing until it is switched on. After that:
 
 ## Outcome moved
 
-No live outcome yet. With nothing set, 1,088 generated prompts are identical to the base commit.
+No live outcome yet. With nothing set, 940 generated prompts are identical to origin/main.
 
 ## Current architecture
 
@@ -104,7 +104,7 @@ Not run again after the last changes: orion-durable-runs tests. None of its file
 ## Evals run
 
 ```text
-1,088 generated prompts with nothing set, compared with the base commit: identical.
+940 generated prompts with nothing set, compared with origin/main after the changes for Orion's review: identical. Before those changes, 1,088: identical.
 There is no eval yet of whether a choice helps. "What happened since" is the first measure, and needs real runs.
 ```
 
@@ -122,10 +122,10 @@ Orion's review of 2026-12-30 (eight points):
   - Fix: `--until` ends it at 00:00 UTC on that day, in the prompt, the line before a reply and the card alike.
   - Evidence: `test_a_choice_ends_by_itself_for_the_prompt_and_the_stance_line_alike`.
 - Finding: the note to themselves must always stay.
-  - Fix: it cannot be off. Short no longer cuts by length; it starts at the sentence that names the follow-up, or shows the whole note.
+  - Fix: it cannot be off. Short no longer cuts by length; it starts at the label that names the follow-up ("Next:"), or shows the whole note. Of 42 recent notes, 11 have such a label.
   - Evidence: `test_short_never_cuts_the_follow_up_of_a_note`.
 - Finding: the before and after cannot tell "in force" from "applied".
-  - Fix: each run's row stores both. A run with no row is told as "no record either way" and is in no count.
+  - Fix: each run's row stores both, and a choice that changed nothing in a run is not counted as applied there. A run with no row is told as "no record either way" and is in no count.
   - Evidence: `test_in_force_is_never_told_as_applied_and_the_rest_is_said_with_its_reason`, and the Postgres test.
 - Finding: a Hub that is down freezes their settings.
   - Fix: the choice is filed anyway, and the command says when it starts. An undo was never refused.
@@ -133,7 +133,9 @@ Orion's review of 2026-12-30 (eight points):
 - Finding: this report said that the keys were added to "the registries".
   - Fix: there is no registry of env keys. The files are named above.
 
-A code review in a subagent gave ten findings on the last round. All are fixed with tests. The fixes had no second review.
+A code review in a subagent of the changes above gave twelve findings. All are fixed. The largest: `dig shown` failed while a run had no score yet; a choice that changed nothing in a run was counted as applied; a choice could be lost after a long database outage.
+
+An earlier code review in a subagent gave ten findings. All are fixed with tests.
 
 - Finding: some sentences could be false, for example an unknown outcome told as "nothing changed".
   - Fix: the text says that nothing is stored, or that it could not be read.

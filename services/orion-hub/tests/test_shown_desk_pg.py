@@ -105,10 +105,11 @@ async def test_a_choice_from_the_act_to_the_run_and_back():
             # in force and not applied, each in its own way
             await scored("quiet", now, 0.99, "finding:made-up-id")                              # finished, and no row at all
             await conn.execute("INSERT INTO orion_shown_run (run_id, line, levels, in_force) VALUES ('u', 'investigate', '{}', NULL), "
-                               "('l', 'investigate', '{}', '{}'), ('a', 'investigate', '{}', '{\"feed\": \"off\"}')")
+                               "('l', 'investigate', '{}', '{}'), ('a', 'investigate', '{}', '{\"feed\": \"off\"}'), "
+                               "('e', 'investigate', '{\"feed\": \"short\"}', '{\"feed\": \"short\"}')")
             text = _text(await again.for_run("r3"))
             for words in ("1 finished with no record either way", "1 started while Hub could not read", "1 started before Hub had it",
-                          "1 had nothing for it to change"):
+                          "1 had nothing for it to change", "1 still had an earlier choice"):
                 assert words in text, words
             assert "Since then: 11 curiosity runs with it applied." in text and "2 of 6 since, 0 of 10 before" in text
             assert "5 since and 0 before with no nearest writing stored, or one with no date" in text
@@ -134,6 +135,11 @@ async def test_a_choice_from_the_act_to_the_run_and_back():
             held = await conn.fetch(since_sql(Choice("feed", "off", now + timedelta(seconds=1))))
             by_side = [(r["side"], r["held"]) for r in held]
             assert by_side.count(("before", "no_record")) == 1 and ("before", "applied") in by_side
+            # it ended before the finding was written, and the run can have begun before that: still not known
+            await conn.execute("UPDATE orion_shown_choice SET until_at = $1 WHERE level = 'off'", now - timedelta(hours=1, minutes=30))
+            held = await conn.fetch(since_sql(Choice("feed", "off", now + timedelta(seconds=1))))
+            assert [(r["side"], r["held"]) for r in held].count(("before", "no_record")) == 1
+            await conn.execute("UPDATE orion_shown_choice SET until_at = NULL")
 
             card = await again.card()
             assert card["changed"] == 0 and card["history_total"] == 2 and card["history"][0]["level"] == "normal"

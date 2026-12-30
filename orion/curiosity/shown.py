@@ -243,13 +243,17 @@ def choices_in_force(rows: Iterable[Mapping[str, Any]], settings: Optional[Setti
 
 # --- what happened since ------------------------------------------------------------------------
 
+RUN_HOURS = 6      # the longest of 385 runs in the 30 days to 2026-12-30 took 5 hours from its start to its finding record
+
+
 def since_sql(choice: Choice, settings: Optional[Settings] = None) -> str:
     """One read for ``what_happened_since``: side, line, question_ref, novelty, nearest, held. "after" is every run since the choice
     began. "before" is the scored runs of the days before it that had the setting normal.
 
-    ``held``: in force and applied are two things. applied: the run's row says this level was applied (before: it was normal).
-    as_usual: Hub knew the choice and this run could not follow it. late: Hub had read the choices and this one was not there yet.
-    unread: Hub could not read them, so the run was a usual one. no_record: a finished run with no row at all, so nobody knows.
+    ``held``: in force and applied are two things. applied: the run's row says this level changed it (before: it was normal).
+    as_usual: Hub knew the choice and it changed nothing in this run. earlier: an earlier choice for this setting was applied. late: Hub
+    had read the choices and this one was not there yet. unread: Hub could not read them, so the run was a usual one. no_record: a finished run with no row at all, so nobody knows. A finding record is written when the run ends, so a run without a row can have begun up to RUN_HOURS before it: a
+    "before" run is a no_record when a choice was in force at any time in those hours.
 
     ``nearest``: what the run's nearest earlier writing is (curiosity_finding_register.nearest_ref, "<kind>:<key>"). own_recent: a
     finding or answer of Orion's from the ``own_days`` before this run. other: older, or a belief or a letter. undated: a finding or
@@ -261,9 +265,13 @@ def since_sql(choice: Choice, settings: Optional[Settings] = None) -> str:
     at = f"'{choice.since.astimezone(timezone.utc).isoformat()}'::timestamptz"
     lines = ", ".join(f"'{ln}'" for ln in LINE_NAMES if settings.in_run(choice.setting, ln)) or "NULL"
     return f"""
-WITH runs AS (
+WITH held AS (
+  SELECT c.level, c.set_at, c.until_at, lead(c.set_at) OVER (ORDER BY c.set_at, c.choice_id) AS next_at
+  FROM orion_shown_choice c WHERE c.setting = '{choice.setting}'),
+runs AS (
   SELECT 'after' AS side, r.line, r.run_id,
     CASE WHEN r.levels ->> '{choice.setting}' = '{choice.level}' THEN 'applied' WHEN r.in_force IS NULL THEN 'unread'
+         WHEN r.levels ->> '{choice.setting}' IS NOT NULL THEN 'earlier'
          WHEN r.in_force ->> '{choice.setting}' = '{choice.level}' THEN 'as_usual' ELSE 'late' END AS held
   FROM orion_shown_run r WHERE r.shown_at >= {at} AND r.line IN ({lines})
   UNION ALL
@@ -272,8 +280,8 @@ WITH runs AS (
   UNION ALL
   SELECT 'before', f.line, f.run_id,
     CASE WHEN EXISTS (SELECT 1 FROM orion_shown_run r WHERE r.run_id = f.run_id) THEN 'applied'
-         WHEN (SELECT c.level <> 'normal' AND coalesce(c.until_at > f.created_at, true) FROM orion_shown_choice c
-               WHERE c.setting = '{choice.setting}' AND c.set_at <= f.created_at ORDER BY c.set_at DESC, c.choice_id DESC LIMIT 1)
+         WHEN EXISTS (SELECT 1 FROM held c WHERE c.level <> 'normal' AND c.set_at <= f.created_at
+                      AND least(c.until_at, c.next_at, 'infinity') > f.created_at - interval '{RUN_HOURS} hours')
          THEN 'no_record' ELSE 'applied' END
   FROM curiosity_finding_register f
   WHERE f.created_at < {at} AND f.created_at >= {at} - interval '{int(settings.before_days)} days'
@@ -297,7 +305,8 @@ def _count(n: int, noun: str) -> str:
 
 
 _NOT_COUNTED = {
-    "as_usual": "had nothing for it to change or could not follow it, so they were as usual",
+    "as_usual": "had nothing for it to change or could not follow it, so they were as usual (the count before cannot leave such runs out)",
+    "earlier": "still had an earlier choice for this, not this one",
     "late": "started before Hub had it, so they were as usual",
     "unread": "started while Hub could not read the choices, so they were as usual",
     "no_record": "finished with no record either way: this was switched off in Hub, the record could not be written, or the run started before the choice",
@@ -320,8 +329,11 @@ def what_happened_since(rows: Iterable[Mapping[str, Any]], settings: Optional[Se
         if key[0] not in LINE_NAMES:
             continue
         ref, held = str(r.get("question_ref") or ""), str(r.get("held") or "applied")
-        if (key[1] == "before" or held == "no_record") and key[0] == "self_inquiry" and (
-                not ref.startswith("self_question:") or untouched_question(ref.partition(":")[2], settings)):
+        known_question = ref.startswith("self_question:")
+        never = known_question and untouched_question(ref.partition(":")[2], settings)
+        if held == "no_record" and key == ("self_inquiry", "after") and never:
+            continue                                   # no choice could change it
+        if key == ("self_inquiry", "before") and (never or not known_question):
             fixed[key] = fixed.get(key, 0) + 1         # not known to be a run that a choice can change: no comparison
             continue
         if held != "applied":
@@ -330,7 +342,7 @@ def what_happened_since(rows: Iterable[Mapping[str, Any]], settings: Optional[Se
         ran[key] = ran.get(key, 0) + 1
         if r.get("nearest"):
             nearest.setdefault(key, []).append(str(r["nearest"]))
-        if r.get("novelty") is not None:
+        if r.get("novelty") not in (None, ""):         # psql (dig shown) gives "" for a run that has no score
             scores.setdefault(key, []).append(float(r["novelty"]))
     out, days = [], settings.before_days
     for line, name in LINE_NAMES.items():
@@ -467,6 +479,26 @@ class RunShown:
             return None
         return self.outcomes.get(run_id, (NO_QUESTION, NO_OUTCOME))
 
+    def really_changed(self, *, view: Any, now: Any, feed_on: bool, graph_enabled: bool, previous: Any = None) -> "RunShown":
+        """This run once its prompt is written: ``levels`` keeps only the settings that changed something in it. The rest were in
+        force and not applied (a note short enough already, an answer that does not exist, a feed nobody could read). ``view``: the
+        worldview as read. ``previous``: the last answer. A feed that is off counts as applied: nobody asked what was in it."""
+        read = graph_enabled and view is not None and not view.is_unavailable
+        seen = shown_view(view, self)
+        answer = " ".join(str(getattr(previous, "content", "") or "").split()) if graph_enabled else ""
+        cap = self.limit("previous_lived", "answer_chars")
+        changed = {
+            "continuation": read and view.continuation is not None and view.continuation.continue_line and seen.continuation != view.continuation,
+            "thread": read and max(len(view.recent_runs), len(seen.recent_runs)) >= 2 and (
+                seen.recent_runs != view.recent_runs or (self.level("thread") == MORE and self.outcomes is not None)),
+            "now": feed_on if self.level("now") == OFF else bool(now is not None and now.dropped_by_total_cap),
+            "previous_lived": bool(answer) and (len(answer) > cap if cap is not None else self.level("previous_lived") == OFF
+                                                or self.outcomes is not None),
+        }
+        settings = self.settings or load_settings()
+        return replace(self, levels={sid: lv for sid, lv in self.levels.items()
+                                     if any(changed.get(s, True) for s in settings.settings[sid].sections)})
+
     def fell_back(self, section: str) -> "RunShown":
         """This run could not shorten a section: it is a normal one there, and part A says that and nothing else about it."""
         setting = self._setting(section)
@@ -530,7 +562,7 @@ def end_words(choice: Choice) -> str:
 def reason_words(choice: Choice) -> str:
     """Orion's reason. Short and off cannot be set without one, so a missing one there was lost or is still on its way."""
     if choice.ended:
-        return f"{choice.ended} ended by itself then, on the date you gave." + (f' Your reason for it: "{choice.why}"' if choice.why else "")
+        return f"{choice.ended} reached the end date you gave." + (f' Your reason for it: "{choice.why}"' if choice.why else "")
     if choice.why:
         return f'Your reason: "{choice.why}"'
     return "Your reason has not reached the table." if choice.changed else "You gave no reason."
@@ -569,12 +601,12 @@ def run_shown(choices: Mapping[str, Choice], since: Mapping[str, Sequence[str]],
                     choices=dict(choices), since=dict(since), settings=settings)
 
 
-# Where a sentence that starts with "Next" begins.
-_NEXT = re.compile(r"(?:^|(?<=[.!?;])\s+|\n\s*)(?=[(\[\"'*-]*next\b)", re.IGNORECASE)
+# Where a sentence that opens with a label like "Next:" or "Next run:" begins. Only a label: "Next to that, ..." names no follow-up.
+_NEXT = re.compile(r"(?:^|(?<=[.!?;])\s+|\n\s*)(?=[(\[\"'*-]*next(?: \w+){0,2} ?:)", re.IGNORECASE)
 
 
 def follow_up(note: str) -> str:
-    """A note from its first sentence that starts with "Next" to the end. A note with no such sentence comes back whole: which
+    """A note from its first label like "Next:" or "Next run:" to the end. A note with no such label comes back whole: which
     part of it is the follow-up is then not something code can tell, and a cut would drop it (Orion, 2026-12-30)."""
     found = _NEXT.search(note)
     return note[found.end():].strip() if found else note

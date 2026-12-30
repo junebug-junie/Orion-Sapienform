@@ -104,6 +104,15 @@ def test_a_choice_past_its_end_date_is_a_usual_run_and_the_card_says_it_ended():
     assert body["history"][0]["until"] == body["current"][0]["since"] == (T - timedelta(days=30)).isoformat()
 
 
+def test_after_an_outage_of_the_pool_the_copy_reaches_back_in_full():
+    conn = _Conn([ROW])
+    pool = SimpleNamespace(acquire=lambda: conn)
+    desk = D.ShownDesk(pool_provider=lambda: pool)
+    asyncio.run(desk.for_run("r1"))
+    pool = None
+    assert desk._synced_once and asyncio.run(desk.for_run("r2")) is None and not desk._synced_once
+
+
 def test_after_a_failed_copy_the_next_one_reaches_back_in_full():
     seen = []
 
@@ -229,7 +238,10 @@ class _Desk:
 class _Now:
     """The feed's reader. ``cap``: the most items the service serves; an old service ignores ``limit``."""
 
-    timeout_sec, enabled = 1.0, False      # not enabled: the turn's end posts no cites from here
+    timeout_sec, enabled = 1.0, True
+
+    async def record_turn_cites(self, *a, **k):
+        return None
 
     def __init__(self, knows_limit=True) -> None:
         self.limits, self.knows_limit = [], knows_limit
@@ -238,7 +250,7 @@ class _Now:
         self.limits.append(kw.get("limit"))
         n = kw["limit"] if kw.get("limit") and self.knows_limit else 9
         return parse_now({"shown_id": "s", "reader_organ": "curiosity", "reader_run_ref": run_id, "since": T.isoformat(), "as_of": T.isoformat(),
-                          "candidates": 9, "max_items": n, "items": [
+                          "candidates": 9, "max_items": n, "dropped_by_total_cap": 9 - n, "items": [
                               {"event_id": f"visual_run:p{i}", "organ": "painting", "source_kind": "visual_run", "label": f"made-up {i}",
                                "occurred_at": T.isoformat(), "salience": 0.9, "surprise_nats": None, "related_refs": []} for i in range(n)]})
 

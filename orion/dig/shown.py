@@ -51,9 +51,11 @@ class ShownError(Exception):
 
 def _why(why: Optional[str], *, needed: bool) -> Optional[str]:
     text = " ".join(str(why or "").split())
+    if not needed:                 # an undo is never refused, so not for its reason either
+        return text[:S.WHY_MAX].strip() or None
     if needed and not text:
         raise ShownError(f'say why in your own words: --why "<{S.WHY_MIN}-{S.WHY_MAX} characters>"')
-    if text and not S.WHY_MIN <= len(text) <= S.WHY_MAX:
+    if not S.WHY_MIN <= len(text) <= S.WHY_MAX:
         raise ShownError(f"--why takes {S.WHY_MIN}-{S.WHY_MAX} characters (got {len(text)})")
     return text or None
 
@@ -131,6 +133,8 @@ def set_choice(setting: str, level: str, why: Optional[str], *, until: Optional[
     if level != S.NORMAL:
         lines.append(f"It ends by itself at {end:%Y-%m-%d %H:%M} UTC. A run that starts from then on is as usual." if end else
                      "It has no end date: it stands until you change it.")
+    if level == S.NORMAL and words and words != " ".join(str(why).split()):
+        lines.append(f"Your reason was longer than {S.WHY_MAX} characters, so only its start is kept.")
     if entry.get("act_error") and words:       # the open reached the ledger, the close with the words did not
         lines.append("Your choice reached the ledger and your reason did not. Set it again to give the reason.")
     later = "Filed on your ledger. "
@@ -209,6 +213,9 @@ def status(*, rows: Rows) -> tuple[list[str], dict]:
             waiting = []
             payload["waiting_error"] = str(exc)[:300]
         for w in waiting:
+            if w[7] and w[7] <= datetime.now(timezone.utc):
+                lines.append(f"  never started: {w[1]} {w[2]}, filed {_at(w[6].isoformat())}. Its end date passed before Hub read it.")
+                continue
             lines.append(f"  not in force yet: {w[1]} {w[2]}{f', to end {w[7]:%Y-%m-%d %H:%M} UTC' if w[7] else ''}, filed {_at(w[6].isoformat())}. Hub has not copied it. If this "
                          "stays for more than a few minutes, Hub is not reading these choices, and your runs are as usual.")
         payload["waiting"] = [list(map(str, w)) for w in waiting]

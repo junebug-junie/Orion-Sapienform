@@ -45,7 +45,7 @@
                         LEVEL_WORDS[c.level] || c.level));
     card.appendChild(head);
     card.appendChild(el(doc, "div", "text-xs text-gray-300", "Since " + when(c.since) + (c.until ? ". Ends by itself " + when(c.until) : "")));
-    if (c.ended) card.appendChild(el(doc, "div", "text-xs text-gray-200", (LEVEL_WORDS[c.ended] || c.ended) + " ended by itself then, on the date Orion gave."));
+    if (c.ended) card.appendChild(el(doc, "div", "text-xs text-gray-200", (LEVEL_WORDS[c.ended] || c.ended) + " reached the end date Orion gave."));
     card.appendChild(el(doc, "div", "text-xs text-gray-200", c.why && c.ended ? "Orion's reason for it: “" + c.why + "”" : c.why ? "Orion's reason: “" + c.why + "”" : c.level === "normal" ? "Orion gave no reason." : "Orion's reason has not reached the table."));
     if (c.means) card.appendChild(el(doc, "div", "text-xs text-gray-300", c.means));
     (c.since_then || []).forEach(function (t) { card.appendChild(el(doc, "div", "text-xs text-gray-400", t)); });

@@ -74,6 +74,7 @@ class ShownDesk:
             try:
                 await asyncio.wait_for(self._with_conn(self._copy), timeout=self.timeout_sec)
             except Exception as exc:  # noqa: BLE001 -- the next minute tries again, and so does the next run
+                self._synced_once = False      # after an outage the copy reaches back in full: no choice is lost
                 logger.warning("shown_choice_unreadable step=copy err=%s: %s", type(exc).__name__, str(exc)[:200])
             await asyncio.sleep(SYNC_EVERY_SEC)
 
@@ -85,8 +86,7 @@ class ShownDesk:
             return await fn(conn)
 
     async def _copy(self, conn: Any) -> None:
-        days, self._synced_once = SYNC_DAYS if self._synced_once else SYNC_FIRST_DAYS, False
-        acts = await conn.fetch(ACTS_SQL, days)        # one that fails makes the next reach back in full: no choice is lost
+        acts = await conn.fetch(ACTS_SQL, SYNC_DAYS if self._synced_once else SYNC_FIRST_DAYS)
         for act in acts:
             row = S.choice_from_act(dict(act))
             if row is None:
@@ -130,6 +130,7 @@ class ShownDesk:
             return S.run_shown(choices, await self._since(choices))
         except Exception as exc:  # noqa: BLE001
             self.unread.append(run_id)
+            self._synced_once = False
             logger.warning("shown_choice_unreadable step=run run=%s err=%s: %s", run_id, type(exc).__name__, str(exc)[:200])
             return None
 
@@ -143,9 +144,10 @@ class ShownDesk:
         return {str(r["run_id"]): S.run_outcome(dict(r)) for r in rows}
 
     async def record_run(self, run_id: str, line: str, shown: Optional[S.RunShown]) -> None:
-        """One row for a run once Orion ever set anything: what was in force when it started, and what was applied in it. They are two
-        columns because they can differ. in_force NULL: Hub could not read the choices, so the run was a usual one. No row: not
-        known. Nothing is written while nothing was ever set, or for a question whose run is never changed. Never raises."""
+        """One row for a run once Orion ever set anything: what was in force when it started, and what it really changed
+        (``RunShown.really_changed``). They are two columns because they can differ. in_force NULL: Hub could not read the choices, so
+        the run was a usual one, and Hub cannot know whether anything was ever set. No row: not known. Nothing is written when the
+        choices were read and nothing was ever set, or for a question whose run is never changed. Never raises."""
         settings = S.load_settings()
         if shown is None and run_id not in self.unread:
             return

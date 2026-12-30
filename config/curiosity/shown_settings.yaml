@@ -107,6 +107,7 @@ untouched_questions:
   anatomy.made_of: "the trial of issue #5679 needs its prompt to stay the same"
 
 # "What happened since". A run's nearest earlier writing counts as its own recent work when it is a finding or an answer of Orion's
-# from the `own_days` before that run. Fewer runs than `min_scored_runs` on either side is too few to compare: 10 came in
-# two days, and at 30 a difference has to be about 0.2 in shares, or 0.02 in novelty, to be more than twice its standard error.
-since: {min_scored_runs: 30, before_days: 30, own_days: 14}
+# from the `own_days` before that run. `before_days`: how far back "before" goes. `run_hours`: a run with no row of its own can have
+# begun this long before its finding record. The longest of 385 runs in the 30 days to 2026-12-30 took 5 hours. If runs get longer
+# than this, raise it: a run that began under an earlier choice would else be taken for one at normal.
+since: {run_hours: 6, before_days: 30, own_days: 14}

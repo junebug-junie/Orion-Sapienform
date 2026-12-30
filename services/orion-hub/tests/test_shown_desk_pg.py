@@ -75,7 +75,7 @@ async def test_a_choice_from_the_act_to_the_run_and_back():
             shown = await again.for_run("r2")
             text = _text(shown)
             assert shown.levels == {"feed": "off"} and 'Your reason: "made-up reason"' in text
-            assert "Since then: 1 curiosity run began with it in force." in text and "0 of 0 since" in text and "Too few" in text
+            assert "Since then: 1 curiosity run began with it in force." in text and "0 of 0 since" in text
 
             cols = {r["column_name"]: r for r in await conn.fetch(
                 "SELECT column_name, data_type, is_nullable, column_default FROM information_schema.columns "
@@ -91,18 +91,19 @@ async def test_a_choice_from_the_act_to_the_run_and_back():
                 await conn.execute(f"INSERT INTO curiosity_finding_register ({', '.join(keys)}) VALUES "
                                    f"({', '.join(f'${i + 1}' for i in range(len(keys)))})", *row.values())
 
-            async def wrote(ref, run_id):              # a finding's key is its own id, so its run is only in this table
-                await conn.execute("INSERT INTO curiosity_novelty_corpus (ref, text_sha256, kind, run_id, embed_model, embedding) "
-                                   "VALUES ($1, $2, $3, $4, 'x', '{}')", ref, uuid4().hex, ref.partition(":")[0], run_id)
+            async def wrote(ref, days_ago):            # when it was first stored; written_at stays empty, as it is live
+                await conn.execute("INSERT INTO curiosity_novelty_corpus (ref, text_sha256, kind, embed_model, embedding, created_at) "
+                                   "VALUES ($1, $2, $3, 'x', '{}', $4)", ref, uuid4().hex, ref.partition(":")[0], now - timedelta(days=days_ago))
 
-            for ref, run_id in (("finding:made-up-id", "old0"), ("finding:made-up-id", "old0"), ("finding:very-old", "ancient"), ("finding:lost", "nowhere")):
-                await wrote(ref, run_id)               # the same finding twice (its text changed) is still one run
+            # one of a self-definition run dates like any other, and one stored again when its text changed keeps its first date
+            for ref, days_ago in (("self_definition:made-up", 3), ("finding:very-old", 60), ("finding:very-old", 1), ("prior:p1", 1)):
+                await wrote(ref, days_ago)
             for i in range(30):
                 await scored(f"old{i}", now - timedelta(days=3), 0.6, "finding:very-old")
                 await again.record_run(f"new{i}", "investigate", shown)
-                await scored(f"new{i}", now, 0.4, ["finding:made-up-id", "finding:very-old", "prior:p1", "finding:lost", None][i % 5])
+                await scored(f"new{i}", now, 0.4, ["self_definition:made-up", "finding:very-old", "prior:p1", "finding:lost", None][i % 5])
             await scored("ancient", now - timedelta(days=60), 0.9, None)
-            # in force and not applied, each in its own way
+            # not known to have had it, each in its own way
             await scored("quiet", now, 0.99, "finding:made-up-id")                              # finished, and no row at all
             await conn.execute("INSERT INTO orion_shown_run (run_id, line, levels, in_force) VALUES ('u', 'investigate', '{}', NULL), "
                                "('l', 'investigate', '{}', '{}'), ('a', 'investigate', '{}', '{\"feed\": \"off\"}'), "
@@ -112,10 +113,10 @@ async def test_a_choice_from_the_act_to_the_run_and_back():
                           "1 still had an earlier choice"):
                 assert words in text, words
             assert "Since then: 32 curiosity runs began with it in force. It changed something in 31 of them." in text
-            assert "(runs with a finding record): 30 since, and 30 in the 30 days before" in text
+            assert "Runs with a finding record: 30 since, and 30 in the 30 days before" in text
             assert "6 of 18 since, 0 of 30 before" in text and "2 since with no finding record" in text
-            assert "12 since and 0 before with no nearest writing stored, or one with no date" in text
-            assert "average 0.400, spread 0.000, over 30 runs since; average 0.600, spread 0.000, over 30 before" in text and "does not show the cause" in text
+            assert "12 since and 0 before with no nearest writing stored" in text
+            assert "average 0.400, spread 0.000, over 30 runs since; average 0.600, spread 0.000, over 30 runs before" in text and "does not show the cause" in text
 
             # what "more" says came of a run: every column exists, and a run with nothing stored says so
             await conn.execute("CREATE TABLE curiosity_self_questions (question_id text, text text)")
@@ -152,7 +153,7 @@ async def test_a_choice_from_the_act_to_the_run_and_back():
             await conn.execute("UPDATE curiosity_finding_register SET created_at = $1 WHERE run_id = 'quiet'", now - timedelta(hours=1))
             held = await conn.fetch(since_sql(Choice("feed", "off", now + timedelta(seconds=1))))
             by_side = [(r["side"], r["held"]) for r in held]
-            assert by_side.count(("before", "no_record")) == 1 and ("before", "applied") in by_side
+            assert by_side.count(("before", "no_record")) == 1 and ("before", "at_normal") in by_side
             # it ended before the finding was written, and the run can have begun before that: still not known
             await conn.execute("UPDATE orion_shown_choice SET until_at = $1 WHERE level = 'off'", now - timedelta(hours=1, minutes=30))
             held = await conn.fetch(since_sql(Choice("feed", "off", now + timedelta(seconds=1))))
@@ -165,7 +166,7 @@ async def test_a_choice_from_the_act_to_the_run_and_back():
             await _file(conn, "last_runs", "short", "made up", now, until="2099-01-20")
             assert (await again.for_run("r6")).levels == {"last_runs": "short"}
             kept = [dict(r) for r in await conn.fetch(CHOICE_ROWS_SQL)]
-            assert choices_in_force(kept, now=datetime(2099, 1, 20, tzinfo=timezone.utc))["last_runs"].ended == "short"
+            assert choices_in_force(kept, now=datetime(2099, 1, 21, 7, tzinfo=timezone.utc))["last_runs"].ended == "short"
             await conn.execute("UPDATE orion_shown_choice SET until_at = now() WHERE setting = 'last_runs'")
             assert (await again.for_run("r7")).levels == {}
             await conn.execute("DROP TABLE orion_shown_choice")

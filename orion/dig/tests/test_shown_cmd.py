@@ -74,11 +74,14 @@ def test_an_end_date_goes_with_the_act_and_a_wrong_one_is_refused():
     assert sh.parse(["set", "feed", "off", "--until", "2027-01-20", "--why", "made", "up"]) == {**req, "why": "made up"}
     sent = []
     lines, _ = sh.set_choice("feed", "off", "made up", until="2027-01-20", publish=sent.extend, now=T, session_id="c1", hub_reading=True)
-    assert S.choice_from_act(_act(sent))[7] == datetime(2027, 1, 20, tzinfo=timezone.utc)
-    assert "It ends by itself at 2027-01-20 00:00 UTC. A run that starts from then on is as usual." in lines
+    assert S.choice_from_act(_act(sent))[7] == datetime(2027, 1, 21, 7, tzinfo=timezone.utc)      # the end of that day in Denver, not in London
+    assert "It ends by itself at the end of 2027-01-20 in Denver (2027-01-21 00:00 there, 2027-01-21 07:00 UTC). A run that starts from then on is as usual." in lines
     stands, _ = sh.set_choice("feed", "off", "made up", publish=sent.extend, now=T, session_id="c1", hub_reading=True)
     assert "It has no end date: it stands until you change it." in stands
-    for day, words in (("2026-12-30", "has passed"), ("2026-12-01", "has passed"), ("soon", "takes a date"), ("2027-02-30", "takes a date")):
+    # today is a last day that is not over; at 06:30 UTC it is still yesterday in Denver; in summer Denver is an hour closer
+    assert S.end_of("2026-12-30") > T and S.end_of("2027-07-01") == datetime(2027, 7, 2, 6, tzinfo=timezone.utc)
+    sh.set_choice("feed", "off", "made up", until="2026-12-29", publish=sent.extend, now=datetime(2026, 12, 30, 6, 30, tzinfo=timezone.utc), session_id="c1", hub_reading=True)
+    for day, words in (("2026-12-29", "the end of 2026-12-29 in Denver .* has passed"), ("2026-12-01", "has passed"), ("soon", "takes a date"), ("2027-02-30", "takes a date")):
         with pytest.raises(sh.ShownError, match=words):
             sh.set_choice("feed", "off", "made up", until=day, publish=lambda e: pytest.fail("filed"), now=T, session_id="c1", hub_reading=True)
     with pytest.raises(sh.ShownError, match="no end date"):
@@ -89,14 +92,15 @@ def test_an_end_date_goes_with_the_act_and_a_wrong_one_is_refused():
 
 
 def test_status_says_when_a_choice_ends_and_that_it_ended():
-    soon = datetime.now(timezone.utc) + timedelta(days=3)
+    day = f"{datetime.now(timezone.utc) + timedelta(days=3):%Y-%m-%d}"
+    soon = S.end_of(day)
     text = "\n".join(sh.status(rows=_rows([{**ROW, "until_at": soon}]))[0])
-    assert f"off since 2026-12-30 12:00, ends {soon:%Y-%m-%d %H:%M} UTC." in text and "feed off until" in text
+    assert f"off since 2026-12-30 12:00, until the end of {day} in Denver (" in text and f"feed off until the end of {day} in Denver (" in text and f"{soon:%Y-%m-%d %H:%M} UTC)" in text
     past = [{**ROW, "set_at": T - timedelta(days=60), "until_at": T - timedelta(days=30)}]
     text = "\n".join(sh.status(rows=_rows(past))[0])
-    assert "normal since 2026-11-30 12:00. off reached the end date you gave." in text
+    assert "normal since 2026-11-30 12:00. off reached the end date you gave: the end of 2026-11-30 in Denver (" in text
     waiting = {"act_id": "act_2", "object_ref": "shown:last_runs", "test_before": "shown:short until:2099-01-20", "outcome_note": "", "set_at": T}
-    assert "last_runs short, to end 2099-01-20 00:00 UTC, filed" in "\n".join(sh.status(rows=_rows([], [waiting]))[0])
+    assert "last_runs short, until the end of 2099-01-20 in Denver (2099-01-21 00:00 there, 2099-01-21 07:00 UTC), filed" in "\n".join(sh.status(rows=_rows([], [waiting]))[0])
     late = {**waiting, "test_before": "shown:short until:2026-01-20"}
     text = "\n".join(sh.status(rows=_rows([], [late]))[0])
     assert "never started: last_runs short" in text and "not in force yet" not in text

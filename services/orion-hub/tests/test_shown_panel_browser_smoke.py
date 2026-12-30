@@ -29,7 +29,7 @@ BAD = "made-up reason <img src=x onerror=\"window.hacked=1\"> " + "and a long wo
 
 def _body(changed: bool) -> dict:
     rows = [{"choice_id": f"act:{i}", "setting": s, "level": lv, "why": why, "set_at": T + timedelta(hours=i),
-             "until_at": {"off": datetime(2099, 1, 20, tzinfo=timezone.utc), "short": None}.get(lv) if s == "feed" else ENDED if why == "made-up end" else None}
+             "until_at": {"off": S.end_of("2099-01-20"), "short": None}.get(lv) if s == "feed" else ENDED if why == "made-up end" else None}
             for i, (s, lv, why) in enumerate(
         [("feed", "short", "made-up first reason"), ("feed", "off", BAD), ("last_runs", "more", "made-up"), ("last_runs", "normal", None), ("previous_answer", "more", "made-up"),
          ("continue_note", "short", "made-up end")])]
@@ -105,15 +105,15 @@ def test_the_choice_the_reason_since_when_and_past_changes_and_nothing_to_press(
     for words in ("The feed of what the other organs lived", "Off", "Since 2026-12-29 10:30 UTC", "made-up reason <img", "not read at the start of a run",
                   "no run has started with it yet"):
         expect(feed).to_contain_text(words)
-    expect(feed).to_contain_text("Ends by itself 2099-01-20 00:00 UTC")
-    for words in ("Normal", "Short reached the end date Orion gave.", "Orion's reason for it: “made-up end”"):
+    expect(feed).to_contain_text("Ends by itself at the end of 2099-01-20 in Denver (2099-01-21 00:00 there, 2099-01-21 07:00 UTC)")
+    for words in ("Normal", "Short reached the end date Orion gave: the end of 2026-12-29 in Denver (", "Orion's reason for it: “made-up end”"):
         expect(page.locator('[data-shown-id="continue_note"]')).to_contain_text(words)
     expect(page.locator('[data-shown-id="last_runs"]')).to_contain_text("Normal")
     for words in ("Their earlier answer to the same question", "More", "what came of the run that wrote it"):
         expect(page.locator('[data-shown-id="previous_answer"]')).to_contain_text(words)
     assert page.locator("[data-shown-id]").nth(1).get_attribute("data-shown-id") == "feed"      # what is changed now comes first
     expect(page.locator('[data-shown-id="history"] li')).to_have_count(6)
-    expect(page.locator('[data-shown-id="history"]')).to_contain_text("Off until 2099-01-20 00:00 UTC")
+    expect(page.locator('[data-shown-id="history"]')).to_contain_text("Off until the end of 2099-01-20 in Denver (2099-01-21 00:00 there, 2099-01-21 07:00 UTC)")
     expect(page.locator('[data-shown-id="always"]')).to_contain_text("Promises")
     assert page.evaluate("window.hacked") is None and card.locator("img").count() == 0
     assert card.locator("button, a, input, select, textarea, form").count() == 0

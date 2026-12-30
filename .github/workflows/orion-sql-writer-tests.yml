@@ -31,6 +31,8 @@ on:
       - "services/orion-hub/tests/test_chat_turn_path_pg.py"
       - "services/orion-hub/tests/test_unanswered_chat_pg.py"
       - "services/orion-hub/scripts/unanswered_chat.py"
+      - "services/orion-hub/scripts/shown_desk.py"   # test_shown_choice_path_integration.py
+      - "scripts/sql/2026-12-30_grant_orion_readonly_shown_choice.sql"   # same test
       - "orion/durable_runs/registry_store.py"   # test_chat_turn_path_pg.py submits to the real run registry
       - "services/orion-thought/Dockerfile"
       - "services/orion-thought/app/mind_enrichment.py"   # test_mind_run_failure_integration.py
@@ -83,6 +85,8 @@ on:
       - "services/orion-hub/tests/test_chat_turn_path_pg.py"
       - "services/orion-hub/tests/test_unanswered_chat_pg.py"
       - "services/orion-hub/scripts/unanswered_chat.py"
+      - "services/orion-hub/scripts/shown_desk.py"   # test_shown_choice_path_integration.py
+      - "scripts/sql/2026-12-30_grant_orion_readonly_shown_choice.sql"   # same test
       - "orion/durable_runs/registry_store.py"   # test_chat_turn_path_pg.py submits to the real run registry
       - "services/orion-thought/Dockerfile"
       - "services/orion-thought/app/mind_enrichment.py"   # test_mind_run_failure_integration.py
@@ -255,6 +259,7 @@ jobs:
             services/orion-sql-writer/tests/test_field_goal_episode_integration.py \
             services/orion-sql-writer/tests/test_field_goal_verdict_integration.py \
             services/orion-sql-writer/tests/test_output_used_acts_integration.py \
+            services/orion-sql-writer/tests/test_shown_choice_path_integration.py \
             services/orion-sql-writer/tests/test_act_surprisal_integration.py \
             services/orion-sql-writer/tests/test_body_traverse_act_integration.py \
             services/orion-sql-writer/tests/test_body_roam_act_integration.py \

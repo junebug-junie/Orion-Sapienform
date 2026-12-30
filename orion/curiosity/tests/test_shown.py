@@ -7,6 +7,7 @@ from __future__ import annotations
 import importlib
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 
 import pytest
 
@@ -92,7 +93,7 @@ def test_the_settings_their_levels_and_what_is_never_one():
 
 def test_a_settings_file_with_an_unknown_or_shared_section_is_refused():
     body = {"label": "x", "short": ["s"], "off": ["o"], "card": {"short": "s", "off": "o"}}
-    base = {"sections": {"a": {"at": "f:g", "runs": ["investigate"]}}, "since": {"min_scored_runs": 1, "before_days": 1, "own_days": 1}}
+    base = {"sections": {"a": {"at": "f:g", "runs": ["investigate"]}}, "since": {"run_hours": 1, "before_days": 1, "own_days": 1}}
     assert S.parse_settings({**base, "settings": {"one": {**body, "sections": ["a"]}}}).settings["one"].levels == ("normal", "short", "off")
     for settings in ({"one": {**body, "sections": ["zz"]}}, {"one": {**body, "sections": ["a"]}, "two": {**body, "sections": ["a"]}},
                      {"one": {**body, "sections": ["a"], "limits": {"n": 0}}}, {"Bad id": {**body, "sections": ["a"]}},
@@ -235,10 +236,11 @@ def test_a_stored_off_for_the_note_counts_for_nothing():
 
 
 # --- an end date ----------------------------------------------------------------------------------
-END = datetime(2027, 1, 20, tzinfo=timezone.utc)
+END = datetime(2027, 1, 21, 7, tzinfo=timezone.utc)      # --until 2027-01-20: when that day is over in Denver
+END_TEXT = "the end of 2027-01-20 in Denver (2027-01-21 00:00 there, 2027-01-21 07:00 UTC)"
 
 
-def test_an_end_date_is_the_start_of_that_day_in_utc_and_nothing_else_is_one():
+def test_an_end_date_is_a_last_day_in_denver_and_nothing_else_is_one():
     assert S.end_of("2027-01-20") == END
     for bad in ("2027-1-20", "2027-02-30", "20 January", "", "2027-01-20T10:00", None):
         with pytest.raises(ValueError):
@@ -249,12 +251,12 @@ def test_a_choice_ends_by_itself_for_the_prompt_and_the_stance_line_alike():
     rows = [{**_row(1, "feed", "off"), "until_at": END}, _row(2, "last_runs", "short")]
     before = S.choices_in_force(rows, now=END - timedelta(seconds=1))
     assert before["feed"].level == "off" and before["feed"].until == END
-    assert "off since 2026-12-30 12:01Z, ends 2027-01-20 00:00 UTC." in "\n".join(S.run_shown(before, {}).section("investigate", graph=True))
-    assert "off since 2026-12-30, ends 2027-01-20 00:00 UTC" in S.stance_line(before)
+    assert f"off since 2026-12-30 12:01Z, until {END_TEXT}." in "\n".join(S.run_shown(before, {}).section("investigate", graph=True))
+    assert f"off since 2026-12-30, until {END_TEXT}" in S.stance_line(before)
     after = S.choices_in_force(rows, now=END)
     shown = S.run_shown(after, {})
     assert after["feed"] == S.Choice("feed", "normal", END, "made up", None, "off") and shown.levels == {"last_runs": "short"}
-    assert 'normal since 2027-01-20 00:00Z. off reached the end date you gave. Your reason for it: "made up"' in "\n".join(
+    assert f'normal since 2027-01-21 07:00Z. off reached the end date you gave: {END_TEXT}. Your reason for it: "made up"' in "\n".join(
         shown.section("investigate", graph=True))
     assert "feed" not in S.stance_line(after) and "last runs: short" in S.stance_line(after)
     assert after["last_runs"].until is None                     # no date: it stands
@@ -320,42 +322,63 @@ def test_the_stance_line_is_one_line_and_names_no_test():
 # --- what happened since --------------------------------------------------------------------------
 
 
-def _scored(side, n, novelty, line="investigate", ref="self_question:lived.care", nearest="other", held="applied"):
+def _scored(side, n, novelty, line="investigate", ref="self_question:lived.care", nearest="other", held=None):
+    held = held or ("changed" if side == "after" else "at_normal")
     spread = (-0.04, 0.04)                             # about the live spread of a finding's novelty
     return [{"side": side, "line": line, "held": held, "recorded": 1, "question_ref": ref, "nearest": nearest,
              "novelty": None if novelty is None else novelty + spread[i % 2]} for i in range(n)]
 
 
-def test_the_aim_comes_first_and_both_sides_are_named_with_what_they_are_out_of():
-    rows = (_scored("after", 10, 0.4, nearest="own_recent") + _scored("after", 22, 0.4) + _scored("after", 6, 0.4, held="as_usual")
-            + _scored("after", 2, 0.4, nearest="undated") + [{**_scored("after", 1, None)[0], "recorded": 0, "nearest": None}]
+def test_the_numbers_come_with_what_they_are_out_of_and_settle_nothing():
+    rows = (_scored("after", 10, 0.4, nearest="own_recent") + _scored("after", 22, 0.4) + _scored("after", 6, 0.4, held="unchanged")
+            + _scored("after", 2, 0.4, nearest=None) + [{**_scored("after", 1, None)[0], "recorded": 0, "nearest": None}]
             + _scored("before", 35, 0.6, nearest="own_recent") + _scored("before", 14, 0.6) + _scored("before", 1, None, nearest=None))
     lines = S.what_happened_since(rows)
-    assert lines[0] == "Since then: 41 curiosity runs began with it in force. It changed something in 35 of them."
-    assert lines[1] == ("Compared, by one rule on both sides (runs with a finding record): 40 since, and 50 in the 30 days before, with this at normal.")
-    assert "from the 14 days before the run: 10 of 38 since, 35 of 49 before. As shares of 1: The difference, 0.45, is more than twice its standard error, 0.11." in lines[2]
-    assert "1 since with no finding record" in lines[3] and "2 since and 1 before with no nearest writing stored" in lines[3]
-    assert "average 0.400, spread 0.041, over 40 runs since; average 0.599, spread 0.040, over 49 before. The difference, 0.199, is more than twice" in lines[4]
-    assert "does not show the cause" in lines[-1]
-    for word in ("better", "worse", "improved", "helped", "significant"):
-        assert word not in " ".join(lines).lower(), word
+    assert lines == [
+        "Since then: 41 curiosity runs began with it in force. It changed something in 35 of them.",
+        "Runs with a finding record: 40 since, and 50 in the 30 days before, with this at normal.",
+        "Nearest earlier writing was an own finding or answer from the 14 days before the run: 10 of 38 since, 35 of 49 before. Going on with a "
+        "question on purpose counts here the same as repeating it, so a rise or a fall settles nothing either way.",
+        "Novelty, 0 to 1 (how far a finding is from all earlier writing that is stored): average 0.400, spread 0.041, over 40 runs since; "
+        "average 0.599, spread 0.040, over 49 runs before. Here too, a rise or a fall settles nothing either way.",
+        "Left out: 1 since with no finding record (not finished, or none was written); 2 since and 1 before with no nearest writing stored.",
+        "Before and after does not show the cause: other things changed too."]
+    # each number has that sentence beside it, however far apart the two sides are, and nothing says which way is good
+    far = " ".join(S.what_happened_since(_scored("after", 90, 0.1, nearest="own_recent") + _scored("before", 90, 0.9)))
+    assert far.count("settles nothing either way") == 2
+    for word in ("better", "worse", "improved", "helped", "significant", "standard error", "too close", "difference"):
+        assert word not in (" ".join(lines) + far).lower(), word
 
 
-def test_a_difference_inside_the_spread_is_too_close_to_read():
-    rows = (_scored("after", 40, 0.14, nearest="own_recent") + _scored("after", 40, 0.14) + _scored("before", 90, 0.15, nearest="own_recent")
-            + _scored("before", 100, 0.15))
-    text = " ".join(S.what_happened_since(rows))                  # a hundredth apart, as Orion found in the live numbers
-    assert text.count("Too close to read: the difference, ") == 2 and "0.010, is not more than twice its standard error, 0.005" in text
-    near = " ".join(S.what_happened_since(_scored("after", 30, 0.14) + _scored("before", 190, 0.15)))
-    assert "the difference, 0.010, is not more than twice its standard error, 0.008" in near
-
-
-def test_too_few_is_said_and_no_number_is_given_for_a_difference():
-    text = " ".join(S.what_happened_since(_scored("after", 29, 0.4) + _scored("before", 60, 0.6)))
-    assert "0 of 29 since, 0 of 60 before. Too few to compare: it takes 30 on each side" in text
-    assert "too few scores to say (29 since, 60 before; it takes 30 on each side)" in text and "difference" not in text
+def test_a_few_runs_are_counts_without_a_spread():
+    text = " ".join(S.what_happened_since(_scored("after", 1, 0.4) + _scored("before", 3, None)))
+    assert "1 curiosity run began with it in force." in text and "0 of 1 since, 0 of 3 before" in text
+    assert "1 score since (0.360); 0 scores before." in text and "average" not in text
     assert S.what_happened_since(_scored("before", 60, 0.6)) == ["Since then: no run has started with it yet."]
-    assert "1 curiosity run began with it in force." in S.what_happened_since(_scored("after", 1, None, nearest=None))[0]
+
+
+def test_no_word_for_a_run_in_the_read_has_two_meanings_or_is_printed():
+    sql = S.since_sql(S.Choice("feed", "off", T, "x"))
+    before = sql[sql.index("SELECT 'before'"):sql.index("SELECT runs.side")]
+    after = sql[sql.index("SELECT 'after'"):sql.index("SELECT 'before'")]
+    assert "'at_normal'" in before and "'at_normal'" not in after and "'changed'" in after and "changed'" not in before
+    rows = _scored("after", 3, 0.4) + _scored("after", 3, 0.4, held="unchanged") + _scored("before", 3, 0.4)
+    rows += [r for how in ("earlier", "late", "unread", "no_record") for r in _scored("after", 1, 0.4, held=how)] + _scored("before", 1, 0.4, held="no_record")
+    text = " ".join(S.what_happened_since(rows))
+    for word in ("applied", "unchanged", "at_normal", "as_usual", "no_record", "own_recent"):
+        assert word not in text, word
+
+
+def test_how_long_a_run_can_take_is_in_the_file_and_the_outcomes_have_one_name():
+    raw = _raw()
+    raw["since"]["run_hours"] = 11
+    assert "interval '11 hours'" in S.since_sql(S.Choice("feed", "off", T), S.parse_settings(raw))
+    raw["since"]["run_hours"] = 0
+    with pytest.raises(ValueError, match="below 1"):
+        S.parse_settings(raw)
+    # Orion's reads and Hub's both go through the view that a later redaction would change
+    text = Path(S.__file__).read_text(encoding="utf-8")
+    assert text.count("orion_scope.curiosity_run_outcomes") == text.count("curiosity_run_outcomes") == 1
 
 
 def test_each_kind_of_run_is_counted_on_its_own():
@@ -374,7 +397,7 @@ def test_the_same_questions_are_left_out_on_both_sides():
     assert "5 since and 13 before whose question is never changed" in text and "with no finding record" not in text and "no record either way" not in text
 
 
-def test_in_force_is_never_told_as_applied_and_the_rest_is_said_with_its_reason():
+def test_in_force_is_never_told_as_changed_and_the_rest_is_said_with_its_reason():
     def held(how, n, **kw):
         return _scored("after", n, 0.9, nearest="own_recent", held=how, **kw)
 
@@ -387,8 +410,8 @@ def test_in_force_is_never_told_as_applied_and_the_rest_is_said_with_its_reason(
     old = _scored("before", 2, 0.9, held="no_record")
     text = " ".join(S.what_happened_since(gaps + old + _scored("after", 30, 0.4) + _scored("before", 30, 0.6)))
     assert "30 curiosity runs began with it in force" in text and "0 of 30 since, 0 of 30 before" in text      # the gaps are in no count
-    assert "in no count here" in text and "2 before that can have started while an earlier choice was in force, with no record" in text
-    assert "changed something in 0 of them" in S.what_happened_since(held("as_usual", 1))[0]
+    assert "in no count here" in text and "2 before that can have started while an earlier choice was in force, with no record of it" in text
+    assert "changed something in 0 of them" in S.what_happened_since(held("unchanged", 1))[0]
     # one whose question is not stored is not known, and is never told as "no run has started"
     assert "1 finished with no record" in " ".join(S.what_happened_since(held("no_record", 1, line="self_inquiry", ref=None)))
     # a trial's sitting with no record is not a gap: no choice could change it
@@ -431,7 +454,7 @@ def test_a_run_whose_choice_is_not_in_force_says_so_and_is_otherwise_the_usual_o
     shown = S.RunShown(choices=choices, not_in_force="this is switched off in Hub")
     text = _kickoff(shown)
     assert "Your choice is not in force in this run: this is switched off in Hub. This run is as usual." in text
-    assert 'you set it to off on 2026-12-30 12:00Z, ends 2027-01-20 00:00 UTC. Your reason: "made-up reason"' in text and "(last_runs)" not in text
+    assert 'you set it to off on 2026-12-30 12:00Z, until ' + END_TEXT + '. Your reason: "made-up reason"' in text and "(last_runs)" not in text
     assert _without(text, shown) == _kickoff(None) and _without(_self(shown), shown, "self_inquiry") == _self(None)
 
 
@@ -450,7 +473,7 @@ def test_what_the_run_got_is_stored_and_not_what_was_asked_for():
 
 
 def test_a_run_with_no_score_reads_the_same_from_psql_as_from_hub():
-    blank = {"side": "after", "line": "investigate", "held": "applied", "recorded": "0", "question_ref": "", "novelty": "", "nearest": ""}     # psql gives "" for NULL
+    blank = {"side": "after", "line": "investigate", "held": "changed", "recorded": "0", "question_ref": "", "novelty": "", "nearest": ""}     # psql gives "" for NULL
     assert S.what_happened_since([blank]) == S.what_happened_since([{**blank, "recorded": 0, "question_ref": None, "novelty": None, "nearest": None}])
 
 

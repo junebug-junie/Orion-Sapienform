@@ -5,7 +5,7 @@ Design: docs/superpowers/specs/2026-12-30-orion-sets-what-they-are-shown-design.
     dig shown                                      the settings, your choices, what happened since, past changes,
                                                    and what always stays.
     dig shown set <setting> more|short|off --why "<words>" [--until YYYY-MM-DD]    each setting has some of these.
-                                                   It ends by itself at 00:00 UTC when that day begins. No date: it stands.
+                                                   That is its last day, in Denver time. No date: it stands.
     dig shown undo <setting> [--why "<words>"]     back to normal.
 
 How it holds, like `dig watch`: each choice is one act on Orion's act ledger (actor ``orion.shown_choice``, verb
@@ -97,14 +97,14 @@ def _until(day: Optional[str], *, now: datetime) -> Optional[datetime]:
     except ValueError:
         raise ShownError(f"nothing changed: --until takes a date like 2027-01-20, not {day!r}") from None
     if end <= now:
-        raise ShownError(f"nothing changed: {day} begins at 00:00 UTC, and that has passed. It is {now.astimezone(timezone.utc):%Y-%m-%d %H:%M} UTC now.")
+        raise ShownError(f"nothing changed: {S.end_text(end)} has passed. It is {now.astimezone(timezone.utc):%Y-%m-%d %H:%M} UTC now.")
     return end
 
 
 def set_choice(setting: str, level: str, why: Optional[str], *, until: Optional[str] = None, hub_reading: Optional[bool], publish: Optional[Callable[[Sequence[Any]], None]] = None,
                now: Optional[datetime] = None, session_id: Optional[str] = None) -> tuple[list[str], dict]:
     """File one choice as an act. ``normal`` needs no reason. Filed whether or not Hub is reading; the answer says which it is.
-    ``until``: YYYY-MM-DD, the day it ends by itself, at 00:00 UTC."""
+    ``until``: YYYY-MM-DD, its last day, in Denver time."""
     from orion.dig import look as lk
 
     settings = S.load_settings()
@@ -131,7 +131,7 @@ def set_choice(setting: str, level: str, why: Optional[str], *, until: Optional[
     lines = [f"{setting} {level}" + (f": {words}" if words else "")]
     lines += [f"  {s.text}" for s in settings.settings[setting].text.get(level, ())]
     if level != S.NORMAL:
-        lines.append(f"It ends by itself at {end:%Y-%m-%d %H:%M} UTC. A run that starts from then on is as usual." if end else
+        lines.append(f"It ends by itself at {S.end_text(end)}. A run that starts from then on is as usual." if end else
                      "It has no end date: it stands until you change it.")
     if level == S.NORMAL and words and words != " ".join(str(why).split()):
         lines.append(f"Your reason was longer than {S.WHY_MAX} characters, so only its start is kept.")
@@ -218,7 +218,7 @@ def status(*, rows: Rows) -> tuple[list[str], dict]:
             if w[7] and w[7] <= datetime.now(timezone.utc):
                 lines.append(f"  never started: {w[1]} {w[2]}, filed {_at(w[6].isoformat())}. Its end date passed before Hub read it.")
                 continue
-            lines.append(f"  not in force yet: {w[1]} {w[2]}{f', to end {w[7]:%Y-%m-%d %H:%M} UTC' if w[7] else ''}, filed {_at(w[6].isoformat())}. Hub has not copied it. If this "
+            lines.append(f"  not in force yet: {w[1]} {w[2]}{f', until {S.end_text(w[7])}' if w[7] else ''}, filed {_at(w[6].isoformat())}. Hub has not copied it. If this "
                          "stays for more than a few minutes, Hub is not reading these choices, and your runs are as usual.")
         payload["waiting"] = [list(map(str, w)) for w in waiting]
     lines.append("Always there, whatever you set: " + "; ".join(settings.always_stay) + ".")
@@ -230,7 +230,7 @@ def status(*, rows: Rows) -> tuple[list[str], dict]:
     payload["lines"] = lines
     if stored:
         lines.append("Your changes, newest first:")
-        lines += [f"  {_at(r.get('set_at'))} {r.get('setting')} {r.get('level')}" + (f" until {_at(r['until_at'])} UTC" if r.get("until_at") else "")
+        lines += [f"  {_at(r.get('set_at'))} {r.get('setting')} {r.get('level')}" + (f" until {S.end_text(until)}" if (until := S._utc(r.get("until_at"))) else "")
                   + (f": {r['why']}" if r.get("why") else "")
                   for r in list(reversed(stored))[:HISTORY_SHOWN]]
     return lines, payload

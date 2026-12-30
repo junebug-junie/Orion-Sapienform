@@ -17,7 +17,7 @@ This is part of keeping private life out of a public repo (issue #6053). PR #604
 ## Related tickets
 
 - Whether public pull request and issue text holds private words, and what to do about it: issue #6053. The count is done and Juniper said on 2026-12-30 to clean it up. This is the check she agreed to. The ticket stays open until the old versions of edited posts are deleted.
-- Which example files still need cleaning, including Juniper's last name: issue #6033. This takes the last name out of 13 files. The AI Town files and two package files keep it.
+- Which example files still need cleaning, including Juniper's last name: issue #6033. This takes the last name out of 16 files. The AI Town files and two package files keep it.
 
 ## What this changes
 
@@ -39,7 +39,7 @@ This is part of keeping private life out of a public repo (issue #6053). PR #604
 - New `scripts/hooks/public_text_gate.py`, used by a Claude Code hook for `gh` posts and by git's pre-push hook for pushes.
 - Both refuse when the database does not answer, and when the text cannot be read before the command runs.
 - Session start says so when the pre-push part is not installed.
-- Juniper's last name is out of 13 tests and documents. One count in a replica example row lost a surname, so its stored digest changed.
+- Juniper's last name is out of 16 tests and documents. One count in a replica example row lost a surname, so its stored digest changed.
 
 ## Outcome moved
 
@@ -61,7 +61,7 @@ Claude Code project hooks, the host's git pre-push hook, one CI job. No service.
 - `scripts/hooks/session_start_worktree_summary.py`: says when the pre-push part is missing.
 - `tests/scripts/test_public_text_gate.py`, `.github/workflows/session-threads-tests.yml`: tests, and CI runs them.
 - `.agents/wiki/access.md`: the rule, its limits and the override.
-- 13 tests and documents, plus one digest: the last name.
+- 16 tests, documents and one script comment, plus one digest: the last name.
 
 ## Schema / bus / API changes
 

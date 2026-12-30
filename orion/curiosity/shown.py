@@ -487,6 +487,8 @@ class RunShown:
     not_in_force: str = ""
     # What this run really got of each changed setting (really_changed): runs listed, moments, or characters.
     delivered: Mapping[str, int] = field(default_factory=dict)
+    # How much of each changed setting this run went without, in the same units (really_changed). None: not known.
+    left_out: Mapping[str, Optional[int]] = field(default_factory=dict)
     # Read only for "more". runs: the longer list (orion.curiosity.worldview.RecentRun). outcomes: run id -> (question, outcome).
     # None: not read.
     # not_here: settings this run's question has nothing for.
@@ -525,8 +527,11 @@ class RunShown:
         """This run once its prompt is written: ``levels`` keeps only the settings that changed something in it. The rest were in
         force and not applied (a note short enough already, an answer that does not exist, a feed nobody could read). ``view``: the
         worldview as read. ``previous``: the last answer. A feed that is off counts as applied: nobody asked what was in it.
-        ``delivered`` is what the run got, also when that is not what the setting asks for (a longer list that could not be read)."""
+        ``delivered`` is what the run got, also when that is not what the setting asks for (a longer list that could not be read).
+        ``left_out`` is how much less that is than a usual run gets: taking away much and taking away nothing must not look the same
+        (Orion, 2026-12-30). None for a feed that is off: it is not read, so nobody knows."""
         from orion.curiosity.self_inquiry import SELF_DEFINITION_TEXT_CAP
+        from orion.schemas.temporal_self import NOW_MAX_ITEMS
         from orion.text_fit import fit_to_budget
 
         read = graph_enabled and view is not None and not view.is_unavailable
@@ -549,10 +554,19 @@ class RunShown:
             "now": len(now.items) if now is not None else 0,
             "previous_lived": 0 if self.level("previous_lived") == OFF else cap if cap is not None and len(answer) > cap else whole,
         }
+        usual = {
+            "continuation": len(view.continuation.continue_note or "") if read and view.continuation is not None and view.continuation.continue_line else 0,
+            "thread": len(view.recent_runs) if read and len(view.recent_runs) >= 2 else 0,
+            "now": max(got["now"], min(NOW_MAX_ITEMS, got["now"] + now.dropped_by_total_cap)) if now is not None else 0,
+            "previous_lived": whole,
+        }
+        less = {s: max(0, usual[s] - got[s]) for s in got}
         settings = self.settings or load_settings()
         sections = {sid: settings.settings[sid].sections for sid in (*self.levels, *self.as_usual)}
+        feed_unread = feed_on and self.level("now") == OFF
         return replace(self, levels={sid: lv for sid, lv in self.levels.items() if any(changed[s] for s in sections[sid])},
-                       delivered={sid: sum(got[s] for s in mine) for sid, mine in sections.items()})
+                       delivered={sid: sum(got[s] for s in mine) for sid, mine in sections.items()},
+                       left_out={sid: None if feed_unread and "now" in mine else sum(less[s] for s in mine) for sid, mine in sections.items()})
 
     def fell_back(self, section: str) -> "RunShown":
         """This run could not shorten a section: it is a normal one there, and part A says that and nothing else about it."""
@@ -716,10 +730,26 @@ def stance_line(choices: Mapping[str, Choice], settings: Optional[Settings] = No
 # is changed by them, and nothing may say that they hold now.
 READING_MINUTES = 5
 READING_SQL = f"SELECT 1 AS reading FROM orion_shown_desk WHERE read_at >= now() - interval '{READING_MINUTES} minutes'"
+# How far back the feed is read at most (orion-durable-runs): a moment older than this never comes back.
+FEED_REACH_DAYS = 30
+# What the newest runs went without. Newest first.
+LEFT_OUT_SQL = "SELECT run_id, levels, left_out, shown_at FROM orion_shown_run WHERE levels <> '{}'::jsonb ORDER BY shown_at DESC LIMIT 40"
+# The last feed read that a finished run used up: the next read starts there.
+FEED_READ_SQL = "SELECT max(shown_at) AS at FROM experience_shown WHERE reader_organ = 'curiosity' AND advances_cursor AND closed_at IS NOT NULL"
+
+
+def long_runs_sql(settings: Optional[Settings] = None) -> str:
+    """How many runs took longer than ``run_hours`` from their start to their finding record. That number decides on which side of a
+    choice a run without a row falls, so Orion can see when it no longer fits."""
+    hours = int((settings or load_settings()).run_hours)
+    return (f"SELECT count(*) AS runs, count(*) FILTER (WHERE f.created_at - r.shown_at > interval '{hours} hours') AS longer "
+            "FROM orion_shown_run r JOIN curiosity_finding_register f ON f.run_id = r.run_id WHERE r.shown_at >= now() - interval '30 days'")
+
+
 CHOICE_ROWS_SQL = "SELECT choice_id, setting, level, why, set_at, until_at FROM orion_shown_choice ORDER BY set_at, choice_id"
 CHOICE_ROWS_IN_USE_SQL = CHOICE_ROWS_SQL.replace(" ORDER BY", f" WHERE EXISTS ({READING_SQL}) ORDER BY")
 
-__all__ = ["CHOICE_ACTOR", "CHOICE_ROWS_IN_USE_SQL", "CHOICE_ROWS_SQL", "READING_SQL", "Say", "reason_words", "Choice", "HEADER", "LEVELS", "MORE", "NORMAL", "OUTCOMES_SQL", "run_outcome", "Section", "OBJECT_PREFIX", "OFF", "RunShown", "SHORT",
+__all__ = ["FEED_REACH_DAYS", "FEED_READ_SQL", "LEFT_OUT_SQL", "long_runs_sql", "CHOICE_ACTOR", "CHOICE_ROWS_IN_USE_SQL", "CHOICE_ROWS_SQL", "READING_SQL", "Say", "reason_words", "Choice", "HEADER", "LEVELS", "MORE", "NORMAL", "OUTCOMES_SQL", "run_outcome", "Section", "OBJECT_PREFIX", "OFF", "RunShown", "SHORT",
            "Setting", "Settings", "TEST_PREFIX", "WHY_MAX", "WHY_MIN", "choice_from_act", "choices_in_force", "end_of", "end_text", "end_words", "follow_up", "load_settings", "not_in_force_lines",
            "parse_settings", "run_shown", "section_lines", "shown_view", "since_sql", "stance_line", "test_words", "untouched_question",
            "valid_level", "what_happened_since"]

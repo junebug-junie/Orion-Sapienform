@@ -3,6 +3,7 @@
 ORION_TEST_PG_URI (a throwaway database: the test makes and drops its own schema). Made-up words only."""
 from __future__ import annotations
 
+import json
 import os
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -42,7 +43,7 @@ async def _file(conn, setting, level, why, at, until=None) -> str:
 async def test_a_choice_from_the_act_to_the_run_and_back():
     asyncpg = pytest.importorskip("asyncpg")
     from orion.curiosity.shown import (CHOICE_ROWS_IN_USE_SQL, CHOICE_ROWS_SQL, Choice, NO_OUTCOME, NO_QUESTION, OUTCOMES_SQL,
-                                       READING_SQL, choices_in_force, run_outcome, since_sql)
+                                       FEED_READ_SQL, LEFT_OUT_SQL, READING_SQL, choices_in_force, long_runs_sql, run_outcome, since_sql)
     from orion.dig.shown import WAITING_SQL
     from scripts.shown_desk import ShownDesk
 
@@ -124,6 +125,17 @@ async def test_a_choice_from_the_act_to_the_run_and_back():
             rows = await conn.fetch(OUTCOMES_SQL.replace("orion_scope.", ""), ["new0", "nothing"])
             assert {r["run_id"]: run_outcome(dict(r)) for r in rows} == {
                 "new0": (NO_QUESTION, "2 beliefs tested, 1 moved, 0 new"), "nothing": (NO_QUESTION, NO_OUTCOME)}
+
+            # what a choice took away, how long runs took, and since when the feed is unread: the reads of `dig shown`
+            await conn.execute("UPDATE orion_shown_run SET levels = '{\"feed\": \"off\"}', left_out = '{\"feed\": null}', shown_at = now() - interval '7 hours' WHERE run_id = 'new0'")
+            less = {r["run_id"]: json.loads(r["left_out"]) for r in await conn.fetch(LEFT_OUT_SQL)}
+            assert "u" not in less and all(v in ({}, {"feed": None}) for v in less.values())
+            long = await conn.fetchrow(long_runs_sql())
+            assert (long["runs"], long["longer"]) == (30, 1)
+            await conn.execute("CREATE TABLE experience_shown (reader_organ text, shown_at timestamptz, advances_cursor boolean, closed_at timestamptz)")
+            await conn.execute("INSERT INTO experience_shown VALUES ('curiosity', $1, true, now()), ('curiosity', now(), true, NULL), "
+                               "('curiosity', now(), false, now()), ('prime', now(), true, now())", now - timedelta(days=4))
+            assert (await conn.fetchrow(FEED_READ_SQL))["at"] == now - timedelta(days=4)
 
             # the stamp: fresh now, old once Hub has stopped reading, and then the stance line has no rows
             assert await conn.fetch(READING_SQL) and len(await conn.fetch(CHOICE_ROWS_IN_USE_SQL)) == 1

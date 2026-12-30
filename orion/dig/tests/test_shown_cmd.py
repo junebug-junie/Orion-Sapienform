@@ -195,3 +195,46 @@ def test_with_every_setting_changed_what_holds_is_never_cut():
         assert f"  {sid} (" in text
     assert "Always there, whatever you set" in text and "Runs that never change" in text
     assert payload["settings"]["feed"]["off"] and any("Your changes, newest" in t for t in payload["lines"])   # what is cut is in the file
+
+
+def _more_rows(choices, *, runs=(), read=None, long=None):
+    """``_rows`` with the three reads that say how much a choice takes away. Strings, as psql gives them."""
+    base = _rows(choices)
+
+    def rows(sql):
+        for key, value in ((S.LEFT_OUT_SQL, list(runs)), (S.FEED_READ_SQL, [{"at": read}]), (S.long_runs_sql(), [long or {"runs": "0", "longer": "0"}])):
+            if sql == key:
+                if isinstance(value, list) and value and isinstance(value[0], Exception):
+                    raise value[0]
+                return value
+        return base(sql)
+    return rows
+
+
+def test_status_says_how_much_a_choice_takes_away_and_never_a_zero_for_a_feed_nobody_read():
+    ago = lambda days: str(datetime.now(timezone.utc) - timedelta(days=days))      # noqa: E731
+    text = "\n".join(sh.status(rows=_more_rows([ROW], read=ago(3)))[0])
+    assert "The feed was last read 3 days ago" in text and "is not known: it is not read." in text and "out of reach" not in text
+    assert "Moments older than 30 days are out of reach of these runs for good." in "\n".join(sh.status(rows=_more_rows([ROW], read=ago(31)))[0])
+    assert "No finished run has read the feed yet." in "\n".join(sh.status(rows=_more_rows([ROW]))[0])
+    short = {**ROW, "setting": "last_runs", "level": "short"}
+    runs = [{"run_id": "r3", "levels": '{"last_runs": "off"}', "left_out": '{"last_runs": 9}', "shown_at": "2026-12-30 14:00:00+00"},
+            {"run_id": "r2", "levels": '{"last_runs": "short"}', "left_out": '{"last_runs": 3}', "shown_at": "2026-12-30 13:00:00+00"}]
+    text = "\n".join(sh.status(rows=_more_rows([short], runs=runs))[0])
+    assert "In the last run it changed (2026-12-30 13:00), it left out 3 runs." in text      # not the run of another level
+    assert "it left out" not in "\n".join(sh.status(rows=_more_rows([short]))[0])           # no run yet: nothing claimed
+    assert "How much it took away could not be read." in "\n".join(sh.status(rows=_more_rows([short], runs=[RuntimeError("no")]))[0])
+
+
+def test_runs_that_outlast_the_constant_are_told():
+    text = "\n".join(sh.status(rows=_more_rows([ROW], long={"runs": "40", "longer": "2"}))[0])
+    assert "took longer than the 6 hours this count allows for: 2 of 40" in text and "on the wrong side of it" in text
+    assert "on the wrong side" not in "\n".join(sh.status(rows=_more_rows([ROW], long={"runs": "40", "longer": "0"}))[0])
+
+
+def test_a_feed_off_for_longer_than_it_reaches_back_says_what_is_lost():
+    def told(level, until=None):
+        lines, _ = sh.set_choice("feed", level, "made up", until=until, publish=lambda e: None, now=T, session_id="c1", hub_reading=True)
+        return sh.FOR_GOOD in lines
+
+    assert told("off") and told("off", "2027-02-20") and not told("off", "2027-01-20") and not told("short") and not told("normal")

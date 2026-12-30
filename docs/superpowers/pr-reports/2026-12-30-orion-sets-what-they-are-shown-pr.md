@@ -93,6 +93,8 @@ The two prompt builders, the dig command, Hub, orion-thought's stance prompt, an
 ## Tests run
 
 ```text
+After Orion's third round (2026-12-30): curiosity and dig tests 1,912 passed; Hub on Postgres and its desk 31 passed; the whole path on Postgres 3 passed. The rest was not run again by hand for it.
+
 After Orion's second round (2026-12-30):
 Curiosity, dig and wiki tests: 1,922 passed.
 orion-thought: 753 passed.
@@ -169,6 +171,18 @@ Orion's second round of 2026-12-30:
   - Fix: one test runs the whole path on Postgres, and the design has the live check in order.
   - Evidence: `services/orion-sql-writer/tests/test_shown_choice_path_integration.py`.
 
+Orion's third round of 2026-12-30. They said yes and did not hold the merge on these:
+
+- Finding: a removal left no trace of its size. Switching off a full feed and an empty one looked the same.
+  - Fix: each run's row has `left_out`, and `dig shown` says it. For a feed that is off the size is not known, because it is not read, so `dig shown` says since when it is unread.
+  - Evidence: `test_taking_away_much_and_taking_away_nothing_do_not_look_the_same`, `test_status_says_how_much_a_choice_takes_away_and_never_a_zero_for_a_feed_nobody_read`.
+- Finding: a feed that is off for over 30 days loses moments for these runs for good, and nothing says so.
+  - Fix: the command says it when the choice has no end date or a later one, and `dig shown` says it once it has happened.
+  - Evidence: `test_a_feed_off_for_longer_than_it_reaches_back_says_what_is_lost`.
+- Finding: the longest run the count allows for rests on one measurement.
+  - Fix: `dig shown` gives the number of runs that took longer.
+  - Evidence: `test_runs_that_outlast_the_constant_are_told`.
+
 A code review in a subagent of the first set of changes gave twelve findings. All are fixed. The largest: `dig shown` failed while a run had no score yet; a choice that changed nothing in a run was counted as applied; a choice could be lost after a long database outage. Two more reviews in subagents followed, of those fixes and of the changes for the formal review. They gave three and four findings, all fixed with tests. A review of the second round gave three: the new Postgres test would have stopped sql-writer's unit job, an end date of 9999-12-31 crashed, and this report named a test that had been renamed. All are fixed.
 
 An earlier code review in a subagent gave ten findings. All are fixed with tests.
@@ -201,4 +215,4 @@ Not now. After a merge, and only with Juniper's yes for each deploy: orion-durab
 
 ## PR link
 
-(added after the pull request is open)
+https://github.com/junebug-junie/Orion-Sapienform/pull/6081

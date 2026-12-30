@@ -47,7 +47,8 @@ ON CONFLICT (choice_id) DO UPDATE SET why = COALESCE(orion_shown_choice.why, EXC
 # The stamp that says Hub is reading the choices (S.READING_SQL): dig shown and the stance line go by it.
 STAMP_SQL = "INSERT INTO orion_shown_desk (id, read_at) VALUES (1, now()) ON CONFLICT (id) DO UPDATE SET read_at = now()"
 RUN_SQL = """
-INSERT INTO orion_shown_run (run_id, line, levels, in_force, delivered, shown_at) VALUES ($1, $2, $3::jsonb, $4::jsonb, $5::jsonb, now())
+INSERT INTO orion_shown_run (run_id, line, levels, in_force, delivered, left_out, shown_at)
+VALUES ($1, $2, $3::jsonb, $4::jsonb, $5::jsonb, $6::jsonb, now())
 ON CONFLICT (run_id) DO NOTHING
 """
 
@@ -178,11 +179,12 @@ class ShownDesk:
         applied = {sid: lv for sid, lv in (shown.levels if shown else {}).items() if settings.in_run(sid, line)}
         levels = json.dumps(applied, sort_keys=True)      # not a setting of the other kind of run: it changed nothing here
         in_force = None if shown is None else json.dumps({sid: c.level for sid, c in shown.choices.items() if c.changed}, sort_keys=True)
-        got = json.dumps({sid: n for sid, n in (shown.delivered if shown else {}).items() if settings.in_run(sid, line)}, sort_keys=True)
+        got, less = (json.dumps({sid: n for sid, n in part.items() if settings.in_run(sid, line)}, sort_keys=True)
+                     for part in ((shown.delivered, shown.left_out) if shown else ({}, {})))
         try:
-            await asyncio.wait_for(self._with_conn(lambda conn: conn.execute(RUN_SQL, run_id, line, levels, in_force, got)),
+            await asyncio.wait_for(self._with_conn(lambda conn: conn.execute(RUN_SQL, run_id, line, levels, in_force, got, less)),
                                    timeout=self.timeout_sec)
-            logger.info("shown_run run=%s line=%s levels=%s in_force=%s delivered=%s", run_id, line, levels, in_force or "unread", got)
+            logger.info("shown_run run=%s line=%s levels=%s in_force=%s delivered=%s left_out=%s", run_id, line, levels, in_force or "unread", got, less)
         except Exception as exc:  # noqa: BLE001 -- the choice still holds; this run then reads as "no record"
             logger.warning("shown_run_unrecorded run=%s levels=%s err=%s: %s", run_id, levels, type(exc).__name__, str(exc)[:200])
 

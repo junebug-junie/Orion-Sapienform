@@ -13,7 +13,7 @@
 BEGIN;
 SET LOCAL lock_timeout = '10s';
 GRANT SELECT (choice_id, setting, level, why, act_id, correlation_id, set_at, until_at) ON public.orion_shown_choice TO orion_readonly;
-GRANT SELECT (run_id, line, levels, in_force, delivered, shown_at) ON public.orion_shown_run TO orion_readonly;
+GRANT SELECT (run_id, line, levels, in_force, delivered, left_out, shown_at) ON public.orion_shown_run TO orion_readonly;
 GRANT SELECT (id, read_at) ON public.orion_shown_desk TO orion_readonly;
 GRANT SELECT (ref, created_at) ON public.curiosity_novelty_corpus TO orion_readonly;
 COMMIT;

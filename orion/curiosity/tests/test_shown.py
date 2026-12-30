@@ -12,6 +12,7 @@ from pathlib import Path
 import pytest
 
 from orion.curiosity import shown as S
+from orion.schemas.temporal_self import NOW_MAX_ITEMS
 from orion.curiosity.answer_check import StoredCheck
 from orion.curiosity.focus import FocusRow
 from orion.curiosity.kickoff_prompt import build_kickoff_prompt
@@ -470,6 +471,25 @@ def test_what_the_run_got_is_stored_and_not_what_was_asked_for():
     assert back.levels == {} and back.delivered == {"feed": 1}
     off = _shown(FEED_OFF).really_changed(view=_view(), now=None, feed_on=True, graph_enabled=True)
     assert off.delivered == {"feed": 0}
+
+
+def test_taking_away_much_and_taking_away_nothing_do_not_look_the_same():
+    """Orion's review 3 of PR #6081: a removal left no trace of its size."""
+    long = PreviousLivedAnswer(content="A made-up sentence of an answer. " * 100, evidence=[])
+
+    def less(levels, *, view=_view(), now=NOW, previous=long):
+        return _shown(levels).really_changed(view=view, now=now, feed_on=True, graph_enabled=True, previous=previous).left_out
+
+    assert less({"last_runs": "off"}) == {"last_runs": 5} and less({"last_runs": "short"}) == {"last_runs": 3}
+    assert less({"last_runs": "off"}, view=replace(_view(), recent_runs=[])) == {"last_runs": 0}
+    whole = less({"previous_answer": "off"})["previous_answer"]
+    assert 1000 < whole <= 1200 and less({"previous_answer": "short"}) == {"previous_answer": whole - 400}
+    assert less({"previous_answer": "off"}, previous=None) == {"previous_answer": 0}
+    # a feed that is off is not read, so nobody knows what was in it: never a zero
+    assert less({"feed": "off"}, now=None) == {"feed": None}
+    # a usual run has a most, too: what that would have cut is not this choice's doing
+    assert less({"feed": "short"}, now=NOW.model_copy(update={"dropped_by_total_cap": 500})) == {"feed": NOW_MAX_ITEMS - len(NOW.items)}
+    assert _shown({"last_runs": "more"}).really_changed(view=_view(), now=NOW, feed_on=True, graph_enabled=True).left_out == {"last_runs": 0}
 
 
 def test_a_run_with_no_score_reads_the_same_from_psql_as_from_hub():

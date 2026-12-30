@@ -259,9 +259,10 @@ def test_files_of_a_killed_turn_go_after_a_day(tmp_path):
 def felt(tmp_path, monkeypatch, capsys):
     from orion.dig.__main__ import main
 
-    monkeypatch.setenv("ORION_DIG_HOME", str(tmp_path))
+    monkeypatch.setenv("ORION_DIG_HOME", str(tmp_path / "elsewhere"))    # the words go where the hook looks, not here
     monkeypatch.setattr("orion.harness.working_notes.keep_shown_marks", lambda *a, **k: True)
     root = tmp_path / "self/feelings"
+    monkeypatch.setattr(h, "DEFAULT_ROOT", root)
 
     def call(turn, *args):
         monkeypatch.setenv("ORION_TURN_CORRELATION_ID", turn)

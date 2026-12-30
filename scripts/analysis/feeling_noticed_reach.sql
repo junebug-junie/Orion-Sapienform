@@ -5,6 +5,7 @@
 --   reached_a_run     shown inside a run of Orion's while it went on
 --   reached_a_chat    shown in a chat with Juniper. One feeling can reach both
 --   met               reached a run, a chat, or both
+--   no_facts          nothing stored could be said in words, so there was no line
 --   got_words         Orion put it in their own words. Letting it pass is a full answer too
 --   held_back_today   times the daily limit held a change back on the newest day, or "no limit"
 -- happened, won and the rest are 0 until the first feeling_noticed row.
@@ -23,6 +24,7 @@ SELECT
   count(*) FILTER (WHERE p->'reached' @> '[{"where": "run"}]') AS reached_a_run,
   count(*) FILTER (WHERE p->'reached' @> '[{"where": "chat"}]') AS reached_a_chat,
   count(*) FILTER (WHERE p->'reached' @> '[{}]') AS met,
+  count(*) FILTER (WHERE p->>'why_none' = 'no_facts') AS no_facts,
   count(*) FILTER (WHERE btrim(coalesce(p->>'words', '')) <> '') AS got_words,
   CASE WHEN (SELECT payload_json->>'no_daily_limit' FROM temporal_self_event WHERE source_kind = 'feeling_transition'
              ORDER BY occurred_at DESC LIMIT 1) = 'true' THEN 'no limit'

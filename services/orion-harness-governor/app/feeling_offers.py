@@ -55,7 +55,8 @@ def is_over(offer: Mapping[str, Any], *, news: Mapping[str, Any], frame: Any) ->
 
 async def poll_once(redis: Any) -> None:
     won = _object(await redis.get(WON_KEY))
-    if won.get("transition_id"):
+    # Without a direction it came from orion-durable-runs with the switch off. Nothing could be said of it, and nobody would clear it up.
+    if won.get("transition_id") and won.get("direction"):
         if await asyncio.to_thread(feeling_hook.write_offer, won, root=feeling_hook.DEFAULT_ROOT):
             logger.info("feeling_offer_written id=%s", won["transition_id"])
     waiting = await asyncio.to_thread(feeling_hook.waiting_for_chat, feeling_hook.DEFAULT_ROOT)

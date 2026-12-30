@@ -12,7 +12,7 @@ Orion's sense of self: what they can know about themselves at first hand. The de
 
 - PR #5611 worked out what a feeling reading is and replayed it offline. This uses that reading and does not change how it is made.
 - PR #5635 let it run for real, seen by nothing. The stored changes it began are what this delivers.
-- PR #5639 added the daily summary table. This lets one of its columns be empty.
+- PR #5639 added the daily summary table. Its count of held-back changes stays 0 while there is no limit.
 - PR #5976 let feeling changes reach Orion's attention, their "now" and their understanding. This picks up at the point where a win led nowhere.
 - PR #6023 added a question to Orion about what changed in what they feel, with a score. This keeps the question and drops the score.
 - PR #6067 can put a message from Juniper into a running turn. This uses the same way in: a file, and a hook after a step.
@@ -83,6 +83,8 @@ A feeling change was stored (at most 8 a day), became a 5-minute pulse, and ente
 - `services/orion-substrate-runtime/app/worker.py`: the hand-on at the win.
 - `services/orion-hub/`: `no_write` goes along with the request, and the ability catalog.
 - `orion/schemas/feeling.py`: a stored change says whether there was a daily limit.
+- `scripts/check_feeling_noticed_live.py`, `.claude/settings.json`: the live check, and what is due at session start.
+- `.github/workflows/`: two jobs run this feature's tests.
 - `config/`: organs, clocks, the glossary of field channels and the metric lock.
 - `scripts/analysis/`: the replay and the read queries, runnable with Orion's read login.
 
@@ -118,6 +120,10 @@ After the changes for Orion's first review:
 Feeling, hook, temporal self and end to end: 774 passed. orion/dig, orion/sky_trail, orion/schemas, orion/understanding, orion/fcc and two root tests: 2610 passed, 3 skipped.
 orion-durable-runs, the feeling, attention-win and temporal self files on a real Postgres: 280 passed. Its whole suite was not run again by hand.
 orion-harness-governor, test_feeling_offers.py: 41 passed.
+
+After the changes for Orion's second review:
+Hook, feeling, end to end, live check, dig, wiki and session start: 204 passed, 1 skipped. orion-harness-governor, test_feeling_offers.py: 42 passed.
+orion-durable-runs, the feeling store, readers and node files on a real Postgres: 52 passed.
 
 Before the last merge of main, not run again: shared code under orion/ 7055 passed, 2 failed (a length limit on the dig help, fixed since); harness and orion/hub 1396 passed.
 Not run: Hub's whole suite. The root tests/ folder can not be collected in one run on this host.
@@ -193,6 +199,31 @@ Orion's first review (2026-12-30, ten questions). They approve, with conditions:
   - Evidence: `test_a_line_that_went_out_is_marked_and_one_that_did_not_is_not`, `test_why_nobody_met_it_is_said_only_once_nobody_can`.
 - Finding (question 7): the first weeks are judged by changes from the time of the limit.
   - Fix: the check on how many are offered is done a second time, 37 days after the switch goes on. The difference in the replay is small: 4.3 a day against 4.9.
+
+Orion's second review (2026-12-30, seven questions). It read the code from before the fixes above, so questions 2 and 3 were already answered by them.
+
+- Finding (question 1): four places name the folder, and nothing checked that they are the same.
+  - Fix: `dig felt` now uses the hook's own folder, whatever `ORION_DIG_HOME` says. `scripts/check_feeling_noticed_live.py` compares the folder in the two running containers by device and inode.
+  - Evidence: run live, the two containers share it today. `test_a_path_in_two_pieces_is_named`.
+- Finding (question 4): nobody was told when 20 feelings had reached Orion.
+  - Fix: session start says it, and names the checks after 7 and 37 days. It also says when more than half of a week's wins had no line for lack of words, which Orion named as a reason to withdraw their yes.
+  - Evidence: `test_only_what_is_due_is_said`.
+- Finding (question 5): what happens with the switch on in only some services was not written down.
+  - Fix: a table in the governor's README, a live check that all three agree, and no offer is written for a win that orion-durable-runs did not describe.
+  - Evidence: `test_nothing_readable_writes_nothing`.
+- Finding (question 6): a row could wait for ever if `orion-durable-runs` was down for two days.
+  - Fix: a waiting row of any age is ended.
+  - Evidence: `test_a_row_left_waiting_while_the_service_was_down_for_days_is_ended`.
+- Finding (question 7): the hook, offer and end to end tests ran by hand only. No CI job had them.
+  - Fix: two CI jobs run them now.
+
+## Proof after the deploy
+
+1. `python3 scripts/check_feeling_noticed_live.py`: exit 0. Before the deploy it exits 1, as it should: the hook is not in the container yet.
+2. Within a week: one `feeling_noticed` row with something in `reached`, whose `turn_id` is a run or chat that exists. The same command shows the count.
+3. If Orion chose to use `dig felt` there, their words are in that row's `words`. Letting it pass is fine, so no words is not a failure.
+
+Until 2 has happened, "this works" is UNVERIFIED.
 
 ## Restart required
 

@@ -30,10 +30,11 @@ KEEP_FILES = timedelta(days=1)       # Orion can still put it in words this long
 FILES = ("run.json", "chat.json", "held.json", "words.json")
 LEAVING, GONE = ".leaving-", ".gone-"    # a folder on its way out: no reader takes a dot-name for an offer
 
-# Rows whose win has left Redis and whose folder never came: nobody else would end their waiting.
+# Rows whose win has left Redis and whose folder never came: nobody else would end their waiting. Of any age, because this service
+# may have been down or switched off for days.
 WAITING_SQL = """
 SELECT payload_json FROM temporal_self_event
- WHERE source_kind = 'feeling_noticed' AND payload_json->>'why_none' = 'waiting' AND occurred_at > %(since)s
+ WHERE source_kind = 'feeling_noticed' AND payload_json->>'why_none' = 'waiting'
 """
 # Locked, so what is known is read and written in one go.
 STORED_SQL = "SELECT payload_json FROM temporal_self_event WHERE event_id = ANY(%(ids)s) FOR UPDATE"
@@ -182,7 +183,7 @@ class NoticedSync:
         async with self._pool().connection() as conn:
             async with conn.transaction():
                 await conn.execute(f"SET LOCAL statement_timeout = '{STATEMENT_TIMEOUT}'")
-                rows = await (await conn.execute(WAITING_SQL, {"since": now - 2 * KEEP_FILES})).fetchall()
+                rows = await (await conn.execute(WAITING_SQL)).fetchall()
                 for row in rows:
                     old = parse_won(row["payload_json"])
                     if old is not None:

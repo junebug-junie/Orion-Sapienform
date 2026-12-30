@@ -131,6 +131,20 @@ def test_a_win_nobody_met_is_ended_even_when_the_next_win_took_its_place_in_redi
     asyncio.run(_with_pool(db, scenario))
 
 
+def test_a_row_left_waiting_while_the_service_was_down_for_days_is_ended(db, tmp_path):
+    redis = Redis()
+
+    async def scenario(pool):
+        sync = NoticedSync(lambda: pool, lambda: redis, TZ, tmp_path)
+        redis.kv[FEELING_WON_REDIS_KEY] = json.dumps(WON)
+        await sync.step(m(2))
+        del redis.kv[FEELING_WON_REDIS_KEY]
+        assert await sync.step(m(9 * 24 * 60)) == 1
+        assert [r["payload_json"]["why_none"] for r in await _rows(pool)] == ["no_run"]
+
+    asyncio.run(_with_pool(db, scenario))
+
+
 def _met(root):
     assert hook.write_offer(WON, now=m(1), root=root)
     assert hook.register_turn("run-1", "session_roundup", now=m(-5), root=root)

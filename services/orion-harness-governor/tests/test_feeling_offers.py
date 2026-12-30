@@ -47,7 +47,8 @@ async def test_a_win_is_offered_once_and_ends_with_a_later_change(root):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("raw", [None, b"", b"not json", b"[]", b"{}"])
+@pytest.mark.parametrize("raw", [None, b"", b"not json", b"[]", b"{}",
+                                 json.dumps({**WON, "direction": None, "causes": []}).encode()])    # the switch is off in durable-runs
 async def test_nothing_readable_writes_nothing(root, raw):
     from app.feeling_offers import WON_KEY, poll_once
 

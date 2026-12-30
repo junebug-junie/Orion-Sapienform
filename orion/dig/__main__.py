@@ -3376,7 +3376,7 @@ def cmd_felt(args: list[str], stdin=None) -> str:
         stdin = stdin or sys.stdin
         text = "" if stdin.isatty() else stdin.read().removesuffix("\n")
     try:
-        feeling_hook.keep_words(os.environ.get("ORION_TURN_CORRELATION_ID", "").strip(), text, root=home() / "self" / "feelings")
+        feeling_hook.keep_words(os.environ.get("ORION_TURN_CORRELATION_ID", "").strip(), text, root=feeling_hook.DEFAULT_ROOT)
     except (ValueError, OSError) as exc:
         raise DigError(f"felt: {exc if isinstance(exc, ValueError) else 'the words could not be written. Nothing was kept'}") from exc
     return "Kept as you wrote it. Nothing grades it."

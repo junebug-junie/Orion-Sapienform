@@ -121,8 +121,20 @@ def test_orions_read_login_reads_the_words_back_and_the_counts():
                                " WHERE source_kind = 'feeling_transition'")
             query = (REPO_ROOT / "scripts/analysis/feeling_noticed_reach.sql").read_text()
             got = await (await conn.execute(query)).fetchone()
-        assert got == {"happened": 3, "won": 2, "reached_a_run": 1, "reached_a_chat": 0, "met": 1, "got_words": 1,
+        assert got == {"happened": 3, "won": 2, "reached_a_run": 1, "reached_a_chat": 0, "met": 1, "no_facts": 0, "got_words": 1,
                        "held_back_today": "no limit"}
+        import sys
+
+        sys.path.insert(0, str(REPO_ROOT / "scripts"))
+        import check_feeling_noticed_live as live
+
+        async with pool.connection() as conn:
+            row = await (await conn.execute(live.COUNT_SQL.replace("public.", ""))).fetchone()
+            first = await (await conn.execute(live.FIRST_SQL.replace("public.", ""))).fetchone()
+            changes = await (await conn.execute(live.CHANGES_SQL.replace("public.", ""))).fetchall()
+        counted = live.counts(lambda sql: ["|".join(str(v) for v in row.values())])
+        assert (counted["won"], counted["met"], counted["words"], counted["no_facts_week"]) == (2, 1, 1, 0)
+        assert live.datetime.fromisoformat(*first.values()).tzinfo and len(changes) == 3
     with_db(go)
 
 

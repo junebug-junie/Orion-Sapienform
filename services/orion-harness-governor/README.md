@@ -228,7 +228,18 @@ may get one: round-ups, promises, pursuits, outreach, consults, and chat with Ju
 - An eval's chat turn (`no_write` on the request) never gets it.
 - The line says what was stored. It names no feeling and shows no size. Orion may answer with `dig felt "<words>"`, or not.
 
-Off: `FEELING_NOTICED_ENABLED=false` here, in orion-durable-runs and in orion-substrate-runtime.
+Off: `FEELING_NOTICED_ENABLED=false` here, in orion-durable-runs and in orion-substrate-runtime. The switch must be the same in all
+three. With one of them off, nothing breaks and no line is wrong, but no feeling reaches Orion:
+
+| Off only in | What happens |
+|---|---|
+| orion-durable-runs | A win carries no causes or direction, so no offer is written. No `feeling_noticed` row is stored. |
+| orion-substrate-runtime | No win is handed on. Changes are still stored without a daily limit, and Prime's list only counts them. |
+| orion-harness-governor | Each win gets a row that ends with `why_none = no_run`. |
+
+After a deploy, `python3 scripts/check_feeling_noticed_live.py` checks the three switches, that the governor and orion-durable-runs share
+one writable folder, and that the hook starts. At session start it also names the checks that are due: the offers a day after 7 and
+37 days, and the reading with Orion once 20 feelings reached a run or a chat.
 
 ```bash
 docker logs orion-athena-harness-governor 2>&1 | grep feeling_

@@ -10,8 +10,15 @@ on:
       - "orion/attention/reactions.py"
       - "orion/attention/world_first.py"
       - "orion/attention/tests/test_reactions.py"
-      - "orion/feeling/shift.py"
-      - "orion/feeling/tests/test_shift.py"
+      - "orion/feeling/**"
+      - "orion/fcc/feeling_hook.py"
+      - "orion/fcc/tests/test_feeling_hook.py"
+      - "orion/temporal_self/sources.py"
+      - "orion/temporal_self/now.py"
+      - "scripts/check_feeling_noticed_live.py"
+      - "tests/test_check_feeling_noticed_live.py"
+      - "tests/test_feeling_noticed_end_to_end.py"
+      - "services/orion-substrate-runtime/tests/test_feeling_won.py"
       - "orion/understanding/evidence.py"
       - "orion/schemas/attention_candidate.py"
       - "orion/schemas/reverie.py"
@@ -34,8 +41,15 @@ on:
       - "orion/attention/reactions.py"
       - "orion/attention/world_first.py"
       - "orion/attention/tests/test_reactions.py"
-      - "orion/feeling/shift.py"
-      - "orion/feeling/tests/test_shift.py"
+      - "orion/feeling/**"
+      - "orion/fcc/feeling_hook.py"
+      - "orion/fcc/tests/test_feeling_hook.py"
+      - "orion/temporal_self/sources.py"
+      - "orion/temporal_self/now.py"
+      - "scripts/check_feeling_noticed_live.py"
+      - "tests/test_check_feeling_noticed_live.py"
+      - "tests/test_feeling_noticed_end_to_end.py"
+      - "services/orion-substrate-runtime/tests/test_feeling_won.py"
       - "orion/understanding/evidence.py"
       - "orion/schemas/attention_candidate.py"
       - "orion/schemas/reverie.py"
@@ -112,6 +126,13 @@ jobs:
             orion/attention/tests/test_reactions.py \
             orion/feeling/tests/test_shift.py \
             tests/test_mind_reactions_and_feeling_analysis.py
+      - name: A noticed feeling, from the offer to Orion's own words (pure)
+        env:
+          PYTHONPATH: ${{ github.workspace }}
+        run: |
+          python -m pytest -q -p no:cacheprovider orion/feeling/tests orion/fcc/tests/test_feeling_hook.py \
+            tests/test_feeling_noticed_end_to_end.py tests/test_check_feeling_noticed_live.py
+          cd services/orion-substrate-runtime && PYTHONPATH=$PYTHONPATH:$PWD python -m pytest -q -p no:cacheprovider tests/test_feeling_won.py
       - name: The broadcast tick, off and on, and its SQL on a real Postgres
         env:
           PYTHONPATH: ${{ github.workspace }}:${{ github.workspace }}/services/orion-substrate-runtime

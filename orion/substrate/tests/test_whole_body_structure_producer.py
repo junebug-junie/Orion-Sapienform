@@ -100,9 +100,9 @@ def test_an_hour_emptied_by_bus_holes_says_when_the_number_can_return():
     raw, names, group, idx = _with_bus_holes(0.25, hours=72)  # 216 of 2,016 buckets, 14 too many
     row = prod.build_structure(raw, names, group, idx, window_end=END, source_row_counts={})
     assert row.body_coupling is not None and row.body_mind_coupling is None
-    [note] = [n for n in row.notes if "bus record has holes" in n]
+    [note] = [n for n in row.notes if "the bus record has holes" in n]
     assert "89.3% of the last 7 days (needs 90%), 75.0% of the last 24 h (needs 75%)" in note
-    promised = datetime.strptime(note.split("scored is ")[1][:17], "%Y-%m-%d %H:%MZ").replace(tzinfo=timezone.utc)
+    promised = datetime.strptime(note.split("with a number: ")[1][:17], "%Y-%m-%d %H:%MZ").replace(tzinfo=timezone.utc)
     # The first hole is 72 h old, so none leaves the 7 days for 96 h. 15 more must go: 5 hours.
     assert promised == END + timedelta(hours=96 + 5)
 
@@ -118,6 +118,16 @@ def test_an_hour_emptied_by_bus_holes_says_when_the_number_can_return():
 
     assert scored_at(promised)
     assert not scored_at(promised - timedelta(hours=1))
+
+
+def test_a_gap_in_the_body_record_is_named_and_can_set_the_date():
+    raw, names, group, idx = _with_bus_holes(0.25, hours=72)
+    raw[-120 * 12:, [j for j, n in enumerate(names) if n.startswith("body:")]] = np.nan  # five days
+    row = prod.build_structure(raw, names, group, idx, window_end=END, source_row_counts={})
+    [note] = [n for n in row.notes if "holes" in n]
+    assert "the bus and body records have holes" in note
+    # 1,440 of 2,016 rows: 1,239 must leave the 7 days, and the oldest is 5 days old: 48 h + 104 h.
+    assert f"with a number: {END + timedelta(hours=48 + 104):%Y-%m-%d %H:%M}Z" in note
 
 
 def test_the_return_note_is_only_about_holes_in_the_bus_record():

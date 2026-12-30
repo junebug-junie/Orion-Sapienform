@@ -311,7 +311,9 @@ Honest edges:
   everything before PR #6075, where the column reads 0. So after a restart, a partial or
   missing row next to a 0 means "not known".
 - Every silence over the limit is one log line, `heard nothing for N s; the message that ended it was M s old`.
-  M close to N: messages were waiting and the mirror was deaf. M close to 0: the bus was quiet.
+  M close to N or larger: messages were waiting and the mirror was deaf. The line ends in
+  `the subscription had dropped, messages are lost`: also deaf, whatever M is. Otherwise, M close
+  to 0: the bus was quiet. The wait between a start and its first message gets no line.
 - A bucket is published 5 s after it ends (or `MIRROR_SILENCE_GAP_SEC`, if that is longer), so a message stamped just before the
   boundary still lands in it. A message observed after its bucket was published is
   counted in the next open bucket, never re-publishing the old one.
@@ -351,15 +353,18 @@ bus_mirror sqlite retention: pruned 558858 rows in 6021 s, 1118 DELETEs, longest
 
 (The numbers are made up to show the shape.) A DELETE here is one batch of 500 with its commit.
 
-- **Behind: `oldest row` over 30 h in any line.** A prune can only leave a row that old if it ran for 6 h,
-  and with the one-hour pause that means deletes run less than 1.17 times as fast as rows arrive. Prunes of
+- **Behind: `oldest row` over 30 h in a `pruned` line, or a `still pruning` line past 21600 s (6 h).** A prune
+  leaves a row that old only if it ran for 6 h, and with the one-hour pause that means deletes run less than
+  1.17 times as fast as rows arrive. The first prunes after a long stop have a backlog and do not count. Prunes of
   1.7 to 2.8 h, as on 2026-12-30, leave 25.7 to 26.8 h.
 - **Too slow for the queue: `longest` over 100 s.** That fills half of the row queue. At about 200 s rows are
   dropped, and `writes_dropped` says so.
 
 ```bash
-docker logs --since 24h orion-athena-bus-mirror 2>&1 | grep -E "retention: (pruned|still)|heard nothing|queue full"
+docker logs --since 24h orion-athena-bus-mirror 2>&1 | grep -E "retention: (pruned|still)|prune failed|heard nothing|queue full"
 ```
+
+No `pruned` line in 24 h is a fault too: every hour some rows get too old.
 
 Config: `MIRROR_TRAFFIC_ROLLUP_ENABLED` (default `true`), `MIRROR_SILENCE_GAP_SEC` (default 5). Deploy order for a new
 field: the column, then `orion-sql-writer`, then the mirror. `start_before` in `scripts/service_rebuild_paths.yaml` keeps it. An older

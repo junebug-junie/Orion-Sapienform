@@ -12,6 +12,7 @@ import sqlite3
 import threading
 from collections import deque
 from contextlib import asynccontextmanager
+from datetime import datetime, timezone
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -219,11 +220,11 @@ async def test_dropped_graph_writes_are_in_the_lasting_count(mirror, monkeypatch
     try:
         async with mirror(_Bus(_messages(300))):
             await _until(lambda: mirror.counted() == 300)
-            await _until(lambda: any(h["reason"] == "graph queue full" for h in mirror.holes()))
-            release.set()
+            # Each commit names the drops since the last one, so more than one row can be needed.
+            await _until(lambda: 0 < mirror.dropped() == sum(h.get("dropped", 0) for h in mirror.holes()))
     finally:
         release.set()
-    assert mirror.dropped() == sum(h.get("dropped", 0) for h in mirror.holes()) >= 99
+    assert mirror.dropped() >= 99
 
 
 @pytest.mark.asyncio
@@ -249,6 +250,24 @@ async def test_a_silence_is_logged_with_the_age_of_the_message_that_ended_it(mir
     [line] = [line for line in lines if "heard nothing" in line]
     age = float(line.rsplit(" was ", 1)[1].split()[0])
     assert (age > 0.3) is waited, line
+
+
+@pytest.mark.asyncio
+async def test_a_silence_from_a_dropped_subscription_is_not_called_a_quiet_bus(mirror, monkeypatch) -> None:
+    monkeypatch.setattr(settings, "MIRROR_SILENCE_GAP_SEC", 0.01)  # the reconnect alone takes longer
+    lines: list[str] = []
+    monkeypatch.setattr(main_mod.logger, "warning", lambda msg, *a: lines.append(msg.format(*a)))
+    async with mirror(_Bus(_messages(1) + [ConnectionError("closed")], _messages(1))):
+        await _until(lambda: mirror.counted() == 2)
+    [line] = [line for line in lines if "heard nothing" in line]
+    assert line.endswith("the subscription had dropped, messages are lost")
+
+
+def test_a_message_without_a_stamp_has_no_age() -> None:
+    now = datetime(2026, 12, 30, 12, 0, 10, tzinfo=timezone.utc)
+    assert main_mod._message_age_sec(b'{"created_at": "2026-12-30T12:00:00Z"}', now) == 10.0
+    for data in (b'{"kind": "old.style"}', b"not json", b"[1]", None):
+        assert main_mod._message_age_sec(data, now) is None
 
 
 def test_the_silence_gap_is_one_env_key_everywhere() -> None:

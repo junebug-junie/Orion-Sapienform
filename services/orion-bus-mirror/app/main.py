@@ -220,10 +220,11 @@ async def _prune_old_bus_events(
             (await (await conn.execute(f"PRAGMA {name}")).fetchone())[0]
             for name in ("page_count", "page_size", "freelist_count")
         ]
-        age = "none"
-        if oldest_at is not None:
+        try:
             hours = (datetime.now(timezone.utc) - datetime.fromisoformat(oldest_at)).total_seconds() / 3600
             age = f"{hours:.1f} h"
+        except (TypeError, ValueError):  # no row left, or a stamp that cannot be read: never stop a prune for it
+            age = "unknown"
         logger.info(
             "bus_mirror sqlite retention: {} {} rows in {:.0f} s, {} DELETEs, longest {:.2f} s, "
             "oldest row {}, file {:.2f} GB of which {:.2f} GB free",
@@ -533,10 +534,13 @@ def note_mirrored_traffic(
         logger.warning("bus traffic publish count failed channel={} err={}", channel, exc)
 
 
-def _message_age_sec(decoded: DecodeResult, now: datetime) -> Optional[float]:
-    """Seconds between the sender's stamp and now. None when there is no usable stamp."""
-    created = getattr(decoded.envelope, "created_at", None) if decoded.ok else None
-    if created is None:
+def _message_age_sec(data: Any, now: datetime) -> Optional[float]:
+    """Seconds between the sender's stamp and now. None when there is no usable stamp.
+
+    Reads the raw message: the decoded envelope says "now" for a message that has no stamp."""
+    try:
+        created = datetime.fromisoformat(json.loads(data)["created_at"])
+    except (ValueError, TypeError, KeyError):
         return None
     if created.tzinfo is None:
         created = created.replace(tzinfo=timezone.utc)
@@ -897,7 +901,8 @@ async def mirror_bus() -> None:
                     channel = channel.decode("utf-8", errors="replace")
                 # Pub/sub loses messages only when the subscription drops, however short the drop.
                 failures = _subscription_failures()
-                if failures != seen_failures:
+                reconnected = failures != seen_failures
+                if reconnected:
                     seen_failures = failures
                     if rollup is not None:
                         rollup.mark_gap(now_epoch)
@@ -912,11 +917,13 @@ async def mirror_bus() -> None:
                 if last_heard is not None:
                     silence = (now - datetime.fromisoformat(last_heard)).total_seconds()
                     if silence > settings.MIRROR_SILENCE_GAP_SEC:
-                        age = _message_age_sec(decoded, now)
-                        # An old message waited while the mirror was deaf. A fresh one ends a quiet bus.
+                        age = _message_age_sec(message.get("data"), now)
+                        # An old message waited while the mirror was deaf. A fresh one ends a quiet
+                        # bus, unless the subscription dropped: then what came before it is lost.
                         logger.warning(
-                            "bus_mirror heard nothing for {:.1f} s; the message that ended it was {} old",
+                            "bus_mirror heard nothing for {:.1f} s; the message that ended it was {} old{}",
                             silence, "an unknown time" if age is None else f"{age:.1f} s",
+                            "; the subscription had dropped, messages are lost" if reconnected else "",
                         )
                 last_heard = now.isoformat()
                 note_tract_step(

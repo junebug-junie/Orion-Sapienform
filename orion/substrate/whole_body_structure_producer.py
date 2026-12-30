@@ -217,30 +217,38 @@ def window_missing_buckets(
     return out
 
 
+def _hours_until_present(present: np.ndarray, window: int) -> int:
+    """Hours from now until ``present`` passes the 90% and 75% rules, with no more holes. 0: it passes now."""
+    span, per_hour = len(present), 12  # 5-minute buckets
+    ahead = np.concatenate([present, np.ones(span + per_hour, dtype=bool)])
+    for hours in range(span // per_hour + 2):
+        rows = ahead[hours * per_hour:hours * per_hour + span]
+        if rows.mean() >= MIN_PRESENCE and rows[-window:].mean() >= WINDOW_MIN_PRESENCE:
+            break
+    return hours
+
+
 def bus_return_note(raw_span: np.ndarray, names: list[str], window: int, window_end: datetime) -> str | None:
     """When body_mind_coupling can be scored again, if holes in the bus record are what stops it.
 
     Worked out from the stored rows each hour, so the date moves when more buckets go bad. None when
     the bus was heard often enough: then something else is missing, and the other note says what."""
-    cols = [j for j, n in enumerate(names) if n.startswith("bus:")]
-    span = len(raw_span)
-    if not cols or span < window:
+    sides = {}
+    for side, prefix in (("bus", "bus:"), ("body", BODY_CHANNEL_PREFIX)):
+        cols = [j for j, n in enumerate(names) if n.startswith(prefix)]
+        sides[side] = np.isfinite(raw_span[:, cols]).any(axis=1)
+    if len(raw_span) < window or not sides["bus"].any():
         return None
-    heard = np.isfinite(raw_span[:, cols]).any(axis=1)
-    per_hour = 12  # 5-minute buckets
-    ahead = np.concatenate([heard, np.ones(span + per_hour, dtype=bool)])
-    for hours in range(span // per_hour + 2):
-        rows = ahead[hours * per_hour:hours * per_hour + span]
-        if rows.mean() >= MIN_PRESENCE and rows[-window:].mean() >= WINDOW_MIN_PRESENCE:
-            break
-    if hours == 0:
+    wait = {side: _hours_until_present(present, window) for side, present in sides.items()}
+    if not wait["bus"]:
         return None
-    first = (window_end + timedelta(hours=hours)).astimezone(timezone.utc)
+    first = (window_end + timedelta(hours=max(wait.values()))).astimezone(timezone.utc)
+    bus = sides["bus"]
     return (
-        f"body_mind_coupling: empty because the bus record has holes, not because body and mind came apart. Heard in full: "
-        f"{heard.mean():.1%} of the last {span // BUCKETS_PER_DAY} days (needs {MIN_PRESENCE:.0%}), {heard[-window:].mean():.1%} of the last "
-        f"24 h (needs {WINDOW_MIN_PRESENCE:.0%}). With no more holes, the first window_end that can be scored is "
-        f"{first:%Y-%m-%d %H:%M}Z. Every new hole makes it later"
+        f"body_mind_coupling is empty because {'the bus and body records have' if wait['body'] else 'the bus record has'} holes, "
+        f"not because body and mind came apart. Bus heard in full: {bus.mean():.1%} of the last {len(bus) // BUCKETS_PER_DAY} days "
+        f"(needs {MIN_PRESENCE:.0%}), {bus[-window:].mean():.1%} of the last 24 h (needs {WINDOW_MIN_PRESENCE:.0%}). "
+        f"Earliest window_end with a number: {first:%Y-%m-%d %H:%M}Z. New holes can move it later"
     )
 
 

@@ -59,6 +59,7 @@ on:
 
 permissions:
   contents: read
+  packages: read  # pull the private GHCR postgres copy
 
 # A newer push to the same PR makes the older run pointless: cancel it.
 # Pushes to main are never cancelled, so every main commit keeps its result.
@@ -93,7 +94,10 @@ jobs:
     timeout-minutes: 10
     services:
       postgres:
-        image: postgres:16
+        image: ghcr.io/junebug-junie/postgres:16  # private GHCR copy of postgres:16
+        credentials:
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
         env:
           POSTGRES_PASSWORD: postgres
           POSTGRES_DB: scouttest

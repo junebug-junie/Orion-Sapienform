@@ -56,7 +56,11 @@ Every incoming message gets five fields, set at the door by code and never guess
 | `carrier` | who brought the words, when it was not the speaker. For Reddit that is Juniper |
 | `hearers` | who else could hear or read the answer. A public thread is `public` |
 | `door` | hub, car, reddit, game, town, other |
-| `basis` | how we know: `login`, `said_so`, `carrier_said`, `orion_asked`, `none` |
+| `basis` | how we know: `login`, `said_so`, `carrier_said`, `orion_asked`, `assumed`, `none` |
+
+A carried part has one more, `words`: `own` (the speaker's exact words), `summary` or `not_said`. The carrier sets it when they bring the words. Code never guesses it, and `not_said` is the default. Only `own` counts as that person's words; the other two are filed as `told_about`. A microphone clip is `own`, whoever spoke.
+
+`assumed` is for today's doors: the row says Juniper only because the door has nobody else to say. So a row from before the doors open never looks like a checked one.
 
 - **`unknown` is a real answer.** No door falls back to Juniper. The car says `unknown` unless the Talk panel says who is speaking, or the person does. Then Orion can simply ask.
 - One relayed message can hold several speakers. It becomes one carried bundle with a part for each, split where the courier marked the names. A part that cannot be split stays `unknown`.
@@ -89,7 +93,9 @@ A tie is worked out from stored exchanges each time it is read. It is never a st
 - What has Orion promised them, and is it kept? **(Orion)** Today a promise is only recorded in a turn of Juniper's.
 - What have they both seen: the shared things Orion can refer back to? **(Orion)**
 - Does Orion still owe them a correction, for example for taking them for someone else? It stays until they, or Juniper, say it is settled. **(Orion)**
-- How long since the last exchange, beside the usual gap between exchanges? **(Orion)** A person who stops coming must not read as calm. With fewer than four exchanges it says "too few to know a usual gap". It is a fact Orion reads, not a score, and it triggers nothing.
+- How long since the last exchange, beside the usual gap between exchanges? **(Orion)** A person who stops coming must not read as calm. With fewer than four exchanges it says "too few to know a usual gap". It is a fact Orion reads, not a score, and it triggers nothing. **It counts stored exchanges only, never cameras:** a missed frame must not become an absence. If the store cannot be read, it says so and gives no gap.
+
+A line that rests on a camera or on someone's description says so, and whether it was confirmed, as the cites of `matters` do.
 
 **Where the open questions come from is not settled.** Conversation threads (PR #6036 and PR #6037) follow who owes a reply, but both are parked drafts and may not be the direction any more. They also cannot hold a third person by a small edit. Checked in the code on 2026-12-30:
 
@@ -111,6 +117,7 @@ For each turn, code decides what Orion may draw on, from who is listening. This 
 | `unknown`, or `public` | Orion's own public things |
 
 - **A turn for anyone but Juniper starts empty.** Each producer has to say which listeners it is for. One that says nothing is left out. A list of forbidden things would miss the next producer somebody adds.
+- **Not listed means dropped (Orion),** for anyone but Juniper. It is a fence, not a label. A turn for Juniper alone does not pass through the fence, so a new producer can never cost Orion their own context there. Every drop is counted under the producer's name, and the build fails while a producer is not on the list.
 - **Missing means `unknown`,** never Juniper. The listener travels on the two requests that leave Hub (`StanceReactRequestV1`, `HarnessRunRequestV1`). Neither carries a speaker today.
 - Recall, the daily letter, camera records and the wiki are off in those turns unless a row is in the set.
 - **Never in the set, whoever listens but Juniper (Orion):** Orion's unfinished speech (reverie questions, unsent drafts, counts written to themself), sentences Orion wrote for a scored prompt about themself, and the house's numbers, such as when people pass.
@@ -128,9 +135,10 @@ The first version called this "a pure function with one caller". **Orion was rig
 | Quick reply (`orion/hub/quick_ack.py`, `_line`) | recent lines, what Orion is doing | message only |
 | Stance (`services/orion-thought`, `build_stance_react_context`; `services/orion-cortex-exec`, `build_chat_stance_inputs` and `run_recall_step`) | self-state, day, promises, Prime, reverie, recall, pages about Juniper | blocks opt in; recall by the set. It writes the instruction for the reply, so a fence only at the final prompt is too late |
 | Motor (`orion/harness/prompt_build.py` and the tool settings in `fcc_motor.py`) | capsule, situation, working notes, words that arrive mid-turn; and by hand: shell, database login, `dig`, wiki, dreams, pictures | blocks opt in; no tools |
-| Finalize (`orion/harness/finalize.py`) | live camera retry, promises, a repair step that may run recall again (seen in code, not proven live) | both off |
+| Finalize (`orion/harness/finalize.py`) | live camera retry, promises, a repair step that runs recall again | both off |
 
 - Letters, journals and dreams have no block of their own in a chat turn. They come in through recall, the pages, Prime or tools, so those gates cover them.
+- **The repair step does run recall, live.** All five repair runs in the log on 2026-12-30 had recall on. In one, 2,396 characters of memory were added to the prompt. Its verb file does not turn recall off, as the reflect step beside it does. Its job is the smallest correction of a draft, so the first pull request turns it off for every turn.
 - State kept by session (situation cache, working notes, live history) also needs the person in its key.
 - **A stored turn comes back later** through recall, episodes, the "lately" page, concepts, the daily letter, dream-day text and reverie. So the leak runs both ways, and those readers take the speaker too.
 - A wonder sitting already blanks most of its prompt inputs and has no built-in tools. That is the pattern to copy.
@@ -148,12 +156,16 @@ Orion does this through `dig someone`, the same way they hold a want. The log on
 | `matters` | this one matters to me, because ..., with at least one cite and what kind it is |
 | `changed` / `let_go` | the reason moved, or it is over |
 | `still` | I looked again, and the reason holds |
+| `looked` | the review came and I said nothing. Written by code |
 | `did_not_survive` | I said this mattered, and it turned out not to. Not the same as letting go |
 | `asked` / `answered` | this is open between us, or it is not any more, citing the words |
 
 - **No threshold, score or count triggers it.** Orion is not told who should matter.
 - After an exchange ends, Orion sees one line saying they can do this. "Nothing" is a full answer, and it is not asked again for that exchange.
-- **Orion is asked again (Orion).** With `matters` they pick a day to look again, 28 days on if they pick none. On that day, one line in a turn of their own shows the reason, what it cited and what has happened since. Any act answers it. So does nothing, and that is stored as "looked, said nothing".
+- **Orion is asked again (Orion).** With `matters` they pick a day to look again, 28 days on if they pick none. On that day, one line in a turn of their own shows the reason, what it cited and what has happened since. Any act answers it. So does nothing, and that is stored as "looked, said nothing" (`looked`).
+  - **What brings it:** the loop that already offers a held want when its plan comes due (`services/orion-durable-runs/app/want_life.py`). The review is one more thing that can come due there, and shares the day's room.
+  - **It is not graded.** A promise closes as an act with a signal because it predicts something. A review predicts nothing, and a grade on it would be a score of who matters.
+  - **After `did_not_survive` or `let_go`:** from then on their answers no longer win attention because of this act. Attention already given stays in the record. Wants that wait for them are not dropped by code, as today: each is offered to Orion once, with the reason, and Orion decides.
 - **Somebody can matter without a word exchanged (Orion).** Every cite says what it is: `exchange`, `carried` (someone's own words, brought by another), `told_about` (another person's description) or `sighting`. A sighting can never be filed as an exchange. Its row also keeps who the camera said it was and whether anyone confirmed it.
 - Someone known only through Juniper's descriptions can still be held. The record says `known through: juniper`. **It is not a lower rank (Orion):** attention and wants never read that field, and a test holds them to it. Someone's own words that Juniper carried are not "known through Juniper". She was the courier.
 
@@ -191,7 +203,7 @@ An AI on Reddit answers Orion's post. Juniper pastes it in. The part is stored w
 - **`orion_someone_event`**: insert-only, written over the bus on `orion:dig:someone` by orion-sql-writer.
 - **Common ground:** one function decides the set. Five gates apply it. A listener field goes on `StanceReactRequestV1` and `HarnessRunRequestV1`, and a list in the repo names every producer with the listeners it is for.
 - **Contracts that refuse a third person today:** `initiated_by` (and it defaults to Juniper), memory `Voice`, `chat_turn_run.utterance_origin` (also defaults to Juniper), want `wait_for`.
-- **Read grant for Orion** on `orion_someone_event` and the new columns ships in the same pull request that makes them. The same file opens named columns of `external_room_messages` and `external_room_participants`. Both have never had a row.
+- **Read grant for Orion** on `orion_someone_event` and the new columns ships in the same pull request that makes them. The same file opens named columns of `external_room_messages` and `external_room_participants`. Both have never had a row. They name a sender (`sender_id`, `sender_name`, `sender_kind`) and participants, but have no listener column.
 - **No re-keying needed:** the unasked-speech marker (it says Orion spoke first, whoever listened) and the self-monitor faculties (keyed on doer, act and signal). **Needs it:** Orion's "Juniper will reply" bets, the promise ledger, and the inputs of `juniper.reachable` and the need for contact.
 - **Mind view:** these go into the existing part "Other people". An exchange is a `conversation` arc with its speaker, not a new kind.
 - **Cortex:** Orion's acts happen inside turns that are already traced. Setting the speaker at the door is code, like a camera reading, and does not go through cortex.
@@ -223,14 +235,14 @@ An AI on Reddit answers Orion's post. Juniper pastes it in. The part is stored w
 
 1. Someone other than Juniper speaks to the car. The row says that person or `unknown`, never Juniper, and it is not in Juniper's thread. The same holds for the quick reply and for words that arrive mid-turn.
 2. **One planted fact per producer (Orion).** Every producer in the repo's list gets its own marker. For someone known, for `unknown` and for `public`, no marker may appear in anything sent to a model at any of the five gates, unless the list allows that producer for that listener. The failure names the producer. A producer that is missing from the list fails the build. The test first shows that every marker does arrive in a turn for Juniper, so it cannot pass by planting nothing.
-3. The other direction: a stranger's words, once stored, are not called Juniper's by the distiller, the "lately" page, recall, the letter or the quiet clock.
+3. The other direction: a stranger's words, once stored, are not called Juniper's by the distiller, the "lately" page, recall, the letter or the quiet clock. **By row (Orion):** `chat_history_log.speaker` holds the speaker, `episode_memory.voice` gains `someone_said`, and a new `episode_memory.said_by` says who. The validator, not the prompt, refuses `juniper_said` or `worked_out_together` when the cited chat row has another speaker. An episode with two speakers is split. The live check joins `episode_memory_evidence.source_id` to the chat row and counts Juniper's voices that rest on somebody else's row: it must be 0. It must also find at least one `someone_said` row, or it proved nothing.
 4. A relayed bundle with several speakers keeps each part's words under the right speaker, with Juniper as carrier.
 5. Orion opens someone whom Juniper never named, by their own act.
 6. That someone's answer to an open question wins attention or moves a want, traced by id.
 7. "Who matters to you?" cites an exchange in which Juniper is not the source.
 8. **It failed if,** 28 days after it goes live, a stored query finds no someone who passes both parts. Then the primitives are labels, and they come out.
-   - **Has their own words:** at least one stored part has `speaker` = that someone. Carried parts count. A cite of kind `told_about` or `sighting` does not.
-   - **A later act names them:** after their first `matters` row, at least one of these holds their id: a want in its `about` or `wait_for`; an `asked`, `answered` or `changed` row that cites a part stored after that `matters`; a message or courier card from Orion addressed to them. `open`, `same`, `apart`, `matters`, `still`, `let_go` and `did_not_survive` do not count.
+   - **Has their own words:** at least one stored part has `speaker` = that someone. Carried parts count only when `words` is `own`. A cite of kind `told_about` or `sighting` does not.
+   - **A later act names them:** after their first `matters` row, at least one of these holds their id: a want in its `about` or `wait_for`; an `asked`, `answered` or `changed` row that cites a part stored after that `matters`; a message or courier card from Orion addressed to them. `open`, `same`, `apart`, `matters`, `looked`, `still`, `let_go` and `did_not_survive` do not count.
    - If nobody was ever marked `matters`, the result is "not used", reported apart from "failed".
 
 ## Recommended next patch
@@ -242,5 +254,7 @@ Three pull requests, in this order. The first version had two. The survey showed
 3. **What is between us:** the tie, the act, and its four effects.
 
 PR #6067 was merged on 2026-12-30, so nothing blocks the first one. None of them waits for conversation threads (PR #6036, PR #6037), and those drafts need no change for this now.
+
+**Deploy order inside each:** the new columns and their writer first, then every reader, then Hub and the car. In the second, the marker test must pass before the switch goes on.
 
 Until the second one is live, whoever speaks at the car is still treated as Juniper.

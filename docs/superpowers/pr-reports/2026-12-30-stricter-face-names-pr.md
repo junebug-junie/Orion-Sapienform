@@ -28,7 +28,7 @@ None. Juniper said yes to both parts on 2026-12-30.
 
 - No camera may say a name yet. It still needs 60 checked names, 8 people, 20 at that camera, at most 1 wrong.
 - It does not change the gate's numbers, or how faces are learned.
-- Names do not reach game turns, where a guest may be playing: those see only counts of the picture.
+- The three kinds stay out of game turns, where a guest may be playing, and the event of a new picture holds only counts. It adds no check on Orion's own words: a want or a concern that names somebody can reach a game turn today, before this change too.
 - Not verified on the running system.
 
 ## Summary
@@ -90,6 +90,8 @@ An independent review (no blocker):
 
 ## Risks / concerns
 
+- **The gate will still not open soon.** Since 21 December the cameras gave 38 names under this rule, 30 of them Juniper, of 4 people in all. The gate wants 8 people and counts 10 per person. Its numbers are Juniper's to change.
+- Small live faces still teach the album when Juniper answers a card. Replayed without the 91 small ones there now: no wrong name fewer, 3 right ones lost. Run it again when there are more.
 - The rule was chosen after seeing which names were wrong, on few visits. The new count from zero is the honest test.
 - Between the writer's restart and its first pass the tile may still show the old rule's count.
 - A claim that already rests on a told name keeps it when Juniper later calls that name wrong, until the model sees her correction and drops the claim. No such row exists yet.

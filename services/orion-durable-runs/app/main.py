@@ -602,7 +602,7 @@ def _build_feeling() -> dict:
     max_arousal_age = float(s.regulation_redis_ttl_sec)
     news_cfg = FeelingNewsConfig(
         min_gap=timedelta(seconds=s.feeling_news_min_gap_sec),
-        max_events_per_day=s.feeling_news_max_per_day,
+        max_events_per_day=None if s.feeling_noticed_enabled else s.feeling_news_max_per_day,
         reserved_for_news=s.feeling_news_reserved_for_news,
         recovery_hold=timedelta(seconds=s.feeling_news_recovery_hold_sec),
         stagnation_reminder_interval=timedelta(seconds=s.feeling_news_stagnation_reminder_sec),
@@ -632,7 +632,21 @@ def _build_feeling() -> dict:
         if ok and s.feeling_attention_enabled and rpc_bus is not None:
             from orion.feeling.attention import FEELING_NEWS_REDIS_KEY, news_from_transition
             import json as _json
-            payload = news_from_transition(tx.model_dump(mode="json") if hasattr(tx, "model_dump") else tx)
+            raw = tx.model_dump(mode="json")
+            if s.feeling_noticed_enabled:
+                from orion.feeling.noticed import StoredChange, offer_decision
+
+                earlier = await feeling_store.load_change_history(_checkpointer_cm, tx.at)
+                if earlier is None:
+                    logger.warning("feeling_not_offered kind=%s reason=history_unread", tx.kind)
+                    return ok  # stored; whether it stands out is not known
+                offer = offer_decision(StoredChange(tx.at, tx.kind, tx.valence, tx.activation), tx.causes, earlier)
+                logger.info("feeling_offer kind=%s offered=%s reason=%s", tx.kind, offer.offered, offer.reason)
+                if not offer.offered:
+                    return ok
+                payload = news_from_transition(raw, size=offer.size, direction=offer.direction)
+            else:
+                payload = news_from_transition(raw)
             try:
                 await asyncio.wait_for(
                     rpc_bus.redis.setex(FEELING_NEWS_REDIS_KEY, 360, _json.dumps(payload)),
@@ -655,6 +669,15 @@ def _build_feeling() -> dict:
             retention_days=feeling_store.ROLLUP_RETENTION_DAYS,
         )
 
+    noticed = None
+    if s.feeling_noticed_enabled:
+        from pathlib import Path
+
+        from app.feeling_noticed_store import NoticedSync
+
+        noticed = NoticedSync(lambda: _checkpointer_cm, lambda: rpc_bus.redis, s.orion_situation_timezone,
+                              Path(s.field_note_ledger_dir) / "feelings").step
+
     return {
         "read_feeling_inputs": read_inputs,
         "project_feeling": project_feeling,
@@ -664,6 +687,7 @@ def _build_feeling() -> dict:
         "record_feeling_rollup": record_feeling_rollup,
         "feeling_news_config": news_cfg,
         "feeling_tz_name": s.orion_situation_timezone,
+        "sync_feeling_noticed": noticed,
     }
 
 
@@ -876,6 +900,7 @@ def _build_chronicle():
                                             ("rhythm_measure", s.rhythm_census_emit_enabled),
                                             ("body_change_review", s.body_change_review_temporal_enabled),
                                             ("feeling_transition", s.feeling_shadow_enabled),
+                                            ("feeling_noticed", s.feeling_shadow_enabled and s.feeling_noticed_enabled),
                                             ("understanding_version", reaches_prime(s)))
                                     if not on)),
                       cfg=cfg, now=lambda: datetime.now(timezone.utc), salience=_salience_book(),
@@ -2054,7 +2079,12 @@ async def _feeling_daily_rollup_today() -> Optional[dict]:
     except Exception:  # noqa: BLE001 - the frame stays readable when the rollup read fails
         logger.warning("feeling_state_rollup_read_failed day_id=%s", day_id, exc_info=True)
         return None
-    return None if rollup is None else feeling_store.serialize_daily_rollup(rollup)
+    if rollup is None:
+        return None
+    out = feeling_store.serialize_daily_rollup(rollup)
+    if rollup.suppressed_by_cap is None or (_settings.feeling_noticed_enabled and rollup.updated_at is None):
+        out["suppressed_by_cap"] = "no limit"
+    return out
 
 
 @app.get("/self_monitor/state")
@@ -2226,7 +2256,8 @@ async def temporal_self_now(organ: str, since: Optional[str] = None, run_ref: Op
     else:
         lo = await _now_read(store.last_shown(organ)) or as_of - timedelta(hours=NOW_DEFAULT_LOOKBACK_HOURS)
     lo = max(lo.astimezone(timezone.utc), as_of - timedelta(days=NOW_MAX_LOOKBACK_DAYS))
-    excluded_kinds = [*registry.kinds_of(organ), *sorted(SHADOW_NOW_EXCLUDED_KINDS | HELD_FROM_READERS.get(organ, frozenset()))]
+    excluded_kinds = [*registry.kinds_of(organ), *sorted(SHADOW_NOW_EXCLUDED_KINDS | HELD_FROM_READERS.get(organ, frozenset())),
+                      *(() if _settings.feeling_noticed_enabled else ("feeling_noticed",))]
     rows, total = await _now_read(store.candidates(since=lo, as_of=as_of, own_kinds=excluded_kinds,
                                                    per_kind=NOW_MAX_PER_ORGAN))
     from orion.act_consequence import now_pin_cap
@@ -2317,15 +2348,16 @@ async def temporal_self_catch_up(run_ref: Optional[str] = None, knows: Optional[
 
     from orion.schemas.temporal_self import CATCHUP_READER_KEY
     from orion.temporal_self.catchup import (
-        SENSING_KINDS,
         SPLIT_KIND,
         build_catchup,
         gap_spans,
         kinds_for,
         plan_stretch,
+        sensing_for,
     )
 
-    kinds = kinds_for(knows)
+    noticed = _settings.feeling_noticed_enabled
+    kinds = kinds_for(knows, feelings_noticed=noticed)
 
     store = _now_store()
     as_of = datetime.now(timezone.utc) - timedelta(seconds=NOW_COMMIT_MARGIN_SEC)
@@ -2336,7 +2368,7 @@ async def temporal_self_catch_up(run_ref: Optional[str] = None, knows: Optional[
     ids = [str(r["event_id"]) for r in plan.frame]
     full = {str(r["event_id"]): r for r in await _now_read(store.by_id(ids, own_kinds=()))} if ids else {}
     counts = await _now_read(store.catchup_gaps(gap_spans(plan, as_of), lo=lo, as_of=as_of, episode_kinds=kinds,
-                                                sensing_kinds=SENSING_KINDS, split_kind=SPLIT_KIND))
+                                                sensing_kinds=sensing_for(feelings_noticed=noticed), split_kind=SPLIT_KIND))
     run = (run_ref or "").strip()[:300]
     shown_id = uuid4().hex if run and ids else None
     body = build_catchup(plan, full, counts, since=lo, as_of=as_of, shown_id=shown_id)

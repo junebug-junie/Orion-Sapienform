@@ -220,6 +220,8 @@ class TemporalSelfDeps:
     record_feeling_rollup: Optional[Callable[[FeelingDailyRollup], Awaitable[Optional[int]]]] = None
     feeling_news_config: Optional[FeelingNewsConfig] = None
     feeling_tz_name: str = "America/Denver"
+    # Feelings that won attention: one row each, brought up to date (app/feeling_noticed_store.py). Never raises. None: switch off.
+    sync_feeling_noticed: Optional[Callable[[datetime], Awaitable[Optional[int]]]] = None
     feeling_timeout_sec: float = 30.0
 
 
@@ -625,6 +627,7 @@ def build_temporal_self_graph(deps: TemporalSelfDeps, checkpointer: Any):
         # Held outside run() so the timeout/exception returns can still report store problems and
         # whether today's rollup write committed (Orion PR #5639 r3 Q2). None = no rollup recorder.
         problems: list[str] = []
+        no_limit = deps.feeling_news_config is not None and deps.feeling_news_config.max_events_per_day is None
         rollup: dict[str, Optional[bool]] = {
             "written": None if deps.record_feeling_rollup is None else False,
             "attempted": False,
@@ -737,7 +740,8 @@ def build_temporal_self_graph(deps: TemporalSelfDeps, checkpointer: Any):
                     empty_daily_rollup(today_str),
                     f,
                     delta_gap=delta_gap,
-                    delta_cap=delta_cap,
+                    # No daily limit: there is nothing it could have held back.
+                    delta_cap=None if no_limit else delta_cap,
                     emitted_transition=emitted,
                     arousal_read_failed=bundle.arousal_read_failed,
                     elapsed_ms=round((time.monotonic() - t_start) * 1000.0, 1),
@@ -893,6 +897,8 @@ def build_temporal_self_graph(deps: TemporalSelfDeps, checkpointer: Any):
     async def chronicle(state: TemporalSelfGraphState) -> dict:
         if deps.copy_rest_transitions is not None:
             await deps.copy_rest_transitions()
+        if deps.sync_feeling_noticed is not None:
+            await deps.sync_feeling_noticed(deps.now())
         if deps.chronicle is None:
             return {"chronicle": None}
         try:

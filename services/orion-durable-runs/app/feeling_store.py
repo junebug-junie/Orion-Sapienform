@@ -37,6 +37,7 @@ from orion.feeling.evidence import (
     ReliefRuleInput,
     TurnChangeInput,
 )
+from orion.feeling.noticed import LOOKBACK, StoredChange
 from orion.regulation.arousal_read import read_arousal_async
 from orion.regulation.arousal_view import DEFAULT_MAX_AGE_SEC, ArousalView
 from orion.schemas.feeling import EVIDENCE_FAMILIES, FeelingFrameV1, FeelingTransitionV1
@@ -132,6 +133,17 @@ WHERE source_kind = 'feeling_transition'
         COALESCE((SELECT recovered_at FROM last_recovered), %(max_since)s)
       )
 ORDER BY occurred_at ASC, event_id ASC
+"""
+
+# Every stored change of the last 30 days and the one before them, for what is offered to attention (orion/feeling/noticed.py).
+FEELING_HISTORY_SQL = """
+SELECT occurred_at, payload_json->>'kind' AS kind, (payload_json->>'valence')::float AS valence,
+       (payload_json->>'activation')::float AS activation
+FROM temporal_self_event
+WHERE source_kind = 'feeling_transition' AND occurred_at < %(at)s AND occurred_at >= COALESCE(
+    (SELECT max(occurred_at) FROM temporal_self_event
+      WHERE source_kind = 'feeling_transition' AND occurred_at < %(since)s), %(since)s)
+ORDER BY occurred_at, event_id
 """
 
 LOAD_FEELING_DAILY_ROLLUP_SQL = """
@@ -602,6 +614,17 @@ async def load_recent_transitions(
     return out
 
 
+async def load_change_history(pool: Any, at: datetime) -> Optional[list[StoredChange]]:
+    """The stored changes before ``at``, oldest first. None: they could not be read."""
+    try:
+        rows = await _ro_fetchall(pool, FEELING_HISTORY_SQL, {"at": utc(at), "since": utc(at) - LOOKBACK})
+    except Exception:  # noqa: BLE001
+        logger.warning("feeling_history_read_failed", exc_info=True)
+        return None
+    return [StoredChange(at=r["occurred_at"], kind=str(r["kind"] or ""), valence=r["valence"], activation=r["activation"])
+            for r in rows]
+
+
 @dataclass(frozen=True)
 class FeelingDailyRollup:
     """One local Denver day's shadow health rollup (issue #5636, Orion PR #5635 Round 1 Q3).
@@ -622,7 +645,7 @@ class FeelingDailyRollup:
     per_source_unread_ticks: dict[str, int] = None  # type: ignore[assignment]
     arousal_read_failures_today: int = 0
     suppressed_by_gap: int = 0
-    suppressed_by_cap: int = 0
+    suppressed_by_cap: Optional[int] = 0  # None: there was no daily limit that day
     transitions_emitted: int = 0
     last_tick_at: Optional[datetime] = None
     last_status: Optional[str] = None
@@ -647,6 +670,11 @@ def _family_counts(raw: Any) -> dict[str, int]:
     return counts
 
 
+def _add_or_none(a: Optional[int], b: Optional[int]) -> Optional[int]:
+    """As SQL adds: no limit on any tick of a day means the day has no count."""
+    return None if a is None or b is None else int(a) + int(b)
+
+
 def empty_daily_rollup(day_id: str) -> FeelingDailyRollup:
     return FeelingDailyRollup(day_id=day_id)
 
@@ -656,7 +684,7 @@ def advance_daily_rollup(
     frame: FeelingFrameV1,
     *,
     delta_gap: int = 0,
-    delta_cap: int = 0,
+    delta_cap: Optional[int] = 0,
     emitted_transition: bool = False,
     arousal_read_failed: bool = False,
     elapsed_ms: Optional[float] = None,
@@ -691,7 +719,7 @@ def advance_daily_rollup(
         per_source_unread_ticks=unread,
         arousal_read_failures_today=failures,
         suppressed_by_gap=prev.suppressed_by_gap + max(0, int(delta_gap)),
-        suppressed_by_cap=prev.suppressed_by_cap + max(0, int(delta_cap)),
+        suppressed_by_cap=_add_or_none(prev.suppressed_by_cap, None if delta_cap is None else max(0, int(delta_cap))),
         transitions_emitted=prev.transitions_emitted + (1 if emitted_transition else 0),
         last_tick_at=tick_at,
         last_status=r.status,
@@ -724,7 +752,7 @@ def merge_daily_rollups(base: FeelingDailyRollup, delta: FeelingDailyRollup) -> 
         per_source_unread_ticks=_add_counts(base.per_source_unread_ticks, delta.per_source_unread_ticks),
         arousal_read_failures_today=base.arousal_read_failures_today + delta.arousal_read_failures_today,
         suppressed_by_gap=base.suppressed_by_gap + delta.suppressed_by_gap,
-        suppressed_by_cap=base.suppressed_by_cap + delta.suppressed_by_cap,
+        suppressed_by_cap=_add_or_none(base.suppressed_by_cap, delta.suppressed_by_cap),
         transitions_emitted=base.transitions_emitted + delta.transitions_emitted,
         last_tick_at=delta.last_tick_at,
         last_status=delta.last_status,
@@ -748,7 +776,7 @@ def serialize_daily_rollup(rollup: FeelingDailyRollup) -> dict[str, Any]:
         "per_source_unread_ticks": dict(rollup.per_source_unread_ticks),
         "arousal_read_failures_today": int(rollup.arousal_read_failures_today),
         "suppressed_by_gap": int(rollup.suppressed_by_gap),
-        "suppressed_by_cap": int(rollup.suppressed_by_cap),
+        "suppressed_by_cap": rollup.suppressed_by_cap,
         "transitions_emitted": int(rollup.transitions_emitted),
         "last_tick_at": None if rollup.last_tick_at is None else utc(rollup.last_tick_at).isoformat(),
         "last_status": rollup.last_status,
@@ -797,7 +825,7 @@ def deserialize_daily_rollup(raw: Optional[Mapping[str, Any]]) -> Optional[Feeli
             per_source_unread_ticks=_counts(raw.get("per_source_unread_ticks")),
             arousal_read_failures_today=int(raw.get("arousal_read_failures_today") or 0),
             suppressed_by_gap=int(raw.get("suppressed_by_gap") or 0),
-            suppressed_by_cap=int(raw.get("suppressed_by_cap") or 0),
+            suppressed_by_cap=None if raw.get("suppressed_by_cap") is None else int(raw["suppressed_by_cap"]),
             transitions_emitted=int(raw.get("transitions_emitted") or 0),
             last_tick_at=_dt_opt(raw.get("last_tick_at")),
             last_status=None if raw.get("last_status") is None else str(raw.get("last_status")),
@@ -864,7 +892,7 @@ async def record_daily_rollup(
             "per_source_unread_ticks": json.dumps(delta.per_source_unread_ticks),
             "arousal_read_failures_today": int(delta.arousal_read_failures_today),
             "suppressed_by_gap": int(delta.suppressed_by_gap),
-            "suppressed_by_cap": int(delta.suppressed_by_cap),
+            "suppressed_by_cap": delta.suppressed_by_cap,
             "transitions_emitted": int(delta.transitions_emitted),
             "last_tick_at": delta.last_tick_at,
             "last_status": delta.last_status,
@@ -891,6 +919,7 @@ async def record_daily_rollup(
 __all__ = [
     "FeelingDailyRollup",
     "FeelingInputsBundle",
+    "FEELING_HISTORY_SQL",
     "INSERT_FEELING_TRANSITION_SQL",
     "LOAD_FEELING_DAILY_ROLLUP_SQL",
     "PHYSIOLOGY_LOOKBACK_SEC",
@@ -905,6 +934,7 @@ __all__ = [
     "arousal_input_from_view",
     "deserialize_daily_rollup",
     "empty_daily_rollup",
+    "load_change_history",
     "load_daily_rollup",
     "load_recent_transitions",
     "merge_daily_rollups",

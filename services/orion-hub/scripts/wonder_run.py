@@ -21,7 +21,7 @@ from orion.core.bus.bus_schemas import BaseEnvelope
 from orion.curiosity import wonder as w
 from orion.curiosity import wonder_anchors as wa
 from orion.curiosity import wonder_tension as wt
-from orion.curiosity.wonder_sitting import PostgresWonderStore, WonderSittings, offers_already_shown
+from orion.curiosity.wonder_sitting import PAGE_STEP, PostgresWonderStore, WonderSittings, offers_already_shown
 from orion.durable_runs.turn_identity import wonder_turn_correlation_id
 from orion.dig.day_letter import MARKED_SQL, mark_of_row, under_mark
 from orion.llm.routes import WONDER_ROUTE, WONDER_ROUTE_FCC_MODEL_LABEL
@@ -47,7 +47,8 @@ NOW_READER_ORGAN = "wonder"
 
 
 async def governor_supports_wonder_binding(governor_url: str) -> bool:
-    """Section 13 deploy safety: Hub refuses to start a sitting until the governor reports wonder_binding=true."""
+    """Section 13 deploy safety: Hub refuses to start a sitting until the governor reports wonder_binding=true, and every
+    field this Hub sends. An older governor would drop a new one in silence."""
     url = (governor_url or "").strip().rstrip("/")
     if not url:
         return False
@@ -57,7 +58,8 @@ async def governor_supports_wonder_binding(governor_url: str) -> bool:
         if resp.status_code != 200:
             return False
         data = resp.json()
-        return bool(isinstance(data, dict) and data.get("wonder_binding") is True)
+        return bool(isinstance(data, dict) and data.get("wonder_binding") is True
+                    and set(WonderBindingV1.model_fields) <= set(data.get("wonder_binding_fields") or ()))
     except Exception:  # noqa: BLE001
         return False
 
@@ -233,6 +235,7 @@ async def run_wonder_grounded_turn(
     timeout_sec: float,
     now: datetime,
     corr: Optional[str] = None,
+    page_turn: bool = False,
 ) -> tuple[str, Optional[str]]:
     """Run one grounded Orion turn through orion-harness-governor with wonder_binding.
 
@@ -251,7 +254,7 @@ async def run_wonder_grounded_turn(
         when=now.astimezone(DENVER).strftime("%Y-%m-%d %H:%M %Z"),
         holding=holding,
         allow_living_it=allow_living_it,
-        page_turn=prompt == w.turn3_prompt(),
+        page_turn=page_turn,
     )
     thought = ThoughtEventV1(
         event_id=f"wonder:{sitting_id}:{turn_n}",
@@ -564,6 +567,7 @@ async def execute_wonder_sitting_run(
             gpu_lease=gpu_lease,
             timeout_sec=min(float(timeout_sec), 580.0),
             now=datetime.now(timezone.utc),
+            page_turn=step == PAGE_STEP,
             corr=wonder_turn_correlation_id(turn_corr, turn_n) if turn_corr else None,
         )
         if model:

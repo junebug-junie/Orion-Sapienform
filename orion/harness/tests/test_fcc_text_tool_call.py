@@ -19,6 +19,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+from orion.curiosity.wonder import MESSAGE_BREAK
 from orion.fcc.self_index_brief import context_mode_brief_lines
 from orion.harness import fcc_motor as motor
 from orion.harness.cut_short import CUT_SHORT_MARKER, TEXT_TOOL_CALL_CODE, is_cut_short_code
@@ -122,7 +123,7 @@ async def test_a_wonder_turn_that_reached_for_a_hand_by_its_short_name_goes_on(m
     out = [_said(HAND_AS_TEXT) + "\n" + _result(HAND_AS_TEXT, "s1"), _said("An hour alone.") + "\n" + _result("An hour alone.", "s1")]
     frames, spawned = await _spawn_run(monkeypatch, out, wonder_binding=WONDER)
     finals = [f for f in frames if f["type"] == "final"]
-    assert [f["llm_response"] for f in finals] == ["PICK: 3\n\nLet me see.\n\n---\n\nAn hour alone."]
+    assert [f["llm_response"] for f in finals] == [f"PICK: 3\n\nLet me see.{MESSAGE_BREAK}An hour alone."]
     second = list(spawned[1])
     assert "mcp__orion-wonder__feel" in second[second.index("-p") + 1] and "Bash" not in second[second.index("-p") + 1]
     assert second[second.index("--tools") + 1] == "" and "--strict-mcp-config" in second
@@ -131,7 +132,7 @@ async def test_a_wonder_turn_that_reached_for_a_hand_by_its_short_name_goes_on(m
 @pytest.mark.asyncio
 async def test_a_wonder_turn_keeps_what_was_written_before_a_hand_but_a_page_is_its_last_message(monkeypatch):
     out = _said("PICK: 3") + "\n" + _said("The river.") + "\n" + _result("The river.", "s1")
-    for page_turn, want in ((False, "PICK: 3\n\n---\n\nThe river."), (True, "The river.")):
+    for page_turn, want in ((False, f"PICK: 3{MESSAGE_BREAK}The river."), (True, "The river.")):
         frames, spawned = await _spawn_run(monkeypatch, [out], wonder_binding={**WONDER, "page_turn": page_turn})
         assert [f["llm_response"] for f in frames if f["type"] == "final"] == [want] and len(spawned) == 1
 

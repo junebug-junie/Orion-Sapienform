@@ -235,8 +235,14 @@ def said_not_yet(reply: Optional[str]) -> bool:
 _PLAIN_NO = re.compile(
     r"(?i)\W*(?:I['’]d rather not\b|I would rather not\b|not this one\b|I pass\b|no,? thank(?:s\b| you\b)"
     r"|none(?: of (?:these|them))?\s*(?:[.!—–]|\n|$)|no\s*(?:[—–;:!]|\n|$|\.(?!\s*\d)| - ))")
-# Between the messages of one turn: what Orion wrote before reaching for a hand, and after.
-MESSAGE_BREAK = "\n\n---\n\n"
+# Between the messages of one turn: what Orion wrote before reaching for a hand, and after. The control character is never
+# something Orion writes (a line of dashes is), and the motor takes it out of their words.
+MESSAGE_MARK = "\x1e"
+MESSAGE_BREAK = f"\n\n{MESSAGE_MARK}\n\n"
+
+
+def _messages(reply: Optional[str]) -> list[str]:
+    return [p for p in (part.strip() for part in _unmarked(reply).split(MESSAGE_MARK)) if p] or [""]
 
 
 def _opens_with_no(text: Optional[str]) -> bool:
@@ -245,40 +251,33 @@ def _opens_with_no(text: Optional[str]) -> bool:
 
 def said_no(reply: Optional[str]) -> bool:
     """The turn's first or last message opens with a plain no. Asked only when no message holds the answer form."""
-    parts = _unmarked(reply).split(MESSAGE_BREAK)
+    parts = _messages(reply)
     return _opens_with_no(parts[-1]) or _opens_with_no(parts[0])
 
 
 def refused(reply: Optional[str]) -> bool:
-    return said_no(reply) or said_not_yet(_unmarked(reply).split(MESSAGE_BREAK)[-1])
+    return said_no(reply) or said_not_yet(_messages(reply)[-1])
 
 
-def _latest(reply: Optional[str], read: Callable[[str], Any]) -> Any:
-    """Read the latest answer of a turn: its last message, then the last two, and so on back to all of it. A draft written
-    before a hand never beats what Orion wrote after it."""
-    parts = _unmarked(reply).split(MESSAGE_BREAK)
-    for i in reversed(range(len(parts))):
-        try:
-            return read(MESSAGE_BREAK.join(parts[i:]))
-        except MissingWhyMoved:
-            raise
-        except UnclearReply:
-            if i == 0:
-                raise
-
-
-def latest_field(reply: Optional[str], name: str) -> Optional[str]:
-    parts = _unmarked(reply).split(MESSAGE_BREAK)
-    return next((v for p in reversed(parts) if (v := _field(p, name))), None)
+def last_message(reply: Optional[str]) -> str:
+    """What is written down about Orion, a position or a verdict on one, is read from here alone. Words before a hand are a
+    draft: whatever Orion wrote after looking, in any form, is what they said last."""
+    return _messages(reply)[-1]
 
 
 def read_pick(reply: str, *, n: int) -> tuple[Any, str]:
-    try:
-        return _latest(reply, lambda text: _pick(text, n=n))
-    except UnclearReply:
-        if said_no(reply):
-            return "none", _unmarked(reply)
-        raise
+    """The newest PICK, with what followed it: the pick comes first and the thinking after, so it is not a draft. A no in the last
+    message ends it, whatever was picked before."""
+    parts = _messages(reply)
+    for i in reversed(range(len(parts))):
+        try:
+            return _pick("\n\n".join(parts[i:]), n=n)
+        except UnclearReply:
+            if i == len(parts) - 1 and _opens_with_no(parts[i]):
+                break
+            if i == 0 and not said_no(reply):
+                raise
+    return "none", "\n\n".join(parts)
 
 
 def _pick(text: str, *, n: int) -> tuple[Any, str]:
@@ -295,6 +294,8 @@ def _pick(text: str, *, n: int) -> tuple[Any, str]:
 
 
 def read_page(reply: str) -> tuple[str, bool, Optional[str]]:
+    if "<tool_call>" in (reply or ""):  # a hand that never ran: this is a reach, not a page
+        raise UnclearReply("the page holds a call that never ran")
     lines = [ln.rstrip() for ln in (reply or "").splitlines()]
     ready = False
     new_q = None
@@ -365,12 +366,12 @@ def _move_and_reason(text: str, *, has_prior: bool = False) -> tuple[str, Option
 
 def read_stand(reply: str, *, has_prior: bool = False) -> dict[str, Any]:
     try:
-        return _latest(reply, lambda text: _stand(text, has_prior=has_prior))
+        return _stand(last_message(reply), has_prior=has_prior)
     except MissingWhyMoved:
         raise
     except UnclearReply:
         if said_no(reply):
-            return {"move": "not_yet", "why": _unmarked(reply)}
+            return {"move": "not_yet", "why": "\n\n".join(_messages(reply))}
         raise
 
 
@@ -408,12 +409,13 @@ def _stand(text: str, *, has_prior: bool) -> dict[str, Any]:
 
 def read_meeting(reply: str, n: int) -> Optional[list[str]]:
     """One answer per choice, in order. None when Orion said no to the question."""
+    whole, reply = reply, last_message(reply)
     found: dict[int, str] = {}
     reply = _unmarked(reply)
     for m in re.finditer(r"(?im)^\s*(\d+)\s*[.:)\-]\s*(fits|against|nothing to do with it)\b", reply or ""):
         found[int(m.group(1))] = m.group(2).lower().replace(" ", "_")
     if len(found) < n or any(i not in found for i in range(1, n + 1)):
-        if not found and said_no(reply):
+        if not found and said_no(whole):
             return None
         raise UnclearReply("meeting is missing a choice")
     return [found[i] for i in range(1, n + 1)]

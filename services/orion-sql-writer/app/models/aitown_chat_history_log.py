@@ -22,7 +22,8 @@ class AitownChatHistoryLogSQL(Base):
     already made for the same signal) now lands here ONLY, never in
     ``chat_history_log`` too.
 
-    Column-for-column identical to ``ChatHistoryLogSQL`` so the same
+    Column-for-column identical to ``ChatHistoryLogSQL``, except speaker, speaker_basis
+    and door (``omit_unready_chat_columns`` strips them here), so the same
     ``upsert_chat_history_row()``/conflict-merge logic can target either
     table via a ``model_cls`` parameter -- one source of truth for the
     concurrency-hardened merge semantics, not a second hand-copied

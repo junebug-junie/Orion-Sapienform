@@ -253,6 +253,7 @@ from orion.schemas.thought import ThoughtEventV1
 from orion.schemas.cockpit_sighting import CockpitHopV1
 from orion.schemas.chat_history import ChatHistoryMessageV1
 from orion.schemas.room_claude import is_help_reply
+from orion.schemas.said import SPEAKER_ORION, said_at_door, speaker_is_juniper
 from orion.schemas.chat_response_feedback import ChatResponseFeedbackV1
 from orion.schemas.chat_gpt_log import (
     ChatGptConversationV1,
@@ -1068,6 +1069,8 @@ def upsert_chat_history_row(
     """
     if not values.get("id"):
         raise ValueError("chat_history_log upsert requires an id")
+    # Here and not earlier: only now is it known which of the two tables the row goes to.
+    values = omit_unready_chat_columns(model_cls, values)
     stmt = pg_insert(model_cls).values(**values)
     stmt = stmt.on_conflict_do_update(
         index_elements=[model_cls.id],
@@ -1790,6 +1793,10 @@ def _ensure_chat_history_from_message(
         response_identity = str(model or speaker or "").strip()
         if response_identity:
             values["response_identity"] = response_identity
+        # Orion's outreach has no turn event, so its speaker is set here. Any other message leaves it to the turn.
+        if isinstance(client_meta, dict) and str(client_meta.get("unsolicited")).lower() == "true":
+            said = said_at_door(source=None, prompt=None, client_meta=client_meta)
+            values.update(speaker=said.speaker, speaker_basis=said.speaker_basis, door=said.door)
     else:
         return True
     if session_id:
@@ -2021,28 +2028,27 @@ def set_vision_events_stream_id_ready(ready: bool) -> None:
     _VISION_EVENTS_STREAM_ID_READY = bool(ready)
 
 
-# Set at boot after information_schema. Until chat_history_log.turn_origin
-# exists, the key is stripped from that table's writes. The turn still lands.
-# The stamp is the only thing omitted. Same for the AI Town mirror. Default
-# false: a missed boot check drops the stamp rather than losing the turn.
-_CHAT_HISTORY_TURN_ORIGIN_READY = False
-_AITOWN_CHAT_TURN_ORIGIN_READY = False
+# Set at boot after information_schema. Until one of these columns exists in a chat table, its key is stripped from
+# that table's writes: the turn still lands and only the stamp is omitted. The AI Town mirror never gets the last three.
+# Default none: a missed boot check drops the stamps rather than losing the turn.
+BOOT_CHECKED_CHAT_COLUMNS = ("turn_origin", "speaker", "speaker_basis", "door")
+_CHAT_COLUMNS_READY: dict[type, frozenset[str]] = {}
 
 
-def set_chat_turn_origin_ready(*, chat: bool, town: bool) -> None:
-    global _CHAT_HISTORY_TURN_ORIGIN_READY, _AITOWN_CHAT_TURN_ORIGIN_READY
-    _CHAT_HISTORY_TURN_ORIGIN_READY = bool(chat)
-    _AITOWN_CHAT_TURN_ORIGIN_READY = bool(town)
+def set_chat_columns_ready(*, chat: Iterable[str], town: Iterable[str]) -> None:
+    _CHAT_COLUMNS_READY[ChatHistoryLogSQL] = frozenset(chat)
+    _CHAT_COLUMNS_READY[AitownChatHistoryLogSQL] = frozenset(town)
 
 
-def omit_unready_turn_origin(sql_model_cls: type, data: dict) -> dict:
-    """Copy data and drop turn_origin when that table's column is not there yet."""
-    out = dict(data)
-    if sql_model_cls is ChatHistoryLogSQL and not _CHAT_HISTORY_TURN_ORIGIN_READY:
-        out.pop("turn_origin", None)
-    elif sql_model_cls is AitownChatHistoryLogSQL and not _AITOWN_CHAT_TURN_ORIGIN_READY:
-        out.pop("turn_origin", None)
-    return out
+def omit_unready_chat_columns(model_cls: type, values: Mapping[str, Any]) -> dict[str, Any]:
+    """Copy values without the boot-checked columns that this chat table does not have."""
+    ready = _CHAT_COLUMNS_READY.get(model_cls, frozenset())
+    return {k: v for k, v in values.items() if k not in BOOT_CHECKED_CHAT_COLUMNS or k in ready}
+
+
+def _row_speaker(row: Any) -> str | None:
+    """The stored speaker, or None when this row's table has no such column (the AI Town mirror; before the migration)."""
+    return row.speaker if "speaker" in _CHAT_COLUMNS_READY.get(type(row), frozenset()) else None
 
 
 def _replace_degraded_structure(sess, data: dict) -> bool:
@@ -2105,7 +2111,7 @@ def _write_row(sql_model_cls, data: dict) -> bool | None:
     sess = get_session()
     try:
         mapper = inspect(sql_model_cls)
-        write_data = omit_unready_turn_origin(sql_model_cls, data)
+        write_data = dict(data)
         if sql_model_cls is VisionEventSQL and not _VISION_EVENTS_STREAM_ID_READY:
             write_data.pop("stream_id", None)
         if sql_model_cls is NotificationRequestDB:
@@ -2848,9 +2854,11 @@ def _chat_source_platform(client_meta: Any) -> str | None:
     return str(platform) if platform else None
 
 
-def _memory_turn_initiator(prompt: str, client_meta: Any, turn_origin: str | None = None) -> str | None:
+def _memory_turn_initiator(
+    prompt: str, client_meta: Any, turn_origin: str | None = None, speaker: str | None = None
+) -> str | None:
     """Who opened a turn, or None when the turn is not memory: "juniper" when she wrote a
-    prompt; "orion" for a car clock line (turn_origin car_clock) and for Orion's own
+    prompt (a row that names no speaker counts as hers); "someone_else" when another speaker did; "orion" for a car clock line (turn_origin car_clock) and for Orion's own
     outreach (client_meta.unsolicited). Other prompt-less rows -- e.g. Claude speaking
     in the room (client_meta.room_claude, 18 live rows) -- stay out of memory, as before
     2026-10-09. A clock line is checked before the prompt, so its instruction is never
@@ -2869,8 +2877,10 @@ def _memory_turn_initiator(prompt: str, client_meta: Any, turn_origin: str | Non
         return None
     if str(turn_origin or "").strip() == "car_clock":
         return "orion"
-    if prompt:
+    if prompt and speaker_is_juniper(speaker):
         return "juniper"
+    if prompt:
+        return "orion" if speaker == SPEAKER_ORION else "someone_else"
     # The raw value, not the parsed one: a JSON-string client_meta is never outreach.
     if isinstance(client_meta, dict) and client_meta.get("unsolicited") is True:
         return "orion"
@@ -2910,7 +2920,8 @@ def _fetch_chat_turn_for_memory_emit(corr_id: str) -> dict | None:
         prompt = str(getattr(row, "prompt", "") or "").strip()
         response = str(getattr(row, "response", "") or "").strip()
         initiated_by = _memory_turn_initiator(
-            prompt, getattr(row, "client_meta", None), getattr(row, "turn_origin", None)
+            prompt, getattr(row, "client_meta", None), getattr(row, "turn_origin", None),
+            _row_speaker(row),
         )
         if not response or initiated_by is None:
             return None
@@ -3794,7 +3805,8 @@ async def _handle_envelope_body(env: BaseEnvelope, *, bus: Any | None = None) ->
                     prompt = str(data_to_process.get("prompt") or "").strip()
                     response = str(data_to_process.get("response") or "").strip()
                     initiated_by = _memory_turn_initiator(
-                        prompt, payload.get("client_meta"), data_to_process.get("turn_origin")
+                        prompt, payload.get("client_meta"), data_to_process.get("turn_origin"),
+                        data_to_process.get("speaker"),
                     )
                     if corr and response and initiated_by is not None:
                         await _emit_memory_turn_from_envelope_once(

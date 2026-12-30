@@ -17,6 +17,7 @@ from orion.schemas.chat_response_feedback import (
     ChatResponseFeedbackEnvelope,
     ChatResponseFeedbackV1,
 )
+from orion.schemas.said import said_at_door
 from orion.schemas.social_chat import SocialRoomTurnV1
 from orion.schemas.metacognitive_trace import MetacognitiveTraceV1
 
@@ -387,6 +388,7 @@ def build_chat_turn_envelope(
         f"preview={_preview_text(normalized_preview)}",
         flush=True,
     )
+    said = said_at_door(source=source_label, prompt=prompt, turn_origin=turn_origin, client_meta=client_meta)
     payload = ChatHistoryTurnV1(
         id=turn_id,
         correlation_id=str(correlation_id) if correlation_id is not None else None,
@@ -406,6 +408,9 @@ def build_chat_turn_envelope(
         client_meta=client_meta,
         reasoning_trace=normalized_reasoning_trace,
         turn_origin=turn_origin,
+        speaker=said.speaker,
+        speaker_basis=said.speaker_basis,
+        door=said.door,
         reply_run_id=reply_run_id,
         reply_attempt=reply_attempt,
         reply_turn_id=reply_turn_id,

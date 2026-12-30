@@ -8,6 +8,7 @@ from pydantic import AliasChoices, BaseModel, ConfigDict, Field
 
 from orion.core.bus.bus_schemas import Envelope, ServiceRef
 from orion.schemas.metacognitive_trace import MetacognitiveTraceV1
+from orion.schemas.said import Door, SpeakerBasis
 
 CHAT_HISTORY_MESSAGE_KIND = "chat.history.message.v1"
 CHAT_HISTORY_TURN_KIND = "chat.history"
@@ -35,6 +36,8 @@ class ChatHistoryMessageV1(BaseModel):
         default=None, validation_alias=AliasChoices("session_id", "conversation_id")
     )
     role: ChatRole = Field(default="user")
+    # A display name for this one line ("user", "Orion", "Claude"), not who spoke the turn: that is
+    # ChatHistoryTurnV1.speaker.
     speaker: Optional[str] = Field(
         default=None, validation_alias=AliasChoices("speaker", "user", "author")
     )
@@ -166,6 +169,10 @@ class ChatHistoryTurnV1(BaseModel):
         default=None,
         description="car_clock | car_voice | typed; None when the lane does not stamp",
     )
+    # Who spoke `prompt`, how we know, and through which door (orion/schemas/said.py). None: not recorded.
+    speaker: Optional[str] = None
+    speaker_basis: Optional[SpeakerBasis] = None
+    door: Optional[Door] = None
     # Which durable run wrote this reply, and on which attempt (issue #5683). None: live chat wrote it.
     # orion-sql-writer refuses to replace a saved reply that another writer produced.
     reply_run_id: Optional[str] = None

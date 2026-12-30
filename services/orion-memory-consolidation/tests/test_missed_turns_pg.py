@@ -42,7 +42,7 @@ from orion.schemas.memory_consolidation import MemoryTurnPersistedV1  # noqa: E4
 
 CHAT_LOG = """
 CREATE TABLE chat_history_log (correlation_id varchar, prompt text, response text, spark_meta jsonb,
-  client_meta jsonb, turn_origin text, session_id varchar, created_at timestamp without time zone)
+  client_meta jsonb, turn_origin text, session_id varchar, created_at timestamp without time zone, speaker text)
 """
 
 
@@ -77,13 +77,13 @@ def world(monkeypatch):
             self.now = datetime.now(timezone.utc)
             missed._seen_missing.clear()
 
-        async def save(self, corr, hours_ago, *, orion=False, spark_meta=None):
+        async def save(self, corr, hours_ago, *, orion=False, spark_meta=None, speaker=None):
             """A row in the chat log, as orion-sql-writer leaves it (naive UTC)."""
             at = self.now - timedelta(hours=hours_ago)
             await self.pool.execute(
-                "INSERT INTO chat_history_log VALUES ($1, $2, 'reply', $3::jsonb, $4::jsonb, NULL, 's', $5)",
+                "INSERT INTO chat_history_log VALUES ($1, $2, 'reply', $3::jsonb, $4::jsonb, NULL, 's', $5, $6)",
                 corr, None if orion else "hello", json.dumps(spark_meta or {}),
-                json.dumps({"unsolicited": True}) if orion else None, at.replace(tzinfo=None))
+                json.dumps({"unsolicited": True}) if orion else None, at.replace(tzinfo=None), speaker)
             return at
 
         async def live(self, corr, hours_ago, *, orion=False, phase=None):
@@ -327,4 +327,18 @@ def test_a_stuck_lock_holder_does_not_block_the_live_path_forever(world, monkeyp
                 assert await w.episodes() == []
         await w.run()
         assert await w.episodes() == [("open", ["a"])]
+    world(t)
+
+
+def test_junipers_last_message_is_not_somebody_elses(world):
+    """The phase clock reads her previous prompt. A row that names nobody is hers; one that names another is not."""
+    async def t(w):
+        at = {s: await w.save(str(s), ago, speaker=s) for s, ago in ((None, 5.0), ("juniper", 4.0), ("unknown", 3.0))}
+        await w.save("now", 2.0)
+        rows = await w.pool.fetch(missed.MISSED_TURNS_SQL, 72, 10)
+        before = {r["correlation_id"]: r["prior_prompt_at"] for r in rows}
+        assert before["juniper"] == at[None].replace(tzinfo=None)
+        assert before["now"] == at["juniper"].replace(tzinfo=None)
+        await w.run()
+        assert [ids for _, ids in await w.episodes()] == [["None", "juniper", "unknown", "now"]]   # nothing vanished
     world(t)

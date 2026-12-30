@@ -166,8 +166,8 @@ def dig_help_cap() -> int:
     # 8600 -> 8700 (2026-12-27): `wonder` added one line (PR #5994; help is at 8620 with it).
     # 8700 -> 9000 (2026-12-29): `body-answers` added one line (PR #6028; help was at 8773 with it), and `body places` and
     # `body place` added two (the house map, PR #6030; help is at 8941 with all three).
-    # 9000 -> 9200 (2026-12-29): `look-back` added one line (was it worth doing?; help was at 8941 before it).
-    return 9200
+    # 9000 -> 9350 (2026-12-29): `emergence` (Swing 2) and `look-back` (was it worth doing?) added one line each.
+    return 9350
 
 
 def test_help_fits_and_teaches_the_source_labels(capsys):

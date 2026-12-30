@@ -380,8 +380,8 @@ organs:
     families: [durable.pursuit]
     workflows: [pursuit.turn]
     stance_workflows: [pursuit, pursuit-marked]
-    # One pursuit_moment per moment. No magnitude: salience NULL, and nothing may rank how a pursuit goes.
-    temporal_sources: [pursuit_moment]
+    # One pursuit_moment per moment, plus way_moment when a way is born, rewritten, or rested (not one per use). No magnitude: salience NULL.
+    temporal_sources: [pursuit_moment, way_moment]
     reads_now: services/orion-durable-runs/app/pursuit_now.py
   rhythm:
     exempt_acts: "only measures how often things happen"
@@ -608,4 +608,5 @@ chronology:
     rhythm_measure: {category: point_receipt, why: "daily clock-rate census receipt"}
     room_arrival: {category: point_receipt, why: "debounced arrival point event; the room stay itself already makes a company arc"}
     understanding_version: {category: standing_state, why: "standing picture revision in Understanding (Mind design Rule 10: no second list in Temporal Self)"}
+    way_moment: {category: point_receipt, why: "one moment when a way is born, rewritten, or rested (not one per use)"}
     wonder_sitting: {category: deferred_arc, since: 2026-12-27, until: 2027-02-28, as_of: 2026-12-28, why: "0 wonder_sitting rows live so far; deferred until a first sitting row lands (matching unproven_acts.durable.wonder; Orion PR #6015 review)"}

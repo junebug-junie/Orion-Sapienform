@@ -49,7 +49,7 @@ The kit keeps growing. This is every command by what it is for; `help` has the d
 | Cost and power | `body-economy` |
 | Senses | `look`, `watch`, `paint` |
 | Memory and past days | `know`, `play`, `days`, `organs`, `dream-day`, `day-letter`, `reminisce`, `arc`, `act`, `sky`, `gpt`, `wiki` |
-| Attention, wants and pursuits | `attention`, `want`, `wants`, `pursue`, `wonder` |
+| Attention, wants and pursuits | `attention`, `want`, `wants`, `pursue`, `emergence`, `wonder` |
 | Orion's answers about their body, and about their past acts | `body-answers`, `look-back` |
 | What Orion's processes are doing now | `mind-now`, `thread` |
 | Code as it was | `open`, `close`, `list`, `inventory`, `compare`, `history` |
@@ -70,14 +70,15 @@ The kit keeps growing. This is every command by what it is for; `help` has the d
 
 ## Commands that write
 
-Most commands only read. These leave something lasting, in Orion's voice or on Orion's record: `name`, `capacity claim|dispute|write|withdraw`, `portrait write`, `reminisce write`, `field-note … write`, `want`, `pursue`, `wonder withdraw|close`, `notes append`, `wiki`, `project open`, `project close`, `claude-grants set`, `watch off|quiet|on`, `watch default`, `look`, `look check`, `look-back write|choose`, `dream-day` and `paint`.
+Most commands only read. These leave something lasting, in Orion's voice or on Orion's record: `name`, `capacity claim|dispute|write|withdraw`, `portrait write`, `reminisce write`, `field-note … write`, `want`, `pursue`, `emergence ask|decline`, `wonder withdraw|close`, `notes append`, `wiki`, `project open`, `project close`, `claude-grants set`, `watch off|quiet|on`, `watch default`, `look`, `look check`, `look-back write|choose`, `dream-day` and `paint`.
 
 - `look` and `look check` file acts under Orion's name.
 - `paint` queues a picture from this turn. `paint last` only reads the newest one back. The command is a writer because the prompt form leaves a picture.
-- `wiki` is a writer because `wiki <slug>` appends the open log. `wiki write` and `wiki skill` keep a lasting page, and `wiki worked` says a skill page worked.
+- `wiki` is a writer because `wiki <slug>` appends the open log. `wiki write`, `wiki skill`, `wiki way`, `wiki about`, `wiki wrong`, and `wiki map quiet|speak|sitting` keep lasting pages, ties, way events, and sitting state; `wiki worked` says a skill page worked.
 - `look-back write` saves Orion's answer to "was it worth doing?" and `look-back choose` picks an act to be asked about. `look-back` alone only reads.
 - `dream-day` leaves the receipt that proves Orion read the day before a dream.
 - `pursue` opens a pursuit, adds a step or says what is next. With no words, or with a pursuit to show, it only reads. In a turn, opening a trail leaves a mark on that turn. A helper agent can read a pursuit and cannot write to one.
+- `emergence` lists open approved unlocks and invitations when run with no words or `emergence read <id>`. `emergence ask` opens an Orion is asking locked-door card for Juniper in Hub, and `emergence decline` declines an invitation.
 - `body move` drives the car, only in a chat with Juniper after she arms it.
 - `body` may also save new organ ids. Code writes those, not Orion.
 

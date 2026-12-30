@@ -1,7 +1,7 @@
 # Emergence Graph Backbone, Locked Door, and Scratch Wiki Integration
 
 **Date:** 2026-12-28
-**Status:** Swing 0 (read-only 30d replay) and Swing 1 (schemas, SQL migration, periodic `orion-durable-runs` projector, SSP manifest entry) built in this branch; Swings 2–3 (locked door Hub UI/Asking→Pursuit, scratch wiki `kind:finding`) wait on Juniper's sign-off. No live migration or service restart has been run.
+**Status:** Swing 0 and Swing 1 shipped and verified live on 2026-12-29 (PR #6020, first live run `emg_20261229T175320Z_07828668`, `status='ok'`, `PASS on rest state >= 90% quiet`, `24.089s`; raw counts stay in closed tables). Swing 2 (locked door via `orion.dig emergence` -> Orion's Asking in Hub -> Approve -> sanitized `emergence_unlock` + `record:emergence_unlock:<id>` pursuit wake + Juniper `/emergence` telescope + FalkorDB blind-arm pre-write guard) is built in this branch. Storing `orion_emergence` in FalkorDB remains gated on closing the passwordless default login (issue #5268). Swing 3 (scratch wiki `kind:finding`) is next.
 **Proposal mode:** memory, self-modeling, autonomy, and cognition-loop observation. Swings 0 and 1 are built in this branch (apply `manual_migration_emergence_v1.sql` and role grants before deploying `orion-durable-runs`; no live migration or restart has been run). Swings 2–3 are not wired yet.
 **Related specs:**
 - `docs/superpowers/specs/2026-12-25-orion-wiki-scratch-design.md` (Orion scratch wiki, PR #6007 skill pages)

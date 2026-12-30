@@ -436,7 +436,11 @@ def way_stats(root: Path, slug: str) -> dict[str, int]:
                 orion_settled += 1
     unanswered = sum(
         1 for o in offer_turns
-        if o.get("can_answer", True) and str(o.get("turn_id") or "") not in answered_turns
+        if o.get("can_answer", True)
+        and str(o.get("turn_id") or "") not in answered_turns
+        and str(o.get("turn_id") or "") not in {
+            str(r.get("turn_id") or "") for r in rows if r.get("event") == "could_not_answer"
+        }
     )
     return {
         "offered": offered,
@@ -455,6 +459,40 @@ def way_stats(root: Path, slug: str) -> dict[str, int]:
         "after_skip_worked": after_skip_worked,
         "after_skip_did_not": after_skip_did_not,
     }
+
+
+def finalize_turn_offers(root: Path, *, turn_id: str, completed: bool) -> list[dict[str, Any]]:
+    """At turn end: if the turn was cut off or failed (completed=False), record ``could_not_answer``
+    for any way offered in this turn that was neither used nor skipped so it never feeds the 14-day silence rule."""
+    tid = (turn_id or "").strip()
+    if completed or not tid:
+        return []
+    rows = way_events(root)
+    offered_rows = [r for r in rows if r.get("event") == "offered" and str(r.get("turn_id") or "") == tid]
+    if not offered_rows:
+        return []
+    answered = {
+        str(r.get("slug") or "")
+        for r in rows
+        if r.get("event") in ("used", "skipped", "could_not_answer") and str(r.get("turn_id") or "") == tid
+    }
+    written: list[dict[str, Any]] = []
+    for o in offered_rows:
+        slug = str(o.get("slug") or "")
+        if not slug or slug in answered:
+            continue
+        answered.add(slug)
+        written.append(
+            append_way_event(
+                root,
+                "could_not_answer",
+                slug,
+                turn_id=tid,
+                spot=o.get("spot"),
+                can_answer=False,
+            )
+        )
+    return written
 
 
 def extract_guard_texts(root: Path) -> list[tuple[str, str]]:

@@ -2926,8 +2926,28 @@ def pursuit_moment(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 |
     )
 
 
+def way_moment(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 | None:
+    """One moment when a way is born, rewritten, or rested (not one per use). No magnitude: salience NULL."""
+    slug = str(row.get("slug") or "").strip()
+    verdict = str(row.get("verdict") or "").strip()
+    if not slug or verdict not in ("born", "changed", "rested", "unrested"):
+        return None
+    title = str(row.get("title") or "").strip()
+    version = row.get("version")
+    lead = {"born": "wrote a new way", "changed": "revised a way", "rested": "rested a way", "unrested": "unrested a way"}[verdict]
+    label = f"{lead} [[{slug}]]" + (f" (v{version})" if version else "") + (f": {clip_at_word_end(title, 80)}" if title else "")
+    turn = str(row.get("turn_id") or "").strip() or None
+    refs = [f"way:{slug}"] + ([f"correlation:{turn}"] if turn else [])
+    return _event(
+        kind="way_moment", table="wiki_ways", ref=row.get("moment_id"), at=row.get("at"), tz_name=tz_name,
+        subject_ref=f"way:{slug}", correlation_id=turn, related_refs=refs, label=label, verdict=verdict,
+        payload={"slug": slug, "verdict": verdict, "version": version, "title": clip(title) if title else None, "topic": row.get("topic")},
+    )
+
+
 ADAPTERS: dict[str, Callable[[Row, str], TemporalSelfEventV1 | None]] = {
     "pursuit_moment": pursuit_moment,
+    "way_moment": way_moment,
     "chat_turn": chat_turn,
     "curiosity_run": curiosity_run,
     "visual_run": visual_run,
@@ -3007,7 +3027,7 @@ EXPERIENCE_ONLY_KINDS = frozenset({"reading_turn", "prediction_surprise", "prime
                                    "exploration_finding", "feeling_transition",
                                    "camera_switch", "integration_measure", "choice_sitting",
                                    "name_told", "name_correction", "who_told",
-                                   "camera_answer", "understanding_version", "wonder_sitting", "look_back_day"})
+                                   "camera_answer", "understanding_version", "way_moment", "wonder_sitting", "look_back_day"})
 EXPERIENCE_ONLY_TABLES = frozenset({"prediction_exceedance", "prediction_effect_estimate",
                                     "dream_day", "reverie_question", "orion_day_letter", "personality_evidence",
                                     "field_goal_episode", "rhythm_clock_measure",
@@ -3015,7 +3035,7 @@ EXPERIENCE_ONLY_TABLES = frozenset({"prediction_exceedance", "prediction_effect_
                                     "rest_mode", "exploration_finding", "feeling",
                                     "integration_measure", "personality_choice",
                                     "cockpit_turn_sighting", "vision_name_correction", "vision_who_told",
-                                    "prime_look", "understanding_version", "wonder_sitting", "look_back"})
+                                    "prime_look", "understanding_version", "wiki_ways", "wonder_sitting", "look_back"})
 
 
 def adapt(kind: str, rows: Iterable[Row], tz_name: str = DEFAULT_TZ) -> list[TemporalSelfEventV1]:

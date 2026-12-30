@@ -238,6 +238,9 @@ TemporalSourceKind = Literal[
     # it). ADDITIVE on TemporalNowItemV1 (forbid): deploy the now's readers (orion-thought, orion-hub, orion-mind, orion-prediction)
     # before orion-durable-runs writes the first one.
     "pursuit_moment",
+    # Map and ways (docs/superpowers/specs/2026-12-28-orion-map-and-ways-design.md), organ pursuit: one moment when a way is born,
+    # rewritten, or rested (not one per use). Experience only (no arc folds it). Held from Curiosity while issue #5679 is open.
+    "way_moment",
     # One moment of a fix picked from a written daily letter (orion/chores/letter_chore.py): offered, refused, taken,
     # review, nothing_to_fix, blocked, unclear, never_ran. Hub inserts the row (source_table hub). Experience only, no
     # magnitude: salience NULL. ADDITIVE on TemporalNowItemV1 (forbid): deploy the now's readers (orion-thought,

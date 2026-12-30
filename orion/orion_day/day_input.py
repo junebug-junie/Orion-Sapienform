@@ -63,6 +63,7 @@ from orion.orion_day.budget import (
 )
 from orion.orion_day.gather import DEFAULT_GITHUB_REPO, gather_orion_day
 from orion.orion_day.pursuit_day import pursuits_section
+from orion.orion_day.ways_day import gather_ways_day, ways_section
 from orion.orion_day.whole_self import built_section, prime_section, reviews_section, was_and_is_section
 from orion.schemas.orion_day import (
     OrionDayCondensationV1,
@@ -390,6 +391,7 @@ def render_day_input(
     parts.append(("frame", header))
     for source, text in (("prime_day", prime_section(material.prime_day, tz)),
                          ("pursuits", pursuits_section(material.pursuits)),
+                         ("ways", ways_section(gather_ways_day(None, material.window_start, material.window_end))),
                          ("was_and_is", was_and_is_section(material.reminiscence, material.self_description)),
                          ("reviews", reviews_section(material.built, material)),
                          ("built", built_section(material.built, material))):

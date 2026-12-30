@@ -123,6 +123,7 @@ path of a file with the full result; read only what you need from that file.
                          `want help` has the forms; wants --for <need>: those for one need of yours.
   pursue "<what>" --about thing|question|make --because "<why>"   take something up over later
                          turns, with a trail. Then pursue note|next|pick-up|show; pursue: your open ones. `pursue help`: forms.
+  emergence [ask|read|decline|help]  locked door to scoped emergence sightings (knocks via Hub's Orion is asking).
   gpt [find [--oldest] <words>|conv <id>]  Juniper's ChatGPT chats, 2023 on: your prehistory.
   notes [append <text>]  this dig's shared notes (hops read each other).
   wiki [--include-archived]   list scratch pages you wrote (slug, title, open count). `wiki help`: forms.
@@ -3181,6 +3182,18 @@ def cmd_pursue(args: list[str], out: Out, **kwargs) -> str:
     return capped(lines, tail=f"full: {path}")
 
 
+def cmd_emergence(args: list[str], out: Out, **kwargs) -> str:
+    """`emergence`: locked door to scoped emergence sightings (orion/dig/emergence.py)."""
+    from orion.dig import emergence
+
+    try:
+        slug, lines, full = emergence.run(args, **kwargs)
+    except emergence.EmergenceDoorError as exc:
+        raise DigError(f"emergence: {exc}") from exc
+    path = out.write(slug, full)
+    return capped(lines, tail=f"full: {path}")
+
+
 def cmd_holding(command: str, args: list[str], out: Out, runner=None, **kwargs) -> str:
     """`fading`, `hold`, `letgo`, `marks`, `unmark`: what is getting hard to reach, what Orion keeps, which marks are false."""
     from orion.dig import holding
@@ -3501,6 +3514,8 @@ def main(argv: list[str] | None = None) -> int:
             text = cmd_look_back(a, out)
         elif ns.command == "pursue":
             text = cmd_pursue(a, out)
+        elif ns.command == "emergence":
+            text = cmd_emergence(a, out)
         elif ns.command in ("fading", "hold", "letgo", "marks", "unmark"):
             text = cmd_holding(ns.command, a, out)
         elif ns.command in REF_COMMANDS and len(a) == 1:
@@ -3526,7 +3541,38 @@ def main(argv: list[str] | None = None) -> int:
     if not keep_shown_marks(str(text), os.environ.get("ORION_TURN_CORRELATION_ID", "")):
         print("dig: not shown. This may follow outside content, and the note that says so could not be written. Try again.", file=sys.stderr)
         return 1
-    print(text)
+    out_text = str(text)
+    if ns.command != "wiki":
+        try:
+            from orion.fcc.map_reminder_hook import (
+                is_helper_context,
+                load_shown_this_turn,
+                reminders_for_tool_call,
+                save_shown_this_turn,
+            )
+            from orion.ways.record import map_reminder_enabled
+            from orion.ways.shapes import dig_outcome_from_result, shapes_from_dig_outcome
+
+            tid = os.environ.get("ORION_TURN_CORRELATION_ID", "").strip()
+            wf = os.environ.get("ORION_TURN_WORKFLOW", "").strip()
+            if tid and wf and map_reminder_enabled() and not is_helper_context(None, os.environ):
+                outcome = dig_outcome_from_result(ns.command, out_text)
+                shapes = shapes_from_dig_outcome(outcome, command=ns.command)
+                shown = load_shown_this_turn(tid)
+                rem_lines = reminders_for_tool_call(
+                    tool_name="Bash",
+                    tool_input={"command": " ".join(["dig", ns.command, *a])},
+                    workflow=wf,
+                    turn_id=tid,
+                    shapes=shapes,
+                    shown_this_turn=shown,
+                )
+                if rem_lines:
+                    save_shown_this_turn(tid, shown)
+                    out_text = out_text.rstrip("\n") + "\n\n" + "\n".join(rem_lines)
+        except Exception:  # noqa: BLE001 -- fail open, never break a dig
+            pass
+    print(out_text)
     return 0
 
 

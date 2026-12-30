@@ -39,7 +39,9 @@ def test_the_entry_says_it_is_late_and_keeps_its_night() -> None:
     assert trigger.source_kind == "manual"  # nightly entries keep "scheduler"; the entry row keeps this value
     assert "written late, on 2026-12-30" in seed["lines"][0]   # also in the plain fallback
     assert seed["lines"][1].startswith("Rules in force that night")  # the absence of parts-of-day is said, not implied
-    assert seed["lines"][2] == "confirmed: vehicle #1b9205 (around 05:53)"
+    # My two lines go on the front; where the builder puts its own lines after that is the builder's business
+    # (#6078's adds a tally line), so the night's row line is checked by membership, not by position.
+    assert "confirmed: vehicle #1b9205 (around 05:53)" in seed["lines"]
     assert seed["written_late"] is True
     with pytest.raises(SystemExit):
         bf.build_trigger(NIGHT, [], [], counted_at=COUNTED)

@@ -1,6 +1,6 @@
 # New versions of two example fixtures
 
-**This goes in after PR #6047.** It is built on that branch, so until PR #6047 is merged the diff here shows both. Only the last commits, from "new versioned replay fixtures" on, belong to this one.
+This follows PR #6047, which is merged.
 
 ## Why this exists
 

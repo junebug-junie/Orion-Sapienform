@@ -9,13 +9,18 @@ is only written outside any git checkout.
     PYTHONPATH=. .venv/bin/python scripts/extract_model_replay_fixture.py --check
 
 --check: build in memory and compare with the committed orion/evals/model_replay/fixtures/tasks.v2.jsonl; exit 1
-on drift. It names the tasks that differ and never prints their text. A task marked redacted uses
+on drift. It needs docker access to the live database, so it is run by hand: no CI job or timer runs it.
+It names the tasks that differ and never prints their text. The stance prompts are rendered with today's template,
+so they differ from the frozen ones. That drift is expected for the tasks listed in tasks.v2.template_drift.json: it is
+printed and does not fail. Still checked for those tasks: the frozen text by hash, the user message, and the lived answers
+behind the prompt by hash. A task marked redacted uses
 brackets in places, so its text and origin are not compared with the fresh ones. Its text must match the hash in
 tasks.v2.replaced.json instead, and must not equal the fresh text.
 """
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import subprocess
 import sys
@@ -24,7 +29,9 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from orion.evals.model_replay import extract  # noqa: E402
-from orion.evals.model_replay.fixture import REPLACED_TEXT_PATH, dump_tasks, load_tasks, text_sha256  # noqa: E402
+from orion.evals.model_replay.fixture import (  # noqa: E402
+    REPLACED_TEXT_PATH, TEMPLATE_DRIFT_PATH, dump_tasks, load_tasks, text_sha256,
+)
 
 PG_CONTAINER = "orion-athena-sql-db"
 
@@ -57,6 +64,12 @@ def replaced_text_problems(kept, fresh) -> list[str]:
     return out
 
 
+def lived_answers_sha256(row) -> str:
+    """The one input of a self-sense stance prompt that the committed task does not hold on its own."""
+    lived = row["request"]["brief"].get("lived_answers") or []
+    return hashlib.sha256(json.dumps(lived, sort_keys=True).encode()).hexdigest()
+
+
 def ro_query(sql: str, container: str = PG_CONTAINER) -> list[dict]:
     """Rows as dicts, via psql in the DB container, inside a READ ONLY transaction."""
     # One row_to_json per line: JSON escapes newlines, so a line is exactly one row.
@@ -73,7 +86,8 @@ def _ids(values) -> str:
     return ",".join("'" + v.replace("'", "''") + "'" for v in values)
 
 
-def build() -> list:
+def build() -> tuple[list, dict[str, str]]:
+    """The fresh tasks, and the hash of the lived answers of each self-sense snapshot."""
     cur_ids = [r[0] for r in extract.CURIOSITY_RUNS]
     ss_ids = [r[0] for r in extract.SELF_SENSE_SNAPSHOTS]
     rd_ids = [r[0] for r in extract.READING_RUNS]
@@ -84,11 +98,12 @@ def build() -> list:
         f"SELECT DISTINCT ON (t.run_id) t.run_id, t.request_json, a.terminal FROM reading_durable_turn t "
         f"LEFT JOIN durable_admission_runs a USING (run_id) WHERE t.run_id IN ({_ids(rd_ids)}) "
         f"AND t.stage = 1 ORDER BY t.run_id, t.attempt")
-    return extract.build_tasks(
+    tasks = extract.build_tasks(
         {k: by_id[k] for k in cur_ids if k in by_id},
         {k: by_id[k] for k in ss_ids if k in by_id},
         {r["run_id"]: r for r in reading},
     )
+    return tasks, {f"s{i}": lived_answers_sha256(by_id[k]) for i, k in enumerate(ss_ids, start=1)}
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -100,7 +115,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.out and in_git_checkout(args.out):
         print(f"refused: {args.out} is inside a git checkout, and a fresh extract holds private chat")
         return 2
-    tasks = build()
+    tasks, lived = build()
     print(f"{len(tasks)} tasks: {extract.task_counts(tasks)}")
     if args.check:
         kept = load_tasks()
@@ -110,16 +125,31 @@ def main(argv: list[str] | None = None) -> int:
         fresh = {t.task_id: comparable(t, mixed) for t in tasks}
         if [t.task_id for t in kept] != [t.task_id for t in tasks]:
             problems.append("the task ids or their order differ from a fresh extraction")
+        recorded = json.loads(TEMPLATE_DRIFT_PATH.read_text(encoding="utf-8"))
+        for snap in sorted(k for k in recorded["lived_answers_sha256"].keys() | lived.keys()
+                           if recorded["lived_answers_sha256"].get(k) != lived.get(k)):
+            problems.append(f"{snap}: the lived answers behind its stance prompts changed")
+        text_now = {t.task_id: text_sha256(t) for t in kept}
+        problems += [f"{k}: the frozen text changed" for k, sha in sorted(recorded["tasks"].items())
+                     if text_now.get(k) != sha]
+        expected = sorted(k for k in recorded["tasks"] if k in committed and k in fresh
+                          and committed[k]["stance_prompt"] != fresh[k]["stance_prompt"])
+        for k in expected:
+            committed[k].pop("stance_prompt")
+            fresh[k].pop("stance_prompt")
         differ = sorted(k for k in committed.keys() | fresh.keys() if committed.get(k) != fresh.get(k))
         if differ:
             fields = sorted({f for k in differ if k in committed and k in fresh
                              for f in committed[k] if committed[k][f] != fresh[k].get(f)})
-            problems.append(f"{len(differ)} tasks differ from a fresh extraction (fields: {', '.join(fields) or 'none in common'};"
-                            f" stance_prompt is rendered with today's template): {', '.join(differ)}")
+            problems.append(f"{len(differ)} tasks differ from a fresh extraction (fields: {', '.join(fields) or 'none in common'}):"
+                            f" {', '.join(differ)}")
+        if expected:
+            print(f"expected: {len(expected)} stance prompts differ because the template changed after the freeze"
+                  f" (listed in {TEMPLATE_DRIFT_PATH.name})")
         if problems:
             print("DRIFT: " + "; ".join(problems))
             return 1
-        print(f"fixture matches ({len(mixed)} redacted tasks checked by hash)")
+        print(f"no new drift ({len(mixed)} redacted tasks checked by hash)")
         return 0
     dump_tasks(tasks, args.out)
     print(f"wrote {args.out}")

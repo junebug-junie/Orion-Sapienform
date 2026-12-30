@@ -387,6 +387,9 @@ with enough history: one every 2.7 days, at most one per day. The days:
 10-03, 10-06, 10-07, 10-11, 10-14, 10-16.
 
 The quotes below and the table of runs use brackets in some places.
+Brackets that name what was there, such as "[name]", mean that private text was
+taken out; "[Cut short - not a finished answer.]" is the notice Orion's own system puts on
+a turn that was stopped early, and nothing was taken out there.
 
 **Winners** (question; the finding opens with):
 

@@ -4,8 +4,7 @@
  "replaces": {
   "file": "replica_inputs_live_2026-11-04.json",
   "sha256": "2b382372af2688e23c8583287dc3d2ae204e0bee9c5a48b7c7150c3b98d58bc4",
-  "note": "The old version is retired.",
-  "unmarked_rows_sha256": "248fff8a1125ec83c78b045a9ba1cceab9436436b3ce78ed8cbc27fd1833a22b"
+  "note": "The old version is retired."
  },
  "prior_rows": [
   {

@@ -69,13 +69,15 @@ def run() -> list[tuple[str, bool, str]]:
                              expected_nats_for=lambda p: model.expected_nats(p.prior_id, valid_confidence(p.confidence)),
                              moves=last_moves(history))
     ids = [c.prior_id for c in cands]
+    redacted = {r["prior_id"] for r in rows if r.get("redacted")}
     stale_ids = sorted({p.prior_id for p in fresh_priors(WorldviewSnapshot(prior_rows=tuple(rows)), stale_after=0)}
                        - {p.prior_id for p in fresh})
     top_unc = [p.prior_id for p in select_priors(rows, sample=UNCERTAIN_N, stale_after=STALE_AFTER,
                                                  rotate_seed=RUN_ID)[0]]
     results.append(("candidates", len(ids) <= MAX_CANDIDATES and len(set(ids)) == len(ids)
                     and not set(ids) & set(stale_ids) and set(top_unc) <= set(ids) and ids[:6] != top_unc[:6],
-                    f"{len(ids)} of {len(fresh)} fresh ({pool_line(rows)}, {len(stale_ids)} stale); top 30 uncertain in"))
+                    f"{len(ids)} of {len(fresh)} fresh ({pool_line(rows)}, {len(stale_ids)} stale); "
+                    f"{sum(i in redacted for i in ids)} of the {len(ids)} candidates are redacted rows; top 30 uncertain in"))
 
     try:
         req = CuriosityOfferPlanRequestV1(run_id=RUN_ID, correlation_id="c", deadline_at=now + timedelta(seconds=90),

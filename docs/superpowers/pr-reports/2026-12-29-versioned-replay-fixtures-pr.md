@@ -26,16 +26,16 @@ This continues PR #6047, which took private text out of other test examples and 
 
 - The model replay reads a new version of its 30 tasks. In 12 of them some text is in brackets, and each says so.
 - The curiosity replica's evaluation reads a new version of its 253 rows. 19 are marked, and the evaluation now prints them apart from the live ones: "234 as captured, 19 redacted".
-- Two design documents use brackets in some quotes, a table and one line about names.
+- Two design documents use brackets in some quotes, a table and the lines about names. One of them now says how those brackets differ from the system's own "[Cut short ...]" notice.
 - The old versions of both files are retired. Nothing reads them.
-- Orion approved an earlier version of the changed passages. In review on 2026-12-30 they approved this change, with questions. The copy they were sent was cut, so they may not have seen three later edits: a shorter note in place of each removed row, reworded notes about the files, and one full name put in brackets.
+- Orion approved an earlier version of the changed passages. In two reviews on 2026-12-30 they approved this change, with questions. The copy they were sent was cut, so they may not have seen three later edits: a shorter note in place of each removed row, reworded notes about the files, and one full name put in brackets.
 - Orion sees no difference. No running code, prompt, setting or stored memory changes.
 
 ## What this does not do
 
 - It does not change what either evaluation measures. The replica evaluation gives the same nine passes and the same size as before.
 - It does not take the old text out of git history.
-- It does not finish the job. One name that is now in brackets on one line of the identity-card document is still written out elsewhere in that document. Other files on main still hold full names.
+- It does not finish the job. The identity-card document no longer holds a surname, but other files on main still do (issue #6033).
 - It does not run the full model replay. That needs about 12 hours of GPU time.
 - A model replay started with the old tasks cannot be resumed with the new ones. The runner refuses, as it should.
 
@@ -44,7 +44,8 @@ This continues PR #6047, which took private text out of other test examples and 
 - `tasks.v2.jsonl` replaces `tasks.v1.jsonl`. Each task now has `origin` and `redacted`.
 - `tasks.v2.replaced.json` holds a hash of the text of each of the 12 tasks. The extractor's `--check` compares those hashes, because that text can no longer match a fresh extraction. It still compares every other field.
 - `--check` now prints all the problems it finds, not only the first kind.
-- `replica_inputs_redacted_2026-12-29.json` replaces `replica_inputs_live_2026-11-04.json`. A redacted row is never counted as live.
+- `tasks.v2.template_drift.json` records the 18 tasks whose stance prompt no longer matches today's template, with a hash of each frozen text and of the lived answers behind them. `--check` prints that drift as expected and exits 0. Anything else still fails.
+- `replica_inputs_redacted_2026-12-29.json` replaces `replica_inputs_live_2026-11-04.json`. A redacted row is never counted as live. A test holds a digest of every section of the retired file, and the evaluation prints how many of its 60 candidates are redacted rows (4).
 - Two design documents and two pointer lines in old reports are updated.
 - One new test file is added to the Prime CI job.
 
@@ -62,14 +63,14 @@ Two offline evaluations, one extractor script and one CI job. No service.
 
 ## Files changed
 
-- `orion/evals/model_replay/fixtures/tasks.v2.jsonl`, `tasks.v2.replaced.json`: the new tasks and their text hashes. `tasks.v1.jsonl` is removed.
+- `orion/evals/model_replay/fixtures/tasks.v2.jsonl`, `tasks.v2.replaced.json`, `tasks.v2.template_drift.json`: the new tasks, their text hashes and the recorded template drift. `tasks.v1.jsonl` is removed.
 - `orion/evals/model_replay/fixture.py`, `extract.py`, `report.py`, `README.md`: read, build and describe the new version.
-- `scripts/extract_model_replay_fixture.py`: `--check` by hash for the 12 tasks.
+- `scripts/extract_model_replay_fixture.py`: `--check` by hash for the 12 tasks, and with the recorded template drift for the other 18.
 - `orion/evals/model_replay/tests/`: tests for the above.
 - `orion/curiosity/replica/evals/fixtures/replica_inputs_redacted_2026-12-29.json`: the new rows. The old file is removed.
 - `orion/curiosity/replica/evals/run_replica_frame_eval.py`, `orion/curiosity/replica/tests/test_frame_eval_redacted_rows.py`: count redacted rows apart, and test it.
 - `.github/workflows/orion-prime-tests.yml`: runs that new test file.
-- `docs/superpowers/specs/2026-10-14-person-model-and-identity-card-design.md`, `docs/superpowers/specs/2026-10-16-attention-world-candidates-design.md`: brackets in some quotes, a table and one line.
+- `docs/superpowers/specs/2026-10-14-person-model-and-identity-card-design.md`, `docs/superpowers/specs/2026-10-16-attention-world-candidates-design.md`: brackets in some quotes, a table and the lines about names.
 - `docs/superpowers/pr-reports/2026-10-09-bonsai-replay-eval-pr.md`, `2026-11-04-curiosity-replica-instance-pr.md`: one line each points to the new file.
 
 ## Schema / bus / API changes
@@ -93,8 +94,8 @@ Two offline evaluations, one extractor script and one CI job. No service.
 
 ```text
 python -m pytest orion/curiosity/replica orion/evals/model_replay
-193 passed
-Static gates (orion-static-gates.yml, run locally): 71 of 71 pass
+197 passed
+Static gates (orion-static-gates.yml, run locally at c0e7d9048a, not repeated after round 2): 71 of 71 pass
 ```
 
 ## Evals run
@@ -102,11 +103,21 @@ Static gates (orion-static-gates.yml, run locally): 71 of 71 pass
 ```text
 run_replica_frame_eval.py: 9 of 9 PASS, about 5333 tokens before and after. Only the first line differs:
   before  60 of 193 fresh (253 live, 58 stale)
-  after   60 of 193 fresh (234 as captured, 19 redacted, 58 stale)
+  after   60 of 193 fresh (234 as captured, 19 redacted, 58 stale); 4 of the 60 candidates are redacted rows
 run_bonsai_replay_eval.py --dry-run: exit 0
 ```
 
-`--check` against the live database, 2026-12-30: it exits 1. All 12 redacted tasks pass their hash check. The other 18 differ in `stance_prompt` only, because the prompt template has changed since October. Their messages match the live records. The old file on main drifts in the same 18.
+`--check` against the live database, read-only, 2026-12-30, exit 0:
+
+```text
+30 tasks: {'curiosity': 10, 'self_sense': 8, 'reading': 6, 'stance_react': 6}
+expected: 18 stance prompts differ because the template changed after the freeze (listed in tasks.v2.template_drift.json)
+no new drift (12 redacted tasks checked by hash)
+```
+
+The 18 differ because the code that renders them changed, not the records: with the code of the commit that froze them (`265386b6f6`) and today's records, all 18 come out byte for byte as committed. That was a one-time check by hand. `--check` itself is also run by hand. It needs docker access to the database, so no CI job or timer runs it.
+
+The digests of the retired replica file were computed from git blob `d12dba2493` and match the new file. CI compares the new file with those digests. It does not re-read the old blob, because a CI clone can be shallow.
 
 UNVERIFIED: the full model replay, and the "Orion PR safe-sandbox gate", which was not run locally. Nothing compares the 234 "as captured" rows with today's graph.
 
@@ -137,10 +148,18 @@ A review in a subagent compared every row with the old version. Only text fields
   - Evidence: the run above.
 - Finding (Orion, round 1): a row could be changed in plain words and still count as live.
   - Fix: a hash of all 234 unmarked rows, taken from the retired file.
-  - Evidence: `test_every_unmarked_row_is_the_captured_one`.
+  - Evidence: `test_everything_but_the_text_of_the_marked_rows_is_as_captured` (widened in round 2).
 - Finding (Orion, round 1): "live" claimed more than was checked, and a required field was added with no new schema version.
   - Fix: the evaluation says "as captured". The task schema is `model_replay.task.v2`.
-- Not fixed, rated high by the review: a name now in brackets on one line of the identity-card document is still written out elsewhere in the same document. It is outside what was approved for this change.
+- Finding (Orion, round 2): the hash covered only the unmarked rows, and it sat inside the file it checked.
+  - Fix: digests of every section, and of the numbers, status and time fields of the marked rows. They now live in the test.
+  - Evidence: `test_everything_but_the_text_of_the_marked_rows_is_as_captured`.
+- Finding (Orion, round 2): `--check` could never pass.
+  - Fix: the template drift is recorded and no longer fails it.
+  - Evidence: `test_check_passes_on_the_recorded_template_drift_and_fails_on_anything_new`, and the run above.
+- Finding (Orion, round 2, and an earlier review): a surname was still written out on five lines of the identity-card document.
+  - Fix: all five use brackets.
+  - Evidence: a search of the file finds none.
 - Not changed: the wording of one row, which Orion had decided.
 
 ## Restart required

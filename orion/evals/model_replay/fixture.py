@@ -20,6 +20,8 @@ FIXTURE_PATH = Path(__file__).resolve().parent / "fixtures" / "tasks.v2.jsonl"
 # sha256 of the text of every redacted task: a fresh extract never matches those tasks,
 # so this is what notices a change to them.
 REPLACED_TEXT_PATH = FIXTURE_PATH.with_name("tasks.v2.replaced.json")
+# The tasks whose stance prompt no longer matches today's template: a hash of each frozen text, and of the lived answers.
+TEMPLATE_DRIFT_PATH = FIXTURE_PATH.with_name("tasks.v2.template_drift.json")
 
 TaskKind = Literal["curiosity", "self_sense", "reading", "stance_react"]
 

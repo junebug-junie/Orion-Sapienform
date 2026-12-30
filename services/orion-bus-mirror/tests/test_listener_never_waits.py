@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import inspect
+import json
 import sqlite3
 import threading
 from contextlib import asynccontextmanager
@@ -15,7 +16,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 import app.main as main_mod
-from app.main import WriteQueue, mirror_bus
+from app.main import HOLE_CHANNEL, WriteQueue, mirror_bus
 from app.rate_rollup import TrafficRollupAccumulator
 from app.settings import settings
 from orion.core.bus.bus_schemas import BaseEnvelope, ServiceRef
@@ -86,7 +87,14 @@ def mirror(tmp_path, monkeypatch):
     run.graph = graph
     run.counted = lambda: sum(b.message_count for b in built[0]._buckets.values()) if built else 0
     run.partial = lambda: bool(built[0]._partial_starts)
-    run.rows = lambda: sqlite3.connect(tmp_path / "mirror.sqlite").execute("SELECT count(*) FROM bus_events").fetchone()[0]
+
+    def log(channel: str) -> list[str]:
+        with sqlite3.connect(tmp_path / "mirror.sqlite") as conn:
+            return [r[0] for r in conn.execute("SELECT envelope_json FROM bus_events WHERE channel = ?", (channel,))]
+
+    run.db = tmp_path / "mirror.sqlite"
+    run.rows = lambda: len(log("orion:test"))
+    run.holes = lambda: [json.loads(row) for row in log(HOLE_CHANNEL)]
     return run
 
 
@@ -147,6 +155,10 @@ async def test_a_dropped_subscription_flags_the_bucket_however_short_the_drop(mi
         assert not mirror.partial()
         await _until(lambda: mirror.counted() == 6)
         assert mirror.partial()
+        await _until(lambda: len(mirror.holes()) == 2)
+    dropped = mirror.holes()[1]
+    assert dropped["reason"] == "subscription dropped"
+    assert dropped["since"] < dropped["until"]
 
 
 @pytest.mark.asyncio
@@ -175,6 +187,61 @@ async def test_a_stop_during_a_prune_publishes_the_open_paths_first(mirror, monk
         release.set()
     assert drained_while_held == [True]
     assert all(t.done() for t in before if t is not asyncio.current_task())  # no writer left running
+
+
+@pytest.mark.asyncio
+async def test_dropped_rows_leave_a_row_that_says_how_many_and_when(mirror, monkeypatch) -> None:
+    held, release = _hold_sqlite(monkeypatch)
+    monkeypatch.setattr(main_mod, "WRITE_QUEUE_MAX", 10)
+    try:
+        async with mirror(_Bus(_messages(100))):
+            await _until(lambda: held.is_set() and mirror.counted() == 100)
+            release.set()
+            await _until(lambda: any(h["reason"] == "sqlite queue full" for h in mirror.holes()))
+    finally:
+        release.set()
+    [hole] = [h for h in mirror.holes() if h["reason"] == "sqlite queue full"]
+    assert 0 < hole["dropped"] == 100 - mirror.rows()
+    assert hole["since"] <= hole["until"]
+
+
+@pytest.mark.asyncio
+async def test_a_restart_names_the_hole_since_the_last_saved_row(mirror) -> None:
+    async with mirror(_Bus(_messages(3))):
+        await _until(lambda: mirror.counted() == 3)
+    assert mirror.rows() == 3
+    with sqlite3.connect(mirror.db) as conn:
+        [[last]] = conn.execute("SELECT max(timestamp) FROM bus_events")
+    async with mirror(_Bus(_messages(3))):
+        await _until(lambda: mirror.rows() == 6)
+    first, second = mirror.holes()
+    assert first["since"] is None  # an empty log has no hole before it
+    assert (second["reason"], second["since"]) == ("mirror restarted", last)
+
+
+@pytest.mark.asyncio
+async def test_a_failed_commit_is_tried_again_and_saves_each_row_once(mirror, monkeypatch) -> None:
+    monkeypatch.setattr(main_mod, "WRITE_RETRY_SEC", 0.02)
+    real_schema, warnings = main_mod._ensure_schema, []
+
+    async def _blocked(conn) -> None:  # the last row of a batch fails, so the first ones are already in
+        await real_schema(conn)
+        await conn.execute("CREATE TABLE blocked (x)")
+        await conn.execute(
+            "CREATE TRIGGER t AFTER INSERT ON bus_events WHEN EXISTS (SELECT 1 FROM blocked) "
+            "AND (SELECT count(*) FROM bus_events) >= 20 BEGIN SELECT RAISE(FAIL, 'locked'); END"
+        )
+        await conn.execute("INSERT INTO blocked VALUES (1)")
+        await conn.commit()
+
+    monkeypatch.setattr(main_mod, "_ensure_schema", _blocked)
+    monkeypatch.setattr(main_mod.logger, "warning", lambda msg, *a: warnings.append(msg))
+    async with mirror(_Bus(_messages(50))):
+        await _until(lambda: mirror.counted() == 50 and len(warnings) >= 3)
+        with sqlite3.connect(mirror.db) as conn:
+            conn.execute("DELETE FROM blocked")
+        await _until(lambda: mirror.rows() >= 50)
+    assert mirror.rows() == 50
 
 
 def test_a_prune_batch_is_small() -> None:

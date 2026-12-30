@@ -319,7 +319,18 @@ Honest edges:
 - The listener never waits for a store. SQLite rows and graph writes each wait in their own
   queue of 10,000 (about 3.5 minutes at 48 messages a second). A full queue drops the new write, never a
   count, and logs `bus_mirror <store> queue full: dropped N writes`. On stop, open thought
-  paths are published first, then waiting writes get 5 s, and what is left is logged. Load test: `evals/run_stalled_store_eval.py`.
+  paths are published first, then waiting writes get 5 s, and what is left is logged. A failed
+  SQLite commit is tried again with the same rows, up to 50 times in a row, then the mirror
+  exits for a restart. Load test: `evals/run_stalled_store_eval.py`.
+- **Holes in the raw log are written into the raw log.** A row on channel `__mirror_hole__` says
+  `reason`, `since`, `until`, and for a full queue how many were `dropped`. The reasons are
+  `sqlite queue full`, `graph queue full` (graph writes lost, not rows), `subscription dropped`,
+  and `mirror restarted`, which every start writes and which covers rows unsaved at the stop:
+  `SELECT envelope_json FROM bus_events WHERE channel = '__mirror_hole__'`. These rows go with
+  the log after a day. Dropped graph writes are never made up for.
+- If deletes fall behind arrivals, nothing gives way by itself: the raw log grows until the disk
+  is full, then commits fail and the mirror restarts again and again, which costs counts too.
+  There is no switch that turns off the raw log alone.
 
 Config: `MIRROR_TRAFFIC_ROLLUP_ENABLED` (default `true`). Table:
 `services/orion-sql-db/manual_migration_bus_traffic_rollup_5m_v1.sql` (also created by

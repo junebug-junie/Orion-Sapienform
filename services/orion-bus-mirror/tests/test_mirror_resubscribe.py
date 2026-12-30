@@ -13,7 +13,7 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
-from app.main import mirror_bus
+from app.main import _ensure_schema, mirror_bus
 from app.settings import settings
 from orion.core.bus.bus_schemas import BaseEnvelope, ServiceRef
 from orion.core.bus.codec import OrionCodec
@@ -104,7 +104,7 @@ async def test_mirror_resubscribes_after_a_drop_and_keeps_writing(tmp_path, monk
         "app.main.build_heartbeat_chassis", return_value=AsyncMock(spec=HeartbeatOnly)
     ):
         task = asyncio.create_task(mirror_bus())
-        await _until(lambda: rows() == [("orion:test",)])
+        await _until(lambda: ("orion:test",) in rows())
         task.cancel()
         with pytest.raises(asyncio.CancelledError):
             await task
@@ -121,10 +121,15 @@ async def test_mirror_exits_for_a_restart_when_writes_keep_failing(tmp_path, mon
     bus = _SteadyBus({"type": "pmessage", "channel": b"orion:x", "data": b"{}"})
     bus.codec = OrionCodec()
 
-    async def _no_table(conn) -> None:  # every insert fails
-        return None
+    async def _broken(conn) -> None:  # every insert fails
+        await _ensure_schema(conn)
+        await conn.execute(
+            "CREATE TRIGGER full BEFORE INSERT ON bus_events BEGIN SELECT RAISE(ABORT, 'disk full'); END"
+        )
+        await conn.commit()
 
-    monkeypatch.setattr("app.main._ensure_schema", _no_table)
+    monkeypatch.setattr("app.main._ensure_schema", _broken)
+    monkeypatch.setattr("app.main.WRITE_RETRY_SEC", 0.01)
     bus.connect = AsyncMock()
     bus.close = AsyncMock()
     monkeypatch.setattr("app.main.MIRROR_MAX_CONSECUTIVE_WRITE_FAILURES", 3)

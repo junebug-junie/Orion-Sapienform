@@ -2,7 +2,9 @@
 
 Real Redis pub/sub, real SQLite file, real clock. One publisher sends a fixed-rate timer. The
 chosen store stalls: "graph" (every graph write hangs for its 10 s timeout, then fails) or
-"sqlite" (one prune statement holds the shared connection, the live cause on 2026-12-30).
+"sqlite" (one statement holds the shared connection for exactly that long) or "prune" (the
+mirror's own prune, with real DELETEs, on a file seeded with old 5 KB rows and pushed out of the
+page cache; the live cause on 2026-12-30). ``--dir`` puts the file on a slower disk.
 The counts per 5 s bucket are compared with what was published in that bucket.
 
     docker run -d --rm --init --name mirror-eval-redis -p 127.0.0.1:16399:6379 redis:7-alpine
@@ -28,8 +30,26 @@ BUCKET = 5
 GRAPH_WRITE_SEC = 0.0087  # mean FalkorDB write, live 2026-12-30
 
 
-async def run(store: str, port: int, rate: float, stall_sec: float, tail_sec: float) -> dict:
-    tmp = tempfile.TemporaryDirectory()
+def seed(path: str, rows: int) -> None:
+    """Old rows the size of the live ones, on disk and not in memory."""
+    pad = "x" * 5000
+    with sqlite3.connect(path) as conn:
+        conn.execute("CREATE TABLE bus_events (timestamp TEXT, channel TEXT, envelope_json TEXT)")
+        for start in range(0, rows, 1000):
+            conn.executemany(
+                "INSERT INTO bus_events VALUES ('2026-01-01T00:00:00+00:00', 'orion:old', ?)", [(pad,)] * 1000
+            )
+            conn.commit()
+    with open(path, "rb+") as handle:
+        os.fsync(handle.fileno())
+        os.posix_fadvise(handle.fileno(), 0, 0, os.POSIX_FADV_DONTNEED)
+
+
+async def run(args: argparse.Namespace) -> dict:
+    store, port, rate, stall_sec, tail_sec = args.store, args.port, args.rate, args.stall_sec, args.tail_sec
+    tmp = tempfile.TemporaryDirectory(dir=args.dir)
+    if store == "prune":
+        seed(f"{tmp.name}/mirror.sqlite", args.old_rows)
     os.environ.update(
         ORION_BUS_URL=f"redis://127.0.0.1:{port}/0",
         MIRROR_PATTERN="orion:*",
@@ -56,7 +76,26 @@ async def run(store: str, port: int, rate: float, stall_sec: float, tail_sec: fl
             time.sleep(GRAPH_WRITE_SEC)
             return []
 
-    async def prune(conn, **_):
+    real_prune, deletes = mirror._prune_old_bus_events, []
+
+    class TimedConn:
+        def __init__(self, conn):
+            self._conn = conn
+
+        def __getattr__(self, name):
+            return getattr(self._conn, name)
+
+        async def execute(self, sql, *params):
+            began = time.monotonic()
+            cursor = await self._conn.execute(sql, *params)
+            if sql.startswith("DELETE"):
+                deletes.append(time.monotonic() - began)
+            return cursor
+
+    async def prune(conn, **kw):
+        if store == "prune":
+            await asyncio.sleep(max(0.0, stall["from"] - time.time()))
+            return await real_prune(TimedConn(conn), batch_size=args.prune_batch, **kw)
         if store == "sqlite":
             await asyncio.sleep(max(0.0, stall["from"] - time.time()))
             await conn.create_function("hold", 0, lambda: time.sleep(stall_sec))
@@ -103,20 +142,24 @@ async def run(store: str, port: int, rate: float, stall_sec: float, tail_sec: fl
         "store": store, "stall_sec": stall_sec, "sent": n, "counted": sum(heard.values()), "rows_saved": rows,
         "buckets": len(sent), "worst_bucket_error": max(errors, key=abs), "bucket_errors": errors,
         # One message can cross a bucket edge on its way.
+        "deletes": len(deletes), "longest_delete_sec": round(max(deletes, default=0.0), 2),
         "ok": sum(heard.values()) == n and rows == n and max(map(abs, errors)) <= 2,
     }
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("store", choices=["graph", "sqlite"])
+    parser.add_argument("store", choices=["graph", "sqlite", "prune"])
     parser.add_argument("--port", type=int, required=True)
     parser.add_argument("--rate", type=float, default=40.0)
     parser.add_argument("--stall-sec", type=float, default=60.0)
     parser.add_argument("--tail-sec", type=float, default=20.0)
+    parser.add_argument("--old-rows", type=int, default=100_000, help="prune: rows to delete")
+    parser.add_argument("--prune-batch", type=int, default=500, help="prune: rows per DELETE (live before: 5000)")
+    parser.add_argument("--dir", help="where the SQLite file goes (default: the temp directory)")
     args = parser.parse_args()
     if args.port == 6379:
         parser.error("6379 is the live bus port; start a private Redis on another one")
-    result = asyncio.run(run(args.store, args.port, args.rate, args.stall_sec, args.tail_sec))
+    result = asyncio.run(run(args))
     print(json.dumps(result))
     sys.exit(0 if result["ok"] else 1)

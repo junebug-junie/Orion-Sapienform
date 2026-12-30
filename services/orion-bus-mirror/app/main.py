@@ -1,4 +1,5 @@
 import asyncio
+import json
 import signal
 import time
 import uuid
@@ -43,7 +44,7 @@ from app.settings import settings
 from app.tract_recorder import TractRecorder, enqueue_segments, restore_batch, take_batch
 
 
-# Consecutive failed sqlite commits before the mirror exits for a restart.
+# Tries of one sqlite commit, in a row, before the mirror exits for a restart.
 MIRROR_MAX_CONSECUTIVE_WRITE_FAILURES = 50
 LISTENER_NAME = "bus-mirror-pattern"
 # Messages that may wait for a slow store, per store: about 3.5 minutes at the 48 messages
@@ -51,6 +52,10 @@ LISTENER_NAME = "bus-mirror-pattern"
 WRITE_QUEUE_MAX = 10_000
 SQLITE_BATCH_MAX = 500  # rows per commit
 WRITE_DROP_LOG_INTERVAL_SEC = 30.0
+# A failed commit is tried again with the same rows after this pause.
+WRITE_RETRY_SEC = 0.2
+# Raw-log rows on this channel are the mirror's own: each names a hole in the log around it.
+HOLE_CHANNEL = "__mirror_hole__"
 # On stop, how long the waiting writes get before what is left is given up and logged.
 WRITE_QUEUE_DRAIN_SEC = 5.0
 
@@ -67,7 +72,8 @@ TRACT_BATCH_LIMIT = 500
 
 class WriteQueue:
     """Hands items from the listener to one slow store. ``put`` never waits: when the queue
-    is full the new item is dropped, counted in ``dropped``, and logged."""
+    is full the new item is dropped, counted in ``dropped``, logged, and kept for
+    ``take_hole``."""
 
     def __init__(self, name: str) -> None:
         self._name = name
@@ -75,12 +81,23 @@ class WriteQueue:
         self.dropped = 0
         self._logged = 0
         self._logged_at = float("-inf")
+        self._hole: Optional[dict] = None
+
+    def take_hole(self) -> Optional[dict]:
+        """The drops since the last call: how many, and when the first and last happened."""
+        hole, self._hole = self._hole, None
+        return hole
 
     def put(self, item: Any) -> None:
         try:
             self._queue.put_nowait(item)
         except asyncio.QueueFull:
             self.dropped += 1
+            now = datetime.now(timezone.utc).isoformat()
+            if self._hole is None:
+                self._hole = {"reason": f"{self._name} queue full", "dropped": 0, "since": now}
+            self._hole["dropped"] += 1
+            self._hole["until"] = now
         if self.dropped > self._logged and time.monotonic() - self._logged_at >= WRITE_DROP_LOG_INTERVAL_SEC:
             logger.warning(
                 "bus_mirror {} queue full: dropped {} writes, {} since start",
@@ -105,6 +122,10 @@ class WriteQueue:
             await asyncio.wait_for(self._queue.join(), WRITE_QUEUE_DRAIN_SEC)
         except asyncio.TimeoutError:
             logger.warning("bus_mirror {} stopped with {} writes unsaved", self._name, self._queue.qsize())
+
+
+def _hole_row(hole: dict) -> tuple[str, str, str]:
+    return datetime.now(timezone.utc).isoformat(), HOLE_CHANNEL, json.dumps(hole)
 
 
 def _serialize_envelope(decoded: DecodeResult) -> str:
@@ -742,6 +763,9 @@ async def mirror_bus() -> None:
                 settings.ORION_BUS_URL,
                 settings.MIRROR_PATTERN,
             )
+            # Before the prune starts, so that the listener does not wait for its first batch.
+            cursor = await conn.execute("SELECT timestamp FROM bus_events ORDER BY rowid DESC LIMIT 1")
+            newest = await cursor.fetchone()
             retention_task = asyncio.create_task(_run_sqlite_retention_loop(conn))
             logger.info(
                 "Bus mirror sqlite retention enabled: retention_hours={} prune_interval_sec={}",
@@ -752,20 +776,30 @@ async def mirror_bus() -> None:
             write_failures = 0
 
             async def write_rows(batch: list[tuple[str, str, str]]) -> None:
+                """One commit. A failed one is tried again, so a short lock loses no row."""
                 nonlocal write_failures
-                try:
-                    await conn.executemany(
-                        "INSERT INTO bus_events(timestamp, channel, envelope_json) VALUES (?, ?, ?)", batch
-                    )
-                    await conn.commit()
-                except Exception as exc:
-                    write_failures += 1
-                    logger.warning(
-                        "bus_mirror sqlite write failed rows={} consecutive={} err={}",
-                        len(batch), write_failures, exc,
-                    )
-                else:
-                    write_failures = 0
+                holes = [q.take_hole() for q in (rows, graph_writes) if q is not None]
+                batch = [*batch, *(_hole_row(hole) for hole in holes if hole is not None)]
+                while write_failures < MIRROR_MAX_CONSECUTIVE_WRITE_FAILURES:
+                    try:
+                        await conn.executemany(
+                            "INSERT INTO bus_events(timestamp, channel, envelope_json) VALUES (?, ?, ?)", batch
+                        )
+                        await conn.commit()
+                        write_failures = 0
+                        return
+                    except Exception as exc:
+                        write_failures += 1
+                        logger.warning(
+                            "bus_mirror sqlite write failed rows={} consecutive={} err={}",
+                            len(batch), write_failures, exc,
+                        )
+                        try:
+                            await conn.rollback()  # or the next try would insert the rows twice
+                        except Exception as rollback_exc:
+                            logger.warning("bus_mirror sqlite rollback failed: {}", rollback_exc)
+                        await asyncio.sleep(WRITE_RETRY_SEC)
+                logger.error("bus_mirror sqlite gave up on {} rows before the restart", len(batch))
 
             rows = WriteQueue("sqlite")
             writer_tasks = [asyncio.create_task(rows.run(write_rows, batch_max=SQLITE_BATCH_MAX))]
@@ -779,12 +813,20 @@ async def mirror_bus() -> None:
                 graph_writes = WriteQueue("graph")
                 writer_tasks.append(asyncio.create_task(graph_writes.run(write_graph, batch_max=1)))
 
+            # The log's first row of this run names the hole the stop left, unsaved rows included.
+            rows.put(_hole_row({
+                "reason": "mirror restarted",
+                "since": newest[0] if newest else None,
+                "until": datetime.now(timezone.utc).isoformat(),
+            }))
+
             seen_failures = 0
+            last_heard: Optional[str] = None
 
             async def mirror_one(message: dict) -> None:
                 """The listener. It must never await a store: Redis messages that wait here are
                 counted late, in the wrong bucket, and Redis drops a client that stays slow."""
-                nonlocal seen_failures
+                nonlocal seen_failures, last_heard
                 if write_failures >= MIRROR_MAX_CONSECUTIVE_WRITE_FAILURES:
                     # A store that stays broken (disk full, corrupt db) must not leave a
                     # mirror that heartbeats while writing nothing: exit and let the
@@ -805,6 +847,10 @@ async def mirror_bus() -> None:
                     seen_failures = failures
                     if rollup is not None:
                         rollup.mark_gap(now_epoch)
+                    rows.put(_hole_row({
+                        "reason": "subscription dropped", "since": last_heard, "until": now.isoformat(),
+                    }))
+                last_heard = now.isoformat()
                 decoded = bus.codec.decode(message.get("data", b""))
                 note_tract_step(
                     channel=channel,

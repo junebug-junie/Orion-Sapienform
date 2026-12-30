@@ -11,10 +11,14 @@ Subjects:
 
 - ``individual:<id>`` -- occurrences are sighting starts from the individuals
   reducer; "met" means a sighting overlapped the window.
-- ``label:<label>`` -- from ``vision_scene_inventory`` counts. An arrival is
-  the first window with count > 0 after at least ``arrival_gap_sec`` with no
-  positive window (a debounced 0 -> >0, so detector flicker is not an
-  arrival). "met" means the label was present in any census window inside.
+
+A car nobody has named is not a subject (2026-12-30): the camera cannot tell one
+car from another, and nine in ten graded predictions were about them, right no
+more often than a coin. What the street usually holds per part of the day is
+predicted by orion-prediction (``street_band_forecast``), which also took over
+the ``label:<label>`` subjects (vehicle, package, mail truck). Rows of either
+kind that were stated before that are still graded here, so no prediction is
+left open.
 
 Model: per (stream, subject, day_kind in weekday/weekend/any), a circular
 (wrapped Gaussian) kernel density over minute-of-day in the local timezone,
@@ -349,9 +353,6 @@ class RhythmConfig:
     min_confidence: float = 0.5
     max_per_subject: int = 3
     score_lag_sec: float = 600.0
-    labels: Tuple[str, ...] = ("vehicle", "package", "mail truck")
-    label_streams: Tuple[str, ...] = ("walkway",)
-    arrival_gap_sec: float = 300.0
     local_tz: str = "America/Denver"
     min_coverage: float = 0.8
 
@@ -381,21 +382,6 @@ def _check_tables(conn) -> None:
             + " -- apply services/orion-sql-db/manual_migration_walkway_camera_v1.sql")
 
 
-def _label_arrivals(conn, stream_id: str, label: str, since: datetime, gap_sec: float) -> List[datetime]:
-    from sqlalchemy import text
-
-    rows = conn.execute(text("""
-        SELECT observed_at FROM (
-            SELECT observed_at, LAG(observed_at) OVER (ORDER BY observed_at) AS prev_pos
-            FROM vision_scene_inventory
-            WHERE stream_id = :s AND observed_at > :since
-              AND COALESCE((counts->>:label)::numeric, 0) > 0
-        ) q WHERE prev_pos IS NULL OR observed_at - prev_pos > make_interval(secs => :gap)
-        ORDER BY observed_at
-    """), {"s": stream_id, "since": since, "label": label, "gap": gap_sec}).fetchall()
-    return [r[0] for r in rows]
-
-
 def _load_subjects(conn, now: datetime, cfg: RhythmConfig) -> List[Subject]:
     from sqlalchemy import text
 
@@ -406,9 +392,10 @@ def _load_subjects(conn, now: datetime, cfg: RhythmConfig) -> List[Subject]:
     no_rhythm = load_no_rhythm_streams()
     subjects: List[Subject] = []
     inds = conn.execute(text(
-        # Stationary fixtures (a prop that never moves) are not a rhythm.
+        # Stationary fixtures (a prop that never moves) are not a rhythm, and an unnamed car is
+        # not one known thing (module docstring).
         "SELECT individual_id, stream_id, kind, label FROM vision_individual "
-        "WHERE sighting_count >= :n AND NOT stationary"),
+        "WHERE sighting_count >= :n AND NOT stationary AND NOT (kind = 'vehicle' AND label IS NULL)"),
         {"n": cfg.min_occurrences}).fetchall()
     for iid, stream_id, kind, label in inds:
         if stream_id in no_rhythm:
@@ -417,10 +404,6 @@ def _load_subjects(conn, now: datetime, cfg: RhythmConfig) -> List[Subject]:
             "SELECT started_at FROM vision_individual_sighting WHERE individual_id=:i AND started_at >= :since "
             "AND NOT stationary ORDER BY started_at"), {"i": iid, "since": since}).fetchall()]
         subjects.append(Subject(stream_id, f"individual:{iid}", individual_display_label(label, kind, iid), tuple(occ)))
-    for stream_id in cfg.label_streams:
-        for label in cfg.labels:
-            occ = _label_arrivals(conn, stream_id, label, since, cfg.arrival_gap_sec)
-            subjects.append(Subject(stream_id, f"label:{label}", label, tuple(occ)))
     return subjects
 
 

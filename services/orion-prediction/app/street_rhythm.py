@@ -35,6 +35,7 @@ Refusals (reported as a rate, never as misses):
 """
 from __future__ import annotations
 
+import logging
 import math
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
@@ -48,6 +49,8 @@ STALE_KEY_AFTER = timedelta(days=7)
 # Only outcomes scored this recently are published: the node's fold window
 # (orion/substrate/prediction_street_rhythm.py WINDOW). A backlog after an outage is never
 # written as now.
+logger = logging.getLogger("orion-prediction.street_rhythm")
+
 PUBLISH_MAX_AGE = timedelta(minutes=30)
 SCORED_STATUSES = ("met", "missed")
 REFUSAL_REASONS = ("unscorable", "stale_key", "unknown_key")
@@ -80,7 +83,7 @@ def outcome_terms(stated_p: float, happened: bool) -> OutcomeTerms:
 
 def subject_kind(subject_key: str) -> str | None:
     head = str(subject_key or "").split(":", 1)[0]
-    return head if head in ("individual", "label") else None
+    return head if head in ("individual", "label", "band") else None
 
 
 @dataclass(frozen=True)
@@ -93,7 +96,7 @@ class StreetRhythmOutcome:
     scored_at: datetime
     stated_p: float
     terms: OutcomeTerms
-    key_age_days: float | None   # individual: window_start - first sighting; label: None
+    key_age_days: float | None   # individual: window_start - first sighting; label, band: None
 
     def event(self) -> dict[str, Any]:
         """The ``prediction.street_rhythm_surprise.v1`` payload (orion/schemas/prediction.py)."""
@@ -151,8 +154,9 @@ class StreetRhythmLive:
     queue their events for the bus. Read-only on the database. In-memory dedupe: a restart republishes
     the last 30 min once, which the substrate fold absorbs (it keys samples by expectation_id)."""
 
-    def __init__(self, store: Any, *, clock=None):
+    def __init__(self, store: Any, *, bands: bool = False, clock=None):
         self._store = store
+        self.bands = bands   # also read the graded bands (street_band_forecast, app/street_bands.py)
         self._clock = clock or (lambda: datetime.now(timezone.utc))
         self._seen: dict[str, datetime] = {}
         self._pending: list[dict[str, Any]] = []
@@ -167,6 +171,14 @@ class StreetRhythmLive:
         since = now - PUBLISH_MAX_AGE
         self._seen = {k: t for k, t in self._seen.items() if t >= since}
         rows = self._store.street_rhythm_outcomes(since)
+        bands_error = None
+        if self.bands:
+            try:
+                rows = rows + self._store.street_band_outcomes(since)
+            except Exception as exc:  # noqa: BLE001 -- never costs the named subjects; read again next tick
+                bands_error = f"{type(exc).__name__}: {exc}"[:300]
+                self._bump("bands_read_failed")
+                logger.exception("street_rhythm_bands_read_failed")
         queued = 0
         for row in rows:
             eid = str(row.get("expectation_id") or "")
@@ -179,7 +191,7 @@ class StreetRhythmLive:
                 continue
             self._pending.append(out.event())
             queued += 1
-        self.last = {"at": now.isoformat(), "rows": len(rows), "queued": queued}
+        self.last = {"at": now.isoformat(), "rows": len(rows), "queued": queued, "bands_error": bands_error}
         return queued
 
     def take_pending_events(self) -> list[dict[str, Any]]:

@@ -140,7 +140,7 @@ def test_a_touch_from_before_clear_counts(tmp_path):
 def test_a_half_written_line_is_skipped_but_a_missing_ledger_is_an_error(tmp_path):
     hist = _history(tmp_path / "h", ("a", 1, "yes"))
     hist.write_text(hist.read_text() + '{"display": "cut of')
-    assert touched.read_ledger(hist, NOW) == ([("a", NOW - DAY, "yes")], {"lines": 2, "unreadable": 1})
+    assert touched.read_ledger(hist, NOW) == ([("a", NOW - DAY, "yes")], {"lines": 2, "unreadable": 1, "newest_at": NOW - DAY})
     with pytest.raises(OSError):  # an empty answer would call every terminal an orphan
         touched.read_ledger(tmp_path / "missing", NOW)
 
@@ -226,8 +226,22 @@ def test_the_clear_caveat_counts_only_terminals_with_an_older_tracker(tmp_path):
     kw = dict(orphans=True, history=_history(tmp_path / "h", ("x", 1, "yes")), run=run, socket_dir=socks,
               sessions_dir=tmp_path / "sessions", args_of=lambda pid: (), now=NOW)
     assert "In 1 of them a /clear is not tracked" in touched.report(tmp_path, 5, **kw)
+    plain = touched.report(tmp_path, 5, **{**kw, "orphans": False})
+    assert "2 you never typed in (1 of them can be ones you used and then cleared with /clear), 0 that" in plain
     old.write_text("session=b\ncwd=/r\nkeeps=was\n")
     assert "/clear" not in touched.report(tmp_path, 5, **kw)
+    assert "/clear" not in touched.report(tmp_path, 5, **{**kw, "orphans": False})
+
+
+def test_the_age_of_the_ledger_is_always_said(tmp_path):
+    """A ledger that stopped keeps its format, so nothing else shows that every time is stale."""
+    run, socks = _world(tmp_path, [_agent("a", 1)], {"cc-a": 1})
+    hist = _history(tmp_path / "h", ("gone", 3, "[from prime] x"), ("a", 9, "yes"))
+    for orphans in (False, True):
+        out = touched.report(tmp_path, 5, orphans=orphans, history=hist, run=run, socket_dir=socks,
+                             sessions_dir=tmp_path / "sessions", args_of=lambda pid: (), now=NOW)
+        assert "Newest prompt in the ledger, from any session: 3.0d ago" in out
+    assert _report(tmp_path, run, socks, hist)["ledger"]["newest_at"] == NOW - 3 * DAY
 
 
 def test_skipped_prompts_are_counted_out_loud(tmp_path):
@@ -236,7 +250,7 @@ def test_skipped_prompts_are_counted_out_loud(tmp_path):
     kw = dict(history=hist, run=run, socket_dir=socks, sessions_dir=tmp_path / "sessions",
               args_of=lambda pid: ("claude", "the brief"), now=NOW)
     assert json.loads(touched.report(tmp_path, 5, as_json=True, **kw))["ledger"] == {
-        "lines": 3, "unreadable": 0, "machine": 2, "launch": 1}
+        "lines": 3, "unreadable": 0, "newest_at": NOW - DAY, "machine": 2, "launch": 1}
     assert "2 prompts that start like the control plane's, 1 on the command line" in touched.report(tmp_path, 5, orphans=True, **kw)
 
 

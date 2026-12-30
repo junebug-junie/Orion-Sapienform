@@ -35,8 +35,8 @@ def launch_args(pid: int) -> tuple[str, ...]:
         return ()
 
 
-def read_ledger(path: Path | None = None, now: float | None = None) -> tuple[list[tuple[str, float, str]], dict[str, int]]:
-    """([(session id, time, text)], {lines, unreadable}). A missing ledger raises OSError, and one
+def read_ledger(path: Path | None = None, now: float | None = None) -> tuple[list[tuple[str, float, str]], dict[str, Any]]:
+    """([(session id, time, text)], {lines, unreadable, newest_at}). A missing ledger raises OSError, and one
     with no readable line raises ValueError: an empty answer would call every terminal an orphan.
     A time before 2020 or after tomorrow counts as unreadable, so a change of unit is not read
     as "last typed in 1970"."""
@@ -57,11 +57,12 @@ def read_ledger(path: Path | None = None, now: float | None = None) -> tuple[lis
     if not rows:
         raise ValueError(f"no line of {path or HISTORY} could be read as a prompt ({n['lines']} lines). "
                          "Claude Code may have changed its format, so no terminal can be judged.")
+    n["newest_at"] = max(r[1] for r in rows)
     return rows, n
 
 
 def last_touches(rows: list[tuple[str, float, str]], launched: dict[str, tuple[str, ...]],
-                 counts: dict[str, int]) -> dict[str, dict[str, Any]]:
+                 counts: dict[str, Any]) -> dict[str, dict[str, Any]]:
     """session id -> {at, text} of the last prompt a person submitted there. launched holds each
     running session's own command line, whose prompt nobody typed. counts gets how many were
     skipped as machine text and as a launch prompt."""
@@ -189,7 +190,7 @@ def _line(r: dict[str, Any], now: float) -> str:
 
 def render(groups: dict[str, list[dict[str, Any]]], days: float, now: float, *, orphans: bool = False,
            live_error: str | None = None, failed: dict[str, str] | None = None,
-           ledger: dict[str, int] | None = None) -> str:
+           ledger: dict[str, Any] | None = None) -> str:
     n, d = {k: len(v) for k, v in groups.items()}, f"{days:g}"
     out = []
     if live_error:
@@ -201,16 +202,20 @@ def render(groups: dict[str, list[dict[str, Any]]], days: float, now: float, *, 
     if ledger.get("unreadable", 0) > 1:  # one can be a line being written right now
         out.append(f"{ledger['unreadable']} of {ledger['lines']} ledger lines could not be read, so a terminal can "
                    "look untouched when it is not. Claude Code may have changed its format.")
+    if ledger:  # a ledger that stopped keeps its format, and only its age shows it
+        out.append(f"Newest prompt in the ledger, from any session: {ago(ledger['newest_at'], now)} ago. If you typed "
+                   "after that, the ledger has stopped and these times are wrong.")
+    blind = sum(not r.get("clear_tracked") for r in groups["never"])
     if not orphans:
         out.append(f"{n['recent']} open terminals you typed in during the last {d} days, newest first:")
         out += [_line(r, now) for r in groups["recent"]]
-        out.append(f"Also open: {n['old']} you last typed in longer ago, {n['never']} you never typed in, "
-                   f"{n['unsure']} that could not be matched to a session. "
+        out.append(f"Also open: {n['old']} you last typed in longer ago, {n['never']} you never typed in"
+                   + (f" ({blind} of them can be ones you used and then cleared with /clear)" if blind else "")
+                   + f", {n['unsure']} that could not be matched to a session. "
                    f"To list those: scripts/universe touched --orphans --days {d}")
     else:
         out.append(f"{n['old']} open terminals you last typed in more than {d} days ago, longest first:")
         out += [_line(r, now) for r in groups["old"]]
-        blind = sum(not r.get("clear_tracked") for r in groups["never"])
         out.append(f"{n['never']} open terminals you never typed in, oldest first. Most were started by a handoff. "
                    "One that says busy is working now."
                    + (f" In {blind} of them a /clear is not tracked, because they were opened before that was installed: "

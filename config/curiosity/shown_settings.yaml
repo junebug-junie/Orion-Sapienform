@@ -74,7 +74,7 @@ settings:
       - "At most {items} moments are read and shown. When a run finishes, the ones left out do not come back in a later run. A run that has {items} or fewer anyway is as usual."
       - "Some of the same moments can still reach you through the Prime block, the situation block and \"My day so far\"."
     "off":
-      - "The feed is not read in these runs. So nothing in it is marked as shown to you, and there is nothing from it to cite. When you turn it on again, it starts where the last finished run that read it stopped, at most 30 days back."
+      - "The feed is not read in these runs. So nothing in it is marked as shown to you, and there is nothing from it to cite. When you turn it on again, it starts where the last finished run that read it stopped, at most 30 days back. Runs on the questions that never change, and voice and showing runs, still read it meanwhile, so most of what arrives while it is off does not come back."
       - "Prime's own feed, what is pinned in it and what it holds are not touched."
       - "Some of the same moments can still reach you through the Prime block, the situation block and \"My day so far\"."
     card:

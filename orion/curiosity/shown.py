@@ -529,7 +529,7 @@ class RunShown:
         worldview as read. ``previous``: the last answer. A feed that is off counts as applied: nobody asked what was in it.
         ``delivered`` is what the run got, also when that is not what the setting asks for (a longer list that could not be read).
         ``left_out`` is how much less that is than a usual run gets: taking away much and taking away nothing must not look the same
-        (Orion, 2026-12-30). None for a feed that is off: it is not read, so nobody knows."""
+        (Orion, 2026-12-30). None when the thing itself was not read (a feed that is off, a graph that did not answer): nobody knows then."""
         from orion.curiosity.self_inquiry import SELF_DEFINITION_TEXT_CAP
         from orion.schemas.temporal_self import NOW_MAX_ITEMS
         from orion.text_fit import fit_to_budget
@@ -563,10 +563,10 @@ class RunShown:
         less = {s: max(0, usual[s] - got[s]) for s in got}
         settings = self.settings or load_settings()
         sections = {sid: settings.settings[sid].sections for sid in (*self.levels, *self.as_usual)}
-        feed_unread = feed_on and self.level("now") == OFF
+        unknown = {"now": feed_on and now is None, "thread": not read, "continuation": not read, "previous_lived": not graph_enabled}
         return replace(self, levels={sid: lv for sid, lv in self.levels.items() if any(changed[s] for s in sections[sid])},
                        delivered={sid: sum(got[s] for s in mine) for sid, mine in sections.items()},
-                       left_out={sid: None if feed_unread and "now" in mine else sum(less[s] for s in mine) for sid, mine in sections.items()})
+                       left_out={sid: None if any(unknown[s] for s in mine) else sum(less[s] for s in mine) for sid, mine in sections.items()})
 
     def fell_back(self, section: str) -> "RunShown":
         """This run could not shorten a section: it is a normal one there, and part A says that and nothing else about it."""

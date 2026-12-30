@@ -212,29 +212,32 @@ def _more_rows(choices, *, runs=(), read=None, long=None):
 
 
 def test_status_says_how_much_a_choice_takes_away_and_never_a_zero_for_a_feed_nobody_read():
-    ago = lambda days: str(datetime.now(timezone.utc) - timedelta(days=days))      # noqa: E731
-    text = "\n".join(sh.status(rows=_more_rows([ROW], read=ago(3)))[0])
-    assert "The feed was last read 3 days ago" in text and "is not known: it is not read." in text and "out of reach" not in text
-    assert "Moments older than 30 days are out of reach of these runs for good." in "\n".join(sh.status(rows=_more_rows([ROW], read=ago(31)))[0])
+    text = "\n".join(sh.status(rows=_more_rows([ROW], read="2026-12-30 13:20:00+00"))[0])
+    assert "is not known: the runs it changes do not read the feed" in text and "it would start at 2026-12-30 13:20 UTC" in text and "left out 0" not in text
+    assert "Runs this setting never changes still read it." in text
     assert "No finished run has read the feed yet." in "\n".join(sh.status(rows=_more_rows([ROW]))[0])
     short = {**ROW, "setting": "last_runs", "level": "short"}
     runs = [{"run_id": "r3", "levels": '{"last_runs": "off"}', "left_out": '{"last_runs": 9}', "shown_at": "2026-12-30 14:00:00+00"},
             {"run_id": "r2", "levels": '{"last_runs": "short"}', "left_out": '{"last_runs": 3}', "shown_at": "2026-12-30 13:00:00+00"}]
     text = "\n".join(sh.status(rows=_more_rows([short], runs=runs))[0])
     assert "In the last run it changed (2026-12-30 13:00), it left out 3 runs." in text      # not the run of another level
-    assert "it left out" not in "\n".join(sh.status(rows=_more_rows([short]))[0])           # no run yet: nothing claimed
+    old = [{**runs[1], "shown_at": "2026-11-20 13:00:00+00"}]                                # an earlier choice of the same level
+    for none in ((), old):
+        assert "it left out" not in "\n".join(sh.status(rows=_more_rows([short], runs=none))[0])
     assert "How much it took away could not be read." in "\n".join(sh.status(rows=_more_rows([short], runs=[RuntimeError("no")]))[0])
 
 
 def test_runs_that_outlast_the_constant_are_told():
     text = "\n".join(sh.status(rows=_more_rows([ROW], long={"runs": "40", "longer": "2"}))[0])
     assert "took longer than the 6 hours this count allows for: 2 of 40" in text and "on the wrong side of it" in text
+    assert text.index("2 of 40") < text.index("What happened since you set them:")      # the end of a long answer is cut on the screen
     assert "on the wrong side" not in "\n".join(sh.status(rows=_more_rows([ROW], long={"runs": "40", "longer": "0"}))[0])
 
 
-def test_a_feed_off_for_longer_than_it_reaches_back_says_what_is_lost():
+def test_every_feed_off_says_that_most_of_it_does_not_come_back():
+    """Runs that no choice changes still read the feed and move its place, so an end date does not save what arrives meanwhile."""
     def told(level, until=None):
         lines, _ = sh.set_choice("feed", level, "made up", until=until, publish=lambda e: None, now=T, session_id="c1", hub_reading=True)
         return sh.FOR_GOOD in lines
 
-    assert told("off") and told("off", "2027-02-20") and not told("off", "2027-01-20") and not told("short") and not told("normal")
+    assert told("off") and told("off", "2027-02-20") and told("off", "2027-01-02") and not told("short") and not told("normal")

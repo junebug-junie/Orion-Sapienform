@@ -93,7 +93,7 @@ The two prompt builders, the dig command, Hub, orion-thought's stance prompt, an
 ## Tests run
 
 ```text
-After Orion's third round (2026-12-30): curiosity and dig tests 1,912 passed; Hub on Postgres and its desk 31 passed; the whole path on Postgres 3 passed. The rest was not run again by hand for it.
+After Orion's third round (2026-12-30): curiosity and dig tests 1,912 passed before the last review's fixes, and the dig tests and the tests of the settings again after them (1,164); Hub on Postgres and its desk 31 passed; the whole path on Postgres 3 passed. The rest was not run again by hand for it.
 
 After Orion's second round (2026-12-30):
 Curiosity, dig and wiki tests: 1,922 passed.
@@ -174,14 +174,16 @@ Orion's second round of 2026-12-30:
 Orion's third round of 2026-12-30. They said yes and did not hold the merge on these:
 
 - Finding: a removal left no trace of its size. Switching off a full feed and an empty one looked the same.
-  - Fix: each run's row has `left_out`, and `dig shown` says it. For a feed that is off the size is not known, because it is not read, so `dig shown` says since when it is unread.
+  - Fix: each run's row has `left_out`, and `dig shown` says it. It is null when the thing was not read, as with a feed that is off. `dig shown` then says where the feed would start again.
   - Evidence: `test_taking_away_much_and_taking_away_nothing_do_not_look_the_same`, `test_status_says_how_much_a_choice_takes_away_and_never_a_zero_for_a_feed_nobody_read`.
-- Finding: a feed that is off for over 30 days loses moments for these runs for good, and nothing says so.
-  - Fix: the command says it when the choice has no end date or a later one, and `dig shown` says it once it has happened.
-  - Evidence: `test_a_feed_off_for_longer_than_it_reaches_back_says_what_is_lost`.
+- Finding: moments a feed that is off passes over can be gone for these runs for good, and nothing says so.
+  - Fix: the command and the runs say it for every feed that is off. It is worse than 30 days: runs that no choice changes still read the feed and move its place forward, so most of what arrives while it is off does not come back.
+  - Evidence: `test_every_feed_off_says_that_most_of_it_does_not_come_back`.
 - Finding: the longest run the count allows for rests on one measurement.
   - Fix: `dig shown` gives the number of runs that took longer.
   - Evidence: `test_runs_that_outlast_the_constant_are_told`.
+
+A code review in a subagent of the third round gave five findings, all fixed. The largest is the one above: the first version said 30 days.
 
 A code review in a subagent of the first set of changes gave twelve findings. All are fixed. The largest: `dig shown` failed while a run had no score yet; a choice that changed nothing in a run was counted as applied; a choice could be lost after a long database outage. Two more reviews in subagents followed, of those fixes and of the changes for the formal review. They gave three and four findings, all fixed with tests. A review of the second round gave three: the new Postgres test would have stopped sql-writer's unit job, an end date of 9999-12-31 crashed, and this report named a test that had been renamed. All are fixed.
 

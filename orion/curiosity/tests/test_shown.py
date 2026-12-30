@@ -487,6 +487,9 @@ def test_taking_away_much_and_taking_away_nothing_do_not_look_the_same():
     assert less({"previous_answer": "off"}, previous=None) == {"previous_answer": 0}
     # a feed that is off is not read, so nobody knows what was in it: never a zero
     assert less({"feed": "off"}, now=None) == {"feed": None}
+    # the same for a feed that did not answer, and for a graph that could not be read
+    assert less({"feed": "short"}, now=None) == {"feed": None}
+    assert _shown({"last_runs": "off"}).really_changed(view=_view(), now=NOW, feed_on=True, graph_enabled=False).left_out == {"last_runs": None}
     # a usual run has a most, too: what that would have cut is not this choice's doing
     assert less({"feed": "short"}, now=NOW.model_copy(update={"dropped_by_total_cap": 500})) == {"feed": NOW_MAX_ITEMS - len(NOW.items)}
     assert _shown({"last_runs": "more"}).really_changed(view=_view(), now=NOW, feed_on=True, graph_enabled=True).left_out == {"last_runs": 0}

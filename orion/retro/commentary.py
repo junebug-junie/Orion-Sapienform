@@ -8,7 +8,10 @@ back of the now). Pure: no I/O and no clock of its own. Hub's process runs it
 
 A line is a real unified turn of Orion's (stance, motor, finalize), started by a funded bid of family
 ``hub.retro_commentary``. It is given the game block below and the newest frames of the screen as percepts.
-Silence is a valid answer: a turn that ends in PASS writes a decision row and no act.
+Silence is a valid answer: a turn that ends in PASS writes a decision row and no act. The prompt names that silence
+as a choice the turn can see while it speaks (``build_prompt``: "Nobody asked you for this line"). The row has
+carried ``client_meta.unsolicited`` since Nov 2026, but until 2026-12-30 no line of this prompt said it, so on this
+door the unscripted frame existed only for a reader of the table, not for the turn writing it.
 
 The turn also judges the look notes it was shown. A note is CHECKABLE when its frames' window overlaps the window
 of the frames this turn sees (looks are >= 60 s apart and a turn sees the last 30 s, so at most about 1 in 12 shown
@@ -168,6 +171,9 @@ def build_prompt(*, game_title: Optional[str], minutes_played: float, saves: int
     lines = [
         "GAME COMPANY: a person is playing a game on your Retro service, inside you. You may say one thing to "
         "them, or nothing.",
+        "",
+        "Nobody asked you for this line -- you are choosing to speak while they play. Say the thing itself, never "
+        "that you are choosing to speak.",
         "",
         f"Game: {title}. Played for {_minutes(minutes_played * 60)} minutes"
         + (f"; {saves} saves" if saves else "") + (f"; {loads} loads" if loads else "") + ".",

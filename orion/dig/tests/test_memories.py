@@ -95,10 +95,10 @@ def test_what_is_left_out_is_counted_and_a_changed_one_names_what_replaced_it(sh
         row(2, status="superseded", confirmation_state="corrected"),  # Juniper's revision: no invalid_reason
         row(3, status="superseded", invalid_reason="correction"), row(4, status="rejected"),
         row(5, status="superseded"), row(6, status="superseded", invalid_reason="merged"), row(7, status="faded"),
-        row(8, day="2026-06-30"), row(9, day="", chats="", at=""))
+        row(8, day="2026-06-30"), row(9, day="", chats="", at=""), row(10, status="retired", invalid_reason="forgotten"))
     assert f"[changed later (2026-09-01), now {newer}]" in line_of(text, 1)
     assert len(saved["memories"]) == 1
-    assert ("left out: rejected 1, corrected 2, replaced for a reason not recorded or not known 2. "
+    assert ("left out: rejected 1, corrected 2, replaced for a reason not recorded or not known 2, taken back by Juniper 1. "
             "Over every memory: about a day before 2026-07-23 1, with no day at all 1") in text
     assert "values this code does not know: reason merged 1, status faded 1" in text
 

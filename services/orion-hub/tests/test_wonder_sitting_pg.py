@@ -1,0 +1,149 @@
+"""Wonder sittings stopped at every turn and run again, against a real Postgres: ``execute_wonder_sitting_run`` as durable-runs
+calls it, with only Orion's replies and the small model faked. A fake store hid that a stopped closing sitting could never
+resume (jsonb comes back as text). Skipped without ORION_TEST_PG_URI (a throwaway database: the test makes and drops its own
+schema). CI runs it in .github/workflows/orion-hub-curiosity-spend-pg.yml. All words here are invented."""
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from uuid import uuid4
+
+import pytest
+
+from orion.schemas.wonder import WONDER_NOT_IDLE
+from scripts import wonder_run
+from scripts.curiosity_ask_juniper import WONDER_ASK_KIND
+
+DSN = os.getenv("ORION_TEST_PG_URI")
+pytestmark = pytest.mark.skipif(not DSN, reason="ORION_TEST_PG_URI (throwaway database) required")
+MIGRATION = Path(__file__).resolve().parents[3] / "services/orion-sql-db/manual_migration_wonder_v1.sql"
+TABLES = """
+CREATE TABLE personality_choice (choice_id text PRIMARY KEY, lane text, occurred_at timestamptz, chosen jsonb,
+    alternatives jsonb, declined_all boolean);
+CREATE TABLE orion_ask (ask_id text PRIMARY KEY, question text, status text, created_at timestamptz DEFAULT now(),
+    expires_at timestamptz, source_kind text, source_ref text, answer text, answer_detail jsonb, applied_at timestamptz);
+CREATE TABLE episode_memory (memory_id text PRIMARY KEY, occurred_at timestamptz, created_at timestamptz DEFAULT now(),
+    statement text, status text);
+"""
+HOLD = "HOLD: I stay.\nBECAUSE: the river.\nSO: I ask before I go.\nWOULD CHANGE IT: silence."
+TALKING = f"RuntimeError: {WONDER_NOT_IDLE}"
+CHOICE = "INSERT INTO personality_choice VALUES ($1, 'chat', now(), $2, '[{\"key\": \"z\", \"text\": \"hill\"}]', false)"
+
+
+def test_a_sitting_stopped_at_every_turn_carries_on(monkeypatch):
+    asyncpg = pytest.importorskip("asyncpg")
+
+    async def nothing(*_a, **_k):
+        return "", []
+
+    async def holding(_bus):
+        return ""
+
+    async def small_model(*_a, task, **_k):
+        return {"match": "T1: M1\nT2: M1\nT3: M1", "second_reading": "fits"}.get(task, "open")
+
+    monkeypatch.setattr(wonder_run, "read_wonder_now", nothing)
+    monkeypatch.setattr(wonder_run, "fetch_prime_holding_words", holding)
+    monkeypatch.setattr(wonder_run, "call_wonder_move", small_model)
+
+    async def scenario(pool):
+        async def attempt(run_id, replies, idle=()):
+            """One attempt. ``idle`` answers the quiet checks in order: the first is before anything, then one per turn."""
+            asked, quiet = [], list(idle)
+
+            async def turn(_bus, *, turn_n, prompt, corr, **_k):
+                asked.append((turn_n, prompt, corr))
+                reply = replies.pop(0)
+                if isinstance(reply, Exception):
+                    raise reply
+                return reply, "model"
+
+            async def is_idle():
+                return quiet.pop(0) if quiet else True
+
+            monkeypatch.setattr(wonder_run, "run_wonder_grounded_turn", turn)
+            try:
+                ended = await wonder_run.execute_wonder_sitting_run(
+                    pool=pool, bus=None, source_ref=None, cortex_request_channel="", cortex_result_prefix="",
+                    durable_runs_url="", hub_url="", run_id=run_id, timeout_sec=600.0, gpu_lease=None, is_idle=is_idle,
+                    turn_corr=f"turn-{run_id}")
+            except Exception as exc:  # noqa: BLE001
+                ended = f"{type(exc).__name__}: {exc}"
+            row = await pool.fetchrow("SELECT * FROM wonder_sitting WHERE sitting_id = $1", run_id)
+            return ended, [n for n, _, _ in asked], row, asked
+
+        async def heard():
+            return await pool.fetchval("SELECT applied_at IS NOT NULL FROM orion_ask")
+
+        # An opening sitting.
+        assert (await attempt("w1", [], [False]))[:3] == (TALKING, [], None), "it has not started, so it costs nothing"
+        ended, asked, row, _ = await attempt("w1", [RuntimeError("governor gone")])
+        assert (ended, asked) == ("RuntimeError: governor gone", [1])
+        assert json.loads(row["unreadable"])["last_stop"] == ended
+        assert (await attempt("w1", ["I look at the sea."]))[:2] == ("UnclearReply: turn 1 could not be read", [1])
+        assert not await heard(), "Orion has not seen a readable turn with her answer in it"
+        assert (await attempt("w1", ["PICK: 1\nThis one."], [True, True, False]))[:2] == (TALKING, [1])
+        assert await heard()
+        assert (await attempt("w1", ["Still open."], [True, True, False]))[:2] == (TALKING, [2])
+        ended, asked, row, _ = await attempt("w1", ["A page about the river.\nREADY"])
+        assert (ended, asked, row["ready"]) == ("page", [3], True)
+        assert (await attempt("w1", []))[:2] == ("page", []), "a finished sitting is not run again, though its thread is now due"
+        assert await pool.fetchval("SELECT count(*) FROM wonder_sitting WHERE started_at IS NOT NULL") == 1
+
+        # The closing sitting that page asked for, stopped between the position and the turn to act on it.
+        assert (await attempt("w2", [HOLD], [True, True, False]))[:2] == (TALKING, [1])
+        ended, asked, row, _ = await attempt("w2", ["NOTHING NOW"])
+        assert (ended, asked, row["kind"]) == ("stand", [2], "take_a_stand")
+
+        # The next closing, stopped between the meeting and the position while another choice lands.
+        thread = row["thread_id"]
+        for key in ("a", "b"):
+            await pool.execute(CHOICE, key, json.dumps({"key": key, "text": f"road {key}"}))
+        await pool.execute("INSERT INTO wonder_sitting (sitting_id, kind, offered, thread_id, queued_at, started_at, finished_at, "
+                           "outcome, ready) VALUES ('w3', 'open_out', '[]', $1, now(), now(), now(), 'page', true)", thread)
+        await pool.execute("INSERT INTO wonder_page (page_id, thread_id, sitting_id, words) VALUES ('p3', $1, 'w3', 'More.')", thread)
+        ended, asked, _, turns = await attempt("w4", ["1. fits\n2. against"], [True, True, False])
+        assert (ended, asked) == (TALKING, [1])
+        assert "1. You picked road b." in turns[0][1] and "2. You picked road a." in turns[0][1]
+        await pool.execute(CHOICE, "late", json.dumps({"key": "late", "text": "road late"}))
+        assert (await attempt("w4", ["KEEP\n" + HOLD, "NOTHING NOW"]))[:2] == ("stand", [2, 3])
+        met = await pool.fetch("SELECT choice_id, orion_says FROM wonder_meeting ORDER BY 1")
+        assert [tuple(m) for m in met] == [("a", "against"), ("b", "fits")]
+        stands = await pool.fetch("SELECT sitting_id, version, move FROM wonder_stand ORDER BY version")
+        assert [tuple(s) for s in stands] == [("w2", 1, "first"), ("w4", 2, "keep")]
+
+        # A run that fails after Orion's position is saved: it is a stand, not a failure.
+        from scripts.curiosity_investigation import CuriosityInvestigation
+
+        loop = object.__new__(CuriosityInvestigation)
+        loop._pool_provider = lambda: pool
+        await pool.execute("UPDATE wonder_sitting SET outcome = NULL, finished_at = NULL WHERE sitting_id IN ('w1', 'w4')")
+        await pool.execute("INSERT INTO wonder_sitting (sitting_id, kind, offered, queued_at, started_at) "
+                           "VALUES ('w5', 'open_out', '[]', now(), now())")
+        for run_id, want in (("w1", "page"), ("w4", "stand"), ("w5", "failed")):
+            await loop._wonder_run_ended(run_id, status="failed", reason="run_failed: x")
+            assert await pool.fetchval("SELECT outcome FROM wonder_sitting WHERE sitting_id = $1", run_id) == want
+
+    async def go():
+        schema = "wonder_sitting_test_" + uuid4().hex[:10]
+        admin = await asyncpg.connect(DSN)
+        await admin.execute(f'CREATE SCHEMA "{schema}"')
+        try:
+            async with asyncpg.create_pool(DSN, min_size=1, max_size=3, server_settings={"search_path": schema}) as pool:
+                await pool.execute(TABLES)
+                await pool.execute(MIGRATION.read_text(encoding="utf-8"))
+                now = datetime.now(timezone.utc)
+                for i in range(30):
+                    await pool.execute("INSERT INTO episode_memory VALUES ($1, $2, $2, $3, 'active')", f"m{i}",
+                                       now - timedelta(days=3 * i), f"memory {i} of the river word{i}")
+                await pool.execute("INSERT INTO orion_ask (ask_id, question, status, source_kind, answer) "
+                                   "VALUES ('a1', 'q', 'answered', $1, 'yes')", WONDER_ASK_KIND)
+                await scenario(pool)
+        finally:
+            await admin.execute(f'DROP SCHEMA "{schema}" CASCADE')
+            await admin.close()
+
+    asyncio.run(go())

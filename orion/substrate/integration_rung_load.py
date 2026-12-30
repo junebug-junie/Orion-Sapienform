@@ -118,6 +118,7 @@ ADDED_LATER: dict[str, str] = {
     "expectation_result": "added 2026-12-25, after the parts were frozen; left out because it is computed from what other parts did",
     "name_told": "added 2026-12-25, after the parts were frozen; left out for having no history yet",
     "name_correction": "added 2026-12-25, after the parts were frozen; left out for having no history yet",
+    "who_told": "added 2026-12-29, after the parts were frozen; left out for having no history yet",
     "embodied_roam": "added 2026-12-25, after the parts were frozen; left out on 2026-12-25 for having no history yet",
     "pursuit_moment": "added 2026-12-26, after the parts were frozen; left out on 2026-12-26 for having no history yet",
     "way_moment": "added 2026-12-29, after the parts were frozen; left out on 2026-12-29 for having no history yet",

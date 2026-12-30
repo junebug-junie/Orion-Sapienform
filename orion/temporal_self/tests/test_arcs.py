@@ -725,7 +725,8 @@ def test_review_fixes_verify_offered_overlap_dwell_citation_truth_day_block_and_
     assert full_blk.text.index("Track record:") < full_blk.text.index("PR reviews (1):")
     assert "…" in [ln for ln in full_blk.text.splitlines() if ln.startswith("PR reviews")][0]
     tight_blk = render_closed_day_block(s_blk.pending_closed_days[0], max_chars=380)
-    assert "Track record:" in tight_blk.text and "PR reviews" not in tight_blk.text
+    assert "Track record:" in tight_blk.text and "PR reviews (1):" not in tight_blk.text
+    assert "(1 line cut to fit: PR reviews)" in tight_blk.text
 
     # Finding #11: direct adapter coverage for chore and letter_chore canonical subject_ref.
     ch_ev = sources.chore({

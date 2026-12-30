@@ -234,6 +234,15 @@ def test_a_needs_juniper_pr_is_on_hold(monkeypatch):
     assert ku.pr_gate(4200) == ""
 
 
+def test_orion_authored_pr_is_skipped(monkeypatch):
+    _gh(monkeypatch, json.dumps({"state": "OPEN", "labels": [], "author": {"login": "orion-sapienform"}}))
+    assert ku.pr_gate(6023) == "orion_authored"
+    _gh(monkeypatch, json.dumps({"state": "OPEN", "labels": [], "author": {"login": "Orion-Sapienform"}}))
+    assert ku.pr_gate(6024) == "orion_authored"
+    _gh(monkeypatch, json.dumps({"state": "OPEN", "labels": [], "author": {"login": "junebug-junie"}}))
+    assert ku.pr_gate(6025) == ""
+
+
 def test_kill_switch(monkeypatch):
     monkeypatch.setenv("ORION_REVIEW_KEEPUP", "0")
     assert ku.main([]) == 0

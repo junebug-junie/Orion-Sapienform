@@ -44,6 +44,7 @@ LOCK_KEY = 0x0C0F0C0A
 ALREADY_OPEN = "another question of yours was already waiting for her"
 ONE_TODAY = "she had already been asked one that day"
 ASKED_BEFORE = "she was asked this, or something very close to it, before"
+NOT_KEPT = "(question not kept)"
 HAS_A_WANT = "it belongs to something you want, and that has its own way to reach her"
 
 # One-card-a-day and one-open-card limits are shared across curiosity_question and wonder_question
@@ -63,7 +64,8 @@ TAKE_WONDER_SQL = (
     "WHERE a.ask_id IN (SELECT ask_id FROM orion_ask WHERE source_kind = $1 AND applied_at IS NULL "
     "AND (status <> 'open' OR expires_at <= now()) "
     "AND (answer_detail ->> 'claimed_at' IS NULL "
-    "OR (answer_detail ->> 'claimed_at')::timestamptz < now() - make_interval(hours => $3)) "
+    "OR (answer_detail ->> 'claimed_at')::timestamptz < now() - make_interval(hours => $3) "
+    "OR answer_detail ->> 'shown_to_run' = $2::text) "  # its own claim, left by an attempt that died before Orion saw it
     "ORDER BY created_at LIMIT 5 FOR UPDATE SKIP LOCKED) "
     "RETURNING a.ask_id, a.question, a.status, a.answer, a.answer_detail, a.created_at, a.source_ref, "
     "(SELECT s.thread_id FROM wonder_sitting s WHERE s.asked_id = a.ask_id LIMIT 1) AS thread_id"
@@ -147,8 +149,19 @@ def why_not_asked(question: str, earlier: List[Any], *, has_want: bool) -> Optio
     return None
 
 
-async def open_card(pool: Any, *, run_id: str, ask: AskForJuniper, refs: Sequence[str] = ()) -> Optional[str]:
-    """"asked", "not_asked", or None when there is no question or this run already has its row."""
+async def _taken_back_before(conn, question: str) -> bool:
+    try:     # here and not above: orion/curiosity's tests load this file by its path, without Hub's other scripts
+        from scripts.taken_back import same_question
+    except Exception as exc:  # noqa: BLE001 -- as when the check itself fails: the question goes out, and it is logged
+        logger.error("taken_back_question_not_checked err=%s", type(exc).__name__)
+        return False
+    return await same_question(conn, question)
+
+
+async def open_card(pool: Any, *, run_id: str, ask: AskForJuniper, refs: Sequence[str] = (),
+                    with_guess: bool = False) -> Optional[str]:
+    """"asked", "not_asked", or None when there is no question or this run already has its row. ``with_guess``: Orion's guess of
+    her answer is stored in the same transaction, so no card says there is a guess when there is none."""
     if not ask.question:
         return None
     refs = [f"curiosity_run:{run_id}", *refs]
@@ -159,11 +172,23 @@ async def open_card(pool: Any, *, run_id: str, ask: AskForJuniper, refs: Sequenc
             has_want = bool(await conn.fetchval(WANT_SQL, refs))
             reason = why_not_asked(ask.question, list(earlier), has_want=has_want)
             told = name_the_earlier_one(ask.question, list(earlier)) if reason == ASKED_BEFORE else reason
-            detail = {"why": ask.why, "found": ask.found, "known_by": ask.known_by,
-                      **({"not_asked": told} if told else {})}
+            question, detail = ask.question, {"why": ask.why, "found": ask.found, "known_by": ask.known_by}
+            if await _taken_back_before(conn, question):     # whatever else holds it back: the row must not keep the words
+                # The card is gone, so there is nothing to name; and her erased question must not come back in new words.
+                reason = told = ASKED_BEFORE
+                question, detail = NOT_KEPT, {"known_by": ask.known_by}
+            detail |= {"not_asked": told} if told else {}
             stored = await conn.fetchval(
-                INSERT_SQL, ask_id_for(run_id), ask.question, json.dumps(refs), "withdrawn" if reason else "open",
+                INSERT_SQL, ask_id_for(run_id), question, json.dumps(refs), "withdrawn" if reason else "open",
                 EXPIRES_AFTER_DAYS, ASK_KIND, f"curiosity_run:{run_id}", json.dumps(detail))
+            if stored is not None and reason is None and with_guess and ask.guess:
+                try:
+                    from scripts.juniper_guess import store_guess
+
+                    async with conn.transaction():   # a savepoint: a guess that cannot be stored must not cost the card
+                        await store_guess(conn, ask_id_for(run_id), ask)
+                except Exception as exc:  # noqa: BLE001 -- the card goes out without it
+                    logger.warning("juniper_guess_not_stored run=%s err=%s", run_id, type(exc).__name__)
     if stored is None:
         return None
     logger.info("curiosity_ask_juniper run=%s asked=%s reason=%s known_by=%s", run_id, reason is None, reason or "-",
@@ -195,6 +220,21 @@ async def take_answers(pool: Any, *, run_id: str) -> List[Dict[str, Any]]:
     for row in rows:
         row["not_asked"] = _detail(row.pop("answer_detail", None)).get("not_asked")
     return sorted(rows, key=lambda r: r["created_at"])
+
+
+async def remember_card_answers(pool: Any) -> int:
+    """Give every answered card of either kind its memory, unless the switch is off. Called when she answers and when a run
+    starts. Never raises: her answer is on the card already, and the next call finds it again."""
+    from orion.memory.episode.card_answer import remember_answers
+    from scripts.settings import settings
+
+    if not settings.HUB_ASK_ANSWER_MEMORY_ENABLED:
+        return 0
+    try:
+        return await remember_answers(pool)
+    except Exception as exc:  # noqa: BLE001 -- an error text could quote her: the type only
+        logger.warning("juniper_card_memory_failed err=%s", type(exc).__name__)
+        return 0
 
 
 async def recent_cards(pool: Any, *, but: Sequence[str] = ()) -> List[Dict[str, Any]]:
@@ -232,6 +272,9 @@ async def open_wonder_card(
             earlier = await conn.fetch(EARLIER_SQL, list(SHARED_QUESTION_KINDS), ONE_A_DAY_HOURS, EARLIER_DAYS)
             reason = why_not_asked(q, list(earlier), has_want=False)
             told = name_the_earlier_one(q, list(earlier)) if reason == ASKED_BEFORE else reason
+            if await _taken_back_before(conn, q):
+                reason = told = ASKED_BEFORE
+                q = NOT_KEPT
             detail = {"sitting_id": sitting_id, **({"not_asked": told} if told else {})}
             stored = await conn.fetchval(
                 INSERT_SQL,

@@ -295,6 +295,9 @@ class Settings(BaseSettings):
     HUB_SESSION_ROUNDUP_PROMPT_MAX_CHARS: int = Field(default=100000)
     # Orion's questions also go on the pull request as a GitHub comment (ORION_GITHUB_TOKEN).
     HUB_SESSION_ROUNDUP_PR_COMMENTS: bool = Field(default=True)
+    # Chain a fresh sandboxed fix turn (orion_pr_fix.orion_turn) when Orion's review on an
+    # Orion-authored PR raises questions. False: review still runs, no automatic fix turn.
+    HUB_ORION_PR_FIX_ENABLED: bool = Field(default=True)
     # The only repo Hub comments on. A session's pr_url never picks the target.
     HUB_SESSION_ROUNDUP_GITHUB_REPO: str = Field(default="junebug-junie/Orion-Sapienform")
     HUB_SESSION_ROUNDUP_DURABLE_URL: str = Field(default="http://127.0.0.1:8124")
@@ -1251,6 +1254,18 @@ class Settings(BaseSettings):
     HUB_CURIOSITY_ASK_JUNIPER_ENABLED: bool = Field(
         default=True, alias="HUB_CURIOSITY_ASK_JUNIPER_ENABLED"
     )
+    # Orion learns Juniper by guessing (docs/superpowers/specs/2026-12-29-orion-learns-juniper-by-guessing-design.md).
+    # An answered question card becomes one episode_memory row with her exact words (orion/memory/episode/card_answer.py).
+    # Off = answers stay on the card only; the pass after it is on again picks them up.
+    HUB_ASK_ANSWER_MEMORY_ENABLED: bool = Field(default=True, alias="HUB_ASK_ANSWER_MEMORY_ENABLED")
+    # A run that asks may write down what it thinks she will say; a second call to the same model, without Orion's
+    # memories, guesses too; she taps the closer one after answering (scripts/juniper_guess.py). Off = no guess is asked
+    # for, stored or shown, here or on the page of past questions, and no model is called. Rows stay, and so do the memory,
+    # "Correct this" and "Forget this".
+    HUB_JUNIPER_GUESS_ENABLED: bool = Field(default=True, alias="HUB_JUNIPER_GUESS_ENABLED")
+    # "Forget this" keeps one-way marks of her words, so a copy of them is still kept off GitHub, and of the question, so it is not
+    # asked again (scripts/taken_back.py). Off = Forget keeps no marks, and no check asks any that are there.
+    HUB_TAKEN_BACK_MARKS_ENABLED: bool = Field(default=True, alias="HUB_TAKEN_BACK_MARKS_ENABLED")
     # Reveries that ask (2026-11-18 spec, Patch 1): orion-thought's reverie may queue its question
     # (invocation_context "reverie": origin forced self, never replaces a pending focus) at most this
     # many times in a rolling 24 h. 0 = refused. Same key and meaning as orion-thought's own cap (it
@@ -1399,7 +1414,7 @@ class Settings(BaseSettings):
         default=120.0, gt=0.0, alias="HUB_CURIOSITY_URGENT_GRANT_WAIT_SEC"
     )
     # The self-inquiry LINE of the same loop (orion/curiosity/self_inquiry.py):
-    # a standing question -- "what am I, and what am I made of?" -- with its
+    # a standing question -- "How does my body live as one?" -- with its
     # OWN budget, separate from the investigation cap above. Same window,
     # same lock, same credentials, same graph. Needs
     # scripts/sql/2026-09-08_grant_orion_readonly_self_inquiry.sql applied,
@@ -1427,7 +1442,7 @@ class Settings(BaseSettings):
     )
     # Evolving self Patch 1 (docs/superpowers/specs/2026-12-17-orion-evolving-self-design.md):
     # enables the self.now ("Who am I now, and how have I been showing up?") sitting, writing
-    # self:definition (Rev 11: told as a story, written with no tools, the first answer read again); anatomy.made_of
+    # self:definition (Rev 11: told as a story, written with no tools, the first answer read again); anatomy.as_one
     # writes self:body. Off parks self.now, leaves a waiting draft unread and the last self:definition current.
     HUB_CURIOSITY_SELF_NOW_ENABLED: bool = Field(
         default=True, alias="HUB_CURIOSITY_SELF_NOW_ENABLED"
@@ -1444,7 +1459,7 @@ class Settings(BaseSettings):
         default=14400.0, alias="HUB_CURIOSITY_WONDER_MIN_COOLDOWN_SEC"
     )
     HARNESS_GOVERNOR_HEALTH_URL: str = Field(
-        default="http://orion-athena-harness-governor:7156",
+        default="http://127.0.0.1:7156",  # Hub is on the host network: container names do not resolve here
         alias="HARNESS_GOVERNOR_HEALTH_URL",
     )
     # Evolving self Patch 2 (docs/superpowers/specs/2026-12-17-orion-evolving-self-design.md, part 4):
@@ -2048,6 +2063,9 @@ class Settings(BaseSettings):
     HUB_BODY_RETINA_URL: str = Field(
         default="http://100.124.50.72:8733", alias="HUB_BODY_RETINA_URL"
     )
+    # The car's planner (orion-body-roam) on this host. The panel's house map asks its /health how many minutes of
+    # driving the map has left. Empty: the panel says the minutes are not known.
+    HUB_BODY_ROAM_URL: str = Field(default="http://127.0.0.1:8134", alias="HUB_BODY_ROAM_URL")
 
     @model_validator(mode="after")
     def _validate_explore_talk_quiet(self) -> "Settings":
@@ -2254,8 +2272,9 @@ class Settings(BaseSettings):
     # False restores judge-before-display for every turn.
     HUB_UNIFIED_DRAFT_FIRST_ENABLED: bool = Field(default=True, alias="HUB_UNIFIED_DRAFT_FIRST_ENABLED")
     # The thin turn: Orion answers in seconds first (docs/superpowers/specs/2026-12-25-car-low-latency-chat-design.md).
-    # Both are off because, on Orion's own labelled turns, the live stance caught 0 of 8 waits and 4 of 7 refusals. A
-    # switch goes on when that check and its own surface's attended check pass. Off: the turn runs as Orion mode.
+    # Both are off: a reply takes about 25 s, and half of the short-only turns should have looked something up first
+    # (docs/superpowers/specs/2026-12-29-fluid-main-model-test.md). A switch goes on when that test and its own surface's
+    # attended check pass. Off: the turn runs as Orion mode.
     HUB_THIN_TURN_CAR_ENABLED: bool = Field(default=False, alias="HUB_THIN_TURN_CAR_ENABLED")
     HUB_THIN_TURN_DESK_ENABLED: bool = Field(default=False, alias="HUB_THIN_TURN_DESK_ENABLED")
     ORION_HARNESS_GOVERNOR_ENABLED: bool = Field(default=True, alias="ORION_HARNESS_GOVERNOR_ENABLED")

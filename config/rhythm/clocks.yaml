@@ -824,6 +824,7 @@ clocks:
 # a kind that is gone.
 exemptions:
   ORION_PHYSIOLOGY_RELIEF_INTERVAL_SEC: "daily SHADOW batch learner (needs-not-cost Patch 3): relearns need relief over 30 days into physiology_need_relief; not a mind loop, writes no temporal_self_event"
+  ORION_EMERGENCE_PROJECTOR_INTERVAL_SEC: "periodic Swing 1 emergence-graph projector, scored in memory, into closed Postgres receipts; not a mind loop, writes no temporal_self_event"
   ORION_HEARTBEAT_INTERVAL_SEC: "sql-writer process liveness, not the orion-heartbeat mind tick"
   CIRCE_QWEN_HEARTBEAT_INTERVAL_SEC: "vision-host model process liveness"
   HEALTH_INTERVAL_SECONDS: "vision frame-router and retina process health, not a mind loop"
@@ -1005,6 +1006,7 @@ exemptions:
   temporal_kind:camera_switch: "Juniper turned a camera off or on with Hub's button; event-driven, not a period loop"
   temporal_kind:name_told: "a turn carried a camera's name for somebody to Orion, once per person and visit; it rides the turn, not its own period loop"
   temporal_kind:name_correction: "Juniper said a camera's name was wrong, or took that back; event-driven, not a period loop"
+  temporal_kind:who_told: "Juniper said who somebody was that no camera could name, or took that back; event-driven, not a period loop"
   temporal_kind:camera_answer: "a camera answered a question Prime asked; it rides Prime's own thoughts, not its own period loop"
   temporal_kind:choice_sitting: "one sitting in which Orion chose what to read, test or tell Juniper; it rides each reading, curiosity run and message, not its own period loop"
   temporal_kind:understanding_version: "one new version of the standing picture; it rides each mind.understanding run, which starts after a chat turn or, with none, at most every 6 h"

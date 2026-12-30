@@ -174,5 +174,8 @@ def test_the_body_cars_view_feeds_no_node_by_default() -> None:
     # The car's retina: a plain camera_id beside stream_id orion-body.
     worker._handle_perception_prediction_error_message(_message("hermes-c920", "orion-body"))
     assert worker._last_perception_stream_id is None
+    # Nor a stored row: from two neighbouring rows of the running average one look's embedding can be worked out.
+    worker._store.save_perception_embedding_baseline.assert_not_called()
     worker._handle_perception_prediction_error_message(_message("cam0"))
     assert worker._last_perception_stream_id == "cam0"
+    worker._store.save_perception_embedding_baseline.assert_called_once()

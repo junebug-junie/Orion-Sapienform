@@ -54,7 +54,8 @@ SOURCES: tuple[tuple[str, str, Adapter], ...] = (
      adapters.turn_run),
     ("prediction_action_bet",
      "SELECT bet_id, domain, skill, p, placed_at, settled_at, result FROM prediction_action_bet "
-     "WHERE settled_at >= :since AND body <> 'mind'",
+     # 'car': the house map's bets feed nothing else until the map beat counting (2026-12-29 house map design, metric gate).
+     "WHERE settled_at >= :since AND body NOT IN ('mind', 'car')",
      adapters.action_bet),
     ("prediction_forecast",
      "SELECT forecast_id, series_id, role, issued_at, scored_at, in_80 FROM prediction_forecast "

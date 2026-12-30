@@ -16,7 +16,7 @@ CREATE TABLE chat_history_log (id text PRIMARY KEY, correlation_id text, source 
   created_at timestamp);
 CREATE TABLE recall_telemetry (id bigserial PRIMARY KEY, corr_id text, created_at timestamptz, lived_status text, lived_trace jsonb);
 CREATE TABLE episode_memory (memory_id uuid PRIMARY KEY, statement text, occurred_at timestamptz, created_at timestamptz,
-  strength double precision, status text, confirmation_state text, supersedes_memory_id uuid);
+  strength double precision, status text, confirmation_state text, supersedes_memory_id uuid, invalid_reason text);
 CREATE TABLE memory_crystallizations (crystallization_id text, summary text, created_at timestamptz);
 CREATE TABLE person (person_id text, display_name text);
 CREATE TABLE person_fact (fact_id text, person_id text, category text, value_text text, created_at timestamptz);

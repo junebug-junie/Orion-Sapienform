@@ -9,6 +9,8 @@ on:
       - "orion/schemas/physical_body_roam.py"
       - "services/orion-sql-db/manual_migration_body_roam_v1.sql"
       - "services/orion-sql-db/manual_migration_body_roam_v1_rollback.sql"
+      - "services/orion-sql-db/manual_migration_body_house_map_v1.sql"
+      - "services/orion-sql-db/manual_migration_body_house_map_v1_rollback.sql"
       - "scripts/sql/2026-12-11_create_role_orion_body_roam.sql"
       - "config/integration/postgres_table_writers.yaml"
       - "scripts/check_body_roam_ready.py"
@@ -24,6 +26,8 @@ on:
       - "orion/schemas/physical_body_roam.py"
       - "services/orion-sql-db/manual_migration_body_roam_v1.sql"
       - "services/orion-sql-db/manual_migration_body_roam_v1_rollback.sql"
+      - "services/orion-sql-db/manual_migration_body_house_map_v1.sql"
+      - "services/orion-sql-db/manual_migration_body_house_map_v1_rollback.sql"
       - "scripts/sql/2026-12-11_create_role_orion_body_roam.sql"
       - "config/integration/postgres_table_writers.yaml"
       - "scripts/check_body_roam_ready.py"
@@ -70,7 +74,7 @@ jobs:
       - name: Install deps
         run: |
           python -m pip install --upgrade pip
-          python -m pip install -r services/orion-body-roam/requirements.txt pytest pytest-asyncio pyyaml
+          python -m pip install -r services/orion-body-roam/requirements.txt pytest pytest-asyncio pyyaml numpy==1.26.4
       - uses: ./.github/actions/save-orion-pip-cache
         if: github.event_name != 'pull_request'
         with:

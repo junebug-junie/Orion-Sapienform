@@ -148,7 +148,7 @@ def test_way_moment_temporal_self_and_curiosity_hold(tmp_path: Path) -> None:
     append_way_event(root, "rested", "check-pr", turn_id="t2")
 
     lo = datetime(2026, 12, 29, 0, 0, tzinfo=timezone.utc)
-    hi = datetime(2026, 12, 30, 0, 0, tzinfo=timezone.utc)
+    hi = datetime.now(timezone.utc) + timedelta(days=1)  # "rested" above is stamped with the real clock
     # Marked way (not in clean_slugs) has title redacted to None.
     redacted_rows = read_way_moments(root, lo, hi, clean_slugs=set(), environ={"ORION_WAYS_ENABLED": "true"})
     assert redacted_rows[0]["title"] is None

@@ -10,6 +10,7 @@ from datetime import datetime, timedelta, timezone
 import pytest
 
 from app.clients import Frame, Look, Nav, StageError
+from app.map_keeper import MapKeeper
 from app.planner import TARGET_NONE, TARGET_QUESTION_ID, Config, Deps, Planner
 from app.service import DECISION_CHANNEL, REQUEST_CHANNEL, RoamService
 from orion.core.bus.bus_schemas import BaseEnvelope, ServiceRef
@@ -133,7 +134,7 @@ class Rig:
                       store_percept=self.world.store_percept, detect=self.world.detect,
                       caption=self.world.caption_, embed=self.world.embed, ask_kev=self.world.ask_kev,
                       save_place=self.world.save_place),
-            config=Config(kev_model="kev-test", detect_prompts=list(VOCAB)), places=self.places,
+            config=Config(kev_model="kev-test", detect_prompts=list(VOCAB)), keeper=MapKeeper(places=self.places),
             now=self.clock.now, mono=self.clock.mono, new_id=lambda: next(ids))
 
         async def publish(channel, msg):

@@ -12,6 +12,7 @@ import base64
 import hmac
 import json
 import logging
+import re
 import secrets
 from datetime import datetime, timezone
 from pathlib import Path
@@ -135,6 +136,22 @@ def _read_camera_frame_bytes(
     return frame_path.read_bytes(), frame_path.name, stream, age
 
 
+# Postgres's own English text search gives the words: it drops "with" and "what", and reads "rained" as "rain" but not
+# "brain". A memory must hold the rarest word asked for, or common ones ("Juniper", "talked") would hand over a memory of
+# something else. Then the one that shares the most words, then the newest.
+REMEMBER_ABOUT_SQL = (
+    "WITH m AS MATERIALIZED ("
+    "  SELECT memory_id, occurred_at, statement, tsvector_to_array(to_tsvector('english', statement)) AS words "
+    "  FROM episode_memory WHERE status = 'active' AND statement IS NOT NULL AND statement <> ''"
+    "), asked AS MATERIALIZED ("
+    "  SELECT lex, (SELECT count(*) FROM m WHERE lex = ANY(m.words)) AS n "
+    "  FROM unnest(tsvector_to_array(to_tsvector('english', $1::text))) AS lex"
+    ") SELECT memory_id AS id, occurred_at, statement FROM m "
+    "WHERE (SELECT lex FROM asked ORDER BY n, lex LIMIT 1) = ANY(m.words) "
+    "ORDER BY (SELECT count(*) FROM asked WHERE lex = ANY(m.words)) DESC, occurred_at DESC NULLS LAST LIMIT 1"
+)
+
+
 def _tokenize_pattern(raw: str) -> str:
     tokens = [t for t in (raw or "").split() if len(t) >= 3][:4]
     return ("%" + "%".join(tokens) + "%") if tokens else "%"
@@ -216,25 +233,24 @@ async def execute_wonder_hand(
     words = "Nothing came back."
     day = today
     source = ""
+    searched: Optional[int] = None
     image_b64: Optional[str] = None
     mime_type: Optional[str] = None
 
     if req.hand == "remember":
         about = str(req.args.get("about") or "").strip()
-        row = None
         if about:
-            tokens = [t for t in about.split() if len(t) >= 3][:4]
-            if tokens:
-                pattern = "%" + "%".join(tokens) + "%"
-                row = await pool.fetchrow(
-                    "SELECT id, occurred_at, statement FROM episode_memory "
-                    "WHERE status = 'active' AND statement IS NOT NULL AND statement <> '' "
-                    "AND statement ILIKE $1 ORDER BY occurred_at DESC NULLS LAST LIMIT 1",
-                    pattern,
-                )
-        if row is None:
+            # No match is said as no match: the newest
+            # memory handed over in its place would read as a recollection of something it is not about.
+            # How many, never which: in a closing sitting the words can be the position itself, closed until test 2.
+            searched = len(about.split())
+            row = await pool.fetchrow(REMEMBER_ABOUT_SQL, about[:300])
+            if row is None:
+                words = "No memory with those words came back. Other words may find one."
+                source = "episode_memory:none"
+        else:
             row = await pool.fetchrow(
-                "SELECT id, occurred_at, statement FROM episode_memory "
+                "SELECT memory_id AS id, occurred_at, statement FROM episode_memory "
                 "WHERE status = 'active' AND statement IS NOT NULL AND statement <> '' "
                 "ORDER BY occurred_at DESC NULLS LAST LIMIT 1"
             )
@@ -372,14 +388,16 @@ async def execute_wonder_hand(
             if item.get("hand") == req.hand and item.get("source") == "pending":
                 item["day"] = day or today
                 item["source"] = source
+                if searched is not None:
+                    item["searched"] = searched
                 break
         await pool.execute(
             "UPDATE wonder_sitting SET hands = $2::jsonb WHERE sitting_id = $1",
             req.sitting_id,
             json.dumps(current),
         )
-    except Exception:  # noqa: BLE001
-        pass
+    except Exception as exc:  # noqa: BLE001 -- the hand already ran and its words are owed; the row keeps saying "pending"
+        logger.warning("wonder_hand_unstamped sitting=%s hand=%s source=%s err=%s", req.sitting_id, req.hand, source, exc)
     return WonderHandResponseV1(
         words=words,
         day=day,

@@ -44,6 +44,7 @@ from app.harness_smoke_graph import (
     build_chat_turn_graph, build_consult_turn_graph, build_harness_smoke_graph, build_intention_carry_graph, build_pursuit_turn_graph, pursuit_turn_finish_detail,
     chat_turn_finish_detail, consult_turn_finish_detail, intention_carry_finish_detail, intention_carry_view,
     build_session_roundup_graph, kept_cut_short, session_roundup_finish_detail,
+    build_orion_pr_fix_graph, orion_pr_fix_finish_detail,
     finish_detail as harness_smoke_finish_detail,
 )
 from app.harness_step import harness_step_correlation_id
@@ -52,6 +53,7 @@ from orion.schemas.consult_turn_run import CONSULT_ORION_TURN_STEP_KEY, CONSULT_
 from orion.schemas.intention import INTENTION_CARRY_STEP_KEY, INTENTION_CARRY_WORKFLOW
 from orion.schemas.orion_pursuit import PURSUIT_TURN_STEP_KEY, PURSUIT_TURN_WORKFLOW
 from orion.schemas.session_roundup_run import SESSION_ROUNDUP_STEP_KEY, SESSION_ROUNDUP_WORKFLOW
+from orion.schemas.orion_pr_fix_run import ORION_PR_FIX_STEP_KEY, ORION_PR_FIX_WORKFLOW
 from orion.schemas.harness_step_run import HARNESS_ECHO_SMOKE_STEP_KEY, HARNESS_ECHO_SMOKE_WORKFLOW
 from app.pr_field_note_graph import build_pr_field_note_graph, finish_detail as pr_field_note_finish_detail
 from app.pr_field_note_ledger import FieldNoteLedger
@@ -88,6 +90,7 @@ from app.dream_carry_graph import (
     DEFAULT_FINISH_GRACE_SEC as DREAM_CARRY_DEFAULT_FINISH_GRACE_SEC, DreamCarryDeps, build_dream_carry_graph,
     finish_detail as dream_carry_finish_detail, terminal_detail as dream_carry_terminal_detail,
 )
+from orion.durable_runs.turn_identity import WONDER_MAX_TURNS, wonder_turn_correlation_id
 from orion.schemas.dream_carry import DREAM_CARRY_WORKFLOW, dream_hop_dispatch_id
 from orion.schemas.curiosity_compaction import CURIOSITY_COMPACTION_WORKFLOW
 from orion.curiosity.compaction_store import Store as CuriosityCompactionStore
@@ -170,6 +173,8 @@ WORK_NODES = {READING_RESONANCE_WORKFLOW: {"judge"}, DEFAULT_WORKFLOW: {"run_sta
               PURSUIT_TURN_WORKFLOW: {"harness_step"},
               # Orion's hourly read of the messages coding sessions sent: the same single-step graph.
               SESSION_ROUNDUP_WORKFLOW: {"harness_step"},
+              # Orion's fresh-session self-fix turn for an Orion-authored PR: the same single-step graph.
+              ORION_PR_FIX_WORKFLOW: {"harness_step"},
               # Juniper's Hub chat turns: the same single-step graph at interactive priority.
               CHAT_ORION_TURN_WORKFLOW: {"harness_step"},
               # One harness turn (plus verify_receipt) under the hold; precheck and finish need none.
@@ -194,6 +199,7 @@ HARNESS_STEP_WORKFLOWS = {HARNESS_ECHO_SMOKE_WORKFLOW: HARNESS_ECHO_SMOKE_STEP_K
                           INTENTION_CARRY_WORKFLOW: INTENTION_CARRY_STEP_KEY,
                           PURSUIT_TURN_WORKFLOW: PURSUIT_TURN_STEP_KEY,
                           SESSION_ROUNDUP_WORKFLOW: SESSION_ROUNDUP_STEP_KEY,
+                          ORION_PR_FIX_WORKFLOW: ORION_PR_FIX_STEP_KEY,
                           CHAT_ORION_TURN_WORKFLOW: CHAT_ORION_TURN_STEP_KEY,
                           DREAM_DAY_WORKFLOW: DREAM_DAY_STEP_KEY}
 # Workflows of several harness steps on that seam: workflow -> (state -> the step key not yet done).
@@ -387,6 +393,10 @@ class AdmissionRuntime:
             # Session threads: Orion's hourly round-up turn (orion/schemas/session_roundup_run.py).
             SESSION_ROUNDUP_WORKFLOW: build_session_roundup_graph(
                 lambda request: runner._run_turn(request), admission_deps, runner._checkpointer),
+            # Orion self-fix turn: fresh single-PR turn for an Orion-authored PR (orion/schemas/orion_pr_fix_run.py).
+            ORION_PR_FIX_WORKFLOW: build_orion_pr_fix_graph(
+                lambda request: runner._run_turn(request), admission_deps, runner._checkpointer,
+                head_of=self._pr_head),
             # Durable chat turns: Juniper's Hub chat turns (orion/schemas/chat_turn_run.py).
             CHAT_ORION_TURN_WORKFLOW: build_chat_turn_graph(
                 lambda request: runner._run_turn(request), admission_deps, runner._checkpointer),
@@ -520,6 +530,13 @@ class AdmissionRuntime:
         return (f"next:{','.join(snap.next)}:{int(state.get('attempt') or 0)}:{self._runtime_boot_id()}",
                 "next+attempt+boot")
 
+    def _pr_head(self, number: int) -> str | None:
+        """A pull request's head commit now, from GitHub (public, no login). Blocking; raises when GitHub does not answer."""
+        from app.pr_field_note_poll import GitHubPublic
+
+        repo = getattr(self.settings, "field_note_github_repo", "junebug-junie/Orion-Sapienform")
+        return (GitHubPublic(repo).pull(number).get("head") or {}).get("sha")
+
     def _carry_grace_sec(self) -> float:
         return float(getattr(self.settings, "dream_carry_finish_grace_sec", DREAM_CARRY_DEFAULT_FINISH_GRACE_SEC))
 
@@ -581,6 +598,8 @@ class AdmissionRuntime:
             return pursuit_turn_finish_detail(state)
         if workflow == SESSION_ROUNDUP_WORKFLOW:
             return session_roundup_finish_detail(state)
+        if workflow == ORION_PR_FIX_WORKFLOW:
+            return orion_pr_fix_finish_detail(state)
         if workflow == CHAT_ORION_TURN_WORKFLOW:
             return chat_turn_finish_detail(state)
         if workflow == PR_FIELD_NOTE_WORKFLOW:
@@ -1303,7 +1322,7 @@ class AdmissionRuntime:
             detail["turn_correlation_id"] = turn_correlation_id(state)
         elif state.get("workflow") in (REVERIE_VISUAL_WORKFLOW, DREAM_CARRY_WORKFLOW, SELF_SENSE_WORKFLOW,
                                        HARNESS_ECHO_SMOKE_WORKFLOW, PR_FIELD_NOTE_WORKFLOW, REMINISCENCE_WORKFLOW,
-                                       CONSULT_ORION_TURN_WORKFLOW, INTENTION_CARRY_WORKFLOW, SESSION_ROUNDUP_WORKFLOW, PURSUIT_TURN_WORKFLOW,
+                                       CONSULT_ORION_TURN_WORKFLOW, INTENTION_CARRY_WORKFLOW, SESSION_ROUNDUP_WORKFLOW, ORION_PR_FIX_WORKFLOW, PURSUIT_TURN_WORKFLOW,
                                        CHAT_ORION_TURN_WORKFLOW, ORION_DAY_WORKFLOW, DREAM_DAY_WORKFLOW) \
                 and state.get("step_correlation_id"):
             # The step's own turn identity, on the event log BEFORE the turn runs: a turn that hangs
@@ -1718,6 +1737,9 @@ class AdmissionRuntime:
         ids: list[str] = []
         try:
             ids.append(turn_correlation_id(state))
+            if (state.get("brief") or {}).get("line") == "wonder":
+                # One sitting is several harness turns: whichever is running is the one to stop.
+                ids.extend(wonder_turn_correlation_id(ids[0], n) for n in range(1, WONDER_MAX_TURNS + 1))
         except Exception:  # noqa: BLE001 -- state may lack lease/run_id
             pass
         meta = state.get("harness_turn_meta") if isinstance(state.get("harness_turn_meta"), dict) else {}

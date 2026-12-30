@@ -23,7 +23,7 @@ def _ctx(route):
             "turn_change_appraisal": {"novelty_score": 0.72, "shift_kind": "TOPIC"}}
 
 
-@pytest.mark.parametrize("route,hints", [("quick_turn", {"skip_lived_memory": True}), (None, None), ("agent", None)])
+@pytest.mark.parametrize("route,hints", [("thin_turn", {"skip_lived_memory": True}), (None, None), ("agent", None)])
 @pytest.mark.asyncio
 async def test_the_thin_recall_asks_for_no_lived_memory(monkeypatch, route, hints):
     calls: list[dict] = []
@@ -37,7 +37,7 @@ async def test_the_thin_recall_asks_for_no_lived_memory(monkeypatch, route, hint
     assert [c.get("task_hints") for c in calls] == [hints]
 
 
-@pytest.mark.parametrize("route,second", [("quick_turn", 0), (None, 1)])
+@pytest.mark.parametrize("route,second", [("thin_turn", 0), (None, 1)])
 @pytest.mark.asyncio
 async def test_the_thin_turn_recalls_once(monkeypatch, route, second):
     calls: list[dict] = []
@@ -55,7 +55,7 @@ async def test_the_thin_turn_recalls_once(monkeypatch, route, second):
         assert debug["rule_id"] == "thin_turn" and out.memory_digest == "recent thread"
 
 
-@pytest.mark.parametrize("route,picks", [("quick_turn", False), (None, True)])
+@pytest.mark.parametrize("route,picks", [("thin_turn", False), (None, True)])
 @pytest.mark.asyncio
 async def test_the_thin_stance_makes_no_lived_pick(monkeypatch, route, picks):
     seen: list[bool] = []

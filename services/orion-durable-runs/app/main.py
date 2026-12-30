@@ -70,6 +70,8 @@ dream_day: Any = None       # app.dream_day_poll.DreamDayTicker while DREAM_DAY_
 _dream_day_task: asyncio.Task | None = None
 integration_clock: Any = None   # app.integration_measure_clock.IntegrationMeasureClock while INTEGRATION_MEASURE_ENABLED
 _integration_clock_task: asyncio.Task | None = None
+emergence_projector: Any = None  # app.emergence_projector_loop.EmergenceProjectorLoop while ORION_EMERGENCE_PROJECTOR_ENABLED
+_emergence_projector_task: asyncio.Task | None = None
 living_memory: Any = None
 _living_memory_task: asyncio.Task | None = None
 understanding: Any = None   # app.understanding_shadow.UnderstandingShadow while UNDERSTANDING_SHADOW_ENABLED (issue #5159)
@@ -915,6 +917,7 @@ async def lifespan(app: FastAPI):
     global runner, rpc_bus, hunter, heartbeat, _sweep_task, _resume_boot_task, admission, _admission_task, _reconcile_task
     global field_notes, _field_notes_task, reminiscence, _reminiscence_task, body_lens_cache, _body_lens_cache_task, dream_day, _dream_day_task, understanding
     global integration_clock, _integration_clock_task
+    global emergence_projector, _emergence_projector_task
     global living_memory, _living_memory_task
     global rpc_health_publisher, situation, temporal_self, personality, market, cooling_act, _cooling_act_task
     global attention_wins, _attention_wins_task
@@ -1011,6 +1014,15 @@ async def lifespan(app: FastAPI):
             _act_links_sync_task = asyncio.create_task(act_links_sync.run_forever(_stop), name="act-links-sync")
         else:
             logger.info("act_links_sync_not_started reason=ACT_LINKS_SYNC_ENABLED=false")
+        if _settings.emergence_projector_enabled:
+            from app.emergence_projector_loop import EmergenceProjectorLoop
+
+            emergence_projector = EmergenceProjectorLoop(settings=_settings, pool=_checkpointer_cm)
+            _emergence_projector_task = asyncio.create_task(
+                emergence_projector.run_forever(_stop), name="emergence-projector",
+            )
+        else:
+            logger.info("emergence_projector_not_started reason=ORION_EMERGENCE_PROJECTOR_ENABLED=false")
         if _settings.call_budget_sweeper_enabled:
             from app.call_budget_sweeper import CallBudgetSweeper
 
@@ -1398,6 +1410,9 @@ async def lifespan(app: FastAPI):
             _dream_day_task.cancel()
         if _integration_clock_task is not None:
             _integration_clock_task.cancel()
+        if _emergence_projector_task is not None:
+            _emergence_projector_task.cancel()
+            await asyncio.gather(_emergence_projector_task, return_exceptions=True)
         if _living_memory_task is not None:
             _living_memory_task.cancel()
         if understanding is not None:
@@ -1533,6 +1548,8 @@ async def health() -> dict[str, Any]:
         "dream_day_tick": dream_day.health() if dream_day is not None else None,
         # The weekly integration measure: the last tick's decision (window asked for, already asked, or waiting).
         "integration_measure_tick": integration_clock.health() if integration_clock is not None else None,
+        # Emergence graph backbone Swing 1: last periodic projection run (Postgres receipts).
+        "emergence_projector": emergence_projector.health() if emergence_projector is not None else None,
         # Understanding Step 1a (shadow): are its loops alive. The figures are at GET /understanding/health.
         "understanding": understanding.loops() if understanding is not None else None,
         "living_memory": living_memory.health() if living_memory is not None else None,
@@ -2242,7 +2259,7 @@ async def working_context(at: Optional[str] = None, limit: int = 50):
 
 
 @app.get("/temporal-self/catch-up")
-async def temporal_self_catch_up(run_ref: Optional[str] = None):
+async def temporal_self_catch_up(run_ref: Optional[str] = None, knows: Optional[str] = None):
     """Prime's catch-up (docs/superpowers/specs/2026-12-11-prime-wake-nod-design.md): the finished episodes Prime has
     not been shown, oldest lived first, at most CATCHUP_FRAME_BEATS (12), with the gaps between them and what Orion's
     senses recorded there (orion/temporal_self/catchup.py). Beside GET /temporal-self/now, which it does not change.
@@ -2250,29 +2267,32 @@ async def temporal_self_catch_up(run_ref: Optional[str] = None):
     Without ``run_ref`` this only looks: nothing is stored, ``shown_id`` is null. With it (a thought is about to show
     these) one ``experience_shown`` row holds the listed ids under reader key ``prime_catchup``; POST
     /temporal-self/now/use with its ``shown_id`` closes it, and only a closed row marks its episodes read. It never
-    moves Prime's glance cursor. The first call ever writes the floor: nothing stored before it is offered."""
+    moves Prime's glance cursor. The first call ever writes the floor: nothing stored before it is offered. ``knows``: the
+    newer kinds this reader can read (ASKED_FOR_KINDS); any other of them is held back and stays unread."""
     from datetime import datetime, timedelta, timezone
     from uuid import uuid4
 
     from orion.schemas.temporal_self import CATCHUP_READER_KEY
     from orion.temporal_self.catchup import (
-        EPISODE_KINDS,
         SENSING_KINDS,
         SPLIT_KIND,
         build_catchup,
         gap_spans,
+        kinds_for,
         plan_stretch,
     )
+
+    kinds = kinds_for(knows)
 
     store = _now_store()
     as_of = datetime.now(timezone.utc) - timedelta(seconds=NOW_COMMIT_MARGIN_SEC)
     floor = await _now_read(store.catchup_floor(as_of))
     lo = max(floor.astimezone(timezone.utc), as_of - timedelta(days=NOW_MAX_LOOKBACK_DAYS))
-    rows, lived_shown = await _now_read(store.catchup_rows(lo=lo, as_of=as_of, kinds=EPISODE_KINDS))
+    rows, lived_shown = await _now_read(store.catchup_rows(lo=lo, as_of=as_of, kinds=kinds))
     plan = plan_stretch(rows, lived_shown=lived_shown)
     ids = [str(r["event_id"]) for r in plan.frame]
     full = {str(r["event_id"]): r for r in await _now_read(store.by_id(ids, own_kinds=()))} if ids else {}
-    counts = await _now_read(store.catchup_gaps(gap_spans(plan, as_of), lo=lo, as_of=as_of, episode_kinds=EPISODE_KINDS,
+    counts = await _now_read(store.catchup_gaps(gap_spans(plan, as_of), lo=lo, as_of=as_of, episode_kinds=kinds,
                                                 sensing_kinds=SENSING_KINDS, split_kind=SPLIT_KIND))
     run = (run_ref or "").strip()[:300]
     shown_id = uuid4().hex if run and ids else None

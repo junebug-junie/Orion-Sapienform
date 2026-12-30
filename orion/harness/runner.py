@@ -66,6 +66,7 @@ from orion.harness.reading_receipts import (
     enforce_reading_receipt_grounding,
 )
 from orion.harness.repair import map_repair_pressure_contract
+from orion.schemas.orion_pr_fix_run import ORION_PR_FIX_TAG, ORION_PR_FIX_WORKFLOW
 from orion.schemas.orion_pursuit import PURSUIT_TURN_MARKED_TAG
 from orion.schemas.session_roundup_run import SESSION_ROUNDUP_TAG, SESSION_ROUNDUP_WORKFLOW
 from orion.harness.step_stream import publish_harness_run_step
@@ -283,6 +284,13 @@ def is_gh_read_only_request(request: Any) -> bool:
     return workflow == SESSION_ROUNDUP_WORKFLOW or workflow.startswith(SESSION_ROUNDUP_WORKFLOW + ":")
 
 
+def is_gh_no_merge_request(request: Any) -> bool:
+    """True for Orion's fix turn on their own pull request (source tag ``orion_pr_fix:<run_id>``): it may push and
+    comment, and the gh shim refuses to merge (Orion, PR #6041 r2 Q2). Only Juniper merges."""
+    workflow = str(getattr(request, "workflow", None) or "").strip()
+    return any(workflow == tag or workflow.startswith(tag + ":") for tag in (ORION_PR_FIX_TAG, ORION_PR_FIX_WORKFLOW))
+
+
 # One reply's cap, thinking included, for a turn whose reply is long prose. At the default 16,384 the day letter of
 # 2026-12-22 and 12-23 was four replies of pure thinking and no letter (deep.thinker.v1), and 12-21's was cut in half.
 LONG_REPLY_MAX_OUTPUT_TOKENS = 32_768
@@ -372,6 +380,7 @@ async def default_fcc_runner(
     resume_key: str | None = None,
     task_anchor: str | None = None,
     gh_read_only: bool = False,
+    gh_no_merge: bool = False,
     max_output_tokens: int | None = None,
     reply_cap: dict[str, Any] | None = None,
     workspace: str | None = None,
@@ -391,6 +400,7 @@ async def default_fcc_runner(
         resume_key=resume_key,
         task_anchor=task_anchor,
         gh_read_only=gh_read_only,
+        gh_no_merge=gh_no_merge,
         max_output_tokens=max_output_tokens,
         reply_cap=reply_cap,
         reading_binding=reading_binding,
@@ -810,6 +820,7 @@ class HarnessRunner:
                 **({"chat_reply": True} if is_chat_reply_request(request) else {}),
                 # Round-up turns are read-only on GitHub. Passed only when true, as above.
                 **({"gh_read_only": True} if is_gh_read_only_request(request) else {}),
+                **({"gh_no_merge": True} if is_gh_no_merge_request(request) else {}),
                 # The day letter's larger output cap. Passed only when set, as above.
                 **({"max_output_tokens": cap, "reply_cap": reply_cap} if (cap := max_output_tokens_for(request)) else {}),
                 # Project-step cwd. Passed only when set, so older custom runners keep working.

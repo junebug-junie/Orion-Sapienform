@@ -399,9 +399,9 @@ SHADOW_NOW_EXCLUDED_KINDS: frozenset[str] = frozenset()
 # The holds for the attention winner test (prime, dream, memory, reverie) ended when that test closed on 2026-12-24.
 HELD_FROM_READERS: dict[str, frozenset[str]] = {
     "curiosity": frozenset({"choice_sitting", "integration_measure", "expectation_result", "name_told", "name_correction",
-                            "camera_answer", "understanding_version", "pursuit_moment", "feeling_transition",
+                            "who_told", "camera_answer", "understanding_version", "pursuit_moment", "feeling_transition",
                             "way_moment", "wonder_sitting"}),
-    "play": frozenset({"name_told", "name_correction"}),
+    "play": frozenset({"name_told", "name_correction", "who_told"}),
 }
 
 
@@ -609,7 +609,7 @@ def _recency(c: Mapping[str, Any]) -> float:
 
 
 def _revised(c: Mapping[str, Any]) -> bool:
-    """The store rewrote this row (payload.supersedes, a non-empty list; embodied_action, choice_sitting or name_correction, issue #4788).
+    """The store rewrote this row (payload.supersedes, a non-empty list; embodied_action, choice_sitting, name_correction or who_told, issue #4788).
     A candidate is only offered when its ingested_at is after the reader's ``since``, and a revision moves ingested_at,
     so a revised candidate's latest revision is inside the reader's window: for a reader whose cursor moves, one it
     has not seen. A reader that re-reads an old window (no cursor move) sees it lead its kind again, like every row

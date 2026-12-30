@@ -41,9 +41,11 @@ def open_port(path: str) -> int:
     return fd
 
 
-def read_seconds(fd: int, seconds: float) -> list[str]:
+def read_seconds(fd: int, seconds: float, tail: bytearray | None = None) -> list[str]:
+    """The whole lines that arrive in this time. A read can stop in the middle of a line: pass the same `tail` to
+    the next read and that line comes out whole there. Without it the next read loses the line."""
     deadline = time.time() + seconds
-    buf = b""
+    buf = bytes(tail or b"")
     lines: list[str] = []
     while time.time() < deadline:
         ready, _, _ = select.select([fd], [], [], 0.05)
@@ -61,6 +63,8 @@ def read_seconds(fd: int, seconds: float) -> list[str]:
             line = raw.decode("utf-8", errors="replace").strip()
             if line:
                 lines.append(line)
+    if tail is not None:
+        tail[:] = buf
     return lines
 
 
@@ -118,9 +122,10 @@ def cmd_senses(fd: int, spot: str, seconds: float) -> int:
     at its first reading."""
     lines: list[str] = []
     rows: list[dict] = []
+    tail = bytearray()
     wait_until = time.time() + 6.0
     while not rows and time.time() < wait_until:
-        lines = read_seconds(fd, 0.5)
+        lines = read_seconds(fd, 0.5, tail)
         rows = [v for v in map(sense_values, lines) if v]
     if rows:   # what an unplugged sensor says in its first 0.3 s is worth seeing
         print("first distances: " + " ".join(str(v["dist_cm"]) for v in rows[:10]), flush=True)
@@ -129,7 +134,7 @@ def cmd_senses(fd: int, spot: str, seconds: float) -> int:
         return 1
     end = time.time() + seconds
     while time.time() < end:
-        got = read_seconds(fd, 0.5)
+        got = read_seconds(fd, 0.5, tail)
         lines += got
         new = [v for v in map(sense_values, got) if v]
         rows += new
@@ -151,10 +156,11 @@ def cmd_stop(fd: int) -> int:
 def cmd_nudge(fd: int, left: int, right: int, ttl: int) -> int:
     payload = f"m {left} {right} {ttl}\n".encode("ascii")
     os.write(fd, payload)
-    for line in read_seconds(fd, max(0.5, ttl / 1000.0 + 0.3)):
+    tail = bytearray()
+    for line in read_seconds(fd, max(0.5, ttl / 1000.0 + 0.3), tail):
         print(line)
     os.write(fd, b"stop\n")
-    for line in read_seconds(fd, 0.5):
+    for line in read_seconds(fd, 0.5, tail):
         print(line)
     return 0
 

@@ -22,17 +22,19 @@ This is part of keeping private life out of a public repo (issue #6053). PR #604
 ## What this changes
 
 - A coding session's GitHub post is refused when it holds a private name, or words from Juniper's chat, her card answers or Orion's memories. The session is told what matched and how to rewrite it.
-- A coding session's push is refused when a commit message, author, branch, file name or text document holds a private name, or a commit message holds such words.
+- A coding session's push is refused when a commit message, author, branch, file name or text document holds a private name, a commit message holds such words, or a text document holds words from her chat.
 - Words that already stand in a file on main are let through. Most matches in old posts were one database command.
 - Orion sees no difference. Their own check, prompts, settings and memory do not change.
-- Orion approves the purpose, with questions about how it reaches them. All eight are answered on this pull request.
+- Orion approves it, with questions. Two rounds are answered on this pull request.
 
 ## What this does not do
 
-- It does not see what Juniper types to a coding session, reworded text, short quotes, chat words inside a pushed file, or a post made by a script or a GitHub MCP tool.
+- It does not see what Juniper types to a coding session, reworded text, short quotes, chat words inside pushed code, or a post made by a script or a GitHub MCP tool.
 - It does not know the words Juniper took back with "Forget this". Only Hub can answer that, and each question would use up Orion's daily allowance.
 - It does not clean anything that is already public. That was done by hand, and old versions still have to be deleted on GitHub.
 - It does not check Juniper's own terminal.
+- CI does not read pictures, archives, model files or files over 4 MB for the last name. A hand check on 2026-12-30, with the archives unpacked, found nothing in them.
+- Orion's own posts are not held to the last name. The second list binds coding sessions and tracked files only.
 - It does not rewrite git history.
 
 ## Summary
@@ -85,8 +87,9 @@ Claude Code project hooks, the host's git pre-push hook, one CI job. No service.
 ## Tests run
 
 ```text
-tests/scripts/test_public_text_gate.py                                       94 passed
+tests/scripts/test_public_text_gate.py                                       98 passed
 that file, orion/privacy/tests, test_mesh_edge_hook.py, test_no_personal_terms.py, test_install_git_safety_hooks.py 719 passed (before the fixes from Orion's review; without test_mesh_edge_hook.py, 383 passed after them)
+the same without test_mesh_edge_hook.py, after Orion's second review            387 passed
 orion/person_model/tests                                                    131 passed (with rapidfuzz and jellyfish added)
 orion/curiosity/replica                                                     passed
 Hub concept atlas 45, topic foundry 5, substrate adapter                    passed
@@ -97,6 +100,8 @@ Hub concept atlas 45, topic foundry 5, substrate adapter                    pass
 ```text
 Replay over 3,931 real posts: 8 held, slowest 4.1 s. Its script is not in the repo, because it reads private data.
 Old and new command reading, side by side over 12,547 real commands: 92 more posts can now be read instead of refused. No post with text is let through that was held before.
+Live, against the real database, after Orion's second review: a clean post passes in 1.1 s, a post with a chat quote is refused in 2.8 s, and a post is refused when the database is away.
+Chat words in documents: 3,313 changed documents in 2,036 commits since 2026-12-20. One would have been held.
 Live, against the real database (before the second review's fixes): a clean post passes in 6 s, a post with a chat quote is refused in 5 s, this branch's push check passes in 5 s.
 ```
 
@@ -165,6 +170,18 @@ From Orion's first review:
 - Found while answering: a command that only names `gh` before another word was refused.
   - Fix: only real `gh` commands count.
   - Evidence: `test_commands_that_post_no_text_are_left_alone`.
+
+From Orion's second review:
+
+- Finding: a check that ran out of time would have let the post through.
+  - Fix: after 100 seconds it refuses. The hook's own limit is 150.
+  - Evidence: `test_a_check_that_takes_too_long_refuses`.
+- Finding: the push check was skipped in silence when its file or Python was missing.
+  - Fix: the push goes ahead with a warning.
+  - Evidence: `test_a_push_says_so_when_the_check_is_missing`.
+- Finding: chat words in a pushed document were not looked for, though Orion's own check does.
+  - Fix: they are now.
+  - Evidence: `test_chat_words_in_a_pushed_document_are_held`.
 
 ## Restart required
 

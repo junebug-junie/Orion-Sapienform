@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import dataclasses
+import io
 import json
 import os
 import subprocess
@@ -248,6 +249,24 @@ def test_a_push_is_judged_by_what_it_sends(guard, repo):
     assert "message of commit" in said and "Zephrine" not in said
 
 
+def test_chat_words_in_a_pushed_document_are_held(guard, repo):
+    def add(name, text):
+        Path(name).write_text(text + "\n")
+        repo("add", name)
+        repo("commit", "-q", "-m", "docs: a page")
+
+    add("code.py", f"# {CHAT}")                 # code is not read for chat words
+    add("notes.md", f"The keeper's story: {MEMORY}")      # nor a document for memories
+    assert pushed(repo, "refs/heads/work", guard) is None
+    add("page.md", f"She said: {CHAT}")
+    said = pushed(repo, "refs/heads/work", guard)
+    assert "Juniper's chat in page.md" in said
+    assert pushed(repo, "refs/heads/work", guard, public=set) is None
+    repo("rm", "-q", "page.md")
+    repo("commit", "-q", "-m", "docs: drop the page")
+    assert "page.md" in pushed(repo, "refs/heads/work", guard)     # the old commit still goes out
+
+
 def test_a_commit_the_remote_branch_has_is_not_judged_again(guard, repo):
     """The clone never fetched that branch, but git tells the hook where it stands."""
     repo("commit", "-q", "--allow-empty", "-m", f"fix: {CHAT}")
@@ -341,7 +360,26 @@ def test_the_hook_process_holds_a_post_when_the_database_is_away():
     assert done.returncode == 2 and gate.MARKER in done.stderr
 
 
+@pytest.mark.parametrize("args, raw", [
+    ([], json.dumps({"tool_name": "Bash", "tool_input": {"command": "gh pr comment 5 --body 'hello there'"}})),
+    (["--pre-push", "origin", "https://github.invalid/o/r.git"], "r " + "1" * 40 + " refs/heads/x " + "0" * 40 + "\n"),
+])
+def test_a_check_that_takes_too_long_refuses(monkeypatch, capsys, args, raw):
+    monkeypatch.delenv(gate.CHILD, raising=False)
+    monkeypatch.setattr(gate, "DEADLINE", 0.001)
+    monkeypatch.setattr(sys, "stdin", io.StringIO(raw))
+    assert gate.main(args) == 2
+    assert "within" in capsys.readouterr().err
+
+
+def test_a_push_says_so_when_the_check_is_missing(repo, monkeypatch):
+    monkeypatch.setenv("CLAUDECODE", "1")
+    done = subprocess.run(["sh", str(ROOT / "scripts" / "git_hooks" / "pre-push"), "origin", "u"], input="r s t u\n", text=True,
+                          capture_output=True, timeout=60)
+    assert done.returncode == 0 and "NOT checked" in done.stderr
+
+
 def test_it_is_installed_for_sessions():
     hooks = json.loads((ROOT / ".claude" / "settings.json").read_text())["hooks"]["PreToolUse"]
     ours = [h for group in hooks if group["matcher"] == "Bash" for h in group["hooks"] if "public_text_gate.py" in h["command"]]
-    assert len(ours) == 1 and ours[0]["timeout"] >= 120   # a hook that runs out of time lets the command through
+    assert len(ours) == 1 and ours[0]["timeout"] >= gate.DEADLINE + 45   # a hook that runs out of time lets the command through

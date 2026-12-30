@@ -17,13 +17,14 @@ Two ways in, both for coding sessions only:
 - as a Claude Code hook on Bash, for gh posts;
 - as "--pre-push <remote> <url>" from git's own pre-push hook (scripts/git_hooks/pre-push), which knows exactly what is sent,
   whatever command started the push. It reads commit messages, authors, branch, tag and file names, and Markdown and text files
-  for names, and commit messages for words from chat and memory. CI reads the other files (scripts/check_personal_terms.py).
+  for names, commit messages for words from chat and memory, and the documents for words from chat. CI reads the other files (scripts/check_personal_terms.py).
 
 Held as well: text this hook cannot read before the command runs, and any post or push while the database does not answer. A
-command that is no GitHub write is never held.
+command that is no GitHub write is never held. A check that takes longer than DEADLINE refuses: Claude Code lets a command through when its
+hook runs out of time.
 
-Not seen: a post made by a script file, a program or a GitHub MCP tool; a repo that was told in an earlier command to skip its hooks; short or reworded private text; chat words in a pushed
-file; what Juniper types to a coding session; and words she took back with "Forget this" (only Hub can answer that, and each
+Not seen: a post made by a script file, a program or a GitHub MCP tool; a repo that was told in an earlier command to skip its hooks; short or reworded private text; chat words in
+pushed code; what Juniper types to a coding session; and words she took back with "Forget this" (only Hub can answer that, and each
 question uses up Orion's daily allowance).
 
 Override, Juniper's call only: ORION_ALLOW_PUBLIC_TEXT=1 gh ... (or git push ...)
@@ -63,6 +64,7 @@ _PASSES_TEXT_ON = re.compile(r"\b(?:echo|printf|cat|tee)\b")
 _BEFORE_GIT = re.compile(r"\b(?:rtk(?:\s+proxy)?|while|until)\s+")
 FILES_LIST = Path("config") / "privacy" / "personal_terms_files.sha256"
 RULE = "GitHub is public. "
+DEADLINE = 100.0    # seconds; less than the hook's limit in .claude/settings.json
 MOST_RUNS = 60     # runs of eight words looked up on origin/main for one text
 
 
@@ -108,14 +110,19 @@ def judge(parts: Dict[str, str], guard: Any, hashes: set[str], public: Callable[
         return (f"holds a private name or contact detail in {'; '.join(named)}. {RULE}Say who it is without the name "
                 "(\"a child\", \"a visitor\"), or put a bracket in its place. Juniper's first name is fine")
     text = "\n".join(parts.values())
-    for whose, one in (("Juniper's chat", guard.chat), ("Orion's stored memories or Juniper's card answers", guard)):
-        found = runs(one, text)
-        known = public(found) if found else set()
-        left = [r for r in found if r not in known]
-        if left:
-            shown = "; ".join('"' + " ".join(r.split()[:12]) + '"' for r in left[:3])
-            return f"repeats words from {whose}: {shown}. {RULE}Say it without those words, or leave it out"
-    return None
+    return (repeats("Juniper's chat", guard.chat, text, public)
+            or repeats("Orion's stored memories or Juniper's card answers", guard, text, public))
+
+
+def repeats(whose: str, guard: Any, text: str, public: Callable[[Sequence[str]], set[str]], where: str = "") -> Optional[str]:
+    """Why this text may not go out, when it repeats guarded words that are not public yet."""
+    found = runs(guard, text)
+    known = public(found) if found else set()
+    left = [r for r in found if r not in known]
+    if not left:
+        return None
+    shown = "; ".join('"' + " ".join(r.split()[:12]) + '"' for r in left[:3])
+    return f"repeats words from {whose}{where}: {shown}. {RULE}Say it without those words, or leave it out"
 
 
 class Call(NamedTuple):
@@ -316,10 +323,19 @@ def decide_push(remote: str, url: str, refs: Sequence[Sequence[str]], *, guard_l
             return (f"holds a private name or contact detail in {'; '.join(found[:8])}. {RULE}Say who it is without the name, and "
                     "change the commit that holds it: a later commit still publishes the old one")
         have = pre_push._public_refs(remote, url)
-        messages = "\n".join(pre_push._git("log", "--encoding=UTF-8", "--format=%B", r[1], "--not", *have, *_known_here(r[3])) for r in refs)
+        messages, documents = [], {}
+        for r in refs:
+            for short, _, message, added in pre_push._commits(r[1], [*have, *_known_here(r[3])]):
+                messages.append(message)
+                for path, line in added:
+                    if line is not None and path.lower().endswith(pre_push.PROSE):
+                        documents.setdefault((path, short), []).append(line)
     except (MeshEdgeUnavailable, pre_push.Unreadable) as exc:
         return f"could not be checked for private words ({exc}). {RULE}Try again when the database answers"
-    return judge({"a commit message": messages}, guard, hashes, public)
+    why = judge({"a commit message": "\n".join(messages)}, guard, hashes, public)
+    for (path, short), lines in documents.items():
+        why = why or repeats("Juniper's chat", guard.chat, "\n".join(lines), public, f" in {path}, commit {short}")
+    return why
 
 
 def _python_with_driver() -> Optional[str]:
@@ -330,6 +346,12 @@ def _python_with_driver() -> Optional[str]:
         return None
     path = Path(common).parent / ".venv" / "bin" / "python"
     return str(path) if common and path.exists() else None
+
+
+def _refuse(push: bool, why: str) -> int:
+    print(f"{MARKER} Refused: this GitHub {'push' if push else 'post'} {why}. Override, Juniper's call only: {OVERRIDE}=1 in front "
+          "of the command.", file=sys.stderr)
+    return 2
 
 
 def main(argv: Optional[Sequence[str]] = None) -> int:
@@ -349,21 +371,21 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         if payload.get("tool_name") != "Bash" or not re.search(r"\bgh\b|github|\bpush\b", command):
             return 0
     os.environ.setdefault("ORION_MESH_EDGE_PG_DSN", HOST_DSN)
-    try:
-        import psycopg2  # noqa: F401
-    except ImportError:
-        other = None if os.environ.get(CHILD) else _python_with_driver()
-        if other:
-            return subprocess.run([other, "-B", __file__, *args], input=raw, text=True, env={**os.environ, CHILD: "1"}).returncode
+    if not os.environ.get(CHILD):       # the check runs in a process of its own, so that it can be stopped wherever it is
+        try:
+            import psycopg2  # noqa: F401
+            python = sys.executable
+        except ImportError:
+            python = _python_with_driver() or sys.executable
+        try:
+            return subprocess.run([python, "-B", __file__, *args], input=raw, text=True, env={**os.environ, CHILD: "1"}, timeout=DEADLINE).returncode
+        except subprocess.TimeoutExpired:
+            return _refuse(push, f"could not be checked for private words within {DEADLINE:.0f} seconds. {RULE}Make the text shorter, or try again")
     try:
         why = decide_push(*(args[1:] + ["", ""])[:2], [line.split() for line in raw.splitlines()]) if push else decide(payload)
     except Exception as exc:  # noqa: BLE001 -- held: only a GitHub write or a push gets far enough to raise
         why = f"could not be checked for private words ({type(exc).__name__}). {RULE}Tell Juniper that this check is broken"
-    if not why:
-        return 0
-    print(f"{MARKER} Refused: this GitHub {'push' if push else 'post'} {why}. Override, Juniper's call only: {OVERRIDE}=1 in front "
-          "of the command.", file=sys.stderr)
-    return 2
+    return _refuse(push, why) if why else 0
 
 
 if __name__ == "__main__":

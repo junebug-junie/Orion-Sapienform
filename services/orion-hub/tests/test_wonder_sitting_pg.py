@@ -130,6 +130,11 @@ def test_a_sitting_stopped_at_every_turn_carries_on(monkeypatch):
                                "VALUES ($1, 'open_out', $2, now(), now(), $3)", sid, offered, outcome)
         rested = await wonder_run.PostgresWonderStore(pool).recent_thread_times()
         assert {"infinity", "how-big", thread} <= set(rested) and "someone-like-you" not in rested
+        # A no that may have been a yes rests nothing.
+        from orion.curiosity.wonder import UNSURE_NO
+
+        await pool.execute("UPDATE wonder_sitting SET outcome_reason = $1 WHERE sitting_id = 'no1'", UNSURE_NO)
+        assert not {"infinity", "how-big"} & set(await wonder_run.PostgresWonderStore(pool).recent_thread_times())
 
         # A run that fails after Orion's position is saved: it is a stand, not a failure.
         from scripts.curiosity_investigation import CuriosityInvestigation

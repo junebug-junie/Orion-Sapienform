@@ -622,15 +622,17 @@ class PostgresWonderStore:
 
     async def recent_thread_times(self) -> dict[str, datetime]:
         """When each thread was last in front of Orion as theirs: sat with, or shown and turned down. A no rests all it was
-        shown as long as a sitting rests its thread, so the same questions do not come back a few hours later."""
+        shown as long as a sitting rests its thread, so the same questions do not come back a few hours later. A no that may have
+        been a yes rests nothing."""
         rows = await self.pool.fetch(
             """SELECT thread_id, max(at) AS last_at FROM (
                  SELECT thread_id, coalesce(finished_at, started_at, queued_at) AS at FROM wonder_sitting WHERE thread_id IS NOT NULL
                  UNION ALL
                  SELECT o->>'thread_id', coalesce(s.finished_at, s.queued_at) FROM wonder_sitting s
                  CROSS JOIN LATERAL jsonb_array_elements(CASE WHEN jsonb_typeof(s.offered) = 'array' THEN s.offered ELSE '[]' END) o
-                 WHERE s.outcome = 'declined') seen
-               WHERE thread_id IS NOT NULL GROUP BY thread_id"""
+                 WHERE s.outcome = 'declined' AND s.outcome_reason IS DISTINCT FROM $1) seen
+               WHERE thread_id IS NOT NULL GROUP BY thread_id""",
+            w.UNSURE_NO,
         )
         return {str(r["thread_id"]): r["last_at"] for r in rows if r["last_at"] is not None}
 
@@ -760,7 +762,7 @@ async def offers_already_shown(store: Any, sitting_id: str) -> list[dict[str, An
     return offered if _readable(lambda r: w.read_pick(r, n=len(offered)), turn1["reply"]) else []
 
 
-PAGE_STEP = "page"  # the turn whose last message, alone, is the page
+PAGE_STEP = "page"  # the turn that asks for the page
 
 
 class WonderSittings:
@@ -919,9 +921,11 @@ class WonderSittings:
 
         pick, thinking = pick_of(reply1)
         if pick == "none":
-            await self.store.record_thread_choice(
-                sitting_id=sitting_id, offered=offered, picked_thread_id=None, occurred_at=now
-            )
+            unsure = w.unsure_no(reply1)
+            if not unsure:
+                await self.store.record_thread_choice(
+                    sitting_id=sitting_id, offered=offered, picked_thread_id=None, occurred_at=now
+                )
             await self.store.save_sitting(
                 {
                     "sitting_id": sitting_id,
@@ -931,6 +935,7 @@ class WonderSittings:
                     "started_at": existing.get("started_at") or now,
                     "finished_at": self.clock(),
                     "outcome": "declined",
+                    "outcome_reason": w.UNSURE_NO if unsure else None,
                     "thread_id": None,
                 }
             )
@@ -1068,6 +1073,8 @@ class WonderSittings:
                 "finished_at": self.clock(),
                 "outcome": "page",
                 "ready": ready,
+                # More than one message: Orion reached for a hand in the middle of the page, and all of it was kept.
+                "unreadable": {"page_messages": reply3.count(w.MESSAGE_MARK) + 1} if w.MESSAGE_MARK in reply3 else {},
                 "challenge_id": challenge_id,
                 "surprise_ref": surprise_ref,
                 "served_model": final_model,

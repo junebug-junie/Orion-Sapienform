@@ -1503,11 +1503,11 @@ async def run_fcc_turn(
 
 class _WonderWords:
     """All Orion wrote in one wonder turn. The CLI's answer is only the last message, so a pick or a thought written before
-    reaching for a hand was lost. The page is the last message alone."""
+    reaching for a hand was lost. A page that ends on a call that never ran is not finished, and is given back as it is."""
 
     def __init__(self, binding: Mapping[str, Any]) -> None:
         self.said: List[str] = []
-        self.last_only = bool(binding.get("page_turn"))
+        self.page_turn = bool(binding.get("page_turn"))
 
     def take(self, frame: Dict[str, object], *, resumed: bool = False) -> Dict[str, object]:
         """``resumed``: no resume is left, so an answer that still ends on a text call is given without the call."""
@@ -1521,7 +1521,7 @@ class _WonderWords:
                 self.said.append(text)
             return frame
         called = text_tool_call(frame.get("llm_response"))
-        if frame.get("type") != "final" or self.last_only or not self.said or (called and not resumed):
+        if frame.get("type") != "final" or not self.said or (called and (not resumed or self.page_turn)):
             return frame
         last = "" if called else str(frame.get("llm_response") or "").replace(MESSAGE_MARK, " ").strip()
         if last and last != self.said[-1]:

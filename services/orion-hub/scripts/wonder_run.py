@@ -275,7 +275,6 @@ async def run_wonder_grounded_turn(
     token: str,
     hub_url: str,
     holding: str,
-    kind: str,
     allow_living_it: bool,
     gpu_lease: Optional[GpuLeaseRefV1],
     timeout_sec: float,
@@ -293,7 +292,6 @@ async def run_wonder_grounded_turn(
         sitting_id=sitting_id,
         turn_n=turn_n,
         turn_id=corr,
-        kind="take_a_stand" if kind == "take_a_stand" else "open_out",
         hub_url=hub_url,
         token=token,
         place="athena",
@@ -637,7 +635,6 @@ async def _run_sitting(
         due_thread = next(t for t in await store.list_threads() if t["thread_id"] == saved["thread_id"])
     else:
         due_thread = await store.find_thread_due_for_closing()
-    kind = "take_a_stand" if due_thread is not None else "open_out"
 
     token = register_sitting_token(run_id, allow_living_it=False)
     served_model_holder: dict[str, Optional[str]] = {"model": None}
@@ -652,7 +649,6 @@ async def _run_sitting(
             token=token,
             hub_url=hub_url,
             holding=holding,
-            kind=kind,
             allow_living_it=allow_living_it,
             gpu_lease=gpu_lease,
             timeout_sec=min(float(timeout_sec), 580.0),

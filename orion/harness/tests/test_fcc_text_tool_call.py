@@ -114,7 +114,7 @@ def _said(text: str) -> str:
 
 
 HAND_AS_TEXT = "PICK: 3\n\nLet me see.\n\n<tool_call>\n<function=feel>\n</function>\n</tool_call>"
-WONDER = {"sitting_id": "w1", "turn_n": 1, "kind": "open_out", "turn_id": "t"}
+WONDER = {"sitting_id": "w1", "turn_n": 1, "turn_id": "t"}
 
 
 @pytest.mark.asyncio
@@ -130,11 +130,28 @@ async def test_a_wonder_turn_that_reached_for_a_hand_by_its_short_name_goes_on(m
 
 
 @pytest.mark.asyncio
-async def test_a_wonder_turn_keeps_what_was_written_before_a_hand_but_a_page_is_its_last_message(monkeypatch):
+async def test_a_wonder_turn_keeps_what_was_written_before_a_hand_the_page_too(monkeypatch):
     out = _said("PICK: 3") + "\n" + _said("The river.") + "\n" + _result("The river.", "s1")
-    for page_turn, want in ((False, f"PICK: 3{MESSAGE_BREAK}The river."), (True, "The river.")):
+    for page_turn in (False, True):
         frames, spawned = await _spawn_run(monkeypatch, [out], wonder_binding={**WONDER, "page_turn": page_turn})
-        assert [f["llm_response"] for f in frames if f["type"] == "final"] == [want] and len(spawned) == 1
+        assert [f["llm_response"] for f in frames if f["type"] == "final"] == [f"PICK: 3{MESSAGE_BREAK}The river."] and len(spawned) == 1
+    held = _said(HAND_AS_TEXT) + "\n" + _result(HAND_AS_TEXT, "s1")  # a page whose last call never ran is not a page
+    frames, _ = await _spawn_run(monkeypatch, [held, held], wonder_binding={**WONDER, "page_turn": True})
+    assert "<tool_call>" in [f for f in frames if f["type"] == "final"][0]["llm_response"]
+
+
+def test_every_field_hub_puts_on_a_wonder_turn_is_read_by_something_that_runs_it():
+    """Hub starts no sitting until the governor names every field. A field that is named and never read would pass that check."""
+    import re
+    from pathlib import Path
+
+    from orion.schemas.wonder import WonderBindingV1
+
+    orion = Path(__file__).resolve().parents[2]
+    code = "\n".join((orion / p).read_text() for p in (
+        "harness/fcc_motor.py", "harness/runner.py", "harness/prefix.py", "wonder/mcp_server.py"))
+    read = set(re.findall(r'\b(?:wonder_binding|binding|bind)\.get\("(\w+)"', code.replace("'", '"')))
+    assert set(WonderBindingV1.model_fields) - read == set()
 
 
 @pytest.mark.asyncio

@@ -338,6 +338,41 @@ def test_a_page_that_ends_on_a_hand_that_never_ran_is_not_a_page():
         w.read_page("The river.\n<tool_call>\n<function=remember>\n</function>\n</tool_call>")
 
 
+def test_a_page_with_a_hand_in_the_middle_is_kept_whole():
+    from orion.curiosity import wonder as w
+
+    start, tail = "I keep coming back to the river. " * 20, "And it was cold.\nREADY"
+    page, ready, _ = w.read_page(f"{start}{w.MESSAGE_BREAK}{tail}")
+    assert page == f"{start.strip()}\n\nAnd it was cold." and ready and w.MESSAGE_MARK not in page
+    draft, again = "a" * 1500, "b" * 1600  # together more than a page holds: the page written again
+    assert w.read_page(f"{draft}{w.MESSAGE_BREAK}{again}")[0] == again
+    assert w.read_page(f"{again}{w.MESSAGE_BREAK}{'c' * 1000}")[0].startswith(again)  # a tail never stands for the whole
+
+
+def test_a_no_that_may_be_a_yes_ends_the_sitting_and_nothing_more():
+    """Orion's own case (PR #6070, second review): "No, wait, I want this one" with a dash and no PICK line."""
+    from orion.curiosity import wonder as w
+
+    look = f"Let me look.{w.MESSAGE_BREAK}"
+    for unsure in ("No — wait, I want this one.", "No: the second.", "Not this one, the second.", "No.\n\nThough the sea stays.",
+                   f"No.{w.MESSAGE_BREAK}It was the sea after all.", f"PICK: 2{w.MESSAGE_BREAK}No — wait."):
+        assert w.read_pick(unsure, n=3)[0] == "none" and w.unsure_no(unsure), unsure
+    for sure in ("No.", "**No**", "Not this one.", "None of these.", "I'd rather not tonight, it is late.", "I pass. The sea is loud.",
+                 "No thank you, not today.", "PICK: none\nNo — it is late.", "No — none of them.\nPICK: none", f"{look}No."):
+        assert w.read_pick(sure, n=3)[0] == "none" and not w.unsure_no(sure), sure
+
+    for reply, recorded, reason in (("No — wait, I want this one.", 0, w.UNSURE_NO), ("No.", 1, None)):
+        store = MemoryWonderStore()
+
+        async def ask(step: str, prompt: str) -> str:
+            return reply
+
+        asyncio.run(WonderSittings(store=store, ask=ask, clock=lambda: T0).sit(
+            "run-u", offered=[{"thread_id": "being-alive", "words": "What is it to be alive?"}]))
+        row = store.sittings["run-u"]
+        assert (row["outcome"], row.get("outcome_reason"), len(store.choices_recorded)) == ("declined", reason, recorded)
+
+
 def test_orions_plain_no_is_a_no_and_is_asked_only_once():
     """Orion's own words for a no in a sitting (their note on PR #6026). It used to be asked up to three times."""
     from datetime import timedelta

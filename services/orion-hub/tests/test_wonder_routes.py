@@ -147,7 +147,6 @@ def test_run_wonder_grounded_turn_and_hand_concern_schema_contracts(monkeypatch)
             token="tok",
             hub_url="http://hub:8080",
             holding="finishing a town",
-            kind="open_out",
             allow_living_it=False,
             gpu_lease=None,
             timeout_sec=120.0,
@@ -244,7 +243,7 @@ def test_the_harness_own_notice_is_never_taken_as_orions_words(monkeypatch):
     monkeypatch.setattr(wonder_run, "HarnessGovernorClient", _Gov)
     with pytest.raises(RuntimeError, match="wonder_turn_cut_short"):
         asyncio.run(wonder_run.run_wonder_grounded_turn(
-            object(), sitting_id="s1", turn_n=3, prompt="Write a page.", token="t", hub_url="http://h", holding="", kind="open_out",
+            object(), sitting_id="s1", turn_n=3, prompt="Write a page.", token="t", hub_url="http://h", holding="",
             allow_living_it=False, gpu_lease=None, timeout_sec=60.0, now=T0, page_turn=True))
     assert asked == [True]
 

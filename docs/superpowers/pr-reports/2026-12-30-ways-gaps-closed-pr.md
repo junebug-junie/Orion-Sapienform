@@ -77,6 +77,9 @@ Risks 3, 4, 5, 6, 7, 8, 11, 12, 13, 14, 15, 18 and 19 of PR #6040 are closed in 
   - Fix: a test drives the hook itself as a review turn and as a chat turn.
 - Finding: the ways tests did not run in CI.
   - Fix: a step in `.github/workflows/dig-kit-tests.yml`.
+- Finding: on GitHub the new step failed. Three ways tests read the personal-terms list from the live checkout, which that machine does not have.
+  - Fix: they read their own checkout, and `orion/ways/tests/conftest.py` now refuses a test that does not say which one.
+  - Evidence: with only the refusal added, the same three fail on this machine too. With the fix, 57 passed.
 - Finding: a second cancel during the new Redis write could cost the turn's working notes.
   - Fix: the write comes after the notes and waits at most 2 seconds. A test cancels twice.
 - Finding: Juniper's clears do not reach the chronology.

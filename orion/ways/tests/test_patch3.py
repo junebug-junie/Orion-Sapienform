@@ -43,6 +43,7 @@ def test_post_tool_use_hook_fires_once_per_slug_and_skips_helpers(tmp_path: Path
     _seed_clean_way(root, "check-pr", "Always check the live diff", ref="pr:6014")
     state_dir = tmp_path / "state"
     env = {
+        **ON,
         "ORION_DIG_HOME": str(tmp_path),
         "ORION_TURN_CORRELATION_ID": "t-live-1",
         "ORION_TURN_WORKFLOW": "chat",

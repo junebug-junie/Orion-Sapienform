@@ -31,9 +31,9 @@ It affects coding tools only. Nothing in Orion's runtime changes.
 - It closes no terminal.
 - It does not work until someone runs the installer after the merge, for the exit line and `cc`. The `touched` command works after the pull.
 - It cannot tell two terminals on one session apart. It shows the same time for both and names the other.
-- In a terminal opened before the install, `/clear` makes it read as never typed in until the next prompt.
-- It cannot notice a ledger whose fields keep their names but change their meaning.
-- Orion's judgment after their first review: yes, with the caveat that "never typed in" must stay a claim about records, not about her. [Review](https://github.com/junebug-junie/Orion-Sapienform/pull/6077#issuecomment-8215448470), [answers](https://github.com/junebug-junie/Orion-Sapienform/pull/6077#issuecomment-8215592896).
+- In a terminal opened before the install, `/clear` makes it read as never typed in until the next prompt. `--orphans` says how many such terminals there are.
+- It does not notice if Claude Code stops writing its ledger.
+- Orion's judgment after their first review: yes, with the caveat that "never typed in" must stay a claim about records, not about her. [Review](https://github.com/junebug-junie/Orion-Sapienform/pull/6077#issuecomment-8215448470), [answers](https://github.com/junebug-junie/Orion-Sapienform/pull/6077#issuecomment-8215592896). After their second: yes, merge once their question about process ids is answered. [Answers](https://github.com/junebug-junie/Orion-Sapienform/pull/6077#issuecomment-8220607866).
 
 ## Summary
 
@@ -82,7 +82,7 @@ None. No `.env_example` changed.
 
 ```text
 PYTHONPATH=. pytest -q orion/dev_universe/tests tests/test_agents_wiki.py
-450 passed in 112.31s (0:01:52)
+455 passed in 105.64s (0:01:45)
 ```
 
 One of them runs the exit path on a real, throwaway tmux server: Claude exits, the pane closes, the shell names it. Then `cc` attaches by part of a name, detaches, and names a session that still runs.
@@ -96,8 +96,8 @@ No eval harness covers this. In place of one, the command was run on the live ho
 No container is involved.
 
 ```text
-scripts/universe touched (live, 2026-12-30, after Orion's first review)
-43 typed in within 5 days, 70 longer ago, 136 never, 2 not matched to a session
+scripts/universe touched (live, 2026-12-30, after Orion's second review)
+44 typed in within 5 days, 71 longer ago, 138 never, 2 not matched to a session
 ```
 
 The exit line has not been seen in a real login shell yet: UNVERIFIED until the install.
@@ -141,11 +141,26 @@ From Orion's first review, fixed in d14b9f2da2:
   - Fix: `--orphans` ends with the counts, and each server is read once.
   - Evidence: `test_skipped_prompts_are_counted_out_loud`, and the first test above.
 
+From Orion's second review, fixed in 282a289463:
+
+- Finding: a ledger that changed from milliseconds to seconds would read as "last typed in 1970".
+  - Fix: a time before 2020 or after tomorrow is unreadable, which is an error or a counted warning.
+  - Evidence: `test_a_changed_time_unit_is_not_read_as_an_old_or_future_touch`.
+- Finding: trackers already running keep the old `/clear` behaviour after the install, and nothing said which.
+  - Fix: a new tracker writes `keeps=was`, and the list counts the terminals without it.
+  - Evidence: `test_the_clear_caveat_counts_only_terminals_with_an_older_tracker`.
+- Finding: when a tmux server did not answer, the map said its session was "Started outside tmux".
+  - Fix: it says that servers did not answer.
+  - Evidence: `test_a_server_that_did_not_answer_changes_why_a_session_cannot_be_opened`.
+- Finding: the ledger was read twice, and the skipped counts did not say they cover the whole ledger.
+  - Fix: one read, and a label.
+  - Evidence: `test_skipped_prompts_are_counted_out_loud`, and the live run.
+
 Also fixed, found while doing these: the installer rewrote the hook file in place while open sessions were still reading it. It now renames a new file over the old one.
 
 ## Restart required
 
-No restart required. After the pull, once, on athena:
+No restart is needed for the list, the exit line or `cc`. The map server and the control plane use `live.py` too, and keep their old copy until their next restart. After the pull, once, on athena:
 
 ```bash
 scripts/install_claude_tmux.sh

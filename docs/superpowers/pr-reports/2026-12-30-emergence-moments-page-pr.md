@@ -104,7 +104,7 @@ Red here, and not touched by this diff: two tests in
 tests/scripts/test_rebuild_deployed_head_catchup.py. The main checkout fails the same two.
 ```
 
-20 breaks were put into the rules, one at a time, over two rounds. Each turned a test red, except one that changes only a note on the page.
+21 breaks were put into the rules, one at a time, over two rounds. Each turned a test red, except one that changes only a note on the page.
 
 ## Evals run
 

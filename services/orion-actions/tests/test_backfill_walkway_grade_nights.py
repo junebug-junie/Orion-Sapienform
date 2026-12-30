@@ -66,6 +66,24 @@ def test_reads_go_over_tcp_not_docker_and_refuse_writes(monkeypatch) -> None:
         bf.read("SELECT 1")
 
 
+def test_read_back_sql_refuses_anything_that_is_not_a_plain_id() -> None:
+    assert "'walkway_grade:walkway:2026-12-29'" in bf._entry_sql("walkway_grade:walkway:2026-12-29")
+    with pytest.raises(SystemExit, match="characters"):
+        bf._entry_sql("walkway_grade:walkway:2026-12-29' ; --")
+    with pytest.raises(SystemExit, match="characters"):
+        bf._act_sql(entry_id="e-1' OR 1=1 --", since=None)
+
+
+def test_a_failing_psql_never_prints_the_dsn(monkeypatch) -> None:
+    def boom(argv, **_kw):
+        raise subprocess.CalledProcessError(3, argv, stderr="FATAL: password authentication failed")
+    monkeypatch.setattr(subprocess, "run", boom)
+    monkeypatch.setenv(bf.DSN_ENV, "postgresql://orion_readonly:sekret@db:5432/conjourney")
+    with pytest.raises(SystemExit) as got:
+        bf.read("SELECT 1")
+    assert "sekret" not in str(got.value) and "password authentication failed" in str(got.value)
+
+
 def _stub_rows(monkeypatch, act_note: str | None) -> None:
     """read() stub: night unwritten at first, then entry + act; rows/calibration normal."""
     state = {"entry": None}

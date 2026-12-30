@@ -8,7 +8,9 @@
 
 Who can run it: anything with psql and ORION_CURIOSITY_PG_DSN (role orion_readonly) for the reads; --write
 also needs ORION_BUS_URL. No docker: reads go over TCP with the same role and the same query guard as
-scripts/orion_sql_read.py, only without its container door (my own review of this PR, q1).
+scripts/orion_sql_read.py, only without its container door. That is not a widened grant: ORION_CURIOSITY_PG_DSN
+connects as the same role ``orion_readonly`` the container door uses (verified live 2026-12-30), and the DSN is
+never printed -- when psql refuses, the run prints psql's words, not the command it ran.
 
 The scheduler never reopens a closed night. This builds the night with the real builder and sends the trigger that
 orion-actions already accepts (orion:actions:trigger:journal.v1, in the bus catalog): it composes, checks the
@@ -16,7 +18,9 @@ numbers and writes the entry. The envelope's source name never reaches the act r
 recorded as actor ``actions.journal`` (services/orion-actions/app/act_emit.py), so a backfill is told apart
 from a nightly run ONLY by ``written_late`` on the act's outcome note, which the deployed consumer must add.
 That is why --write ends by reading its own act back: until #6078 is deployed the marker is absent, the verify
-fails, and --write returns 1 so the next night is not run onto an unmarked record.
+fails, and --write returns 1 so the next night is not run onto an unmarked record. The consumer writes the entry
+before this script can read anything -- a NOT MARKED exit 1 does not undo it. So the order is fixed: #6078 live
+first, then the nights.
 
 - The night is graded as it was stated then, and the entry says so: unnamed cars included, no parts of the day.
 - Hit rates count the 14 days up to that night, not up to today.
@@ -38,6 +42,7 @@ import asyncio
 import inspect
 import json
 import os
+import re
 import subprocess
 import sys
 import time
@@ -73,10 +78,14 @@ def read(query: str) -> list[dict]:
     if not dsn:
         raise SystemExit(f"{DSN_ENV} must be set: the read-only Postgres DSN (it connects as orion_readonly)")
     sql = check(f"SELECT coalesce(json_agg(q), '[]') FROM ({query}) q")
-    out = subprocess.run(["psql", dsn, "-X", "-q", "-v", "ON_ERROR_STOP=1", "-At",
-                          "-c", "SET statement_timeout = '60s'", "-c", "BEGIN READ ONLY",
-                          "-c", sql, "-c", "ROLLBACK"],
-                         capture_output=True, text=True, timeout=90, check=True).stdout
+    try:
+        out = subprocess.run(["psql", dsn, "-X", "-q", "-v", "ON_ERROR_STOP=1", "-At",
+                              "-c", "SET statement_timeout = '60s'", "-c", "BEGIN READ ONLY",
+                              "-c", sql, "-c", "ROLLBACK"],
+                             capture_output=True, text=True, timeout=90, check=True).stdout
+    except subprocess.CalledProcessError as exc:
+        # the command line is held back on purpose: it carries the DSN; psql's own words are enough
+        raise SystemExit(f"psql refused the query: {(exc.stderr or '').strip()[:400]}") from None
     return json.loads(out)
 
 
@@ -105,8 +114,16 @@ def then_sql(night: date, written_at: str) -> str:
     return f"SELECT {counts} FROM ({rows_sql(night).replace(wf._EXPECTATION_COLUMNS, 'status, window_start, scored_at', 1)}) n"
 
 
+def _safe(value: str) -> str:
+    """The value, or SystemExit: everything interpolated into the read-back SQL is a source_ref, a uuid or
+    an iso timestamp -- anything else came from somewhere other than this script, and is not interpolated."""
+    if not re.fullmatch(r"[0-9A-Za-z_:.+-]{1,160}", value):
+        raise SystemExit(f"refusing to put {value!r} in a query: characters a ref, uuid or timestamp cannot have")
+    return value
+
+
 def _entry_sql(ref: str) -> str:
-    return f"SELECT entry_id, created_at FROM journal_entries WHERE source_ref = '{ref}'"
+    return f"SELECT entry_id, created_at FROM journal_entries WHERE source_ref = '{_safe(ref)}'"
 
 
 def build_trigger(night: date, rows: list[dict], calibration: list[dict], *, counted_at: datetime,
@@ -166,7 +183,7 @@ async def send(trigger: JournalTriggerV1, bus_url: str) -> str:
 # that it landed: it reads the entry and its act back and fails the run if the marker is not there.
 
 def _act_sql(*, entry_id: str | None, since: str | None) -> str:
-    where = f"outcome_note LIKE 'entry_id={entry_id}%'" if entry_id else f"opened_at >= '{since}'"
+    where = f"outcome_note LIKE 'entry_id={_safe(entry_id)}%'" if entry_id else f"opened_at >= '{_safe(since)}'"
     return (f"SELECT act_id, outcome_value, coalesce(outcome_note, '') AS outcome_note, opened_at, closed_at "
             f"FROM {ACT_TABLE} WHERE object_ref = 'journal_trigger:walkway_grade' AND {where} "
             "ORDER BY opened_at DESC LIMIT 1")
@@ -273,6 +290,8 @@ def main() -> int:
         for line in seed["lines"]:
             print(f"  {line[:240]}{'...' if len(line) > 240 else ''}")
         if args.write:
+            print("  sending now: the entry lands before this script can check it, and a NOT MARKED exit 1 "
+                  "does not undo it -- that is why #6078 must be live before any --write")
             corr = asyncio.run(send(trigger, os.environ["ORION_BUS_URL"]))
             print(f"  sent, correlation {corr}")
             since = datetime.now(timezone.utc)

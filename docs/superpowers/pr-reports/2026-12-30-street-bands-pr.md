@@ -195,6 +195,11 @@ From the code review of that change, all fixed:
 - Finding: the count time was the start of the scheduler's pass, which can be before the rows were read.
   - Fix: the clock is read right before the rows.
 
+From Orion's third answer on the lost nights:
+
+- Finding: the model could give a late entry a title that does not name its night.
+  - Fix: code sets the title: "Walkway grade · 2026-12-22 (written late)", or "Walkway grade correction · 2026-12-29".
+
 Accepted: the time of the count is a clock time in the data, so a sentence that uses it for something else passes the check.
 
 The four entries wait until this is deployed, because the mark and the check run in orion-actions. The correction is a fifth write: Orion asked for it, and it waits on Juniper's yes.

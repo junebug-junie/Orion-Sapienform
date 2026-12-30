@@ -95,6 +95,8 @@ def build_trigger(night: date, rows: list[dict], calibration: list[dict], *, cou
                 f"The entry for {night.isoformat()} failed that night and was never written.")
     seed["written_late"] = True
     seed["say_first"] = late
+    seed["title"] = (f"Walkway grade correction · {night.isoformat()}" if corrects
+                     else f"Walkway grade · {night.isoformat()} (written late)")
     # A correction whose prose is refused falls back to its two exact lines, not to the whole list of the day.
     seed["lines"] = [late, seed["say_last"]] if corrects else [late, *seed["lines"]]
     if len(json.dumps(seed, sort_keys=True, default=str)) > wf.GRADE_SEED_MAX_CHARS:
@@ -158,6 +160,7 @@ def main() -> int:
         counts = {v: sum(1 for g in seed.get("graded", []) if g["verdict"] == v)
                   for v in ("confirmed", "disconfirmed", "unscored")}
         print(f"{night}: {wf.grade_seed_note(trigger)} chars={len(trigger.prompt_seed or '')} {counts}")
+        print(f"  title: {seed['title']}")
         print(f"  summary: {trigger.summary}")
         for line in seed["lines"]:
             print(f"  {line[:240]}{'...' if len(line) > 240 else ''}")

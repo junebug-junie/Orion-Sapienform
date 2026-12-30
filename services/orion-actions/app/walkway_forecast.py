@@ -750,7 +750,7 @@ def wrong_verdict_counts(prose: str, seed: dict[str, Any]) -> list[str]:
 def guard_walkway_draft(draft: Any, trigger: JournalTriggerV1) -> tuple[Any, list[str]]:
     """Phrase, never invent. For walkway kinds: if the composed title/body states a number the
     seed does not hold, the body becomes the seed's template ``lines`` (and an offending title the
-    trigger summary). A grade also opens with the seed's ``say_first`` (written late, a correction) and ends with its
+    trigger summary). A grade also opens with the seed's ``say_first`` (written late, a correction) under the seed's ``title``, and ends with its
     ``say_last`` (the totals and when they were counted), so neither depends on the model repeating them.
     Returns (draft, unsupported numbers found)."""
     if trigger.trigger_kind not in WALKWAY_GUARDED_KINDS or not trigger.prompt_seed:
@@ -772,6 +772,8 @@ def guard_walkway_draft(draft: Any, trigger: JournalTriggerV1) -> tuple[Any, lis
         update["body"] = "\n\n".join(lines)
     if title_bad:
         update["title"] = trigger.summary
+    if seed.get("title"):  # a late entry or a correction: its title must name the night, not the writing day
+        update["title"] = str(seed["title"])
     if body_bad or title_bad:
         logger.warning("walkway_journal_guard kind=%s replaced=%s unsupported=%s", trigger.trigger_kind,
                        ",".join(sorted(update)) or "none", ",".join((body_bad + title_bad)[:10]))

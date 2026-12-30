@@ -13,14 +13,16 @@ connects as the same role ``orion_readonly`` the container door uses (verified l
 never printed -- when psql refuses, the run prints psql's words, not the command it ran.
 
 The scheduler never reopens a closed night. This builds the night with the real builder and sends the trigger that
-orion-actions already accepts (orion:actions:trigger:journal.v1, in the bus catalog): it composes, checks the
-numbers and writes the entry. The envelope's source name never reaches the act row -- every journal act is
-recorded as actor ``actions.journal`` (services/orion-actions/app/act_emit.py), so a backfill is told apart
-from a nightly run ONLY by ``written_late`` on the act's outcome note, which the deployed consumer must add.
-That is why --write ends by reading its own act back: until #6078 is deployed the marker is absent, the verify
-fails, and --write returns 1 so the next night is not run onto an unmarked record. The consumer writes the entry
-before this script can read anything -- a NOT MARKED exit 1 does not undo it. So the order is fixed: #6078 live
-first, then the nights.
+orion-actions already accepts (orion:actions:trigger:journal.v1, already in the bus catalog -- its producer_services
+list admits any name, and catalog enforcement is client-side and off here): it composes, checks the numbers and
+writes the entry. The envelope's source name never reaches the act row -- every journal act is recorded as actor
+``actions.journal`` (services/orion-actions/app/act_emit.py). A backfill ENTRY is told apart from a nightly one by
+``source_kind='manual'``: the entry keeps the trigger's source_kind (orion/journaler/worker.py build_write_payload),
+nightly runs send ``scheduler``, this sends ``manual``. The ACT is told apart only by ``written_late`` on its
+outcome note, which the deployed consumer must add -- so --write refuses to send at all until ``consumer_may_mark``
+says that marker exists, and then reads its own act back by entry_id / correlation id. The consumer writes the
+entry before this script can read anything -- a NOT MARKED exit 1 does not undo it. So the order is fixed: #6078
+live first, then the nights.
 
 - The night is graded as it was stated then, and the entry says so: unnamed cars included, no parts of the day.
 - Hit rates count the 14 days up to that night, not up to today.
@@ -30,10 +32,11 @@ first, then the nights.
   edits the first one, and is refused when there is no first one or a correction already stands. One night then has
   two entries: ``dig days`` files both under the day they were WRITTEN (created_at), never under the night, and
   recall sees two separate entries; the night lives only in ``source_ref``, which the code-built title carries.
-- A night that already has an entry is refused. One night per run: while this act's record is failing the
-  self-monitor gate allows one new try per 6 hours, so leave the 6 hours before 05:30 UTC to the nightly run.
-  A correction counts as a run too. Run ``--check`` after every --write, and do not run the next night until
-  it shows ``written_late`` on that act.
+- A night that already has an entry is refused. A scheduler-written entry is reported as covered, not as unmarked:
+  ``--check`` demands the ``written_late`` marker only on an entry this script wrote (``source_kind=manual``).
+  One night per run: while this act's record is failing the self-monitor gate allows one new try per 6 hours, so
+  leave the 6 hours before 05:30 UTC to the nightly run. A correction counts as a run too. Run ``--check`` after
+  every --write, and do not run the next night until it shows ``written_late`` on that act.
 """
 from __future__ import annotations
 
@@ -45,6 +48,7 @@ import os
 import re
 import subprocess
 import sys
+import tempfile
 import time
 from datetime import date, datetime, time as dtime, timedelta, timezone
 from pathlib import Path
@@ -65,6 +69,8 @@ CHANNEL, KIND = "orion:actions:trigger:journal.v1", "orion.actions.trigger.journ
 DSN_ENV = "ORION_CURIOSITY_PG_DSN"
 ACT_TABLE = "orion_scope.grammar_acts"  # the act lane this read role can open (checked live 2026-12-30)
 VERIFY_WAIT_SEC, VERIFY_POLL_SEC = 900, 20
+PROBE_CONTAINER = "orion-athena-actions"  # the actions container on athena, where the nightly grade runs
+PROBE_FILE = "/app/app/walkway_forecast.py"  # the consumer's own builder: the marker has to be in the deployed copy
 
 
 def read(query: str) -> list[dict]:
@@ -109,7 +115,7 @@ def calibration_sql(night: date) -> str:
 
 def then_sql(night: date, written_at: str) -> str:
     """How the night stood when its first entry was written."""
-    counts = ", ".join(f"count(*) FILTER (WHERE status = '{s}' AND scored_at <= '{written_at}') AS {w}"
+    counts = ", ".join(f"count(*) FILTER (WHERE status = '{s}' AND scored_at <= '{_ts(written_at)}') AS {w}"
                        for s, w in wf.VERDICT_BY_STATUS.items())
     return f"SELECT {counts} FROM ({rows_sql(night).replace(wf._EXPECTATION_COLUMNS, 'status, window_start, scored_at', 1)}) n"
 
@@ -122,8 +128,17 @@ def _safe(value: str) -> str:
     return value
 
 
+def _ts(value: str) -> str:
+    """A timestamp read back from Postgres, checked against its own shape (or SystemExit). ``_safe`` rejects
+    these on purpose: psql prints a created_at as ``2026-12-30 05:31:33.202745+00``, with a space -- every
+    real value in this lane looks like exactly that, and anything else did not come from the lane."""
+    if not re.fullmatch(r"\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}(\.\d{1,6})?([+-]\d{2}(:\d{2})?)?", value):
+        raise SystemExit(f"refusing to put {value!r} in a query: not the shape Postgres prints for a timestamp")
+    return value
+
+
 def _entry_sql(ref: str) -> str:
-    return f"SELECT entry_id, created_at FROM journal_entries WHERE source_ref = '{_safe(ref)}'"
+    return f"SELECT entry_id, created_at, source_kind FROM journal_entries WHERE source_ref = '{_safe(ref)}'"
 
 
 def build_trigger(night: date, rows: list[dict], calibration: list[dict], *, counted_at: datetime,
@@ -153,11 +168,16 @@ def build_trigger(night: date, rows: list[dict], calibration: list[dict], *, cou
     if len(json.dumps(seed, sort_keys=True, default=str)) > wf.GRADE_SEED_MAX_CHARS:
         raise SystemExit(f"{night}: the seed is over {wf.GRADE_SEED_MAX_CHARS} characters with the late note")
     trigger = wf.build_walkway_trigger("walkway_grade", seed, stream_id=STREAM)
+    # The entry keeps the trigger's source_kind, and build_walkway_trigger hard-codes "scheduler" — so both
+    # copies here restamp it "manual" (a legal JournalSourceKind). That is the structural mark: nightly
+    # entries read source_kind=scheduler, anything this script writes reads manual.
     if corrects:
         return trigger.model_copy(update={
+            "source_kind": "manual",
             "source_ref": f"{trigger.source_ref}:correction",
             "summary": f"Correction of the walkway grade for {night.isoformat()}, written on {written_on.isoformat()}."})
     return trigger.model_copy(update={
+        "source_kind": "manual",
         "summary": f"Walkway grade for {night.isoformat()}, written late on {written_on.isoformat()}: "
                    "what I expected that day and what happened."})
 
@@ -169,6 +189,9 @@ async def send(trigger: JournalTriggerV1, bus_url: str) -> str:
     bus = OrionBusAsync(bus_url)
     await bus.connect()
     try:
+        # The channel's catalog entry already admits any producer name (producer_services contains "*",
+        # orion/bus/channels.yaml) and this client enforces the catalog only when ORION_BUS_ENFORCE_CATALOG
+        # is set (it is not). The name below is descriptive: no journal act records the envelope's source.
         env = BaseEnvelope(kind=KIND, source=ServiceRef(name="walkway-grade-backfill", node="athena"),
                            payload=trigger.model_dump(mode="json"))
         await bus.publish(CHANNEL, env)
@@ -177,13 +200,59 @@ async def send(trigger: JournalTriggerV1, bus_url: str) -> str:
         await bus.close()
 
 
+def consumer_may_mark() -> None:
+    """Refuse to send at all until the deployed consumer can mark a late act (SystemExit otherwise).
+
+    Either read clears it:
+    - the record already holds a walkway-grade act with a written_late note -- the consumer deployed then
+      adds the marker, so a send now lands marked;
+    - docker cp pulls the consumer's own builder out of the running container and the marker string is in
+      that deployed file (#6078 live).
+    Neither widens a door: docker cp goes through the same container door the docker-door reads already use
+    (docker exec is the denied one), and the record probe is the same TCP read as every query here. Both
+    probes FAILED on 2026-12-30 (no marked act; no marker in the deployed file), so --write refuses today.
+    """
+    marked = read(f"SELECT act_id FROM {ACT_TABLE} WHERE object_ref = 'journal_trigger:walkway_grade' "
+                  "AND outcome_note LIKE '%written_late%' ORDER BY opened_at DESC LIMIT 1")
+    if marked:
+        print(f"  pre-check: {ACT_TABLE} already holds a marked walkway act ({marked[0]['act_id']}) -- the consumer marks")
+        return
+    with tempfile.TemporaryDirectory() as td:
+        dst = Path(td) / "walkway_forecast.py"
+        try:
+            subprocess.run(["docker", "cp", f"{PROBE_CONTAINER}:{PROBE_FILE}", str(dst)],
+                           capture_output=True, text=True, timeout=60, check=True)
+        except (subprocess.CalledProcessError, subprocess.TimeoutExpired, FileNotFoundError) as exc:
+            why = exc.stderr.strip()[:200] if isinstance(exc, subprocess.CalledProcessError) else str(exc)
+            raise SystemExit(
+                f"pre-check: no written_late act stands in {ACT_TABLE}, and the deployed {PROBE_FILE} cannot be read "
+                f"from {PROBE_CONTAINER} ({why}). Refusing to send: if the consumer adds no marker the entry lands "
+                "beside the nightly ones as a clean run, and no --check can undo that. Deploy #6078 first.") from None
+        if "written_late" not in dst.read_text():
+            raise SystemExit(
+                f"pre-check: the deployed {PROBE_FILE} in {PROBE_CONTAINER} carries no written_late marker -- #6078 "
+                "is not live. Refusing to send for the same reason: the entry would land unmarked. Deploy #6078 first.")
+    print(f"  pre-check: the deployed {PROBE_FILE} contains the written_late marker")
+
+
 # ------------------------------------------------------------------ read back
 # Every journal act is actor actions.journal, nightly or hand-run alike, so the only thing separating a
-# backfill from a nightly success in the 7-day record is the marker on its outcome note. --write never trusts
-# that it landed: it reads the entry and its act back and fails the run if the marker is not there.
+# backfill act from a nightly one in the record is the marker on its outcome note -- which is why --write
+# never trusts that its send landed, and reads the entry and its act back. The act is matched exactly: by
+# the entry_id in its note once the entry is visible, and until then by the correlation id send() returned
+# -- the consumer stamps the act with str(parent.correlation_id) (services/orion-actions/app/main.py).
+# "Newest walkway act opened after I sent" is NOT a match: another night's act can open in that window
+# (the nightly job fires at 05:30 UTC), and a wrong match would report someone else's marker as this send's
+# verdict -- in both directions.
 
-def _act_sql(*, entry_id: str | None, since: str | None) -> str:
-    where = f"outcome_note LIKE 'entry_id={_safe(entry_id)}%'" if entry_id else f"opened_at >= '{_safe(since)}'"
+def _act_sql(*, entry_id: str | None = None, corr: str | None = None) -> str:
+    if entry_id:
+        where = f"outcome_note LIKE 'entry_id={_safe(entry_id)}%'"
+    elif corr:
+        where = f"correlation_id = '{_safe(corr)}'"
+    else:
+        raise SystemExit("_act_sql needs an entry_id or the send's correlation id: the bare walkway-grade lane "
+                         "holds every night, and matching its newest row can report another night's act")
     return (f"SELECT act_id, outcome_value, coalesce(outcome_note, '') AS outcome_note, opened_at, closed_at "
             f"FROM {ACT_TABLE} WHERE object_ref = 'journal_trigger:walkway_grade' AND {where} "
             "ORDER BY opened_at DESC LIMIT 1")
@@ -191,9 +260,17 @@ def _act_sql(*, entry_id: str | None, since: str | None) -> str:
 
 def _report_entry(night: date, ref: str, entry: dict, act: dict | None) -> int:
     if entry:
-        print(f"  entry {entry['entry_id']} written {entry['created_at']}")
+        print(f"  entry {entry['entry_id']} written {entry['created_at']} (source_kind={entry.get('source_kind', '?')})")
     else:
         print(f"  {ref}: no entry")
+    if entry and str(entry.get("source_kind", "")) == "scheduler":
+        # The nightly scheduler wrote this entry, and its act note carries no marker by design. Demanding
+        # one here would tell the operator to stop the backfill on a night that needs nothing.
+        if act:
+            print(f"  act {act['act_id']} outcome={act['outcome_value']}")
+            print(f"    act note: {act['outcome_note'][:200]}")
+        print("    nightly entry: the written_late marker does not apply to it -- this night needs no backfill")
+        return 0
     if not act:
         if entry:
             print("    its act is not visible: cannot confirm it is marked -- do not run the next night until "
@@ -223,19 +300,24 @@ def check_night(night: date) -> int:
         entry = read(_entry_sql(candidate))
         if not entry and candidate.endswith(":correction"):
             continue
-        act = read(_act_sql(entry_id=entry[0]["entry_id"], since=None)) if entry else []
+        act = read(_act_sql(entry_id=entry[0]["entry_id"])) if entry else []
         rc = max(rc, _report_entry(night, candidate, entry[0] if entry else {}, act[0] if act else None))
     return rc
 
 
-def verify_write(night: date, ref: str, *, since: datetime, wait_sec: int) -> int:
-    """After a send: wait for the entry and its act, then report as --check does."""
+def verify_write(night: date, ref: str, *, corr: str, wait_sec: int) -> int:
+    """After a send: wait for the entry and its act, then report as --check does.
+
+    Matched by the entry_id in the act note once the entry is visible; until then by the correlation id
+    send() returned -- the consumer stamps its act with str(parent.correlation_id), which is the id on the
+    envelope this script itself published. No time window is involved, so a concurrent nightly act cannot
+    be read as this send's act (or the other way round).
+    """
     deadline = time.monotonic() + wait_sec
     print(f"  reading the entry and its act back (up to {wait_sec}s)...")
     while True:
         entry = read(_entry_sql(ref))
-        act = read(_act_sql(entry_id=entry[0]["entry_id"] if entry else None,
-                             since=since.isoformat()))
+        act = read(_act_sql(entry_id=entry[0]["entry_id"] if entry else None, corr=None if entry else corr))
         if (entry and act and act[0]["closed_at"]) or (act and str(act[0]["outcome_value"]) != "1"):
             return _report_entry(night, ref, entry[0] if entry else {}, act[0] if act else None)
         if time.monotonic() >= deadline:
@@ -277,7 +359,8 @@ def main() -> int:
             ref += ":correction"
             have = read(_entry_sql(ref))
         if have:
-            print(f"{night}: already written at {have[0]['created_at']}, nothing to do")
+            wrote = "the nightly entry" if str(have[0].get("source_kind", "")) == "scheduler" else "a backfill entry"
+            print(f"{night}: already has {wrote} at {have[0]['created_at']}, nothing to do")
             continue
         rows, calibration = read(rows_sql(night)), read(calibration_sql(night))
         trigger = build_trigger(night, rows, calibration, counted_at=datetime.now(timezone.utc), corrects=corrects)
@@ -290,12 +373,12 @@ def main() -> int:
         for line in seed["lines"]:
             print(f"  {line[:240]}{'...' if len(line) > 240 else ''}")
         if args.write:
+            consumer_may_mark()  # refuses to send at all if the deployed consumer cannot mark the act
             print("  sending now: the entry lands before this script can check it, and a NOT MARKED exit 1 "
-                  "does not undo it -- that is why #6078 must be live before any --write")
+                  "does not undo it -- that is why the pre-check above must pass first")
             corr = asyncio.run(send(trigger, os.environ["ORION_BUS_URL"]))
             print(f"  sent, correlation {corr}")
-            since = datetime.now(timezone.utc)
-            rc = max(rc, verify_write(night, ref, since=since, wait_sec=args.wait))
+            rc = max(rc, verify_write(night, ref, corr=corr, wait_sec=args.wait))
             if rc:
                 print(f"  STOP: {night} is not cleared in the record; do not run the next night until --check clears it")
                 return rc

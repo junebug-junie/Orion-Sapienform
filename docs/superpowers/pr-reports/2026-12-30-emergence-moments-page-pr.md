@@ -100,8 +100,8 @@ orion/dig                                                                       
 test_emergence_moments_browser_smoke.py: Chromium, Firefox and WebKit              9 passed
 personal-terms, table-writers, migration, env-parity, async-routes, pip-cache checks: exit 0
 
-Red here, and not touched by this diff: two tests in
-tests/scripts/test_rebuild_deployed_head_catchup.py. The main checkout fails the same two.
+Red here, and not touched by this diff: six tests in
+tests/scripts/test_rebuild_deployed_head_catchup.py. The main checkout fails the same six.
 ```
 
 21 breaks were put into the rules, one at a time, over two rounds. Each turned a test red, except one that changes only a note on the page.

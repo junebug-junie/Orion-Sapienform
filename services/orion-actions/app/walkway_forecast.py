@@ -720,6 +720,10 @@ _VERDICT_LABEL_RE = re.compile(rf"\b{_VERDICT}[ \t]*:[ \t]*{_NUM}(?=[ \t]*(?:[,;
 _WHOLE_BEFORE_RE = re.compile(r"\b(?:not all|(?<!all )of)(?: (?:the|all|those))* $", re.I)
 
 
+# In a correction, a sentence about the entry it corrects.
+_FIRST_ENTRY_RE = re.compile(r"\b(?:entry|wrote|written|said|called|gave)\b", re.I)
+
+
 def wrong_verdict_counts(prose: str, seed: dict[str, Any]) -> list[str]:
     """"90 confirmed" when the day had 47: the number is in the seed, but it counts something else. A subject's own
     14 day count is allowed."""
@@ -727,13 +731,16 @@ def wrong_verdict_counts(prose: str, seed: dict[str, Any]) -> list[str]:
     if not isinstance(totals, dict):
         return []
     text = strip_calendar(re.sub(r"[*_`]", "", prose or ""))
-    said = [((m[1], m[2]), m[3]) for m in _VERDICT_COUNT_RE.finditer(text) if not _WHOLE_BEFORE_RE.search(text[:m.start()])]
-    said += [((m[2],), m[1]) for m in _VERDICT_LABEL_RE.finditer(text)]
+    said = [((m[1], m[2]), m[3], m) for m in _VERDICT_COUNT_RE.finditer(text) if not _WHOLE_BEFORE_RE.search(text[:m.start()])]
+    said += [((m[2],), m[1], m) for m in _VERDICT_LABEL_RE.finditer(text)]
     bad = []
-    for numbers, word in said:
+    for numbers, word, m in said:
+        sentence = re.split(r"[.;!?\n]", text[:m.start()])[-1] + re.split(r"[.;!?\n]", text[m.start():])[0]
+        about_first = bool(seed.get("correction")) and bool(_FIRST_ENTRY_RE.search(sentence))
         w = word.lower()
-        allowed = ({totals.get(w, 0), (seed.get("totals_when_written") or {}).get(w)}
-                   | {c.get(w) for c in seed.get("calibration_last_14_days") or []})
+        allowed = {totals.get(w, 0)} | {c.get(w) for c in seed.get("calibration_last_14_days") or []}
+        if about_first:  # a correction may quote the first entry's number and how the night stood then
+            allowed |= {(seed.get(k) or {}).get(w) for k in ("misstated", "totals_when_written")}
         # "47 of 90 were confirmed" and "3 of the 47 confirmed" are both true: one of the two is the count.
         if not any(int(n) in allowed for n in numbers if n):
             bad.append(f"{numbers[0]} {w}")
@@ -772,7 +779,7 @@ def guard_walkway_draft(draft: Any, trigger: JournalTriggerV1) -> tuple[Any, lis
     first, last = (str(seed.get(k) or "") for k in ("say_first", "say_last"))
     whole = "\n\n".join([*([first] if first and first not in body else []), body,
                          *([last] if last and last not in body else [])])
-    if body.strip() and whole != body:  # an empty draft stays empty: it is a failed compose, not an entry
+    if body.strip() and whole != body:  # an empty draft stays empty: main.py refuses it as a failed compose
         update["body"] = whole
     return (draft.model_copy(update=update) if update else draft), body_bad + title_bad
 
@@ -910,6 +917,7 @@ async def collect_walkway_jobs(
             )
         )
 
+    counted_at = datetime.now(timezone.utc)  # not now_utc: slow steps can come between the tick's start and this read
     grade_rows = await fetch_rows(
         dsn, GRADE_SQL,
         {"stream_id": stream_id, "day_start": day_start, "day_end": day_end},
@@ -930,7 +938,7 @@ async def collect_walkway_jobs(
             label="walkway_calibration",
         ) or []
         grade = build_grade_seed(grade_rows, calibration, day=today, tz=tz, bands=band_grade, bands_unread=bands_unread,
-                                 as_of=now_utc)
+                                 as_of=counted_at)
         if grade is not None:
             jobs.append(
                 WalkwayJournalJob(

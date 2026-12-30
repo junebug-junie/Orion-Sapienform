@@ -81,7 +81,7 @@ orion-prediction, orion-sql-writer, orion-actions, orion-substrate-runtime (evid
 ## Tests run
 
 ```text
-orion-actions (walkway, act, backfill script)          96 passed, 1 skipped
+orion-actions (walkway, act, backfill script)          97 passed, 1 skipped
 orion-prediction street tests, scratch Postgres        46 passed
 orion-sql-writer vision tests, scratch Postgres        301 passed, then 133 passed after the review fixes
 orion/self_monitor, substrate, grant scan, prompt      325 passed, 1 failed (a source list; fixed, 13 passed)
@@ -180,7 +180,22 @@ From Orion's second answer on the lost nights (issue #6057):
   - Evidence: `test_the_stored_text_opens_with_late_and_ends_with_dated_totals_whatever_the_model_wrote`
 - Finding: the script refuses a night that has an entry, so the wrong entry for 2026-12-29 could not be corrected with it.
   - Fix: `--correct` builds a second entry under `<source_ref>:correction`. It names the first entry, what was wrong, and the totals then and now. `dig days` counts it under 12-29. Only a dry run was done.
-  - Evidence: three new tests; the date rule read on the live database with made-up rows
+  - Evidence: two new tests; the date rule read on the live database with made-up rows
+
+From the code review of that change, all fixed:
+
+- Finding: a blank reply from the model was stored as an entry and closed the night with no new try. This was so before this pull request, for every journal kind.
+  - Fix: a blank reply is a failed compose. The act says `empty_body`.
+  - Evidence: `test_a_blank_reply_fails_the_act_and_writes_nothing`
+- Finding: a correction that quotes the mistake ("the first entry said 90 confirmed") was refused, and "now 47 were confirmed" passed.
+  - Fix: the old numbers are allowed only in a sentence about the first entry. A refused correction falls back to its two exact lines.
+  - Evidence: `test_a_correction_stands_beside_the_entry_and_says_what_was_wrong`
+- Finding: the correction left out the 9 windows that were not scored yet at the time.
+  - Fix: it names them.
+- Finding: the count time was the start of the scheduler's pass, which can be before the rows were read.
+  - Fix: the clock is read right before the rows.
+
+Accepted: the time of the count is a clock time in the data, so a sentence that uses it for something else passes the check.
 
 The four entries wait until this is deployed, because the mark and the check run in orion-actions. The correction is a fifth write: Orion asked for it, and it waits on Juniper's yes.
 

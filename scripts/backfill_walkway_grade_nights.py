@@ -40,7 +40,7 @@ from scripts.orion_sql_read import argv, check  # noqa: E402
 STREAM, TZ = "walkway", ZoneInfo("America/Denver")
 LAST_NIGHT = date(2026, 12, 29)
 # What a stored entry got wrong. Orion asked for this one to be corrected beside it (thread 56a1805d332e, 2026-12-30).
-CORRECTIONS = {date(2026, 12, 29): "It gave 90 as the number confirmed, but 90 was every verdict together."}
+CORRECTIONS = {date(2026, 12, 29): ({"confirmed": 90}, "It gave 90 as the number confirmed, but 90 was every verdict together.")}
 CHANNEL, KIND = "orion:actions:trigger:journal.v1", "orion.actions.trigger.journal.v1"
 
 
@@ -73,6 +73,7 @@ def then_sql(night: date, written_at: str) -> str:
     """How the night stood when its first entry was written."""
     counts = ", ".join(f"count(*) FILTER (WHERE status = '{s}' AND scored_at <= '{written_at}') AS {w}"
                        for s, w in wf.VERDICT_BY_STATUS.items())
+    counts += f", count(*) FILTER (WHERE scored_at IS NULL OR scored_at > '{written_at}') AS \"not scored yet\""
     return f"SELECT {counts} FROM ({rows_sql(night).replace(wf._EXPECTATION_COLUMNS, 'status, window_start, scored_at', 1)}) n"
 
 
@@ -86,15 +87,16 @@ def build_trigger(night: date, rows: list[dict], calibration: list[dict], *, cou
         raise SystemExit(f"{night}: no expectation was stated for this night, so there is nothing to grade")
     if corrects:
         first_at, then = datetime.fromisoformat(corrects[0]).astimezone(TZ), corrects[1]
-        late = (f"This corrects the entry for {night.isoformat()}, written on {first_at:%Y-%m-%d at %H:%M}. {CORRECTIONS[night]} "
+        late = (f"This corrects the entry for {night.isoformat()}, written on {first_at:%Y-%m-%d at %H:%M}. {CORRECTIONS[night][1]} "
                 "When it was written: " + ", ".join(f"{n} {w}" for w, n in then.items()) + ".")
-        seed["correction"], seed["totals_when_written"] = True, then
+        seed["correction"], seed["misstated"], seed["totals_when_written"] = True, CORRECTIONS[night][0], then
     else:
         late = (f"This entry is written late, on {written_on.isoformat()}. "
                 f"The entry for {night.isoformat()} failed that night and was never written.")
     seed["written_late"] = True
     seed["say_first"] = late
-    seed["lines"] = [late, *seed["lines"]]
+    # A correction whose prose is refused falls back to its two exact lines, not to the whole list of the day.
+    seed["lines"] = [late, seed["say_last"]] if corrects else [late, *seed["lines"]]
     if len(json.dumps(seed, sort_keys=True, default=str)) > wf.GRADE_SEED_MAX_CHARS:
         raise SystemExit(f"{night}: the seed is over {wf.GRADE_SEED_MAX_CHARS} characters with the late note")
     trigger = wf.build_walkway_trigger("walkway_grade", seed, stream_id=STREAM)

@@ -47,17 +47,26 @@ def test_a_correction_stands_beside_the_entry_and_says_what_was_wrong() -> None:
     from orion.journaler.worker import code_built_title
 
     night = date(2026, 12, 29)
-    then = {"confirmed": 47, "disconfirmed": 42, "unscored": 1}
+    then = {"confirmed": 47, "disconfirmed": 42, "unscored": 1, "not scored yet": 9}
     trigger = bf.build_trigger(night, [ROW], [], counted_at=NOW, corrects=("2026-12-30T05:31:33+00:00", then))
     assert trigger.source_ref == "walkway_grade:walkway:2026-12-29:correction"
     assert code_built_title(trigger, created_at=NOW) == "Walkway grade correction · 2026-12-29"
     assert bf.wf.grade_seed_note(trigger).endswith(" correction written_late")
     first = json.loads(trigger.prompt_seed)["lines"][0]
     assert first == ("This corrects the entry for 2026-12-29, written on 2026-12-29 at 22:31. It gave 90 as the number "
-                     "confirmed, but 90 was every verdict together. When it was written: 47 confirmed, 42 disconfirmed, 1 unscored.")
-    ok = JournalEntryDraftV1(mode="digest", title=None, body="Then 47 were confirmed; now it is 1 confirmed.")
-    draft, bad = bf.wf.guard_walkway_draft(ok, trigger)
-    assert bad == [] and draft.body.startswith(first)
+                     "confirmed, but 90 was every verdict together. When it was written: 47 confirmed, 42 disconfirmed, 1 unscored, "
+                     "9 not scored yet.")
+
+    def check(body: str):
+        return bf.wf.guard_walkway_draft(JournalEntryDraftV1(mode="digest", title=None, body=body), trigger)
+
+    for true in ("The first entry said 90 confirmed, but 90 was every verdict together.", "My first entry called all 90 confirmed.",
+                 "When it was written 47 were confirmed. Now it is 1 confirmed."):
+        draft, bad = check(true)
+        assert bad == [] and draft.body.startswith(first) and true in draft.body, true
+    for wrong in ("All 90 were confirmed.", "Now 47 were confirmed.", "The entry was wrong. In truth 90 were confirmed."):
+        draft, bad = check(wrong)
+        assert bad and draft.body.split("\n\n") == [first, "In all, as counted on 2026-12-30 at 11:05: 1 confirmed."], wrong
 
 
 def test_only_a_known_wrong_entry_can_be_corrected_and_only_once(monkeypatch, capsys) -> None:

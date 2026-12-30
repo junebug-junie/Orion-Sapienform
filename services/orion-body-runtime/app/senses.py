@@ -218,6 +218,18 @@ def camera_leaf(
     # with no fresh answer carries no key: absent reads uncalibrated.
     value = {"ring_last_frame_age_s": round(age, 3), "poll_age_s": round(poll_age, 3),
              "witness_calibrated": witness_calibrated(health)}
+    # The clock-skew estimate rides along when Retina reports it (body-ring guard): a
+    # permanently skewed clock must not read as a car that never moves, so the newest
+    # pin-time offset and its age reach the state leaf instead of only a warning log.
+    # None = Retina has never measured one. Absent from an older Retina: absent reads
+    # "not reported", never zero.
+    if "clock_skew_s" in health:
+        skew = health.get("clock_skew_s")
+        value["clock_skew_s"] = (round(skew, 3) if isinstance(skew, (int, float))
+                                 and not isinstance(skew, bool) else None)
+        skew_age = health.get("clock_skew_age_s")
+        value["clock_skew_age_s"] = (round(skew_age, 3) if isinstance(skew_age, (int, float))
+                                     and not isinstance(skew_age, bool) else None)
     if age < CAMERA_OBSERVED_MAX_AGE_S:
         return PhysicalBodyLeafV1(
             availability="observed", observed_at=last_frame_at, source=CAMERA_SOURCE, value=value

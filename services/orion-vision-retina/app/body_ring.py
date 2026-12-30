@@ -545,9 +545,14 @@ class BodyRingService:
             logger.warning(f"[BODY-RING] witness {action_id} refused for clock skew {est:+.3f}s")
             return {"witness_reason": "late_pair", "motion_observed": None,
                     "missing": "clock_skew", "clock_skew_s": round(est, 3)}, []
-        if est is None and ended_at - arrived > CLOCK_SKEW_LIMIT_S:
+        if ended_at - arrived > CLOCK_SKEW_LIMIT_S:
             # The witness call is sent after the drive ends, so an arrival stamp
             # below ended_at proves our clock runs behind theirs by at least that.
+            # This is direct proof at witness time and runs whatever the estimate
+            # says: a trusted small estimate that contradicts it means the estimate
+            # is stale or the clock stepped, and the direct reading wins. With a
+            # consistent clock (|est| <= limit) the arrival cannot sit below
+            # ended_at by more than the limit, so this never fires on its own.
             logger.warning(f"[BODY-RING] witness {action_id} refused: our clock lags the "
                            f"runtime's by >= {ended_at - arrived:.3f}s (arrival below ended_at)")
             return {"witness_reason": "late_pair", "motion_observed": None,
@@ -576,6 +581,16 @@ class BodyRingService:
             if before is None or applied_at - before.ts > MAX_BEFORE_GAP_S:
                 return {"witness_reason": "late_pair", "motion_observed": None, "missing": "before",
                         "before_gap_s": None if before is None else round(applied_at - before.ts, 3)}, []
+            if est is not None and before.ts > applied_at + est:
+                # The lagging mirror of the pin path's before_order guard. Under a trusted
+                # negative estimate our newest_before(applied_at) frame can have been captured
+                # after the drive started in the runtime's domain (their time for it is
+                # before.ts - est). For est >= 0 this can never fire — unshifted selection is
+                # safe ahead, and only the lag direction needs the refusal.
+                logger.warning(f"[BODY-RING] witness {action_id} refused: ring before frame "
+                               f"{before.ts:.3f} does not predate the drive start under skew {est:+.3f}s")
+                return {"witness_reason": "late_pair", "motion_observed": None,
+                        "missing": "before_order", "before_ts": before.ts}, []
         due = ended_at + skew + AFTER_DELAY_S
         deadline = min(due + AFTER_WAIT_S, arrived + MAX_REQUEST_WAIT_S)
         after = self.ring.first_at_or_after(due)
@@ -584,6 +599,21 @@ class BodyRingService:
             after = self.ring.first_at_or_after(due)
         if after is None:
             return {"witness_reason": "late_pair", "motion_observed": None, "missing": "after"}, []
+        if est is None:
+            # A real pair was selected, but nothing measured the offset between the two
+            # clocks for this drive. The gap refusals above (before/after) still fire on
+            # their own merits; this one closes the only path that could otherwise write a
+            # verdict — and with no estimate an ahead retina clock is undetectable from
+            # timestamps alone, so a selected pair can be two pre-move frames read as
+            # "witnessed false" for a drive that moved. Refuse instead: motion_observed
+            # stays null. In normal operation every Orion move and RC demonstration pins
+            # first (all 368 live pairs used a pinned before frame), so an estimate exists;
+            # this fires only when none brackets the drive, which is exactly when guessing
+            # would put a wrong "stood still" into my body record.
+            logger.warning(f"[BODY-RING] witness {action_id} refused: no clock-offset estimate "
+                           f"brackets this drive, refusing rather than guessing")
+            return {"witness_reason": "late_pair", "motion_observed": None,
+                    "missing": "no_estimate"}, []
         w = witness_pair(before.frame, after.frame, strength_threshold=self.strength_threshold)
         sel_b = self._select(before, "drive_window", action_id)
         sel_a = self._select(after, "drive_window", action_id)
@@ -601,8 +631,9 @@ class BodyRingService:
             "threshold": w.threshold,
             "method": w.method,
             "before_source": "pin" if pin is not None else "ring",
-            # The offset the window was corrected by; None when nothing measured it.
-            "clock_skew_s": None if est is None else round(est, 3),
+            # The offset the window was corrected by. Never null here: a selected pair
+            # with no estimate is refused above (missing=no_estimate).
+            "clock_skew_s": round(est, 3),
         }
         return answer, [sel_b, sel_a]
 

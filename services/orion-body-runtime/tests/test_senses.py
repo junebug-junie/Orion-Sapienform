@@ -106,6 +106,31 @@ def test_camera_age_is_retinas_own_not_plus_poll_age():
     assert leaf.observed_at == NOW - timedelta(seconds=2.0)
 
 
+def test_camera_leaf_carries_clock_skew_when_retina_reports_it():
+    """The body-ring clock-skew guard: the newest pin-time offset and its age ride the
+    leaf so a permanently skewed clock is visible on state, not only in a warning log."""
+    health = {"ring_last_frame_age_s": 0.2, "clock_skew_s": -0.412, "clock_skew_age_s": 12.0}
+    leaf = senses.camera_leaf(health, True, now=NOW)
+    assert leaf.value["clock_skew_s"] == -0.412 and leaf.value["clock_skew_age_s"] == 12.0
+
+
+def test_camera_leaf_clock_skew_null_until_measured():
+    health = {"ring_last_frame_age_s": 0.2, "clock_skew_s": None, "clock_skew_age_s": None}
+    leaf = senses.camera_leaf(health, True, now=NOW)
+    assert leaf.value["clock_skew_s"] is None and leaf.value["clock_skew_age_s"] is None
+
+
+def test_camera_leaf_clock_skew_absent_from_an_older_retina_reads_absent():
+    leaf = senses.camera_leaf({"ring_last_frame_age_s": 0.2}, True, now=NOW)
+    assert "clock_skew_s" not in leaf.value and "clock_skew_age_s" not in leaf.value
+
+
+def test_camera_leaf_clock_skew_garbage_reads_none_never_a_number():
+    health = {"ring_last_frame_age_s": 0.2, "clock_skew_s": "skew?", "clock_skew_age_s": True}
+    leaf = senses.camera_leaf(health, True, now=NOW)
+    assert leaf.value["clock_skew_s"] is None and leaf.value["clock_skew_age_s"] is None
+
+
 @pytest.mark.parametrize("poll_age,expected", [(5.0, "observed"), (9.0, "observed"), (10.0, "observed"),
                                                (10.01, "unreachable"), (60.0, "unreachable"),
                                                (float("inf"), "unreachable"), (float("nan"), "unreachable")])

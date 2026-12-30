@@ -150,30 +150,63 @@ def test_an_arrival_below_ended_at_proves_lag_and_refuses_without_any_pin():
     assert frames == []
 
 
-def test_a_sibling_estimate_from_an_earlier_drive_is_not_applied_to_this_one():
+def test_a_sibling_estimate_from_an_earlier_drive_is_not_applied_and_the_pair_is_refused():
     # The 0.5 s estimate was measured at OUR 1000.5, long before this drive's
     # start (applied_at 1057.0), yet only 58 s old — inside the trust window.
     # It is still not used: an estimate from an earlier drive cannot bracket this
-    # one, and a clock step between drives would shift the window unmeasured. So
-    # the window runs uncorrected: due = 1057.8 lands on the STILL frame at
-    # 1057.8 (the move, ours 1057.5-1058.0, has not visibly settled). That is
-    # the documented residual gap — no estimate for this drive — and the point
-    # of asserting after_ts: a trusted sibling estimate WOULD have corrected the
-    # window to 1058.3 and read the MOVED frame at 1058.4 instead.
+    # one, and a clock step between drives would shift the window unmeasured.
+    # With no estimate for THIS drive the selected pair is refused outright
+    # (missing=no_estimate): running the window uncorrected was the one path
+    # that could answer "witnessed false" for a drive that really moved (the
+    # move here is ours 1057.5-1058.0; due = 1057.8 lands on a pre-end frame),
+    # and an ahead retina clock is undetectable from timestamps alone when
+    # nothing measured it. Refuse rather than guess — motion_observed stays null
+    # and no frames are uploaded.
     rig = Rig(skew=0.5, threshold=TEST_THRESHOLD, moved_from=1058.2)
     rig.run_to(1000.5)
     assert rig.pin("a-1", 1000.0, duration_ms=500)["pinned"] is True
     rig.run_to(1058.5)
-    answer, _ = rig.witness("b-later", 1057.0, 1057.5)
-    assert answer.get("missing") != "clock_skew"
-    assert answer["clock_skew_s"] is None
-    assert answer["after_ts"] == 1057.8
-    # And the honest face of the residual gap: this uncorrected pair answers a
-    # FALSE verdict for a drive that really moved (ours 1057.5-1058.0, after
-    # frame at 1057.8 predates the end). Asserted so the gap stays visible —
-    # closing it needs an estimate that brackets this drive, as the next test shows.
-    assert answer["witness_reason"] == "witnessed"
-    assert answer["motion_observed"] is False
+    answer, frames = rig.witness("b-later", 1057.0, 1057.5)
+    assert answer["witness_reason"] == "late_pair"
+    assert answer["missing"] == "no_estimate"
+    assert answer["motion_observed"] is None
+    assert frames == []
+
+
+def test_a_lagging_sibling_estimate_refuses_a_ring_before_frame_that_postdates_the_start():
+    # Our clock runs 0.2 s BEHIND the runtime's (est -0.2, trusted), supplied by a
+    # sibling pin taken during this drive. newest_before(applied_at) hands back our
+    # frame at 1000.6 — captured in the runtime's domain at 1000.8, AFTER this drive
+    # started (applied_at 1000.7). The pinned path has before_order for exactly this;
+    # the ring path refuses it the same way instead of comparing a post-motion frame
+    # as if it were pre-move. Without the guard this pair answers false for a real move.
+    rig = Rig(skew=-0.2, threshold=TEST_THRESHOLD)
+    rig.run_to(1000.6)
+    assert rig.pin("c-sibling", 1000.8, kind="rc")["pinned"] is True   # est = 1000.6 - 1000.8
+    rig.run_to(1001.6)
+    answer, frames = rig.witness("b-ring", 1000.7, 1001.2)
+    assert answer["witness_reason"] == "late_pair"
+    assert answer["missing"] == "before_order"
+    assert answer["before_ts"] == 1000.6
+    assert frames == []
+
+
+def test_arrival_below_ended_at_refuses_even_when_a_trusted_estimate_exists():
+    # A fresh sibling estimate says +0.2 (trusted, brackets the drive). Yet the
+    # witness call arrives 0.4 s BELOW ended_at — direct proof our clock lags by
+    # >= 0.4 at witness time, contradicting the estimate (stale, or the clock
+    # stepped). The direct reading wins: missing=clock_lag, not a corrected
+    # window answering missing=after. With consistent clocks this cannot fire:
+    # |est| <= the limit keeps arrival above ended_at for a post-drive call.
+    rig = Rig(threshold=TEST_THRESHOLD)          # fake clocks identical; skew comes from the pin
+    rig.run_to(1000.5)
+    assert rig.pin("c-sibling", 1000.3, kind="rc")["pinned"] is True   # est = +0.2
+    rig.run_to(1002.0)
+    answer, frames = rig.witness("b-ring", 1000.0, 1002.4)
+    assert answer["witness_reason"] == "late_pair"
+    assert answer["missing"] == "clock_lag"
+    assert answer["clock_lag_s"] == -0.4
+    assert frames == []
 
 
 def test_a_sibling_estimate_taken_during_this_drive_is_applied():

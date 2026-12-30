@@ -14,7 +14,7 @@ The causal geometry redesign (`docs/superpowers/specs/2026-11-11-causal-geometry
 
 ## Related tickets
 
-- Fixes #5940. The recorder goes deaf for over 30 seconds many times a day since 2026-12-24.
+- The recorder goes deaf for over 30 seconds many times a day since 2026-12-24: issue #5940. This fixes it, but the merge does not close it. It closes after 24 good hours on the running system.
 - The graph database crashes while answering a large read. The ticket above suspected that as the cause, and it is not: issue #5896. It stays open.
 
 ## What this changes

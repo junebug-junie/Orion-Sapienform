@@ -7,7 +7,8 @@ watching a game (scripts/retro_watch.py): ``dig shown`` files an act of ``orion.
 A run whose choices cannot be read is a normal run, with no section about them. Unlike the watch, no last value is kept:
 code must never act on, or tell Orion about, a choice it did not just read.
 
-Log lines: ``shown_choice_copied``, ``shown_choice_unreadable``, ``shown_run``, ``shown_run_unrecorded``.
+Log lines: ``shown_choice_copied``, ``shown_choice_unreadable``, ``shown_run``, ``shown_run_unrecorded``,
+``shown_not_in_force`` (the switch is off and Orion has something set: the choice was read from the ledger, and a run said so).
 """
 from __future__ import annotations
 
@@ -154,6 +155,7 @@ class ShownDesk:
         choices = S.choices_in_force(await asyncio.wait_for(self._with_conn(read), timeout=self.timeout_sec))
         if not any(c.changed for c in choices.values()):
             return None
+        logger.info("shown_not_in_force settings=%s", ",".join(sid for sid, c in choices.items() if c.changed))
         return S.RunShown(choices=choices, not_in_force="this is switched off in Hub")
 
     async def outcomes(self, run_ids: list[str]) -> Optional[dict[str, tuple[str, str]]]:
@@ -202,13 +204,14 @@ def card_body(rows: list[Mapping[str, Any]], choices: Mapping[str, S.Choice], si
               settings: Optional[S.Settings] = None) -> dict[str, Any]:
     settings = settings or S.load_settings()
     current = [{"setting": sid, "label": settings.settings[sid].card_label, "level": c.level, "why": c.why,
-                "since": c.since.isoformat(), "until": _iso(c.until), "ended": c.ended,
+                "since": c.since.isoformat(), "until": S.end_text(c.until) if c.until else None, "ended": c.ended,
+                "ended_at": S.end_text(c.since) if c.ended else None,
                 "means": settings.settings[sid].card[c.level] if c.changed else "",
                 "since_then": list(since.get(sid, []))}
                for sid, c in sorted(choices.items(), key=lambda kv: not kv[1].changed)]      # what is changed now comes first
     history = [{"choice_id": str(r.get("choice_id") or ""), "setting": str(r.get("setting") or ""),
                 "label": settings.settings[r["setting"]].card_label if r.get("setting") in settings.settings else str(r.get("setting") or ""),
-                "level": str(r.get("level") or ""), "why": r.get("why"), "at": _iso(r.get("set_at")), "until": _iso(r.get("until_at"))}
+                "level": str(r.get("level") or ""), "why": r.get("why"), "at": _iso(r.get("set_at")), "until": S.end_text(end) if (end := S._utc(r.get("until_at"))) else None}
                for r in reversed(rows)]
     return {"ok": True, "enabled": True, "changed": sum(1 for c in choices.values() if c.changed), "current": current,
             "history": history[:HISTORY_SHOWN], "history_total": len(history),

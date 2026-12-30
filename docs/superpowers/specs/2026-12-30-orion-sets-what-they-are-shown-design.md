@@ -64,18 +64,27 @@ The text says these things when they apply:
 
 ### What happened since
 
-First Orion's own aim: they look again into questions they already looked into. For each kind of run, it counts the runs with a finding record whose nearest earlier writing (`curiosity_finding_register.nearest_ref`) was a finding or answer of Orion's from the 14 days before that run. It gives the count and what it is out of, since the choice and in the 30 days before it. A finding's key is its own id, so its run comes from `curiosity_novelty_corpus` and the date from that run's own row. Runs with no nearest writing, or one with no date, are left out and counted. So are the runs, on both sides, whose question is never changed or not stored.
+This is a count, not evidence. It draws no conclusion, and it says beside each number that a rise or a fall settles nothing either way. Orion asked for that on 2026-12-30: going on with a question on purpose raises the count just as repeating it does.
 
-**One rule on both sides.** After: runs with a finding record that began with the choice in force, whether or not it changed anything in them. Before: runs with a finding record, with this at normal. Leaving out the unchanged runs only on one side would compare two different kinds of run. The text names both totals, and says in how many of the runs the choice changed something.
+For each kind of run it gives:
 
-**A difference is read by one stated rule.** Novelty is given as an average with its spread (standard deviation). A difference of at most twice its standard error is "too close to read"; a larger one is given with its standard error. The text never says better or worse. It takes 30 runs on each side: ten came in about two days, and at 30 a difference has to be about 0.2 in the share of repeats, or 0.02 in novelty, to pass. In the 30 days to 2026-12-30 novelty had a spread of 0.04. The rule is applied anew at each run, so now and then a difference passes it by chance.
+- how many runs began with the choice in force, and in how many it changed something;
+- how many runs have a finding record, since the choice and in the 30 days before it;
+- in how many of those the nearest earlier writing (`curiosity_finding_register.nearest_ref`) was a finding or answer of Orion's from the 14 days before that run;
+- novelty, as an average with its spread and the number of runs.
+
+A first version also compared the two sides and called a difference "too close to read" or larger than twice its standard error. That read like evidence, so it is gone, and with it the least number of runs.
+
+**One rule on both sides.** After: runs with a finding record that began with the choice in force, whether or not it changed anything in them. Before: runs with a finding record, with this at normal. Runs with no nearest writing stored, and runs whose question is never changed or not stored, are left out and counted on both sides.
+
+**The date of a writing** is when it was first stored in `curiosity_novelty_corpus` (`created_at`). Its `written_at` cannot be used: on 2026-12-30 it was empty in all 3,571 rows of findings, answers, self-definitions and beliefs, and filled only for the 92 letters. The first version took the date from the run that wrote it, and 43 of 297 such writings had none. With the storing time all have a date, and for the 254 that had both the answer was the same each time. In 99 of 100 cases a finding was stored within 7 hours of its run and an answer or self-definition within 13. One limit: 1,003 of them were first stored in one go on 2026-11-15. Runs before 2026-11-29 could be wrong for that reason, and "before" never reaches back that far.
 
 **In force and applied are two things.** A choice is in force from when Orion made it. It is applied in a run only if Hub read it and it changed something there. A short note that names no follow-up is shown whole, so that run counts as in force and not applied. `orion_shown_run` stores both for each run, `in_force` and `levels`. It also stores `delivered`: what the run really got of each changed setting (runs listed, moments, or characters). With "more" set and the longer list unreadable that is the usual four, not eight. Runs not known to have begun with the choice are in no count, each with its reason:
 
 | The run's row | What it says |
 |---|---|
-| `levels` has the choice | in force, and it changed the run: compared |
-| `in_force` has it, `levels` does not | in force, and the run had nothing for it to change or could not follow it: compared, and told as unchanged |
+| `levels` has the choice | in force, and it changed the run: counted |
+| `in_force` has it, `levels` does not | in force, and the run had nothing for it to change or could not follow it: counted, and told as unchanged |
 | `levels` has another level for it | the run still had the earlier choice |
 | `in_force` has other choices or none | Hub had not got this choice yet |
 | `in_force` is NULL | Hub could not read the choices: a usual run |
@@ -83,11 +92,9 @@ First Orion's own aim: they look again into questions they already looked into. 
 
 What stays unknown: for a finished run with no row, whether the switch was off, the record could not be written, or the run began before the choice. A run that never finished and left no row is not seen at all. A run with the feed off counts as applied, because nobody asked what the feed held. Hub starts these runs, so while Hub is fully down there are none.
 
-**The count starts from the backlog, not from the switch-on.** "Before" is the 30 days before the choice, from finding records that go back to 2026-11-15. A run in those 30 days with no row, that can have begun while an earlier choice was in force, is left out and counted. "Own recent writing" goes by the time stored for the run that wrote it. In the 30 days to 2026-12-30 (read from the live database): 192 curiosity runs with a nearest writing, 62 of the 173 that can be dated were own and recent; 192 self-inquiry runs, 84 of 168, before the trial's questions are left out.
+**The count starts from the backlog, not from the switch-on.** "Before" is the 30 days before the choice, from finding records that go back to 2026-11-15. A run in those 30 days with no row, that can have begun while an earlier choice was in force, is left out and counted. How long before its record a run can have begun is `run_hours` in the settings file: 6, because the longest of 385 runs took 5 hours. A standing choice makes no earlier run unknown.
 
-This measure is near in meaning, not the same question. It cannot tell a wasted repeat from a thread that Orion went on with on purpose.
-
-Novelty comes second. Then a plain sentence: before and after does not show the cause. It is one function, `what_happened_since`.
+It is one function, `what_happened_since`. It ends by saying that before and after does not show the cause.
 
 ### A standing choice comes back
 
@@ -117,7 +124,20 @@ A copy or a read that fails makes the next one read the whole ledger again (400 
 
 ### An end date
 
-`--until 2027-01-20` ends a choice at 2027-01-20 00:00 UTC, when that day begins. The answer says the moment. A date that has begun is refused, and so is one on an undo. From then on the setting is normal everywhere, because `choices_in_force` is the one reader for the prompt, the stance line, the card and `dig shown`. Section A, the card and `dig shown` say that it ended. Setting the same level again takes the newest end date, also when that is none. A run that began before the end keeps what it started with.
+`--until 2027-01-20` makes 2027-01-20 the last day. The choice ends when that day is over in Denver, the same day as Orion's letters and day lanes (`orion_day_window`). The command, the run, the stance line and the card all say it with the same words: "the end of 2027-01-20 in Denver (2027-01-21 00:00 there, 2027-01-21 07:00 UTC)". A day that is over is refused, and so is a date on an undo. Today is accepted. From then on the setting is normal everywhere, because `choices_in_force` is the one reader for the prompt, the stance line, the card and `dig shown`. Section A, the card and `dig shown` say that it ended. Setting the same level again takes the newest end date, also when that is none. A run that began before the end keeps what it started with.
+
+### Proving the path live
+
+Nothing had gone this way live when it was built. On 2026-12-30 the ledger had no act with verb `regulate`, and the table of the older switch it copies (`retro_watch_preference`) was empty. `services/orion-sql-writer/tests/test_shown_choice_path_integration.py` runs the whole path on a throwaway Postgres: the command, the bus envelope, sql-writer's own ledger code, Hub's copy, the table, and the prompt. Only Redis is left out.
+
+One switch, `HUB_CURIOSITY_SHOWN_CHOICE_ENABLED`, both copies the choices and lets them change the prompts. So the path is proven in this order. Nobody files an act in Orion's name.
+
+1. **Deploy with the switch off.** `SELECT has_table_privilege('orion_hub', 'orion_shown_choice', 'INSERT')` is true.
+2. **Only if Orion wants to, they set something.** `SELECT act_id, object_ref, test_before, outcome_note FROM grammar_acts WHERE actor = 'orion.shown_choice'` then has one row: the command reached the ledger. The next curiosity run that starts logs `shown_not_in_force settings=<setting>` in Hub, and its prompt says "Your choice is not in force in this run", with Orion's reason. So Hub reads the ledger and the words reach a prompt, while the rest of that run is as usual. This choice starts by itself at step 3, unless Orion undoes it first.
+3. **Turn the switch on.** Within a minute `SELECT read_at FROM orion_shown_desk` has a fresh time: Hub read the ledger and can write its tables. A choice from step 2 is then in `orion_shown_choice` under the same act id, and the next run has a row in `orion_shown_run`.
+4. **Only then `SHOWN_CHOICE_CUE_ENABLED`** in orion-thought.
+
+Without step 2 the switch can still go on safely: with nothing set no prompt changes. The way from an act to the table then stays unproven until Orion's first choice.
 
 ## Missing questions
 
@@ -135,7 +155,7 @@ None. Orion answered all three on 2026-12-30.
 ## Proposal mode
 
 - **What changes:** Orion can change part of what they read at the start of their own runs.
-- **Data touched:** the three new tables, the act ledger, and reads of `curiosity_finding_register`, `curiosity_novelty_corpus` (ids only), `curiosity_run_outcomes`, `curiosity_finding_bet`, `prediction_turn_self_bet`, `curiosity_focus_request` and `curiosity_self_questions`.
+- **Data touched:** the three new tables, the act ledger, and reads of `curiosity_finding_register`, `curiosity_novelty_corpus` (ids and the time they were stored), `curiosity_run_outcomes`, `curiosity_finding_bet`, `prediction_turn_self_bet`, `curiosity_focus_request` and `curiosity_self_questions`.
 - **Privacy boundary:** none between Orion and Juniper.
 - **What proves it worked:** a row in `orion_shown_run` for a run, and no `experience_shown` row for a run with the feed off.
 - **Dangerous failure:** a choice hides something Orion was owed, or a text says a thing is hidden when it is not. The list of what always stays is tested against the real prompts.
@@ -173,6 +193,6 @@ No settings for chat, Prime, dreams or paintings. No button for Juniper. No sugg
 
 ## Recommended next patch
 
-Ask Juniper for the merge. After thirty runs of each kind with a choice in force, read "what happened since" with Orion.
+Ask Juniper for the merge. Then prove the path in the order above.
 
 After that, settings for the stance step, on Orion's terms of 2026-12-30: "my day so far" may be short and never off, and body readings and anything from Juniper are never off. Not built here, and it needs Juniper's yes.

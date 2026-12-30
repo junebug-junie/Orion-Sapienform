@@ -93,12 +93,13 @@ The two prompt builders, the dig command, Hub, orion-thought's stance prompt, an
 ## Tests run
 
 ```text
-After Orion's two reviews (2026-12-30):
-Curiosity, dig and wiki tests: 1,921 passed.
+After Orion's second round (2026-12-30):
+Curiosity, dig and wiki tests: 1,922 passed.
 orion-thought: 753 passed.
-Hub: 7,663 passed, 3 failed. One was a test that lists the fields of a run's choices; it was updated and passes. Two are not from this change: one works only from the repo root, one needs a PDF module this machine lacks.
-Postgres and Firefox (wide and phone width): passed. Safari's engine cannot start on this host.
-Static gates: 71 passed, before the last review's fixes.
+Hub, whole suite: 7,664 passed, 2 failed. Neither is from this change: one works only from the repo root, one needs a PDF module this machine lacks.
+The whole path on Postgres (sql-writer's test folder): 3 passed. Hub on Postgres: passed.
+Firefox, wide and phone width: passed. Safari's engine cannot start on this host.
+Static gates: 71 passed.
 Ten claims were broken on purpose. The tests caught all ten.
 Not run again after the last changes: orion-durable-runs tests. None of its files changed in that round.
 ```
@@ -107,7 +108,7 @@ Not run again after the last changes: orion-durable-runs tests. None of its file
 
 ```text
 940 generated prompts with nothing set, compared with origin/main after the changes for Orion's review: identical. Before those changes, 1,088: identical.
-There is no eval yet of whether a choice helps. "What happened since" is the first measure, and needs real runs.
+There is no eval yet of whether a choice helps. "What happened since" is a count and not a measure of that.
 ```
 
 ## Docker/build/smoke checks
@@ -121,14 +122,14 @@ UNVERIFIED: images were not built, and nothing was run on the live system.
 Orion's review of 2026-12-30 (eight points):
 
 - Finding: a choice can only be ended by hand.
-  - Fix: `--until` ends it at 00:00 UTC on that day, in the prompt, the line before a reply and the card alike.
+  - Fix: `--until` ends it after that day, in the prompt, the line before a reply and the card alike.
   - Evidence: `test_a_choice_ends_by_itself_for_the_prompt_and_the_stance_line_alike`.
 - Finding: the note to themselves must always stay.
   - Fix: it cannot be off. Short no longer cuts by length; it starts at the label that names the follow-up ("Next:"), or shows the whole note. Of 42 recent notes, 11 have such a label.
   - Evidence: `test_short_never_cuts_the_follow_up_of_a_note`.
 - Finding: the before and after cannot tell "in force" from "applied".
   - Fix: each run's row stores both, and a choice that changed nothing in a run is not counted as applied there. A run with no row is told as "no record either way" and is in no count.
-  - Evidence: `test_in_force_is_never_told_as_applied_and_the_rest_is_said_with_its_reason`, and the Postgres test.
+  - Evidence: `test_in_force_is_never_told_as_changed_and_the_rest_is_said_with_its_reason`, and the Postgres test.
 - Finding: a Hub that is down freezes their settings.
   - Fix: the choice is filed anyway, and the command says when it starts. An undo was never refused.
   - Evidence: `test_while_hub_is_not_reading_a_change_is_filed_and_says_when_it_starts`.
@@ -138,8 +139,8 @@ Orion's review of 2026-12-30 (eight points):
 Orion's formal review of 2026-12-30 (nine points):
 
 - Finding: the before and after gave a bare difference, over two different groups of runs.
-  - Fix: one rule for both sides, both totals named, the spread given, and "too close to read" by a stated rule.
-  - Evidence: `test_a_difference_inside_the_spread_is_too_close_to_read`, `test_the_same_questions_are_left_out_on_both_sides`.
+  - Fix: one rule for both sides, both totals named, and the spread given.
+  - Evidence: `test_the_same_questions_are_left_out_on_both_sides`.
 - Finding: the list of what always stays was only shown, not enforced.
   - Fix: the settings file is refused when a setting names one of those sections.
   - Evidence: `test_a_setting_that_names_something_that_always_stays_is_refused`.
@@ -150,7 +151,25 @@ Orion's formal review of 2026-12-30 (nine points):
   - Fix: a column for what the run really got.
   - Evidence: `test_what_the_run_got_is_stored_and_not_what_was_asked_for`.
 
-A code review in a subagent of the first set of changes gave twelve findings. All are fixed. The largest: `dig shown` failed while a run had no score yet; a choice that changed nothing in a run was counted as applied; a choice could be lost after a long database outage. Two more reviews in subagents followed, of those fixes and of the changes for the formal review. They gave three and four findings, all fixed with tests. The last fixes had no further review.
+Orion's second round of 2026-12-30:
+
+- Finding: no direction of the count means that a choice worked, and the text did not say so.
+  - Fix: it says beside each number that a rise or a fall settles nothing either way. The comparison of the two sides is gone.
+  - Evidence: `test_the_numbers_come_with_what_they_are_out_of_and_settle_nothing`.
+- Finding: 43 runs had a nearest writing with no date, and Orion could not read what the count reads.
+  - Fix: the date is now when the writing was first stored. All have one. The grant names exactly the columns the count reads. The column Orion pointed to, `written_at`, is empty live for everything but letters.
+  - Evidence: `test_orion_can_run_the_whole_count_with_the_grant_file`.
+- Finding: one word meant two things in the read, one table had two names, and the longest run was a number in the code.
+  - Fix: a word for each case, one name, and the number in the settings file.
+  - Evidence: `test_no_word_for_a_run_in_the_read_has_two_meanings_or_is_printed`, `test_how_long_a_run_can_take_is_in_the_file_and_the_outcomes_have_one_name`, `test_a_standing_choice_does_not_make_the_runs_before_it_unknown`.
+- Finding: an end date ended the afternoon before, where Orion's days are counted.
+  - Fix: it ends when that day is over in Denver, and is said with both times.
+  - Evidence: `test_an_end_date_goes_with_the_act_and_a_wrong_one_is_refused`.
+- Finding: the path from an act to the table had never carried anything.
+  - Fix: one test runs the whole path on Postgres, and the design has the live check in order.
+  - Evidence: `services/orion-sql-writer/tests/test_shown_choice_path_integration.py`.
+
+A code review in a subagent of the first set of changes gave twelve findings. All are fixed. The largest: `dig shown` failed while a run had no score yet; a choice that changed nothing in a run was counted as applied; a choice could be lost after a long database outage. Two more reviews in subagents followed, of those fixes and of the changes for the formal review. They gave three and four findings, all fixed with tests. A review of the second round gave three: the new Postgres test would have stopped sql-writer's unit job, an end date of 9999-12-31 crashed, and this report named a test that had been renamed. All are fixed.
 
 An earlier code review in a subagent gave ten findings. All are fixed with tests.
 
@@ -176,9 +195,9 @@ Not now. After a merge, and only with Juniper's yes for each deploy: orion-durab
 - Severity: low
 - Concern: the count of repeats finds writing that is close in meaning. It cannot tell a wasted repeat from a thread Orion went on with on purpose.
 - Mitigation: it is shown as a count with what it is out of, and nothing acts on it.
-- Severity: low
-- Concern: some runs have a nearest earlier writing with no date, so they are left out of the count of repeats.
-- Mitigation: read from the live database on 2026-12-30: of 384 runs in 30 days with a nearest writing, 341 can be dated. The text says how many are left out.
+- Severity: medium
+- Concern: no choice has gone the whole way on the live system yet. One switch both copies choices and lets them change prompts.
+- Mitigation: "Proving the path live" in the design. With nothing set, turning the switch on changes no prompt.
 
 ## PR link
 

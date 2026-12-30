@@ -120,7 +120,10 @@ def test_a_choice_past_its_end_date_is_a_usual_run_and_the_card_says_it_ended():
     assert asyncio.run(desk.for_run("r1")).levels == {}
     body = asyncio.run(desk.card())
     assert body["changed"] == 0 and (body["current"][0]["level"], body["current"][0]["ended"]) == ("normal", "off")
-    assert body["history"][0]["until"] == body["current"][0]["since"] == (T - timedelta(days=30)).isoformat()
+    assert body["current"][0]["since"] == (T - timedelta(days=30)).isoformat()
+    # the card says it with the same words as the run and the command
+    assert body["history"][0]["until"] == body["current"][0]["ended_at"] == S.end_text(T - timedelta(days=30))
+    assert body["history"][0]["until"] in _text(asyncio.run(desk.for_run("r1")))
 
 
 def test_after_an_outage_of_the_pool_the_copy_reaches_back_in_full():

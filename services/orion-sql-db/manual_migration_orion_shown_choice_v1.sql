@@ -23,7 +23,7 @@ CREATE TABLE IF NOT EXISTS orion_shown_choice (
     act_id           text NOT NULL,
     correlation_id   text,                             -- the turn it was made in
     set_at           timestamptz NOT NULL,
-    until_at         timestamptz                       -- when it ends by itself; NULL stands until Orion changes it
+    until_at         timestamptz                       -- when it ends by itself: the end of the day Orion named, in Denver; NULL stands until Orion changes it
 );
 CREATE INDEX IF NOT EXISTS orion_shown_choice_setting_idx ON orion_shown_choice (setting, set_at DESC);
 

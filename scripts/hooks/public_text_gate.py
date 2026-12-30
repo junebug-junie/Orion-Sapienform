@@ -45,6 +45,7 @@ _OVERRIDE = re.compile(rf"(?:^|[;&|\n]|\benv\s)\s*{OVERRIDE}=1\s")
 _PUSH = re.compile(r"(?:^|[\s;&|(])git\b((?:\s+-C\s+\S+|\s+-c\s+\S+)*)\s+push\b")
 _DRY = re.compile(r"\s(?:--dry-run|-n|--delete|-d)\b")
 RULE = "GitHub is public. "
+MOST_RUNS = 60     # runs of eight words looked up on origin/main for one text
 
 
 def git(cwd: Optional[str], *args: str) -> subprocess.CompletedProcess:
@@ -87,7 +88,7 @@ _FOLDS = {"a": "(a|an|the)", "that": "(that|which)"}
 
 def already_public(found: Sequence[str]) -> set[str]:
     """Those runs that stand on one line of a file on origin/main."""
-    if not found or len(found) > 400:      # a text copied whole: no need to look
+    if not found or len(found) > MOST_RUNS:   # so much copied text is not one shared command; and the search would be slow
         return set()
     patterns = {r: r"[^a-z0-9]+".join(_FOLDS.get(w, w) for w in r.split()) for r in found}
     args = [a for p in patterns.values() for a in ("-e", p)]
@@ -111,7 +112,8 @@ def judge(parts: Dict[str, str], guard: Any, hashes: set[str], public: Callable[
     text = "\n".join(parts.values())
     for whose, one in (("Juniper's chat", guard.chat), ("Orion's stored memories or Juniper's card answers", guard)):
         found = runs(one, text)
-        left = [r for r in found if r not in public(found)] if found else []
+        known = public(found) if found else set()
+        left = [r for r in found if r not in known]
         if left:
             shown = "; ".join('"' + " ".join(r.split()[:12]) + '"' for r in left[:3])
             return f"repeats words from {whose}: {shown}. {RULE}Say it without those words, or leave it out"

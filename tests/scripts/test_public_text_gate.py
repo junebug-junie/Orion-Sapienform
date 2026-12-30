@@ -64,6 +64,18 @@ def test_public_words_do_not_hide_private_ones(guard):
     assert "canoe" in ask(post, guard, public=lambda found: {r for r in found if "docker" in r or "psql" in r})
 
 
+def test_the_repo_is_searched_once_for_each_kind_of_text(guard):
+    """A search takes seconds. One for each match made a long post outlast the hook, and then it goes out unchecked."""
+    asked = []
+    ask(f"gh issue comment 5 --body '{CHAT}. {MEMORY}'", guard, public=lambda found: asked.append(found) or set(found))
+    assert len(asked) == 2 and len(asked[0]) > 3
+
+
+def test_a_long_copy_is_held_without_a_search(monkeypatch):
+    monkeypatch.setattr(gate, "git", lambda *a: pytest.fail("searched"))
+    assert gate.already_public([f"run {i}" for i in range(gate.MOST_RUNS + 1)]) == set()
+
+
 def test_already_public_reads_origin_main(monkeypatch):
     seen = []
 

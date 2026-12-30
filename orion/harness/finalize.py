@@ -9,6 +9,7 @@ import os
 import re
 import time
 import uuid
+from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any, Awaitable, Callable
 
@@ -33,11 +34,13 @@ from orion.harness.promise_gate import (
     promise_ledger_enabled,
     split_promise_fields,
 )
+from orion.harness.prefix import earlier_lines_text
 from orion.harness.reading_receipts import enforce_reading_receipt_grounding
 from orion.schemas.embodiment import EmbodimentIntentV1
 from orion.schemas.cognition.answer_contract import AnswerContract
 from orion.schemas.cortex.schemas import PlanExecutionArgs, PlanExecutionRequest
 from orion.schemas.harness_finalize import (
+    HarnessEarlierLineV1,
     PROMISE_DOERS,
     PROMISE_FORCES,
     PROMISE_SETTLE_CLASSES,
@@ -543,7 +546,7 @@ FINALIZE_REFLECT_MODEL_FIELDS: tuple[str, ...] = (
     *PROMISE_FIELDS,
 )
 # Asked only when Orion already said something to this message (HarnessRunRequestV1.first_reply).
-FIRST_REPLY_FIELDS = ("revises_first_reply", "adds_to_first_reply")
+FIRST_REPLY_FIELDS = ("revises_first_reply", "settles_first_reply", "adds_to_first_reply")
 FINALIZE_REFLECT_HARNESS_FIELDS: dict[str, Any] = {
     "schema_version": "finalize.reflection.v1",
     "reflection_source": "substrate_informed_pass",
@@ -690,6 +693,7 @@ def build_finalize_reflect_context(
     open_promises: list[OpenPromiseRefV1] | None = None,
     allow_thinking: bool = True,
     first_reply: str | None = None,
+    earlier_lines: Sequence[HarnessEarlierLineV1] = (),
 ) -> dict[str, Any]:
     promise_ledger = promise_ledger_enabled()
     route, lane, judge_lease = resolve_finalize_judge_placement(
@@ -718,6 +722,8 @@ def build_finalize_reflect_context(
         "emergence_permitted": finalize_emergence_permitted(thought),
         # The short reply Orion already gave to this message; the section asks if this one changes it.
         "first_reply": first_reply or "",
+        # Autopilot lines from before that this draft was told to settle: without them, taking one back reads as made up.
+        "earlier_lines": earlier_lines_text(earlier_lines),
         # Intention ledger: the promise section renders only with the flag on. Hub reads
         # pending_offers / open_promises for Juniper's turns (orion/hub/promise_ledger.py).
         "promise_ledger": promise_ledger,
@@ -776,6 +782,7 @@ def build_finalize_reflect_plan_request(
     open_promises: list[OpenPromiseRefV1] | None = None,
     allow_thinking: bool = True,
     first_reply: str | None = None,
+    earlier_lines: Sequence[HarnessEarlierLineV1] = (),
 ) -> PlanExecutionRequest:
     plan = build_plan_for_verb("harness_finalize_reflect", mode="brain")
     return PlanExecutionRequest(
@@ -800,6 +807,7 @@ def build_finalize_reflect_plan_request(
             open_promises=open_promises,
             allow_thinking=allow_thinking,
             first_reply=first_reply,
+            earlier_lines=earlier_lines,
         ),
     )
 
@@ -855,6 +863,7 @@ async def run_finalize_reflection(
     open_promises: list[OpenPromiseRefV1] | None = None,
     heard_message: str | None = None,
     first_reply: str | None = None,
+    earlier_lines: Sequence[HarnessEarlierLineV1] = (),
 ) -> tuple[FinalizeReflectionV1, bool, str | None]:
     if substrate_appraisal is None:
         raise ValueError("substrate_appraisal is required for harness finalize reflection")
@@ -894,6 +903,7 @@ async def run_finalize_reflection(
             open_promises=open_promises,
             allow_thinking=allow_thinking,
             first_reply=first_reply,
+            earlier_lines=earlier_lines,
         )
 
     async def ask(
@@ -936,8 +946,9 @@ async def run_finalize_reflection(
             for name in FIRST_REPLY_FIELDS:
                 if not first_reply or not isinstance(raw_payload.get(name), bool):
                     raw_payload[name] = None    # not asked, or not a yes or no
-            if raw_payload["revises_first_reply"]:
-                raw_payload["adds_to_first_reply"] = True    # a correction is always hers to read
+            if raw_payload["revises_first_reply"] or raw_payload["settles_first_reply"] is False or (first_reply and earlier_lines):
+                # A correction is always hers to read. So is a reply that leaves something standing, or that settles an earlier line.
+                raw_payload["adds_to_first_reply"] = True
         return parse_finalize_reflection_payload(raw_payload), exec_result
 
     # Outside the try: a request that cannot be built is our bug and must raise, not read as a verdict.
@@ -974,7 +985,7 @@ async def run_finalize_reflection(
             substrate_appraisal=substrate_appraisal,
             repair_overlay=overlay,
             user_message=user_message if heard_message is None else heard_message,
-        )    # no first_reply: the judge failed, so both first-reply fields stay None (not known)
+        )    # no first_reply: the judge failed, so every first-reply field stays None (not known)
         if degraded is not None:
             logger.warning(
                 "harness_finalize_reflect_llm_failed_using_quick_lane corr=%s err=%s",
@@ -1045,6 +1056,7 @@ async def maybe_run_finalize_tool_retry(
     open_promises: list[OpenPromiseRefV1] | None = None,
     heard_message: str | None = None,
     first_reply: str | None = None,
+    earlier_lines: Sequence[HarnessEarlierLineV1] = (),
 ) -> tuple[FinalizeReflectionV1, list[GrammarReceiptV1], bool, str | None, str | None]:
     """One bounded tool-recall retry (loop-back beat, "finalize 5b-prime").
 
@@ -1218,6 +1230,7 @@ async def maybe_run_finalize_tool_retry(
             open_promises=open_promises,
             heard_message=heard_message,
             first_reply=first_reply,
+            earlier_lines=earlier_lines,
         )
     except Exception as exc:
         logger.warning(
@@ -2097,6 +2110,7 @@ async def run_harness_finalize_chain(
     open_promises: list[OpenPromiseRefV1] | None = None,
     heard_message: str | None = None,
     first_reply: str | None = None,
+    earlier_lines: Sequence[HarnessEarlierLineV1] = (),
 ) -> HarnessFinalizeChainResult:
     """Orion capability: unified-turn reflection and conditional response repair.
 
@@ -2155,6 +2169,7 @@ async def run_harness_finalize_chain(
         open_promises=open_promises,
         heard_message=heard_message,
         first_reply=first_reply,
+        earlier_lines=earlier_lines,
     )
 
     # Loop-back tool-recall retry (5b-prime). MAX_FINALIZE_LOOP_RETRIES bounds
@@ -2190,6 +2205,7 @@ async def run_harness_finalize_chain(
                 open_promises=open_promises,
                 heard_message=heard_message,
                 first_reply=first_reply,
+                earlier_lines=earlier_lines,
             )
         )
         if not attempt_retried:

@@ -299,6 +299,11 @@ TemporalSourceKind = Literal[
     # the act ids, never a grade or a word of an answer. Experience only, no magnitude: salience NULL. ADDITIVE on TemporalNowItemV1
     # (forbid): deploy the now's readers (orion-thought, orion-hub, orion-mind, orion-prediction) before orion-durable-runs writes one.
     "look_back_day",
+    # One chat turn that had lines on autopilot (table chat_autopilot_line, docs/superpowers/specs/2026-12-30-quick-ack-repair-design.md):
+    # how many, how the turn ended, and if the reply left something of the quick ack standing. Never a word that was said. Experience
+    # only, no magnitude: salience NULL. Not on Prime's catch-up. ADDITIVE on TemporalNowItemV1 (forbid): deploy the now's readers
+    # (orion-thought, orion-hub, orion-mind, orion-prediction) before orion-durable-runs writes one. An older reader drops the item.
+    "autopilot_turn",
 ]
 
 ArcKind = Literal[

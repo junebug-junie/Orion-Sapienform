@@ -1,0 +1,160 @@
+"""What Orion said on autopilot beside a chat turn, one row per line, and what became of it (table chat_autopilot_line).
+
+Design: docs/superpowers/specs/2026-12-30-quick-ack-repair-design.md. A promise in a quick ack is not free: the reply has to
+settle it, and when no reply did, the next turn in that thread is told of it.
+
+The row is written when the line is said, so a turn that dies still leaves it. Hub is the only writer. Everything runs on one
+thread of its own, in order: a turn's end never overtakes its own line, and neither the turn nor the event loop waits for the
+database. Every failure is a log line, never a failed turn.
+"""
+from __future__ import annotations
+
+import asyncio
+import logging
+import uuid
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timezone
+from typing import Any, Callable, Mapping, Optional, Sequence
+
+from orion.schemas.harness_finalize import HARNESS_EARLIER_LINES_MAX, HarnessEarlierLineV1
+
+logger = logging.getLogger("orion-hub.autopilot_lines")
+
+READ_WAIT_SEC = 2.0
+HER_MESSAGE_MAX_CHARS = 300
+
+_INSERT_SQL = """
+INSERT INTO chat_autopilot_line (line_id, message_id, session_id, kind, line, miss_reason, said_at)
+VALUES (:line_id, :message_id, :session_id, :kind, :line, :miss_reason, :said_at) ON CONFLICT (line_id) DO NOTHING
+"""
+_ENDED_SQL = """
+UPDATE chat_autopilot_line SET turn_end = :turn_end, ended_at = now() WHERE message_id = :message_id AND turn_end IS NULL
+"""
+# The turn that was told of an earlier line died too, so nobody settled it: the next one is told.
+_TELL_AGAIN_SQL = """
+UPDATE chat_autopilot_line SET told_in = NULL WHERE told_in = :message_id AND settled IS DISTINCT FROM 'told_later'
+"""
+# A reply that is saved outranks an end that was written while it was still on its way.
+_ANSWERED_SQL = """
+UPDATE chat_autopilot_line SET turn_end = 'answered', ended_at = now(), answered_in = :answered_in,
+  session_id = coalesce(session_id, :session_id),
+  settled = CASE WHEN kind = 'ack' AND line IS NOT NULL THEN coalesce(settled, :settled) END
+WHERE message_id = ANY(:message_ids) AND turn_end IS DISTINCT FROM 'answered'
+"""
+_TOLD_LATER_SQL = "UPDATE chat_autopilot_line SET settled = 'told_later' WHERE told_in = :answered_in"
+# A line comes back when its turn died, or when the judge said that its reply left something of it standing. Not after a no of
+# Orion's (declined): that is an answer.
+_TELL_SQL = """
+UPDATE chat_autopilot_line l SET told_in = :message_id
+WHERE l.line_id IN (
+  SELECT o.line_id FROM chat_autopilot_line o
+  WHERE o.session_id = :session_id AND o.kind = 'ack' AND o.line IS NOT NULL AND o.message_id <> :message_id
+    AND (o.told_in IS NULL OR o.told_in = :message_id)
+    AND (o.settled = 'open' OR (o.settled IS NULL AND o.turn_end IN ('stopped', 'failed', 'dropped')))
+  ORDER BY o.said_at LIMIT :most FOR UPDATE)
+RETURNING l.line, l.said_at, l.turn_end,
+  left(coalesce((SELECT p.message FROM chat_turn_path p WHERE p.chat_correlation_id = l.message_id),
+                (SELECT c.prompt FROM chat_history_log c WHERE c.correlation_id = coalesce(l.answered_in, l.message_id) LIMIT 1)),
+       :her_max) AS her_message
+"""
+# Lines whose end was never written: Hub died, or the end was lost. A durable message that still runs is left alone.
+_SWEEP_SQL = """
+UPDATE chat_autopilot_line a SET turn_end = e.how, ended_at = now(),
+  answered_in = CASE WHEN e.how = 'answered' THEN a.message_id END,
+  settled = CASE WHEN e.how = 'answered' AND a.kind = 'ack' AND a.line IS NOT NULL THEN coalesce(a.settled, 'unknown') ELSE a.settled END
+FROM (
+  SELECT l.line_id, CASE
+    WHEN EXISTS (SELECT 1 FROM chat_history_log c WHERE c.correlation_id = l.message_id AND btrim(coalesce(c.response, '')) <> '') THEN 'answered'
+    WHEN p.closed_reason IN ('stopped', 'declined') THEN p.closed_reason
+    WHEN p.unanswered_at IS NOT NULL THEN 'failed'
+    WHEN (p.chat_correlation_id IS NULL OR p.path = 'live') AND l.said_at < :hub_started THEN 'failed'
+    WHEN l.said_at < now() - interval '1 day' THEN 'failed' END AS how
+  FROM chat_autopilot_line l LEFT JOIN chat_turn_path p ON p.chat_correlation_id = l.message_id
+  WHERE l.turn_end IS NULL AND l.said_at < now() - interval '10 minutes') e
+WHERE a.line_id = e.line_id AND e.how IS NOT NULL
+"""
+_SWEEP_TOLD_SQL = """
+UPDATE chat_autopilot_line t SET told_in = NULL WHERE t.told_in IS NOT NULL AND t.settled IS DISTINCT FROM 'told_later'
+  AND EXISTS (SELECT 1 FROM chat_autopilot_line d WHERE d.message_id = t.told_in AND d.turn_end IN ('stopped', 'failed', 'declined', 'dropped'))
+"""
+
+
+class AutopilotLines:
+    def __init__(self, *, engine_getter: Optional[Callable[[], Any]] = None) -> None:
+        self._engine_getter = engine_getter
+        self._thread = ThreadPoolExecutor(max_workers=1, thread_name_prefix="autopilot-lines")
+        self._started = datetime.now(timezone.utc)
+
+    def _engine(self) -> Any:
+        if self._engine_getter is not None:
+            return self._engine_getter()
+        from scripts.pg_engine import get_engine
+
+        return get_engine()
+
+    def _run(self, *statements: tuple[str, Mapping[str, Any]]) -> Optional[list[dict[str, Any]]]:
+        """All in one transaction. Returns the rows of the last one that returns any, or None when nothing could be done."""
+        try:
+            import sqlalchemy
+
+            engine = self._engine()
+            if engine is None:
+                return None
+            rows: list[dict[str, Any]] = []
+            with engine.begin() as conn:
+                conn.exec_driver_sql("SET LOCAL statement_timeout = '10s'")
+                for sql, params in statements:
+                    result = conn.execute(sqlalchemy.text(sql), dict(params))
+                    if result.returns_rows:
+                        rows = [dict(r) for r in result.mappings()]
+            return rows
+        except Exception as exc:  # noqa: BLE001 -- a missing row must not cost her the turn
+            logger.warning("autopilot_lines_failed what=%s err=%s", " ".join(statements[0][0].split())[:60], exc)
+            return None
+
+    def _insert(self, *, line_id: str, message_id: str, session_id: Any, kind: str, line: Optional[str], miss_reason: Optional[str]) -> None:
+        self._thread.submit(self._run, (_INSERT_SQL, {
+            "line_id": line_id, "message_id": message_id, "session_id": str(session_id) if session_id else None, "kind": kind,
+            "line": line, "miss_reason": miss_reason, "said_at": datetime.now(timezone.utc)}))
+
+    def ack(self, message_id: str, *, session_id: Any, line: Optional[str], miss_reason: Optional[str]) -> None:
+        self._insert(line_id=f"ack:{message_id}", message_id=message_id, session_id=session_id, kind="ack", line=line,
+                     miss_reason=None if line else miss_reason or "failed")
+
+    def mutter(self, message_id: str, *, session_id: Any, line: str) -> None:
+        self._insert(line_id=f"mutter:{message_id}:{uuid.uuid4()}", message_id=message_id, session_id=session_id, kind="mutter",
+                     line=line, miss_reason=None)
+
+    def ended(self, message_id: str, turn_end: str) -> None:
+        """Its turn is over and no reply came."""
+        self._thread.submit(self._run, (_ENDED_SQL, {"message_id": message_id, "turn_end": turn_end}),
+                            (_TELL_AGAIN_SQL, {"message_id": message_id}))
+
+    def answered(self, message_ids: Sequence[str], *, answered_in: str, session_id: Any, settled: Optional[bool]) -> None:
+        """A reply is saved. ``settled``: the judge's answer, None when no judge gave one."""
+        self._thread.submit(self._run, (_ANSWERED_SQL, {
+            "message_ids": list(message_ids), "answered_in": answered_in, "session_id": str(session_id) if session_id else None,
+            "settled": "unknown" if settled is None else "reply" if settled else "open"}), (_TOLD_LATER_SQL, {"answered_in": answered_in}))
+
+    async def to_settle(self, *, session_id: Any, message_id: str) -> list[HarnessEarlierLineV1]:
+        """The earlier lines in this thread that no reply settled. From here on they belong to this message's turn."""
+        if not session_id:
+            return []
+        asked = self._thread.submit(self._run, (_TELL_SQL, {
+            "session_id": str(session_id), "message_id": message_id, "most": HARNESS_EARLIER_LINES_MAX,
+            "her_max": HER_MESSAGE_MAX_CHARS}))
+        try:
+            rows = await asyncio.wait_for(asyncio.wrap_future(asked), timeout=READ_WAIT_SEC)
+            return [HarnessEarlierLineV1.model_validate(r) for r in sorted(rows or [], key=lambda r: r["said_at"])]
+        except Exception as exc:  # noqa: BLE001 -- the next turn is told
+            logger.warning("autopilot_lines_not_read message=%s err=%s", message_id, type(exc).__name__)
+            self._thread.submit(self._run, (_TELL_AGAIN_SQL, {"message_id": message_id}))
+            return []
+
+    async def sweep(self) -> None:
+        """Close the lines whose turn is long over and that nobody closed."""
+        await asyncio.wrap_future(self._thread.submit(
+            self._run, (_SWEEP_SQL, {"hub_started": self._started}), (_SWEEP_TOLD_SQL, {})))
+
+
+autopilot_lines = AutopilotLines()

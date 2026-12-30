@@ -12395,6 +12395,7 @@ document.addEventListener("DOMContentLoaded", () => {
             if (closing && closing.hushed) speechGate.hush([d.correlation_id]);
             finishTurn(closing, { note: d.stopped ? 'stopped' : (closing && closing.problem) || '' });
             if (d.answered_in) noteAnsweredBelow(closing);
+            if (d.unanswered) window.OrionQuickAck.noAnswer(conversationDiv, d.message_id, d.unanswered);
             noteNotRead(d.correlation_id);
             return;
           }

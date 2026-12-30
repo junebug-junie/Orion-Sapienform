@@ -671,6 +671,7 @@ class HarnessRunner:
             map_reminder_block=None if wonder_binding is not None else map_reminder_block,
             prime_block=None if wonder_binding is not None else getattr(request, "prime_block", None),
             first_reply=None if wonder_binding is not None else getattr(request, "first_reply", None),
+            earlier_lines=[] if wonder_binding is not None else list(getattr(request, "earlier_lines", None) or []),
         )
 
         lived_block: dict[str, Any] | None = None

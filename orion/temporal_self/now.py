@@ -336,6 +336,8 @@ _TEMPLATES: dict[str, Callable[[Mapping[str, Any]], str]] = {
     "memory_episode": lambda p: f"memory episode ({p.get('purpose') or 'no purpose'})",
     "consolidation_window_close": lambda p: f"memory window closed ({p.get('close_reason')})",
     "chat_turn": lambda p: f"chat turn by {p.get('speaker') or 'unknown'}" + _attach_words(p) + _shown_words(p),
+    # Used only when a stored row has an empty label, which the adapter never writes. Counts and the end, never a word that was said.
+    "autopilot_turn": lambda p: f"on autopilot beside a chat turn that ended as {p.get('turn_end') or 'unknown'}",
     "attention_row": lambda p: f"attention: {p.get('process')} {p.get('reason') or ''}".rstrip(),
     "visual_deferral": lambda p: f"painting deferred ({p.get('reason') or p.get('thermal_state') or 'no reason'})",
     "field_dominance_run": lambda p: f"held attention for {p.get('tick_count')} ticks",
@@ -402,7 +404,7 @@ SHADOW_NOW_EXCLUDED_KINDS: frozenset[str] = frozenset()
 HELD_FROM_READERS: dict[str, frozenset[str]] = {
     "curiosity": frozenset({"choice_sitting", "integration_measure", "expectation_result", "name_told", "name_correction",
                             "who_told", "camera_answer", "understanding_version", "pursuit_moment", "feeling_transition",
-                            "way_moment", "wonder_sitting", "look_back_day"}),
+                            "way_moment", "wonder_sitting", "look_back_day", "autopilot_turn"}),
     "play": frozenset({"name_told", "name_correction", "who_told"}),
 }
 

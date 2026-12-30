@@ -4,7 +4,7 @@
   // turn has nothing to add. This file holds the page part of it and decides when such a line may be heard. It makes no
   // sound itself and needs no other file, so it is unit-testable. app.js owns the audio queue.
 
-  const MUTTERS_SHOWN = 3; // the rest stay in the saved row
+  const MUTTERS_SHOWN = 3; // every one is kept (table chat_autopilot_line)
   // An ack that would sound later than this after it came is only read.
   const ACK_WAITS_MS = 12000;
 
@@ -33,7 +33,7 @@
 
   // What the car panel mirrors (embodiment-panel.js::mirrorRows).
   function noteSource(row) {
-    row.dataset.mdSource = Array.from(row.querySelectorAll('.om-quick-line, .om-quick-mutter')).map((el) => el.textContent).join('\n');
+    row.dataset.mdSource = Array.from(row.querySelectorAll('.om-quick-line, .om-quick-mutter, .om-quick-none')).map((el) => el.textContent).join('\n');
   }
 
   // frame: quick_ack or quick_mutter. `after` is her message, when it is on this page. Returns the row, or null.
@@ -62,6 +62,22 @@
     }
     noteSource(row);
     return row;
+  }
+
+  // Hub closed the turn and no reply came: say so right under what was said on autopilot, or the line stands there like an answer.
+  // how: "stopped" or "failed". Returns the note, or null when this page shows no such line.
+  function noAnswer(container, corr, how, { document: doc = global.document } = {}) {
+    const row = container && rowFor(container, corr);
+    if (!row || row.querySelector('.om-quick-none')) return null;
+    const note = doc.createElement('p');
+    note.className = 'om-quick-none';
+    note.setAttribute('role', 'status');
+    note.textContent = how === 'stopped'
+      ? 'You stopped this turn, so no real answer came. What it said on autopilot is not settled.'
+      : 'This turn failed, so no real answer came. What it said on autopilot is not settled.';
+    row.appendChild(note);
+    noteSource(row);
+    return note;
   }
 
   // The full turn's reply says nothing that the quick line did not: fold it into one small note, with everything the bubble
@@ -112,7 +128,7 @@
     return { receive, next, drop: () => { waiting = []; } };
   }
 
-  const api = { show, foldReply, rowFor, createAsides, ACK_WAITS_MS, MUTTERS_SHOWN };
+  const api = { show, noAnswer, foldReply, rowFor, createAsides, ACK_WAITS_MS, MUTTERS_SHOWN };
   global.OrionQuickAck = api;
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
 })(typeof window !== 'undefined' ? window : globalThis);

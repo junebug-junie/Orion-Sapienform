@@ -53,7 +53,7 @@ from orion.harness.step_stream import publish_harness_run_draft_preview
 from orion.harness.stop_reason import GOVERNOR_RESTART, turn_stop_reason
 from orion.harness.substrate_client import HarnessSubstrateClient
 from orion.llm.routes import DEEP_THINKER_ROUTE, turn_route_for_model_label
-from orion.schemas.harness_finalize import HarnessInterjectionV1, HarnessRunRequestV1, HarnessRunV1
+from orion.schemas.harness_finalize import FIRST_REPLY_MAX_CHARS, HarnessInterjectionV1, HarnessRunRequestV1, HarnessRunV1
 
 from .settings import settings
 
@@ -765,6 +765,7 @@ async def handle_harness_run_request(
             # Intention ledger D1: Hub's view of open promises / pending offers, for the judge only.
             pending_offers=list(getattr(request, "pending_offers", None) or []),
             first_reply=getattr(request, "first_reply", None),
+            earlier_lines=list(getattr(request, "earlier_lines", None) or []),
             open_promises=list(getattr(request, "open_promises", None) or []),
             cut_short=bool(getattr(motor, "cut_short_reason", None)),
             # The perception re-check (finalize._recheck_unsupported_claim_repair)
@@ -1093,6 +1094,10 @@ async def _heard_during_the_turn(request: HarnessRunRequestV1, motor: Any) -> Ha
     update = {"user_message": "\n\n".join([request.user_message, *later])}
     if request.heard_message is not None:
         update["heard_message"] = "\n\n".join([request.heard_message, *later])
+    # Each of them got a line on autopilot too, and the motor read it with the message. The judge says of all together if they are settled.
+    said = [s for s in (request.first_reply, *(str(m.get("ack") or "").strip() for m in answered)) if s]
+    if said:
+        update["first_reply"] = "\n".join(said)[:FIRST_REPLY_MAX_CHARS]
     return request.model_copy(update=update)
 
 

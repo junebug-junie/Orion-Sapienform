@@ -78,8 +78,9 @@ SENSING_KINDS: frozenset[str] = frozenset({
     "field_dominance_run", "consolidation_window_close", "retro_look",
 })
 # prime_thought is this reader itself. reverie_chain and expectation_verdict are retired. rhythm_measure is a census.
+# autopilot_turn stands beside nearly every chat_turn, and the chat_turn is on the page already.
 EXCLUDED_KINDS: frozenset[str] = frozenset({
-    "prime_thought", "reverie_chain", "expectation_verdict", "rhythm_measure",
+    "prime_thought", "reverie_chain", "expectation_verdict", "rhythm_measure", "autopilot_turn",
 })
 
 # Kinds a reader must say it knows (``?knows=``) before they are on its page. The page is validated as a whole, so one kind an older

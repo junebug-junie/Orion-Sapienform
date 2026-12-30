@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import logging
 import os
+from collections.abc import Sequence
 from datetime import datetime, timezone, tzinfo
 
 from orion.fcc.self_index_brief import append_self_index_harness_brief
@@ -13,7 +14,7 @@ from orion.harness.operator_brief import (
 from orion.dig.brief import append_dig_harness_brief
 from orion.harness.situation_brief import append_situation_block_harness_brief
 from orion.schemas.cognition.answer_contract import AnswerContract
-from orion.schemas.harness_finalize import HarnessRepairOverlayV1
+from orion.schemas.harness_finalize import HarnessEarlierLineV1, HarnessRepairOverlayV1
 from orion.schemas.pre_turn_appraisal import TurnWindowMessageV1
 from orion.schemas.reading import ReadingToolBindingV1
 from orion.schemas.thought import (
@@ -312,6 +313,24 @@ def _gap_line(earlier: datetime | None, later: datetime | None) -> str | None:
     return _format_gap((later - earlier).total_seconds())
 
 
+_EARLIER_LINE_ENDS = {
+    "stopped": "Juniper stopped that turn, so no answer came.",
+    "failed": "That turn failed, so no answer came.",
+    "dropped": "That message never got a turn, so no answer came.",
+    "answered": "You answered, and something of this line was left standing.",
+}
+
+
+def earlier_lines_text(lines: Sequence[HarnessEarlierLineV1]) -> str:
+    """The autopilot lines that no reply settled, one per line, as the motor and the 5b judge read them. Empty for none."""
+    tz, _label = _juniper_tz()
+    out = []
+    for item in lines:
+        to = f', to her message "{" ".join(item.her_message.split())}"' if (item.her_message or "").strip() else ""
+        out.append(f'- {_format_local_time(item.said_at, tz)}{to}, you said: "{" ".join(item.line.split())}" {_EARLIER_LINE_ENDS[item.turn_end]}')
+    return "\n".join(out)
+
+
 def format_recent_turns(
     recent_turns: list[TurnWindowMessageV1],
     *,
@@ -436,6 +455,7 @@ def compile_harness_prefix(
     now: datetime | None = None,
     prime_block: str | None = None,
     first_reply: str | None = None,
+    earlier_lines: Sequence[HarnessEarlierLineV1] = (),
 ) -> str:
     """Orion capability: motor-context assembly for the unified turn.
 
@@ -559,7 +579,16 @@ def compile_harness_prefix(
                 "On autopilot, to let Juniper know you hear her and are working on a response, you already said:\n"
                 f"<first_reply>\n{first_reply.strip()}\n</first_reply>\n"
                 "You had not thought about her message, looked at anything or done anything yet. This is that response. Do not "
-                "say it again. If it said you did or will do something, or got something wrong, own that in your own words and put it right."
+                "say it again. If it promised something, that promise is not free: in this response do it, take it on in your own words, "
+                "or take it back. Saying nothing about it is not allowed. If it said you did something, or got something wrong, own that "
+                "in your own words and put it right."
+            )
+        if earlier_lines:
+            parts.append(
+                "Earlier in this conversation you said these on autopilot, before you had thought or looked, and no reply of yours "
+                "settled them:\n<earlier_lines>\n" + earlier_lines_text(earlier_lines) + "\n</earlier_lines>\n"
+                "Settle them in this response, whatever her new message is about: do what a line promised, take it on in your own words, "
+                "or take it back. Saying nothing about a promise is not allowed. A line that promised and claimed nothing needs no word."
             )
         parts.append(HARNESS_STANCE_GUIDANCE_HEADER)
     parts.extend(stance_lines)

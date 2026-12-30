@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from datetime import datetime
 from typing import Any, Literal, get_args
 
 from pydantic import BaseModel, Field
@@ -16,6 +17,9 @@ from orion.schemas.thought import CoalitionSnapshotV1, ThoughtEventV1
 # call site, so the bound holds whoever builds the request. It is a max_length: a governor with a lower number
 # REFUSES a longer list, so the governor deploys before Hub when this goes up.
 HARNESS_RECENT_TURNS_MAX = 12
+# How many unsettled autopilot lines one turn is told of. The rest wait for the next turn.
+HARNESS_EARLIER_LINES_MAX = 5
+FIRST_REPLY_MAX_CHARS = 2000
 
 
 class GrammarReceiptV1(BaseModel):
@@ -257,6 +261,10 @@ class FinalizeReflectionV1(BaseModel):
     # Does this reply give Juniper anything that the short one did not? False: Hub shows a small note in place of a second
     # bubble and speaks nothing. None: not asked or not answered, and the reply is shown as always.
     adds_to_first_reply: bool | None = None
+    # Is every promise and claim of the short reply settled by this one: done, taken on in Orion's own words, or taken back? False:
+    # something still stands, so the reply is always shown whole and the next turn in the thread is told of the line
+    # (docs/superpowers/specs/2026-12-30-quick-ack-repair-design.md). None: not asked or not answered.
+    settles_first_reply: bool | None = None
 
 
 class HarnessVerdictMoleculeV1(BaseModel):
@@ -358,6 +366,17 @@ from orion.schemas.gpu_pool import GpuLeaseRefV1
 from orion.schemas.curiosity_focus import CuriosityFocusAnchorV1
 
 
+class HarnessEarlierLineV1(BaseModel):
+    """One line that Orion said on autopilot earlier in this thread and that no reply settled (table chat_autopilot_line)."""
+
+    line: str = Field(..., min_length=1, max_length=2000)
+    said_at: datetime
+    # How its turn ended. 'answered': its reply left something of the line standing.
+    turn_end: Literal["answered", "stopped", "failed", "dropped"]
+    # What Juniper had said, short. None when Hub kept no copy.
+    her_message: str | None = Field(default=None, max_length=2000)
+
+
 class HarnessRunRequestV1(BaseModel):
     # The durable run's GPU pool hold. Every LLM call of the turn (FCC via X-Orion-Gpu-Lease,
     # finalize via options.gpu_lease) attaches to it. The only run lease (stage 4.6).
@@ -387,7 +406,10 @@ class HarnessRunRequestV1(BaseModel):
     # What Orion already said to this same message, before this turn. The motor reads it so that it does not say it again;
     # the 5b judge reads it to say whether this reply changes it. None: nothing was said. This model ignores unknown keys,
     # so an older governor drops it: deploy the governor before Hub.
-    first_reply: str | None = Field(default=None, max_length=2000)
+    first_reply: str | None = Field(default=None, max_length=FIRST_REPLY_MAX_CHARS)
+    # Autopilot lines from earlier in this thread that no reply settled (Hub: scripts/autopilot_lines.py). The motor settles them, and
+    # the 5b judge reads them so that taking one back reads as grounded. An older governor drops the key: deploy it before Hub.
+    earlier_lines: list[HarnessEarlierLineV1] = Field(default_factory=list, max_length=HARNESS_EARLIER_LINES_MAX)
     # Which Hub chat mode ("orion" or "agent") initiated this run --
     # threaded through so orion-harness-governor's own grammar trace
     # (orion/harness/grammar_emit.py's HarnessGrammarCollector) can label

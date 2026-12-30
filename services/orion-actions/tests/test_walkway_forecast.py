@@ -112,6 +112,7 @@ def test_grade_uses_verdicts_and_separates_pending() -> None:
              {"subject_key": "label:x", "subject_label": "x", "met": 0, "missed": 0, "unscorable": 2}]
     seed = build_grade_seed(rows, calib, day=FRI, tz=TZ)
     assert seed["lines"] == [
+        "In all: 1 confirmed, 1 disconfirmed, 1 unscored, 1 not scored yet.",
         "confirmed: the black dog (around 07:40)",
         "disconfirmed: the mail truck (around 14:10)",
         "unscored: kids on bikes (around 15:30)",
@@ -120,6 +121,46 @@ def test_grade_uses_verdicts_and_separates_pending() -> None:
     assert seed["calibration_last_14_days"][0]["hit_rate"] == 0.8
     # nothing decidable -> None, never 0.0
     assert seed["calibration_last_14_days"][1]["hit_rate"] is None
+
+
+def test_a_bad_night_is_said_and_a_sum_is_never_called_confirmed() -> None:
+    """The entry for 2026-12-29 said "90 confirmed rows": 90 was every graded row, 47 were confirmed."""
+    from orion.journaler.schemas import JournalEntryDraftV1
+
+    statuses = ["met"] * 47 + ["missed"] * 42 + ["unscorable"] + ["open"] * 9
+    rows = [_exp(f"v:{i}", f"vehicle {i:03d}x", 360 + i, status=s) for i, s in enumerate(statuses)]
+    calib = [{"subject_key": "v:1", "subject_label": "the black dog", "met": 6, "missed": 2, "unscorable": 0}]
+    seed = build_grade_seed(rows, calib, day=FRI, tz=TZ)
+    assert seed["lines"][0] == "In all: 47 confirmed, 42 disconfirmed, 1 unscored, 9 not scored yet."
+    trigger = wf.build_walkway_trigger("walkway_grade", seed, stream_id="walkway")
+
+    def bad(body: str) -> list[str]:
+        return wf.guard_walkway_draft(JournalEntryDraftV1(mode="digest", title="Walkway grade", body=body), trigger)[1]
+
+    assert bad("The day's grade arrived with 90 confirmed rows and 9 not scored yet.") == ["90 confirmed"]
+    assert bad("47 were disconfirmed.") == ["47 disconfirmed"]
+    assert bad("47 confirmed, 42 disconfirmed. The black dog had 6 confirmed in the last 14 days.") == []
+    for wrong in ("90 graded rows were confirmed.", "The grade came back with 90 graded rows confirmed.",
+                  "All 90 of them were confirmed.", "90 rows were all confirmed.", "90 rows came back confirmed.",
+                  "90 predictions were confirmed.", "90 have been confirmed.", "**90** confirmed.", "All of the 90 were confirmed.",
+                  "90 of 90 were confirmed.", "Confirmed: 90."):
+        assert bad(wrong) == ["90 confirmed"], wrong
+    for right in ("47 of 90 were confirmed.", "47 out of 90 expectations were confirmed, 42 disconfirmed.",
+                  "42 of the 90 were disconfirmed.", "Not all 90 were confirmed: 47 were.", "Most of the 90 were confirmed.",
+                  "What I expected on December 29 was disconfirmed 42 times.", "Of 90, 47 were confirmed.",
+                  "Graded: 90\nConfirmed: 47\nDisconfirmed: 42.", "1 unscored and none confirmed twice.",
+                  "All 47 confirmed rows, 42 disconfirmed, 1 unscored and 9 not scored yet."):
+        assert bad(right) == [], right
+    # every tier keeps the totals first
+    for n in (600, 92):
+        assert build_grade_seed(_busy_day_rows(n), [], day=FRI, tz=TZ)["lines"][0].startswith("In all: ")
+    # the time of the count is in the entry itself, whatever the model wrote, and an empty draft stays empty
+    counted = datetime(2026, 12, 30, 5, 31, tzinfo=ZoneInfo("UTC"))
+    trigger = wf.build_walkway_trigger("walkway_grade", build_grade_seed(rows, calib, day=FRI, tz=TZ, as_of=counted), stream_id="walkway")
+    for body, end in (("A mixed day.", "A mixed day.\n\nIn all, as counted on 2026-12-29 at 22:31: 47 confirmed, 42 disconfirmed, "
+                       "1 unscored, 9 not scored yet."), ("", "")):
+        draft = JournalEntryDraftV1.model_construct(mode="digest", title="Walkway grade", body=body)
+        assert wf.guard_walkway_draft(draft, trigger)[0].body == end
 
 
 def test_grade_with_no_rows_is_none() -> None:
@@ -214,13 +255,17 @@ def test_the_act_note_says_how_whole_the_night_was() -> None:
         seed = build_grade_seed(rows, [], day=FRI, tz=TZ)
         return wf.grade_seed_note(wf.build_walkway_trigger("walkway_grade", seed, stream_id="walkway"))
 
-    assert note(_busy_day_rows(92)) == "seed=whole rows=92/92"
-    assert note(_busy_day_rows(600)) == "seed=row_ids_dropped_rows_capped_names_counted rows=100/600"
-    # the last tier has no rows of its own: it gives the day's totals, never "rows=0/600".
+    assert note(_busy_day_rows(92)) == "seed=whole rows=92/92 bands=0 decided=62"
+    assert note(_busy_day_rows(600)) == "seed=row_ids_dropped_rows_capped_names_counted rows=100/600 bands=0 decided=400"
+    # a camera that was down all day: the entry is written, and the note says that nothing could be scored
+    assert note([_exp("a", "the black dog", 460, status="unscorable")]).endswith(" bands=0 decided=0")
+    unread = build_grade_seed([_exp("a", "the black dog", 460, status="unscorable")], [], day=FRI, tz=TZ, bands_unread=True)
+    assert wf.grade_seed_note(wf.build_walkway_trigger("walkway_grade", unread, stream_id="walkway")).endswith(" bands=unread decided=0")
+    # the last tier has no rows of its own: it gives the day's totals, never "rows=0/600 bands=0".
     long_rows = [_exp(f"s:{i}", "the " + "thing " * 300 + str(i), 360 + i, status="met") for i in range(599)]
     pending = _exp("s:last", "the " + "thing " * 300 + "last", 1000, status="pending")
     assert note([*long_rows, pending]) == (
-        "seed=per_row_detail_dropped_prose_fitted day_graded=599 day_not_scored_yet=1")
+        "seed=per_row_detail_dropped_prose_fitted day_graded=599 day_not_scored_yet=1 bands=0 decided=599")
     forecast = wf.build_walkway_trigger("walkway_forecast", {"for_date": "2026-09-25"}, stream_id="walkway")
     assert wf.grade_seed_note(forecast) == ""
 
@@ -295,7 +340,7 @@ def test_long_subject_labels_cannot_outgrow_the_grade_seed_budget() -> None:
     assert seed["graded_rows"] == 600
     assert "graded" not in seed and "not_scored_yet" not in seed
     # the count stands first, so cutting the line cannot remove it.
-    assert all("(200 in all, only some named here)" in line for line in seed["lines"])
+    assert all("(200 in all, only some named here)" in line for line in seed["lines"][1:])
 
 
 def test_a_day_that_only_loses_ids_does_not_claim_missing_names() -> None:
@@ -344,7 +389,8 @@ def test_collect_unreadable_table_writes_nothing(monkeypatch) -> None:
 
 def test_collect_empty_street_writes_nothing(monkeypatch) -> None:
     monkeypatch.setattr(wf, "fetch_rows", _fake_fetch({
-        "walkway_rollup_day": [], "walkway_grade": [], "walkway_forecast": [], "walkway_watch_days": [{"days": 0}],
+        "walkway_rollup_day": [], "walkway_grade": [], "walkway_bands": [], "walkway_forecast": [],
+        "walkway_watch_days": [{"days": 0}],
     }))
     jobs, skips = asyncio.run(collect_walkway_jobs(
         dsn="x", stream_id="walkway", tz_name="America/Denver", now_utc=NOW,
@@ -358,6 +404,7 @@ def test_collect_builds_both_with_distinct_dedupe_keys(monkeypatch) -> None:
         "walkway_rollup_day": [],
         "walkway_grade": [_exp("individual:d1", "the black dog", 460, status="met")],
         "walkway_calibration": [],
+        "walkway_bands": [],
         "walkway_forecast": [_exp("individual:d1", "the black dog", 460)],
         "walkway_watch_days": [{"days": 7}],
     }))

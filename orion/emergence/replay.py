@@ -20,6 +20,7 @@ from orion.emergence.model import EmergenceGraph
 from orion.emergence.projector import (
     BUS_WIRING_CYPHER,
     TURN_WINDOW_DAYS,
+    WRITTEN_BY_SQL,
     project_act_links,
     project_bus_synapse_edges,
     project_causal_geometry,
@@ -120,10 +121,10 @@ def build_replay_graph(*, days: int, falkor_host: str, falkor_port: int, wiki_di
     project_experience_edges(
         g,
         _run_readonly_json(
-            f"SELECT from_ref, to_ref, kind, weight, origin, observed_at "
-            f"FROM experience_edge "
-            f"WHERE observed_at > now() - interval '{interval}' AND origin = 'earned' "
-            f"ORDER BY observed_at DESC LIMIT 20000"
+            f"SELECT e.from_ref, e.to_ref, e.kind, e.weight, e.origin, {WRITTEN_BY_SQL}, e.observed_at "
+            f"FROM experience_edge e "
+            f"WHERE e.observed_at > now() - interval '{interval}' AND e.origin = 'earned' "
+            f"ORDER BY e.observed_at DESC LIMIT 20000"
         ),
     )
 

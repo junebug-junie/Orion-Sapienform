@@ -12,6 +12,9 @@ after --since (give the time the first pull request went live):
   refused     memories the validator refused because they gave somebody else's words to Juniper or Orion
   lost        "someone said" memories thrown away because episode_memory.said_by is missing. Must be 0
 
+When "no speaker" is not 0, find out which door or service sent the row. Never write juniper / assumed on it to make this
+check pass: that would be a guess, stored as if it were known.
+
 While nobody else has spoken, or no memory was kept or refused from their words, there is nothing to judge. That is
 never a pass: "no wrong memory" and "the rule never ran" are two different answers.
 
@@ -48,7 +51,7 @@ WITH cited AS (
   SELECT m.memory_id, bool_or({_SOMEBODY}) AS quotes_somebody, bool_or({words_are_junipers_sql('c')}) AS quotes_her
   FROM episode_memory m
   JOIN episode_memory_evidence e ON e.memory_id = m.memory_id AND e.verified AND e.source_kind = 'chat_prompt'
-  JOIN chat_history_log c ON c.correlation_id = e.source_id AND c.speaker IS NOT NULL
+  JOIN chat_history_log c ON c.id = e.source_id AND c.speaker IS NOT NULL
   WHERE m.voice IN ({_VOICES}) AND m.created_at >= '{{since}}'::timestamptz
   GROUP BY m.memory_id
 ), said AS (SELECT * FROM chat_history_log c WHERE c.created_at >= '{{since}}'::timestamptz AT TIME ZONE 'UTC')

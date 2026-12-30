@@ -67,6 +67,9 @@ SOURCES: tuple[tuple[str, str, Adapter], ...] = (
      "SELECT expectation_id, emitted_at, scored_at, status, confidence FROM vision_percept_expectation "
      "WHERE scored_at >= :since",
      adapters.percept_expectation),
+    ("street_band_forecast",
+     "SELECT forecast_id, issued_at, scored_at, status, p FROM street_band_forecast WHERE scored_at >= :since",
+     adapters.street_band),
     ("orion_ask",
      "SELECT ask_id, source_kind, status, answer, answer_detail, evidence_refs, created_at, answered_at "
      "FROM orion_ask WHERE answered_at >= :since AND status = 'answered' "

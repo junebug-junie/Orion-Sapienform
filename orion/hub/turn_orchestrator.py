@@ -2515,6 +2515,7 @@ async def _publish_unified_turn_chat_history(
                 memory_tier="ephemeral",
                 client_meta=dict(client_meta) if client_meta else None,
                 timestamp=user_sent_at,
+                turn_origin=turn_origin, source_label=source_label,
                 **reply_writer,
             )
         )
@@ -2525,7 +2526,7 @@ async def _publish_unified_turn_chat_history(
                 content=message.text, role="user", session_id=session, correlation_id=persist_id,
                 speaker=str(user_id or "user"), tags=[mode_tag], message_id=f"{message.id}:user",
                 memory_status="accepted", memory_tier="ephemeral", client_meta=dict(client_meta) if client_meta else None,
-                timestamp=message.said_at, **reply_writer))
+                timestamp=message.said_at, turn_origin=turn_origin, source_label=source_label, **reply_writer))
     envelopes.append(
         build_chat_history_envelope(
             content=response_text,

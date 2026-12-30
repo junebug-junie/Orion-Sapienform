@@ -1,8 +1,8 @@
 # Emergence Graph Backbone, Locked Door, and Scratch Wiki Integration
 
 **Date:** 2026-12-28
-**Status:** Swing 0 and Swing 1 shipped and verified live on 2026-12-29 (PR #6020, first live run `emg_20261229T175320Z_07828668`, `status='ok'`, `PASS on rest state >= 90% quiet`, `24.089s`; raw counts stay in closed tables). Swing 2 (locked door via `orion.dig emergence` -> Orion's Asking in Hub -> Approve -> sanitized `emergence_unlock` + `record:emergence_unlock:<id>` pursuit wake + Juniper `/emergence` telescope + FalkorDB blind-arm pre-write guard) is built in this branch. Storing `orion_emergence` in FalkorDB remains gated on closing the passwordless default login (issue #5268). Swing 3 (scratch wiki `kind:finding`, and the wiki read by the live projector) is built in this branch, not deployed. See "Scratch wiki extension" for where it differs from the first design.
-**Proposal mode:** memory, self-modeling, autonomy, and cognition-loop observation. Swings 0 and 1 are built in this branch (apply `manual_migration_emergence_v1.sql` and role grants before deploying `orion-durable-runs`; no live migration or restart has been run). Swings 2–3 are not wired yet.
+**Status (2026-12-30):** Swings 0 to 3 are built. Swing 1 is live since 2026-12-29 (PR #6020), Swing 2, the locked door, since 2026-12-30 (PR #6060), and Swing 3, findings and the live read of the scratch wiki, since 2026-12-30 (PR #6071; first run that read the wiki: `emg_20261230T193220Z_6eea396c`). PR #6076 replaces the "telescope" page of Swing 2 with stories, and stops counting links the house writes. Not built, on purpose: storing the graph in FalkorDB, which waits on issue #5268 and on something that reads it. Not measured: `counter_envelope_motif`. Raw counts stay in closed tables.
+**Proposal mode:** memory, self-modeling, autonomy, and cognition-loop observation.
 **Related specs:**
 - `docs/superpowers/specs/2026-12-25-orion-wiki-scratch-design.md` (Orion scratch wiki, PR #6007 skill pages)
 - `docs/superpowers/specs/2026-12-25-orion-pursuit-design.md` (Pursuits and pursuit arcs)
@@ -157,7 +157,7 @@ Swing 1 first wrote the whole graph to FalkorDB every 30 minutes. Orion's second
   - `config/integration/postgres_table_writers.yaml`: writer grants for `orion-durable-runs`.
   - `orion/sentience_striving_program/instruments.yaml`: `emergence_graph_backbone` entry laddering to O3.
   - Cognitive vs. physical separation: Causal Geometry `observed_only` leads tagged `domain_kind = "physical"`; cross-surface behavioral sightings tagged `domain_kind = "cognitive"`; `topic_foundry_model` normalized into `topic_foundry`.
-- **Swing 2 (future PR):** `emergence_unlock`, Hub Asking approve route → `orion_pursuit` bridge, Hub telescope panel.
+- **Swing 2 (built, PR #6060):** `emergence_unlock`, Hub Asking approve route → `orion_pursuit` bridge, Hub telescope panel.
 - **Swing 3 (built 2026-12-30):** `orion/dig/wiki.py` (`kind:finding`, `--from`), `orion/dig/brief.py`, `orion/emergence/projector.py`, `services/orion-durable-runs` (the wiki mount), `.agents/wiki/digs.md`.
 
 ---

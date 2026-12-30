@@ -128,6 +128,50 @@ def test_the_turn_event_is_right_when_the_message_says_otherwise(chat, turn_firs
     assert chat.row("c", SAID) == tuple(guest.values())
 
 
+HUB_CAR_CLIP = """
+import json
+from scripts.chat_history import build_chat_history_envelope, build_chat_turn_envelope
+same = dict(session_id="s", correlation_id="6f1d2c1e-0000-4000-8000-000000000001", turn_origin="car_voice", source_label="hub_orion")
+words = "My sister is selling her boat in Marlow."
+line = build_chat_history_envelope(content=words, role="user", speaker="user", **same)
+turn = build_chat_turn_envelope(prompt=words, response="Boats are a lot of work.", user_id=None, turn_id=same["correlation_id"], **same)
+print("OUT" + json.dumps([line.payload.model_dump(mode="json"), turn.payload.model_dump(mode="json")]))
+"""
+
+
+@pytest.mark.parametrize("turn_arrives", [True, False])
+def test_a_car_clip_from_hubs_envelope_to_a_refused_memory(chat, turn_arrives):
+    """Hub's own code builds the events, this service stores them, the distiller's own loader reads the row. Not here: the
+    car's socket, which sets turn_origin, and the bus."""
+    import json
+    import subprocess
+    import sys
+
+    from orion.memory.episode.distill import turns_from_rows
+    from orion.memory.episode.validate import validate_distillation
+    from orion.schemas.memory_episode import EpisodeDistillationV1
+
+    root = Path(__file__).resolve().parents[3]
+    ran = subprocess.run([sys.executable, "-c", HUB_CAR_CLIP], cwd=root / "services" / "orion-hub", text=True, capture_output=True,
+                         env={**os.environ, **{f"CHANNEL_{c}": "unused" for c in (
+                             "VOICE_TRANSCRIPT", "VOICE_LLM", "VOICE_TTS", "COLLAPSE_INTAKE", "COLLAPSE_TRIAGE")}, "PYTHONPATH": f"{root}:{root / 'services' / 'orion-hub'}"})
+    assert ran.returncode == 0, ran.stderr[-2000:]
+    line, turn = json.loads(next(x for x in ran.stdout.splitlines() if x.startswith("OUT"))[3:])
+    cid = turn["correlation_id"]
+    chat.migrate()
+    chat.message(cid, "user", line["content"], said=line["said"])
+    if turn_arrives:
+        chat.turn(cid, **{k: turn[k] for k in ("prompt", *SAID)})
+    assert chat.row(cid, SAID) == ("juniper", "assumed", "car")
+    columns = ("correlation_id", "prompt", "response", "created_at", *SAID)
+    turns = turns_from_rows([dict(zip(columns, chat.row(cid, columns)))])
+    memory = {"purpose": "happened", "voice": "juniper_said", "channel": "chat", "stakes": "low", "stakes_reason": "none",
+              "statement": "Juniper told me her sister is selling a boat.",
+              "evidence": [{"turn": "t1", "field": "prompt", "quote": "My sister is selling her boat"}]}
+    result = validate_distillation(EpisodeDistillationV1.model_validate({"memories": [memory]}), turns, episode_id="car")
+    assert result.memories == [] and [r.reason for r in result.rejections] == ["somebody_elses_words_labelled_as_junipers"]
+
+
 def test_a_row_from_before_the_columns_is_junipers(chat):
     chat.turn("old")
     chat.migrate()

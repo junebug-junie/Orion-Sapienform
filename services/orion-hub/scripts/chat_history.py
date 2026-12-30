@@ -241,13 +241,14 @@ def build_chat_history_envelope(
     timestamp: Optional[str] = None,
     reply_turn_id: Optional[str] = None,
     turn_origin: Optional[str] = None,
+    source_label: Optional[str] = None,
 ) -> ChatHistoryMessageEnvelope:
     """
     Construct a versioned chat history envelope with Orion's canonical bus schema.
 
     ``timestamp``: when the message was sent (ISO, UTC). None stamps it now, which is right for a reply that
     has just ended and wrong for the message that asked for it (issue #5797).
-    ``turn_origin``: as in ``build_chat_turn_envelope``; it tells the car's door from Hub's.
+    ``turn_origin`` and ``source_label``: as in ``build_chat_turn_envelope``; they tell the car and the game page from Hub.
     """
     normalized_reasoning_trace = _normalize_reasoning_trace(
         trace=reasoning_trace,
@@ -275,7 +276,8 @@ def build_chat_history_envelope(
         "reply_turn_id": reply_turn_id,
     }
     if role == "user":
-        payload_kwargs["said"] = said_at_door(source=None, prompt=content, turn_origin=turn_origin, client_meta=client_meta)
+        payload_kwargs["said"] = said_at_door(source=source_label, prompt=content, turn_origin=turn_origin,
+                                              client_meta=client_meta)
     if message_id:
         payload_kwargs["message_id"] = message_id
     if timestamp:

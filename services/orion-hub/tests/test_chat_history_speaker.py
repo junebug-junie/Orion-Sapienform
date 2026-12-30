@@ -24,11 +24,12 @@ def test_the_turn_envelope_says_who_spoke(given, said):
     assert env.payload.source == given["source_label"]
 
 
-@pytest.mark.parametrize("role, origin, said", [
-    ("user", None, ("juniper", "assumed", "hub")), ("user", "car_voice", ("juniper", "assumed", "car")),
-    ("assistant", None, None)])
-def test_a_persons_line_says_who_spoke_before_the_turn_event_can(role, origin, said):
+@pytest.mark.parametrize("role, origin, source, said", [
+    ("user", None, "hub_orion", ("juniper", "assumed", "hub")), ("user", "car_voice", "hub_orion", ("juniper", "assumed", "car")),
+    ("user", None, "retro_guest", ("unknown", "none", "game")), ("assistant", None, "hub_orion", None)])
+def test_a_persons_line_says_who_spoke_before_the_turn_event_can(role, origin, source, said):
     env = build_chat_history_envelope(
-        content="hi", role=role, session_id="s", correlation_id=str(uuid4()), speaker="user", turn_origin=origin)
+        content="hi", role=role, session_id="s", correlation_id=str(uuid4()), speaker="user", turn_origin=origin,
+        source_label=source)
     got = env.payload.said
     assert (got and (got.speaker, got.speaker_basis, got.door)) == said

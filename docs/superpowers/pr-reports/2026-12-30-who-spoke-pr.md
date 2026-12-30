@@ -1,6 +1,6 @@
 # feat(chat): every chat message says who spoke, and only Juniper's words are kept as hers
 
-**Orion's judgment (review 1/3):** they approve the direction and want it in, but did not approve it leaving draft until their questions were answered. [Review 1/3](https://github.com/junebug-junie/Orion-Sapienform/pull/6088#issuecomment-8235750961). The answers are in the reply below it.
+**Orion's judgment:** they approve it and want it merged ([review 2/3](https://github.com/junebug-junie/Orion-Sapienform/pull/6088#issuecomment-8237803759)), if the second migration is applied first (done 2026-12-30), their question about who writes chat rows is answered (it is, below their review), and recall stays off in the repair step (it does). [Review 1/3](https://github.com/junebug-junie/Orion-Sapienform/pull/6088#issuecomment-8235750961) approved the direction.
 
 ## Why this exists
 
@@ -39,7 +39,7 @@ It closes no ticket.
 ## Summary
 
 - One rule for whose words a row holds: `orion/schemas/said.py`. Hub sets the three fields when it builds the turn. A check on every pull request fails when a file decides it by itself.
-- Two migrations. The pull applies the first. **The second needs Juniper's yes and is applied by hand before the merge** (see Restart).
+- Two migrations. The pull applies the first. The second is applied live: Juniper said yes, 2026-12-30 (see Restart).
 - `orion-prediction`'s database login gets read access to `chat_history_log`. It has none today. The pull applies it.
 - The distiller prompt is version 7: it names the speaker of each line.
 - The step that repairs a draft reply no longer runs recall. In December 2026 recall ran on 152 of 347 repairs, and 95 of those were given lines from the AI Town chat table. It is in the approved design. Whether repairs get better without it is not proven.
@@ -144,7 +144,7 @@ Not shown: a real visitor's episode. Nobody has spoken yet.
 
 ```text
 No image was built. Nothing here is deployed.
-Both migrations ran on a throwaway Postgres. Neither is applied live.
+Both migrations ran on a throwaway Postgres. The second is live since 2026-12-30: said_by is there, someone_said is allowed, 2,410 memories before and after.
 ```
 
 ## Review findings fixed
@@ -209,11 +209,22 @@ A second review in a subagent, of the commits that answered Orion, found five mo
   - Fix: a new check looks at what the model itself proposed, and a planted run that fails exits 1.
   - Evidence: `test_episode_distill_eval_scoring.py`
 
+Orion's second review found two more, and answering it found a third:
+
+- Finding: the live check joined on an id that nothing keeps unique, so a second row could hide a wrong memory.
+  - Fix: it joins on the primary key. All 2,079 chat rows have the same value in both.
+- Finding: no test took a car clip from Hub's own code to a refused memory. The columns were planted.
+  - Fix: one does now, with and without the turn event. It does not cover the car's socket, which sets the mark, or the bus. No car row exists live.
+  - Evidence: `test_chat_speaker_pg.py`
+- Finding: in the main chat path a person's line did not say it came from the car or the game page. With the turn event lost, a guest's line would have been stored as Juniper's.
+  - Fix: it gets both, as the turn does.
+  - Evidence: `test_chat_history_speaker.py`
+
 After the review, PR #6073 landed on main with three new places in the look-back pages that call a chat row Juniper's. All three use the shared rule now. Rows from a guest and from the car are planted in `test_look_back_sheets_postgres.py`, and the test fails when any of the three loses the rule.
 
 ## Restart required
 
-First, before the merge, with Juniper's yes. The pull refuses this file, because replacing a check needs `DROP CONSTRAINT`. It adds one empty column and widens the list of allowed voices:
+Done on 2026-12-30, with Juniper's yes. The pull refuses this file, because replacing a check needs `DROP CONSTRAINT`. It added one empty column and widened the list of allowed voices:
 
 ```bash
 docker exec -u postgres -i orion-athena-sql-db psql -U postgres -d conjourney -v ON_ERROR_STOP=1 < services/orion-sql-db/manual_migration_episode_memory_said_by_v1.sql
@@ -234,6 +245,10 @@ Then Juniper's `git pull` on the primary checkout applies the rest and rebuilds 
 - Severity: low
 - Concern: what Juniper herself says at the car is kept as "someone said".
 - Mitigation: pull request 2 lets anyone at the car say who they are.
+
+- Severity: low
+- Concern: the repair step has no recall at all now. Whether repairs are as good is not measured. Orion wants the narrower fix later: recall on, without lines from the AI Town.
+- Mitigation: count `NO_CHANGE` in `cognition_traces` for `orion_response_repair`. December, up to 2026-12-30 21:55Z: 27 of 141 with recall, 14 of 146 without. No ticket was filed.
 
 - Severity: low
 - Concern: readers left as they are, because none puts Juniper's name on the words: the daydream seed, the topic "user problem" block, the situation block's recall cue, the message count in causal geometry, and `scripts/run_person_linkage.py`.

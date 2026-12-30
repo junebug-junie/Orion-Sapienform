@@ -29,7 +29,8 @@ def _context(route: str | None) -> dict:
 
 
 def test_only_the_route_differs_between_the_lanes():
-    normal, fast = _context(None), _context("quick_turn")
-    assert fast.pop("llm_route") == "quick_turn"
-    assert "llm_route" not in normal
+    normal, fast = _context(None), _context("thin_turn")
+    assert fast.pop("llm_route") == "thin_turn"
+    assert fast.pop("gateway_read_timeout_sec") == 60.0    # how long, not what: no longer than Hub waits
+    assert "llm_route" not in normal and "gateway_read_timeout_sec" not in normal
     assert fast == normal

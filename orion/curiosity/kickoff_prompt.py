@@ -1268,6 +1268,7 @@ def _write_section(*, own_graph: str, run_id: str, max_hops: int) -> list[str]:
 
 
 def _outcome_section(*, run_id: str, focus: bool = False, can_ask_juniper: bool = False,
+                     can_guess: bool = False, can_take: bool = False,
                      readable_tables: Sequence[str] = ()) -> list[str]:
     """How a decision made inside the turn crosses back out of it.
 
@@ -1278,7 +1279,7 @@ def _outcome_section(*, run_id: str, focus: bool = False, can_ask_juniper: bool 
     ``focus``: this run was shown a focus Orion queued (orion.curiosity.focus), so the node also
     carries ``focus_disposition``, and writing none is recorded as unknown, not explored.
     """
-    from orion.curiosity.ask_juniper import ASKING, OUTCOME_LINES
+    from orion.curiosity.ask_juniper import ASKING, GUESS_LINES, GUESSING, OUTCOME_LINES, TAKING, TOOK_LINES
 
     lines = [
         "LAST, IF YOU WANT EITHER OF THESE. Two decisions are yours and only "
@@ -1294,6 +1295,10 @@ def _outcome_section(*, run_id: str, focus: bool = False, can_ask_juniper: bool 
         lines.append('      t.focus_disposition = "<explored | set_aside: why not>",')
     if can_ask_juniper:
         lines += OUTCOME_LINES
+        if can_guess:
+            lines += GUESS_LINES
+    if can_take:
+        lines += TOOK_LINES
     lines += [
         "      t.continue_line = true,   // open the next run on this instead of a cold menu",
         '      t.continue_note = "what I still do not know and want to keep pulling on",',
@@ -1322,6 +1327,10 @@ def _outcome_section(*, run_id: str, focus: bool = False, can_ask_juniper: bool 
         ]
     if can_ask_juniper:
         lines += ASKING
+        if can_guess:
+            lines += GUESSING
+    if can_take:
+        lines += TAKING
     return lines + [
         "If you set reach_out, you are not writing the message. A separate turn "
         "composes it later and can still decide the moment is wrong -- Juniper "
@@ -1614,6 +1623,7 @@ def build_kickoff_prompt(
     juniper_answers: Sequence = (),
     juniper_cards: Sequence = (),
     ask_juniper_enabled: bool = False,
+    juniper_guess_enabled: bool = False,
     now=None,
     prior_finding_bets: Sequence = (),
     readable_tables: Sequence[str] = (),
@@ -1631,6 +1641,7 @@ def build_kickoff_prompt(
 
     ``juniper_answers``: rows from ``orion_ask`` (Hub claims them for this run): what came of earlier questions for
     her. ``juniper_cards``: ids and statuses of the cards of the last 30 days. ``ask_juniper_enabled``: a run that began from a reverie question may ask her one.
+    ``juniper_guess_enabled``: such a run may also guess her answer, and a run shown an answer may write what it took from it.
 
     ``consult_outcomes``: rows from ``orion_consult`` (Hub claims them for this run): consults with
     Claude that ended since the last run, and Juniper's answers to their briefs. Writable graph only.
@@ -1736,7 +1747,8 @@ def build_kickoff_prompt(
             lines += _role_and_help_section(own_graph=own_graph, run_id=run_id)
             lines += _review_role_section(run_id=run_id)
         lines += _outcome_section(run_id=run_id, focus=writable and focus is not None,
-                                  can_ask_juniper=can_ask_juniper,
+                                  can_ask_juniper=can_ask_juniper, can_guess=can_ask_juniper and juniper_guess_enabled,
+                                  can_take=juniper_guess_enabled and any(a.get("status") == "answered" for a in juniper_answers),
                                   readable_tables=readable_tables)
 
     lines += _prior_finding_bets_section(prior_finding_bets)

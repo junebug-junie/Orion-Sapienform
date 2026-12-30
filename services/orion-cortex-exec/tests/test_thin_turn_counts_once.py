@@ -21,7 +21,7 @@ from test_router_autonomy_payload_export import _request
 
 THIN, CHAT = "00000000-0000-4000-8000-0000000000a1", "00000000-0000-4000-8000-0000000000c1"
 SOURCE = ServiceRef(name="x", version="0", node="n")
-ROUTES = pytest.mark.parametrize("route,thin", [("quick_turn", True), (None, False)])
+ROUTES = pytest.mark.parametrize("route,thin", [("thin_turn", True), (None, False)])
 
 
 @pytest.fixture(autouse=True)

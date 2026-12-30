@@ -790,6 +790,7 @@ GENERIC_OK: dict[str, str] = {
     "expectation_result": _GENERIC,
     "name_told": "the row itself (temporal_self_event) holds the name, camera, visit and belief id; the corr: hop opens the turn that carried it",
     "name_correction": _GENERIC,
+    "who_told": _GENERIC,
     "orion_want": _GENERIC,  # issue #4693: one act on one of Orion's wants
     "replica_thought": _GENERIC,
     "exploration_finding": "source row is exploration_finding by finding_id (things, evidence_refs, measure); its look is orion_scope.scout_look",

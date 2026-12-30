@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+<title>Questions between us</title>
+<style>
+:root {
+  color-scheme: light dark;
+  --plane: #f9f9f7; --surface: #ffffff; --ink: #0b0b0b; --ink-2: #52514e; --line: #c3c2b7; --no: #b3261e; --blue: #1f5fae; --warm: #8a5a00;
+}
+@media (prefers-color-scheme: dark) {
+  :root { --plane: #0d0d0d; --surface: #1a1a19; --ink: #ffffff; --ink-2: #c3c2b7; --line: #4a4a46; --no: #ff9b94; --blue: #7ab3f5; --warm: #fcd34d; }
+}
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+html { -webkit-text-size-adjust: 100%; }
+body { margin: 0; background: var(--plane); color: var(--ink); font: 17px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; }
+main { max-width: 680px; margin: 0 auto; padding: 12px 14px calc(24px + env(safe-area-inset-bottom)); }
+h1 { font-size: 24px; margin: 4px 0 6px; }
+h2 { font-size: 19px; margin: 0 0 8px; overflow-wrap: anywhere; }
+h3 { font-size: 14px; margin: 14px 0 4px; color: var(--ink-2); font-weight: 600; }
+p { margin: 0 0 8px; overflow-wrap: anywhere; }
+a { color: var(--blue); }
+.quiet { color: var(--ink-2); font-size: 15px; }
+.words { white-space: pre-wrap; overflow-wrap: anywhere; }
+.card { background: var(--surface); border: 1px solid var(--line); border-radius: 16px; padding: 14px; margin: 12px 0; }
+.guesses { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+@media (max-width: 520px) { .guesses { grid-template-columns: 1fr; } }
+.guess { border: 1px solid var(--line); border-radius: 12px; padding: 10px 12px; text-align: left; width: 100%; overflow-wrap: anywhere; }
+.guess.closer { border-color: var(--warm); border-width: 2px; }
+.who { display: block; color: var(--ink-2); font-size: 14px; }
+button, textarea { font: inherit; color: var(--ink); background: var(--surface); border: 1px solid var(--line); border-radius: 12px; }
+button { min-height: 48px; padding: 8px 14px; cursor: pointer; touch-action: manipulation; }
+button:disabled { opacity: .55; }
+button:focus-visible, textarea:focus-visible, a:focus-visible { outline: 3px solid var(--blue); outline-offset: 2px; }
+textarea { width: 100%; min-height: 96px; padding: 10px 12px; }
+.row { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+.danger { border-color: var(--no); color: var(--no); }
+.error { color: var(--no); font-weight: 600; }
+.error:empty { display: none; }
+</style>
+</head>
+<body>
+<main>
+<p><a href="/">Back to Hub</a></p>
+<h1>Questions between us</h1>
+<p class="quiet">What Orion asked you, what you said, and what they made of it. You can correct Orion, or have the whole exchange forgotten.</p>
+<div id="betweenUsRoot"><p>Loading…</p></div>
+</main>
+<script src="/static/js/between-us.js?v={{HUB_UI_ASSET_VERSION}}"></script>
+</body>
+</html>

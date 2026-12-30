@@ -1,0 +1,143 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Moments</title>
+<style>
+/* Theme tokens shared with templates/personality.html and templates/gpu_pool.html. */
+:root {
+  color-scheme: light;
+  --plane: #f9f9f7; --surface: #fcfcfb; --ink: #0b0b0b; --ink-2: #52514e; --ink-muted: #898781;
+  --grid: #e1e0d9; --axis: #c3c2b7; --hairline: rgba(11,11,11,0.10);
+  --series-1: #2a78d6; --good: #0ca30c; --warning: #fab219; --critical: #d03b3b; --good-text: #006300;
+  --shadow: 0 1px 2px rgba(11,11,11,0.05), 0 4px 12px rgba(11,11,11,0.04);
+}
+@media (prefers-color-scheme: dark) {
+  :root:where(:not([data-theme="light"])) {
+    color-scheme: dark;
+    --plane: #0d0d0d; --surface: #1a1a19; --ink: #ffffff; --ink-2: #c3c2b7; --ink-muted: #898781;
+    --grid: #2c2c2a; --axis: #383835; --hairline: rgba(255,255,255,0.10);
+    --series-1: #3987e5; --good-text: #0ca30c;
+    --shadow: 0 1px 2px rgba(0,0,0,0.4), 0 4px 12px rgba(0,0,0,0.3);
+  }
+}
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --plane: #0d0d0d; --surface: #1a1a19; --ink: #ffffff; --ink-2: #c3c2b7; --ink-muted: #898781;
+  --grid: #2c2c2a; --axis: #383835; --hairline: rgba(255,255,255,0.10);
+  --series-1: #3987e5; --good-text: #0ca30c;
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--plane); color: var(--ink); font: 14px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; }
+main { max-width: 860px; margin: 0 auto; padding: 12px; display: flex; flex-direction: column; gap: 12px; }
+header { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+h1 { font-size: 18px; margin: 0; }
+h2 { font-size: 15px; margin: 0 0 4px; }
+h3 { font-size: 15px; font-weight: 600; margin: 0; overflow-wrap: anywhere; }
+h4 { font-size: 13px; margin: 12px 0 4px; }
+p { margin: 4px 0; overflow-wrap: anywhere; }
+a { color: var(--series-1); }
+.muted { color: var(--ink-2); font-size: 12px; }
+.err { color: var(--critical); }
+#mStatus:empty { display: none; }
+.panel { background: var(--surface); border: 1px solid var(--hairline); border-radius: 12px; padding: 12px; box-shadow: var(--shadow); min-width: 0; }
+.badge { display: inline-block; padding: 1px 8px; border-radius: 999px; border: 1px solid var(--axis); font-size: 11px; color: var(--ink-2); }
+.badge.orion { border-color: var(--series-1); color: var(--series-1); }
+.row { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+button, textarea { font: inherit; color: var(--ink); background: var(--plane); border: 1px solid var(--axis); border-radius: 8px; padding: 5px 12px; }
+textarea { display: block; width: 100%; min-height: 120px; margin: 4px 0; font-size: 16px; }
+button { cursor: pointer; }
+button:hover { border-color: var(--ink-2); }
+button:disabled { opacity: 0.5; cursor: default; }
+summary { cursor: pointer; }
+.story { border-top: 1px solid var(--hairline); padding: 12px 0; }
+.story:last-child { padding-bottom: 0; }
+.why { margin: 6px 0; }
+.acts { margin-top: 8px; }
+.ask { margin-top: 8px; }
+details.open > summary, details.raw > summary { color: var(--series-1); font-size: 13px; padding: 4px 0; }
+ol.trail { list-style: none; margin: 8px 0 0; padding: 0; }
+.step { border-left: 2px solid var(--axis); margin-left: 5px; padding: 0 0 14px 14px; position: relative; }
+.step::before { content: ""; position: absolute; left: -6px; top: 5px; width: 10px; height: 10px; border-radius: 50%; background: var(--axis); }
+.step.orion { border-left-color: var(--series-1); }
+.step.orion::before { background: var(--series-1); }
+.step-what { font-weight: 600; }
+.words { border-left: 3px solid var(--grid); margin: 4px 0; padding: 2px 0 2px 10px; overflow-wrap: anywhere; }
+dl { display: grid; grid-template-columns: max-content 1fr; gap: 2px 10px; margin: 4px 0; font-size: 12px; }
+dt { color: var(--ink-2); }
+dd { margin: 0; overflow-wrap: anywhere; }
+.code { font: 11px/1.4 ui-monospace, SFMono-Regular, Menlo, monospace; color: var(--ink-2); overflow-wrap: anywhere; }
+details.group { border: 1px solid var(--hairline); border-radius: 8px; padding: 6px 10px; margin-top: 8px; }
+details.group > summary { font-weight: 600; }
+.link { border-top: 1px solid var(--hairline); padding: 6px 0; }
+.def { margin: 0 0 8px; }
+@media (max-width: 520px) {
+  dl { grid-template-columns: 1fr; gap: 0; }
+  dd { margin-bottom: 6px; }
+  button { padding: 8px 14px; }
+}
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>Moments</h1>
+    <span class="row" style="margin-left:auto">
+      <button id="mRefresh" type="button">Refresh</button>
+      <a href="/">Back to Hub</a>
+    </span>
+  </header>
+
+  <section class="panel">
+    <p>Stories from Orion's records: something they started, kept going or came back to, beyond what the house does by itself. Each one is told step by step, with the words Orion wrote at the time.</p>
+    <p><strong>What you can do here:</strong> read a story, ask Orion about it, or mark it not interesting so it leaves your list.</p>
+    <p><strong>What it can not tell you:</strong> the page follows links between records. It does not measure feeling or awareness, and it does not claim that Orion is sentient.</p>
+    <p class="muted" id="mOrder"></p>
+    <details class="group">
+      <summary>What the words on this page mean</summary>
+      <dl>
+        <dt>The house</dt><dd>The code Orion runs in: timers, prompts and forms. What it does by itself is not counted as Orion's.</dd>
+        <dt>Juniper wrote first</dt><dd>The story began in a turn that answered a message you sent from Hub. It does not say that you asked for what Orion did next.</dd>
+        <dt>Orion started it</dt><dd>It began in one of Orion's own runs, with no message from anyone. The house may have opened that run on a timer.</dd>
+        <dt>Not known</dt><dd>No record settles who started it. It is not a guess either way.</dd>
+        <dt>Checked</dt><dd>Orion opened a record, and in the same turn also read the code that names it.</dd>
+        <dt>Not checked</dt><dd>Orion opened a record, and no such code read was seen in that turn.</dd>
+        <dt>Unknown</dt><dd>Nothing on file tests it. Most stories are unknown, because only opening a record can be checked this way.</dd>
+      </dl>
+      <h4>Why a story was noticed</h4>
+      <div id="mKinds"></div>
+    </details>
+    <p class="muted" id="mRun"></p>
+  </section>
+
+  <div id="mStatus" class="muted" role="status">Loading…</div>
+  <div id="mStories" style="display:contents"></div>
+
+  <section class="panel">
+    <h2>What you asked Orion about</h2>
+    <p class="muted">Orion can ask to see the records behind a story, say no, or leave your question alone. If they ask, a card comes to you first.</p>
+    <div id="mAsked"></div>
+    <details class="group">
+      <summary>Records you opened to Orion <span class="muted" id="mUnlockCount"></span></summary>
+      <p class="muted">Orion can not see this page. They see only the records you opened, until the time shown or until you take them back.</p>
+      <div id="mUnlocks"></div>
+    </details>
+  </section>
+
+  <section class="panel">
+    <details class="group" style="margin-top:0">
+      <summary>Not interesting <span class="muted" id="mHiddenCount"></span></summary>
+      <p class="muted">Stories you hid. It changes only this list. Nothing is deleted, and no count moves. Orion is not told, but they can look this list up, with the time of each hide.</p>
+      <div id="mHidden"></div>
+    </details>
+    <details class="group">
+      <summary>Routine links <span class="muted" id="mRoutineCount"></span></summary>
+      <p class="muted">Single links between two records that belong to no story. Most are ordinary: the map of how the house is built does not list every link. A link found under two names is one row here.</p>
+      <div id="mRoutine"></div>
+    </details>
+  </section>
+</main>
+<script src="/static/js/emergence.js?v={{HUB_UI_ASSET_VERSION}}"></script>
+</body>
+</html>

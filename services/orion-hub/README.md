@@ -5511,6 +5511,31 @@ Unset URL is a 503; upstream down, timed out, 5xx or non-JSON is a 502 naming th
 - **Records.** Outreach `grounding_summary` records `personality_cue`, `personality_cue_ids` and `personality_cue_skip`: node ids only, never the text. Each read writes one log line: `curiosity_personality_cue run=<id> rendered=… ids=… skip=…` or `endogenous_outreach_personality_cue rendered=… ids=… skip=…`.
 - **Code.** `scripts/personality_cue_reader.py`.
 
+## Moments page (Orion's stories, 2026-12-30)
+
+`/emergence` (Hub's **Moments** link) tells stories from Orion's own records: a want, the pursuit it became, its steps, how it
+ended. It opens with what the page is and what Juniper can do there. It replaces the "telescope", a list of raw sightings.
+
+- **What a story is.** `orion/emergence/moments.py` groups the sightings of the newest complete projector run that share a
+  pursuit, a want, a question, a page or a turn. No model and no score. Three groups, in this order: Orion carried something on;
+  Orion came back to something an hour or more later; Orion looked at the source. In a group, stories of a day or longer come
+  first, then the newest. The page states this rule (`ORDER_RULE`), and the tests hold it.
+- **Routine links.** A sighting with no story goes under "Routine links", folded, one row per link.
+- **Who started it.** "Juniper wrote first" and "Orion started it" need a turn record that says so. Everything else is "not known", research runs too: some of those take up a question of hers.
+- **Definitions** of each group and kind (what it means, why it matters, what it does not prove) are in `GROUPS` and `KINDS`,
+  and a new sighting kind without one fails a test.
+- **Ask Orion about this** posts to `/api/emergence/invitations`, as before, with a plain note that can be edited. Orion may decline.
+- **Not interesting** posts `{"keys": [...], "hidden"}` to `/api/emergence/moments/hide`. It writes `emergence_moment_hidden`
+  (`manual_migration_emergence_moment_hidden_v1.sql`), and it can be undone on the page. The page sends every want and pursuit in the story (`hide_as`), because the story's key changes
+  when a new pursuit joins. A story with several wants stays hidden only while each is hidden. It hides the story for her only: it changes no count,
+  and nothing puts it in front of Orion. They can look it up as `orion_readonly` (Juniper, 2026-12-30), and the page says so. One press writes
+  one row per name of the story, all with the same `hidden_at`, and a later press adds its own rows; showing the story again closes that row. Without the table or its grant the page still loads and says that hiding is not available yet.
+- **Reads.** `GET /api/emergence/moments` reads by id only what the sightings name, with row limits and an 8 s limit per statement
+  (`scripts/emergence_moments.py`). Blind rows are left out, and every stored word goes through the same unblinding as an unlock.
+- Code: `scripts/emergence_routes.py`, `templates/emergence.html`, `static/js/emergence.js`. Tests: `tests/test_emergence_routes.py`,
+  `tests/test_emergence_routes_pg.py`, `tests/test_emergence_moments_browser_smoke.py` (Chromium, Firefox, WebKit),
+  `orion/emergence/tests/test_moments.py`.
+
 ## GPU leases (lend cards in orion-gpu-pool)
 
 The **GPU leases** button in the composer control strip opens a small modal with one switch per

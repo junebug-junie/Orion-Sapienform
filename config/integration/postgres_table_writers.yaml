@@ -1488,6 +1488,11 @@ services:
       privileges: [INSERT, UPDATE, SELECT]
       ref: services/orion-hub/scripts/emergence_routes.py
       primary_basis: migration REQUIRED-BY
+    # Stories Juniper hid on her /emergence page. Orion may look them up (Juniper, 2026-12-30).
+    - name: public.emergence_moment_hidden
+      privileges: [INSERT, UPDATE, SELECT]
+      ref: services/orion-hub/scripts/emergence_routes.py
+      primary_basis: migration REQUIRED-BY
     - name: public.emergence_unlock
       privileges: [INSERT, UPDATE, SELECT]
       ref: services/orion-hub/scripts/emergence_routes.py

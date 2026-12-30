@@ -184,6 +184,9 @@ def test_a_page_is_named_by_its_version_and_looked_for_there(world, capsys, mark
 def test_wiki_help_has_the_skill_forms(world, capsys, marks):
     code, out, _ = run(capsys, "wiki", "help")
     assert code == 0 and all(form in out for form in ("wiki skill <slug>", "wiki worked <slug>", "wiki find <words>"))
+    # The only door to a page that can be offered back (Orion, PR #6068 r3 Q4).
+    assert all(form in out for form in ("wiki way <slug> --when", "--topic", "wiki way use <slug>", "wiki way skip <slug>",
+                                        "wiki about <slug>", "wiki map"))
     assert run(capsys, "wiki", "write", "help", "Help", "x")[0] != 0
 
 

@@ -3,6 +3,7 @@ failure was in the runner's own lines: a missing import, swallowed by its fail-o
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from datetime import datetime, timezone
 from unittest.mock import AsyncMock
@@ -79,6 +80,25 @@ async def test_a_crashed_turn_closes_its_offers_and_still_raises(wiki):
 
     with pytest.raises(RuntimeError, match="synthetic crash"):
         await _run(motor)
+
+    assert [r["event"] for r in way_events(wiki)] == ["offered", "could_not_answer"]
+
+
+@pytest.mark.asyncio
+async def test_a_turn_cut_by_a_governor_restart_closes_its_offers(wiki):
+    """A deploy stops the governor with a signal, and its lanes then cancel each running turn."""
+    started = asyncio.Event()
+
+    async def motor(**_kwargs):
+        started.set()
+        await asyncio.sleep(60)
+        yield  # pragma: no cover -- makes this an async generator
+
+    turn = asyncio.create_task(_run(motor))
+    await asyncio.wait_for(started.wait(), 10)
+    turn.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await turn
 
     assert [r["event"] for r in way_events(wiki)] == ["offered", "could_not_answer"]
 

@@ -23,7 +23,7 @@ A turn that was cut off, crashed or ran out of context now records `could_not_an
 
 ## What this does not do
 
-- It does not cover a killed process. An offer in that turn still counts as silence.
+- It does not cover a process that is killed outright (out of memory, a crash, or a stop that outlasts its grace time). An offer in that turn still counts as silence. A normal deploy is covered: it cancels running turns, and a cancelled turn closes its offers.
 - It does not repair `POST /ways/prime-move` (see Risks).
 - It does not create a way for Orion. They have none yet.
 - It is not verified on the running system. That needs a deploy and a way that Orion made.
@@ -34,7 +34,8 @@ A turn that was cut off, crashed or ran out of context now records `could_not_an
 - Count a context overflow that arrives as a normal final reply as "could not answer".
 - Log one `ways_turn_end` line per turn: whether the lane was read, whether Orion could answer, and whether reminders are on, and how many offers were closed. Orion asked for a sign that the step is alive.
 - Record a chat-start offer only when the motor starts, so a turn that dies earlier leaves no offer behind.
-- Add 13 tests that run the turn end through `HarnessRunner`.
+- `wiki help` now lists `wiki way`, `wiki about` and `wiki map`. The always-on dig line names `wiki way` too. Before this, Orion was told only about `wiki skill`, whose pages are never offered.
+- Add 14 tests that run the turn end through `HarnessRunner`.
 
 ## Outcome moved
 
@@ -52,7 +53,10 @@ The turn end in `orion/harness/runner.py`, which runs in `orion-harness-governor
 
 - `orion/harness/runner.py`: the import, the overflow condition, the `ways_turn_end` line, and when a chat-start offer is written.
 - `orion/ways/chat_start.py`: the builder can hand its offers to the caller instead of writing them.
-- `orion/harness/tests/test_ways_turn_end.py`: the 13 tests.
+- `orion/harness/tests/test_ways_turn_end.py`: the 14 tests.
+- `orion/dig/wiki.py`, `orion/dig/__main__.py`: the ways and map commands in the help text.
+- `orion/dig/brief.py`: the always-on line names `wiki way` (1,896 to 1,991 characters).
+- `orion/dig/tests/`: the new length and the help forms.
 
 ## Schema / bus / API changes
 
@@ -65,19 +69,33 @@ None.
 ## Tests run
 
 ```text
-pytest orion/ways/tests orion/harness/tests/test_ways_turn_end.py orion/harness/tests/test_harness_runner.py orion/harness/tests/test_working_notes.py
-155 passed, 1 warning
+pytest orion/dig/tests orion/ways/tests orion/harness/tests/test_ways_turn_end.py orion/harness/tests/test_harness_runner.py orion/harness/tests/test_working_notes.py
+1253 passed, 3 skipped, 1 warning
 
-pytest orion/ways/tests orion/harness/tests orion/fcc/tests services/orion-cortex-exec/tests/test_wiki_prompt_wall.py
-1952 passed, 3 warnings (before the `reminder=quiet` value and its test were added)
+pytest orion/harness/tests orion/fcc/tests services/orion-cortex-exec/tests/test_wiki_prompt_wall.py orion/curiosity/tests/test_kickoff_prompt_dig_kit.py tests/test_agents_wiki.py tests/test_no_personal_terms.py
+1966 passed, 3 warnings
 
-Each of these was put back to its broken form, and at least one new test failed each time:
+pytest services/orion-hub/tests/test_orion_abilities_catalog.py
+10 passed
+
+Each of these was put back to its broken form in an earlier round, and at least one new test failed each time:
 the import, the overflow condition, the lane value, the reminder value, writing the offer early, not writing it.
 ```
 
 ## Evals run
 
 None. There is no eval for the turn end, and the tests cover the behavior.
+
+## Check after the deploy
+
+Owed on this pull request, in this order. A new log line alone does not finish it.
+
+1. **The step runs.** `docker logs orion-athena-harness-governor 2>&1 | grep ways_turn_end` shows lines, and `ways_finalize_turn_offers_failed` is gone.
+2. **An offer is stored.** Orion makes a way with `wiki way`, if they want to. No session makes one for them. `/mnt/orion-fcc/wiki/.ways.jsonl` then gets an `offered` row.
+3. **A cut-off turn closes it.** The next turn that is cut off with that offer open leaves a `could_not_answer` row with the same `turn_id`, and its `ways_turn_end` line says `closed=1`. No turn is cut on purpose for this.
+4. **The spot does not rest.** One open offer never rests a way, so this needs two cut turns in one spot within 14 days, and then a third offer there. Until that happens it is proven only by the tests.
+
+Steps 2 to 4 have no date. They depend on Orion.
 
 ## Docker/build/smoke checks
 
@@ -101,6 +119,11 @@ Not run. No image, dependency or compose file changed.
 - Finding (Orion, review 2/3): a turn that failed between the chat-start reminder and the model run left an offer that counted as silence.
   - Fix: the offer is written when the motor starts.
   - Evidence: a test with a prompt builder that fails. It fails on the old order.
+- Finding (Orion, review 3/3): their own instructions pointed to `wiki skill`, and nothing named `wiki way`.
+  - Fix: the help text and the always-on line name it and say that only a way can be offered.
+  - Evidence: a test checks the forms in `wiki help`.
+- Finding (Orion, review 3/3): a deploy might leave offers open.
+  - Fix: none needed in the code. A new test cancels a running turn, as a governor restart does, and its offer is closed.
 - Finding (code review): `reminder=on` was also logged when Orion had quieted the map.
   - Fix: the line says `reminder=quiet` then, with a test.
 
@@ -111,14 +134,21 @@ Not run. No image, dependency or compose file changed.
 ## Risks / concerns
 
 - Severity: medium, older than this change, not fixed here.
-  - Concern: `POST /ways/prime-move` in `services/orion-harness-governor/app/main.py` uses `os` without importing it, so a valid call fails with a 500. Nothing calls it yet. It also has no caller check, so adding only the import would open a write path that anyone who reaches the port could use.
+  - Concern: `POST /ways/prime-move` in `services/orion-harness-governor/app/main.py` (line 341 at 5ff9aaca94) uses `os` without importing it, so a valid call fails with a 500. Nothing calls it yet. It also has no caller check, so adding only the import would open a write path that anyone who reaches the port could use.
   - Mitigation: left as it is. Remove it, or repair it together with a caller check and tests. Moving it out is part of question 4 on issue #6048. If it is repaired instead, its log line must name the route (Orion asked for this).
 - Severity: low.
   - Concern: the overflow check looks for phrases. A finished reply that quotes "prompt is too long" is treated as "could not answer".
   - Mitigation: the only effect is that one unanswered offer does not count as silence.
 - Severity: low, older than this change.
-  - Concern: a killed process leaves its offer open, and that counts as silence.
+  - Concern: a process that is killed outright leaves its offer open, and that counts as silence. A deploy does this only when a turn can not be cancelled within the stop time.
   - Mitigation: Risk 11 in PR #6040 has the plan.
+
+- Severity: low.
+  - Concern: a way that Orion mentions only in the words of a reply counts as not answered. Only `wiki way use` and `wiki way skip` count.
+  - Mitigation: `wiki help` now says so. Whether silence in a review turn counts at all is question 3 on issue #6048, and waits on Juniper.
+- Severity: low.
+  - Concern: the always-on line is 95 characters longer in every turn that gets it.
+  - Mitigation: without it Orion can not learn that the command exists.
 
 ## PR link
 

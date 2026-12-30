@@ -21,7 +21,8 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from orion.body_atlas.capacities import CapacityReadingV1
+from orion.body_atlas.cache_read import CachedCapacitiesV1, CachedRoleV1, CachedWordsV1
+from orion.body_atlas.capacities import CapacityReadingV1, RoleEvidenceV1
 from orion.body_atlas.model import BodyAtlasV1, OrganV1, PartV1
 from orion.body_atlas.names import CARRY_MIN_OVERLAP
 from orion.body_atlas.organ_ids import OrganIdV1
@@ -48,7 +49,12 @@ JOB_TO_CAP = {
 }
 ALLOWED_FACT_KEYS = frozenset({
     "kind", "status", "member_count", "host", "live", "placement", "job", "gap_id",
+    # who says a part holds its jobs ("S2 by rule, S5 by Orion's checked claim"); a rule's candidates, which hold
+    # nothing; when Orion wrote the words the node wears; and that a line rests on a declared list alone
+    "held_by", "candidates", "written_at", "evidence",
 })
+STRENGTH_WORDS = {"rule": "by rule", "confirmed": "confirmed by Juniper", "claimed": "by Orion's checked claim"}
+_STRENGTH_ORDER = ("rule", "confirmed", "claimed", "candidate")
 CARRIED_CUTOVER_DATE = "2026-11-15"
 MAX_FLOW_EDGES = 24
 MAX_MEMBER_NODES = 36
@@ -137,9 +143,18 @@ class BodyLensV1(BaseModel):
     counts: list[CountV1] = Field(default_factory=list)
     unread: list[UnreadV1] = Field(default_factory=list)
     stale: list[dict[str, str]] = Field(default_factory=list)
+    unchecked: list[dict[str, str]] = Field(default_factory=list)  # failed on a read with a blind spot: not STALE
+    unworn_names: list[dict[str, Any]] = Field(default_factory=list)  # organs rung: names no organ wears now
+    day_note: str = ""  # one earlier day on its own: what that day could not read
     gone: list[str] = Field(default_factory=list)
     born: list[str] = Field(default_factory=list)
     inferred_matches: list[InferredMatchV1] = Field(default_factory=list)
+    # time projection: a gone organ id -> the live organs its parts went to (a split or a merge), from the same
+    # member overlap ``reminiscence.body_diff`` reads. Empty when the parts left the body or are single parts now.
+    related: dict[str, list[str]] = Field(default_factory=dict)
+    # time projection over the archive: sources read on only one of the two days. What such a source shows can look
+    # born or gone when only the reader changed.
+    reader_change: list[UnreadV1] = Field(default_factory=list)
     note: str = ""
 
 
@@ -289,15 +304,76 @@ def _visible_parts(atlas: BodyAtlasV1, *, focus_id: str | None) -> list[PartV1]:
     return out
 
 
-def _capacity_holders(reading: CapacityReadingV1 | None) -> dict[str, list[str]]:
-    holders: dict[str, list[str]] = {cap: [] for cap in CAP_IDS}
+CapacityLike = CapacityReadingV1 | CachedCapacitiesV1
+
+
+def role_rows(reading: CapacityLike | None) -> list[RoleEvidenceV1 | CachedRoleV1]:
+    """One row per (part, job), the strongest word winning: a rule, then Juniper's confirmation, then Orion's checked
+    claim, then a bare candidate. Any other shape is refused: it would read as "nobody holds anything"."""
     if reading is None:
-        return holders
-    for role in reading.roles:
-        cap = JOB_TO_CAP.get(role.role)
-        if cap and role.part_id not in holders[cap]:
-            holders[cap].append(role.part_id)
+        return []
+    if isinstance(reading, CapacityReadingV1):
+        rows = [*reading.roles, *reading.confirmed, *reading.claimed]
+    elif isinstance(reading, CachedCapacitiesV1):
+        rows = list(reading.roles)
+    else:
+        raise LensError(f"not a capacity reading: {type(reading).__name__}")
+    best: dict[tuple[str, str], RoleEvidenceV1 | CachedRoleV1] = {}
+    for r in rows:
+        key = (r.part_id, r.role)
+        if key not in best or _STRENGTH_ORDER.index(r.strength) < _STRENGTH_ORDER.index(best[key].strength):
+            best[key] = r
+    return list(best.values())
+
+
+def capacity_holders(reading: CapacityLike | None, *, rules_only: bool = False) -> dict[str, list[str]]:
+    """cap id -> the parts that hold it. A candidate holds nothing, as in ``capacities.holders`` and the portrait."""
+    holders: dict[str, list[str]] = {cap: [] for cap in CAP_IDS}
+    for r in role_rows(reading):
+        cap = JOB_TO_CAP.get(r.role)
+        if r.strength == "candidate" or (rules_only and r.strength != "rule"):
+            continue
+        if cap and r.part_id not in holders[cap]:
+            holders[cap].append(r.part_id)
     return holders
+
+
+def held_by(reading: CapacityLike | None) -> dict[str, str]:
+    """part id -> who says it holds each of its jobs."""
+    out: dict[str, list[str]] = {}
+    for r in role_rows(reading):
+        if r.strength != "candidate" and r.role in JOB_TO_CAP:
+            out.setdefault(r.part_id, []).append(f"{r.role} {STRENGTH_WORDS[r.strength]}")
+    return {pid: ", ".join(said) for pid, said in out.items()}
+
+
+def candidates_of(reading: CapacityLike | None) -> dict[str, str]:
+    """cap id -> parts a rule only suggests for it. Named on the capacity, never drawn as holders."""
+    out: dict[str, list[str]] = {}
+    for r in role_rows(reading):
+        if r.strength == "candidate" and r.role in JOB_TO_CAP:
+            out.setdefault(JOB_TO_CAP[r.role], []).append(f"{r.part_id} ({r.role})")
+    return {cap: ", ".join(names) for cap, names in out.items()}
+
+
+def _ledgers_read(reading: CapacityLike) -> bool:
+    return reading.ledgers_read if isinstance(reading, CachedCapacitiesV1) else bool(reading.capacities)
+
+
+def reader_change(now: BodyAtlasV1, past: BodyAtlasV1) -> list[UnreadV1]:
+    """Sources whose read differs between two atlases (read then and not now, or the other way round)."""
+    a = {r.name: r.status for r in past.sources.reads}
+    b = {r.name: r.status for r in now.sources.reads}
+    return [UnreadV1(source=name, detail=f"{a.get(name, 'not tried')} on {past.as_of[:10]}, "
+                                         f"{b.get(name, 'not tried')} on {now.as_of[:10]}")
+            for name in sorted(a.keys() | b.keys()) if a.get(name) != b.get(name)]
+
+
+def _reader_change_note(changes: list[UnreadV1]) -> str:
+    if not changes:
+        return ""
+    return (f"What could be read changed between the two days ({len(changes)} source(s), first: {changes[0].source}). "
+            "Some of what is listed as born or gone may be the reader, not the body. ")
 
 
 def _assert_unique_flows(atlas: BodyAtlasV1) -> None:
@@ -323,8 +399,14 @@ def build_lens(
     id_space: Literal["carried", "member_hash", "mixed"] = "carried",
     past_id_space: Literal["carried", "member_hash"] | None = None,
     organ_id_records: list[OrganIdV1] | None = None,
+    past_atlas: BodyAtlasV1 | None = None,
+    past_capacities: CapacityLike | None = None,
+    words: CachedWordsV1 | None = None,
 ) -> BodyLensV1:
-    """Pure: same atlas and spec give the same lens. Node ids exist in the source."""
+    """Pure: same atlas and spec give the same lens. Node ids exist in the source.
+
+    ``past_atlas`` / ``past_capacities``: one archived earlier day (``cache_read.read_archive_day``), for the flows
+    and capacities rungs in time, which a reminiscence snapshot cannot serve (it has no flows)."""
     _refuse(spec)
     _assert_unique_flows(atlas)
     atlas = _strip_atlas_names(atlas)
@@ -345,6 +427,9 @@ def build_lens(
             lens, atlas, parts, clean_past,
             past_id_space=past_id_space,
             organ_id_records=organ_id_records,
+            past_atlas=past_atlas,
+            past_capacities=past_capacities,
+            capacities=capacities,
         )
     elif spec.rung == "portrait":
         _fill_portrait(lens, atlas, parts)
@@ -357,10 +442,92 @@ def build_lens(
     else:
         _fill_parts(lens, atlas, parts)
 
+    if spec.at != "now":
+        lens.day_note = past_day_note(atlas)
+    if words is not None and words.ledgers_status in ("read", "partial"):
+        _apply_words(lens, words)
+
     lens.nodes.sort(key=lambda n: n.id)
     lens.edges.sort(key=lambda e: e.id)
     lens.inferred_matches.sort(key=lambda m: (m.past_id, m.now_id))
     return lens
+
+
+def word_for(words: CachedWordsV1, kind: str, ident: str) -> str | None:
+    """Orion's own words for one node, or None."""
+    if kind == "organ":
+        return words.organ_names.get(ident)
+    if kind == "capacity":
+        return words.capacity_sentences.get(ident)
+    if kind in ("whole", "host"):
+        return words.portrait_lines.get(ident)
+    return None
+
+
+def stale_rows(words: CachedWordsV1) -> list[dict[str, str]]:
+    """One row per written line that no longer holds: the id, why the check broke, and when Orion wrote the line."""
+    return sorted(({"id": s.id, "failed": s.failed, "written_at": words.written_at.get(s.id, "")}
+                   for s in words.stale), key=lambda x: x["id"])
+
+
+def unchecked_rows(words: CachedWordsV1) -> list[dict[str, str]]:
+    """One row per written line whose check failed while a source it may need was not read."""
+    def last(ident: str) -> str:
+        got = words.last_check.get(ident)
+        if got is None:
+            return "no check that could tell is on record"
+        return f"it {'held' if got.held else 'failed'} at {got.at[:16]}Z, on the atlas read by {got.writer}"
+    return sorted(({"id": s.id, "failed": s.failed, "written_at": words.written_at.get(s.id, ""),
+                    "last_check": last(s.id)} for s in words.unchecked), key=lambda x: x["id"])
+
+
+DECLARED_ONLY = "holds, but what runs there is declared, not observed"
+
+
+def unworn_rows(words: CachedWordsV1) -> list[dict[str, Any]]:
+    return [u.model_dump() for u in words.unworn_names]
+
+
+def past_day_note(atlas: BodyAtlasV1) -> str:
+    """For one archived day on its own: a thin day must not read as a quiet body."""
+    day, missing = atlas.as_of[:10], unread_of(atlas)
+    if not atlas.sources.reads:
+        return f"The atlas of {day} does not say which sources it read."
+    if not missing:
+        return f"On {day} every source that was tried could be read."
+    names = ", ".join(u.source for u in missing[:3]) + (f" and {len(missing) - 3} more" if len(missing) > 3 else "")
+    return (f"On {day}, {len(missing)} source(s) could not be read: {names}. What is missing here may be the reader, "
+            "not the body.")
+
+
+def _apply_words(lens: BodyLensV1, words: CachedWordsV1) -> None:
+    """Patch 4: put Orion's already-checked organ names, capacity sentences, portrait lines, and STALE notices
+    onto the lens. Stable ids never move; past snapshot nodes never wear today's names.
+
+    ``wired`` says what happened on this lens, not that the switch is on: ``names`` when an organ here wears a name,
+    ``labels`` when any node here wears words, ``stale`` when a stale check ran on at least one written line."""
+    named = worded = False
+    node_ids = {n.id for n in lens.nodes}
+    for node in lens.nodes:
+        said = word_for(words, node.kind, node.id)
+        if said:
+            node.label = said
+            if words.written_at.get(node.id):
+                node.facts["written_at"] = words.written_at[node.id]
+            if node.id in words.declared_only:
+                node.facts["evidence"] = DECLARED_ONLY
+            worded = True
+            named = named or node.kind == "organ"
+    lens.stale = [s for s in stale_rows(words)
+                  if s["id"] in node_ids or lens.spec.rung in ("portrait", "capacities")]
+    lens.unchecked = [s for s in unchecked_rows(words)
+                      if s["id"] in node_ids or lens.spec.rung in ("portrait", "capacities")]
+    if lens.spec.rung == "organs":
+        lens.unworn_names = unworn_rows(words)
+    checked = bool(words.capacity_sentences or words.portrait_lines or words.stale)
+    lens.wired = {**lens.wired, "labels": worded, "names": named, "stale": checked}
+    if worded or lens.stale:
+        lens.patch_level = 4
 
 
 def _fill_portrait(lens: BodyLensV1, atlas: BodyAtlasV1, parts: dict[str, PartV1]) -> None:
@@ -400,9 +567,11 @@ def _fill_portrait(lens: BodyLensV1, atlas: BodyAtlasV1, parts: dict[str, PartV1
 
 def _fill_capacities(
     lens: BodyLensV1, atlas: BodyAtlasV1, parts: dict[str, PartV1],
-    reading: CapacityReadingV1 | None,
+    reading: CapacityLike | None,
 ) -> None:
-    holders = _capacity_holders(reading)
+    holders = capacity_holders(reading)
+    said_by = held_by(reading)
+    maybe = candidates_of(reading)
     focus = lens.spec.focus_id
     if focus and focus.startswith("cap:") and focus not in CAP_IDS:
         raise LensError(f"unknown capacity {focus}")
@@ -418,19 +587,21 @@ def _fill_capacities(
         facts = {"job": cap.removeprefix("cap:")}
         if cap in gap_by_cap:
             facts["gap_id"] = gap_by_cap[cap]
+        if cap in maybe:
+            facts["candidates"] = maybe[cap]
         lens.nodes.append(_node(cap, "capacities", "capacity", cites=held, facts=facts))
         for part_id in held:
             part = parts[part_id]
             if not any(n.id == part_id for n in lens.nodes):
                 lens.nodes.append(_node(
                     part_id, "parts", part.kind, status=part.status,
-                    facts={"kind": part.kind, "status": part.status},
+                    facts={"kind": part.kind, "status": part.status, "held_by": said_by.get(part_id, "")},
                 ))
             lens.edges.append(LensEdgeV1(
                 id=f"holds:{part_id}|{cap}", source=part_id, target=cap, relation="holds",
             ))
-    held_by = {h for hs in holders.values() for h in hs}
-    lens.counts.append(CountV1(what="holding parts", shown=len(held_by & set(parts)), total=len(held_by),
+    all_holders = {h for hs in holders.values() for h in hs}
+    lens.counts.append(CountV1(what="holding parts", shown=len(all_holders & set(parts)), total=len(all_holders),
                                picked_by="holders this atlas has"))
     lens.note = "A capacity cites holder parts, never an organ."
 
@@ -690,8 +861,23 @@ def _fill_time(
     *,
     past_id_space: Literal["carried", "member_hash"] | None,
     organ_id_records: list[OrganIdV1] | None,
+    past_atlas: BodyAtlasV1 | None = None,
+    past_capacities: CapacityLike | None = None,
+    capacities: CapacityLike | None = None,
 ) -> None:
-    # Rungs without daily snapshot history explicitly say so instead of drawing empty graphs.
+    # Flows and capacities have history only from the daily archive (Patch 6); without a day they say so instead of
+    # drawing an empty graph. Portrait has none yet.
+    if lens.spec.rung in ("flows", "capacities") and past_atlas is not None:
+        lens.moments = [
+            {"at": past_atlas.as_of, "id_space": past_id_space or lens.id_space},
+            {"at": atlas.as_of, "id_space": lens.id_space},
+        ]
+        lens.reader_change = reader_change(atlas, past_atlas)
+        if lens.spec.rung == "flows":
+            _fill_flows_time(lens, atlas, parts, past_atlas)
+        else:
+            _fill_capacities_time(lens, atlas, parts, capacities, past_capacities, past_atlas)
+        return
     if lens.spec.rung in ("flows", "capacities", "portrait"):
         lens.note = f"The {lens.spec.rung} rung has no history yet."
         return
@@ -779,6 +965,11 @@ def _fill_organ_time(
                 j = jaccard(now_members, set(snap.members))
                 if j > best_j:
                     best_j, best = j, snap
+            if best is not None and best_j < CARRY_MIN_OVERLAP and best.organ_id not in now_organ_ids:
+                where = {m: o.organ_id for o in atlas.organs for m in o.members if len(o.members) > 1}
+                went = sorted({where[m] for m in best.members if m in where})
+                if went:
+                    lens.related[best.organ_id] = went
             if best is not None and best_j >= CARRY_MIN_OVERLAP:
                 match = best
                 past_id = best.organ_id
@@ -824,3 +1015,110 @@ def _fill_organ_time(
             lens.nodes.append(_node(part_id, "parts", "born", status="live", facts={"status": "born"}))
     lens.counts.append(CountV1(what="members", shown=sum(1 for n in lens.nodes if n.id in now_members),
                                total=len(now_members), picked_by="first by id, plus up to 12 born"))
+
+
+def _flow_map(atlas: BodyAtlasV1) -> dict[str, Any]:
+    return {flow_id(f.source, f.target, f.relation): f for f in atlas.flows}
+
+
+def _fill_flows_time(lens: BodyLensV1, atlas: BodyAtlasV1, parts: dict[str, PartV1], past: BodyAtlasV1) -> None:
+    """Flows born and gone between an archived day and now, keyed by the stable ``flow:`` id (part ids are stable
+    across days, so there is no id-space to refuse)."""
+    lens.wired = {**lens.wired, "born": True, "gone": True}
+    now, then = _flow_map(atlas), _flow_map(past)
+    lens.born = sorted(set(now) - set(then))
+    lens.gone = sorted(set(then) - set(now))
+    ranked = ([now[i] for i in sorted(lens.born, key=lambda i: (-now[i].weight, i))]
+              + [then[i] for i in sorted(lens.gone, key=lambda i: (-then[i].weight, i))])
+    shown = ranked[:MAX_FLOW_EDGES]
+    then_parts = _part_map(past)
+    ids: set[str] = set()
+    for f in shown:
+        ids.update((f.source, f.target))
+        lens.edges.append(LensEdgeV1(id=flow_id(f.source, f.target, f.relation), source=f.source, target=f.target,
+                                     relation=f.relation, weight=f.weight))
+    for pid in sorted(ids):
+        part = parts.get(pid) or then_parts.get(pid)
+        if part is not None:
+            lens.nodes.append(_node(part.part_id, "parts", part.kind, status=part.status,
+                                    facts={"kind": part.kind, "status": part.status}))
+    lens.counts.append(CountV1(what="changed flows", shown=len(shown), total=len(ranked),
+                               picked_by="born first, then gone, highest weight"))
+    lens.note = (_reader_change_note(lens.reader_change) + f"Flows joined by id against the atlas of {past.as_of[:10]}: {len(lens.born)} born, "
+                 f"{len(lens.gone)} gone, {len(set(now) & set(then))} kept.")
+
+
+def _fill_capacities_time(lens: BodyLensV1, atlas: BodyAtlasV1, parts: dict[str, PartV1],
+                          reading: CapacityLike | None, past_reading: CapacityLike | None, past: BodyAtlasV1) -> None:
+    """Who holds which job, now against an archived day: ``holds:<part>|<cap>`` born and gone."""
+    if reading is None or past_reading is None:
+        lens.unread.append(UnreadV1(source="capacities", detail="no capacity reading on one of the two days"))
+        lens.note = "UNREAD: capacities could not be read on one of the two days. This is not an empty history."
+        return
+    lens.wired = {**lens.wired, "born": True, "gone": True}
+    # One day may have read the confirmation and claim ledgers and the other not; then only the rules compare.
+    rules_only = _ledgers_read(reading) != _ledgers_read(past_reading)
+
+    def pairs(r: CapacityLike) -> set[tuple[str, str]]:
+        return {(h, cap) for cap, hs in capacity_holders(r, rules_only=rules_only).items() for h in hs}
+    now, then = pairs(reading), pairs(past_reading)
+    hid = lambda pc: f"holds:{pc[0]}|{pc[1]}"  # noqa: E731
+    lens.born = sorted(hid(x) for x in now - then)
+    lens.gone = sorted(hid(x) for x in then - now)
+    changed = sorted(now ^ then)
+    then_parts = _part_map(past)
+    seen: set[str] = set()
+    for part_id, cap in changed[:MAX_FLOW_EDGES]:
+        lens.edges.append(LensEdgeV1(id=hid((part_id, cap)), source=part_id, target=cap, relation="holds"))
+        for ident, kind in ((part_id, "part"), (cap, "capacity")):
+            if ident in seen:
+                continue
+            seen.add(ident)
+            if kind == "capacity":
+                lens.nodes.append(_node(ident, "capacities", "capacity"))
+            else:
+                part = parts.get(ident) or then_parts.get(ident)
+                lens.nodes.append(_node(ident, "parts", part.kind if part else "part",
+                                        status=part.status if part else None))
+    lens.counts.append(CountV1(what="changed holders", shown=min(len(changed), MAX_FLOW_EDGES), total=len(changed),
+                               picked_by="by id"))
+    only = ("Confirmed and claimed holders were read on only one of the two days, so only rule-held jobs are compared. "
+            if rules_only else "")
+    lens.note = (_reader_change_note(lens.reader_change) + only + f"Job holders joined against the atlas of {past.as_of[:10]}: {len(lens.born)} born, "
+                 f"{len(lens.gone)} gone, {len(now & then)} kept.")
+
+
+def build_past_lens(
+    past: BodySnapshotV1 | dict[str, Any],
+    spec: LensSpecV1,
+    *,
+    id_space: Literal["carried", "member_hash"],
+) -> BodyLensV1:
+    """One earlier day from a reminiscence snapshot alone (``at=<day>``, no archive): the parts and organs rungs, ids
+    and statuses only. A snapshot has no flows, capacities or portrait, so those rungs are refused, not drawn empty."""
+    _refuse(spec)
+    if spec.rung not in ("parts", "organs"):
+        raise LensError(f"a snapshot of a past day has no {spec.rung}: the {spec.rung} rung keeps a day only from the daily archive")
+    snap = strip_snapshot_names(past)
+    lens = BodyLensV1(
+        spec=spec, atlas_as_of=snap.atlas_as_of, id_space=id_space,
+        moments=[{"at": snap.taken_at, "id_space": id_space}],
+    )
+    if spec.rung == "parts":
+        live = sorted(pid for pid, st in snap.parts.items() if st != "transient" and not pid.startswith("part:host:"))
+        for pid in live[:MAX_MEMBER_NODES]:
+            lens.nodes.append(_node(pid, "parts", "part", status=snap.parts[pid], facts={"status": snap.parts[pid]}))
+        lens.counts.append(CountV1(what="parts", shown=min(len(live), MAX_MEMBER_NODES), total=len(live),
+                                   picked_by="first by id; transient left out"))
+    else:
+        multi = sorted((o for o in snap.organs if len(o.members) > 1), key=lambda o: (-len(o.members), o.organ_id))
+        for o in multi:
+            lens.nodes.append(_node(o.organ_id, "organs", "organ", cites=sorted(o.members),
+                                    facts={"member_count": str(len(o.members)), "kind": "organ"}))
+        lens.counts.append(CountV1(what="organs", shown=len(multi), total=len(snap.organs),
+                                   picked_by="organs of two or more parts"))
+    lens.nodes.sort(key=lambda n: n.id)
+    lens.day_note = f"The snapshot of {snap.taken_at[:10]} does not record which sources could be read that day."
+    lens.note = (f"Snapshot of {snap.taken_at[:10]}: ids and statuses only. A snapshot has no flows, capacities or "
+                 "portrait; the id space is that day's own.")
+    return lens

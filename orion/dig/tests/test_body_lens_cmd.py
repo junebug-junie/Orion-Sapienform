@@ -136,3 +136,31 @@ def test_dig_body_lens_from_cache_reads_hub_file_without_live_rebuild(monkeypatc
     t_text = dig.cmd_body_lens(["organs", "time", "--from-cache"], out)
     assert "source: cache" in t_text
     assert "days: 1 of 1" in t_text
+
+
+def test_dig_body_lens_supports_at_past_day_and_words_flag(monkeypatch, tmp_path: Path):
+    from orion.body_atlas import cache
+
+    monkeypatch.setenv("ORION_DIG_HOME", str(tmp_path))
+    monkeypatch.setattr(dig, "_live_atlas", lambda: _atlas())
+    self_dir = tmp_path / "self"
+    self_dir.mkdir()
+    (self_dir / "organ_names.jsonl").write_text(json.dumps({
+        "organ_id": "organ:1234567890",
+        "members": ["part:orion-bus", "part:orion-hub"],
+        "name": "bus heart",
+        "because": "orion-bus and orion-hub carry the main bus traffic",
+        "cites": ["orion-bus"],
+        "named_at": "2026-12-25T00:00:00+00:00",
+        "dig": "2026-12-25",
+    }) + "\n", encoding="utf-8")
+    cache.write_cache(_atlas(), cache.default_cache_path(tmp_path), self_dir=self_dir, include_words=True,
+                      now_root=tmp_path, writer="test")
+    out = dig.Out("2026-12-26")
+
+    with_words = dig.cmd_body_lens(["organs", "--from-cache", "--words"], out)
+    assert 'organ:1234567890 "bus heart"' in with_words
+
+    past_day = dig.cmd_body_lens(["organs", "--at", "2026-12-26"], out)
+    assert "source: daily archive (2026-12-26)" in past_day
+    assert "bus heart" not in past_day

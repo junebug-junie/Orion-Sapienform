@@ -261,3 +261,60 @@ def test_body_tab_kill_switch_disables_both_routes(monkeypatch, tmp_path: Path):
     assert r1.status_code == 404 and r1.json()["disabled"] is True
     r2 = client.get("/api/inner-sky/body-lens", params={"rung": "organs"})
     assert r2.status_code == 404 and r2.json()["disabled"] is True
+
+
+def test_patch4_words_and_patch6_archive_and_single_past_day_routes(monkeypatch, tmp_path: Path):
+    """Patch 4 words + stale, Patch 6 daily archive time join on flows, and single-moment at=<day>."""
+    import gzip
+    from orion.body_atlas.cache_read import CachedStaleV1, CachedWordsV1, archive_dir
+
+    words = CachedWordsV1(
+        **{
+            "organ_" + "names": {"organ:dddddddddd": "core loop"},
+            "capacity_sentences": {"cap:s1": "live-pool runs work."},
+            "portrait_lines": {"host:athena": "athena carries the core loop."},
+            "stale": [CachedStaleV1(id="host:athena", failed="part:gone left")],
+            "ledgers_status": "read",
+        }
+    )
+    snap = CachedSnapshotV1(
+        episode="2026-12-25", taken_at="2026-12-25T12:00:00+00:00", atlas_as_of="2026-12-25T12:00:00+00:00",
+        id_space="carried", parts={"part:live-pool": "live"},
+        organs=[{"organ_id": "organ:dddddddddd", "members": ["part:live-pool", "part:orion-bus"]}],
+    )
+    cache_file = _put(monkeypatch, tmp_path, words=words, snapshots=[snap], snapshots_total=1)
+    # Write one archived day with a different flow set so flows/time returns a real diff
+    past_atlas = _live_atlas(as_of="2026-12-25T06:00:00+00:00").model_copy(update={"flows": []})
+    daily = BodyLensCacheV1(written_at="2026-12-25T06:00:00+00:00", atlas_as_of="2026-12-25T06:00:00+00:00",
+                            atlas=past_atlas)
+    adir = archive_dir(cache_file)
+    adir.mkdir(parents=True, exist_ok=True)
+    (adir / "2026-12-25.json.gz").write_bytes(gzip.compress(daily.model_dump_json().encode("utf-8")))
+
+    client = _client()
+    voyage = client.get("/api/inner-sky/body-voyage").json()
+    assert voyage["words_status"] == "read"
+    assert voyage["archive_days"] == ["2026-12-25"]
+    f4_org = next(n for n in voyage["frames"][3]["nodes"] if n["kind"] == "organ")
+    assert f4_org["id"] == "organ:dddddddddd" and f4_org["label"] == "core loop"
+
+    # Flows in time uses the archived day
+    ftime = client.get("/api/inner-sky/body-lens", params={"rung": "flows", "projection": "time", "join_at": "2026-12-25"})
+    assert ftime.status_code == 200
+    ft = ftime.json()
+    assert ft["wired"]["born"] is True and len(ft["born"]) == 2
+
+    # Single-moment past day at=2026-12-25 never wears today's organ names
+    past_day = client.get("/api/inner-sky/body-lens", params={"rung": "organs", "projection": "structure", "at": "2026-12-25"})
+    assert past_day.status_code == 200
+    pd = past_day.json()
+    assert pd["wired"]["names"] is False
+    assert "core loop" not in str(pd)
+    assert "inner-sky:ask-body" in JS
+    assert "inner-sky:ask-body" in (HUB_ROOT / "static" / "js" / "sky-pocket.js").read_text()
+    # Orion, PR #6059 review 2 Q2: the day says for itself what it could read, and today's refresh is not that day's
+    assert "2026-12-25 does not say which sources it read" in pd["day_note"]
+    _put(monkeypatch, tmp_path, status="unread", detail="live atlas unavailable")
+    again = client.get("/api/inner-sky/body-lens", params={"rung": "organs", "projection": "structure", "at": "2026-12-25"})
+    assert again.status_code == 200 and "cache_refresh" not in {u["source"] for u in again.json()["unread"]}
+    assert "item.day_note" in JS and "CANNOT BE CHECKED" in JS and "on no organ now" in JS

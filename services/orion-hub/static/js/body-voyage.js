@@ -124,9 +124,16 @@ if (pane) {
     }
   }
 
+  // When Orion wrote the words shown, so an old line does not read as today's.
+  function writtenOn(at) {
+    return at ? ` (written ${String(at).slice(0, 10)})` : '';
+  }
+
   function unreadSummary(item, voyage) {
-    const list = (item && item.unread && item.unread.length) ? item.unread : (voyage && voyage.unread) || [];
-    return list;
+    if (item && item.unread && item.unread.length) return item.unread;
+    // An earlier day answers for itself: today's unread sources are not that day's.
+    if (item && item.day_note) return [];
+    return (voyage && voyage.unread) || [];
   }
 
   function makeGlowTexture(innerHex, midHex, outerHex) {
@@ -1449,7 +1456,12 @@ if (pane) {
       // Lower priority (-1) so inner hub/spoke spheres inside the translucent membrane win clicks first
       registerClickMesh(membrane, organNode, item, -1);
 
-      addProjectedLabel(el('div', 'bav-lbl is-organ-title', organNode.id), new THREE.Vector3(0, 2.55, 0.3), {
+      const orgTitle = el('div', 'bav-lbl is-organ-title');
+      orgTitle.append(el('div', '', organNode.id));
+      if (organNode.label && organNode.label !== organNode.id) {
+        orgTitle.append(el('span', 'bav-sub', `${organNode.label}${writtenOn(organNode.facts && organNode.facts.written_at)}`));
+      }
+      addProjectedLabel(orgTitle, new THREE.Vector3(0, 2.55, 0.3), {
         parent: root, clickNode: organNode, clickItem: item,
       });
 
@@ -1526,7 +1538,8 @@ if (pane) {
     noteDrawn('hosts', Math.min(hostNodes.length, 4), hostNodes.length > 4 ? { picked_by: 'first by id' } : {});
     hostNodes.slice(0, 4).forEach((h, i) => {
       const slot = hostSlots[i];
-      const room = buildHostGlassRoom(h.id, 2.45, 1.85, 2.05, { isLive: true, warmIntensity: 0.14, detailScale: 0.9 });
+      const hostLive = h.status === 'live';
+      const room = buildHostGlassRoom(h.id, 2.45, 1.85, 2.05, { isLive: hostLive, warmIntensity: hostLive ? 0.14 : 0, detailScale: 0.9 });
       room.position.set(...slot.pos);
       room.rotation.y = slot.rotY;
       root.add(room);
@@ -1538,13 +1551,15 @@ if (pane) {
         lbl.append(el('span', 'bav-sub', 'Hosts are not'));
         lbl.append(el('span', 'bav-sub', 'organ members'));
       }
+      if (!hostLive) lbl.append(el('span', 'bav-sub', h.status === 'declared_only' || !h.status ? '(declared, not observed)' : `(${h.status})`));
       addProjectedLabel(lbl, new THREE.Vector3(slot.pos[0], slot.pos[1] - 0.12, slot.pos[2] + 0.9), {
         parent: root, clickNode: h, clickItem: item,
       });
     });
 
     const cap = el('div', 'bav-caption-bottom');
-    cap.append(el('span', 'bav-rule'), document.createTextNode(`${item.rung} / ${item.projection}`), el('span', 'bav-rule right'));
+    const unseen = hostNodes.length && !hostNodes.some((h) => h.status === 'live') ? ' · hosts declared, not observed' : '';
+    cap.append(el('span', 'bav-rule'), document.createTextNode(`${item.rung} / ${item.projection}${unseen}`), el('span', 'bav-rule right'));
     overlay.append(cap);
 
     let t = 0;
@@ -2091,49 +2106,59 @@ if (pane) {
       : allTimeline.filter((t) => (t.date || '') >= cutover && t.id_space !== 'member_hash');
     const visibleTimeline = timeline.length ? timeline : allTimeline;
 
+    const isArchiveDiffTime = (item.rung === 'flows' || item.rung === 'capacities')
+      && Boolean(item.wired && (item.wired.born || item.wired.gone));
+    if (isArchiveDiffTime && item.join_at) {
+      const matchIdx = visibleTimeline.findIndex((t) => t.date === String(item.join_at).slice(0, 10) || t.taken_at === item.join_at);
+      if (matchIdx >= 0) selectedSnapIdx = matchIdx;
+    }
     if (selectedSnapIdx < 0 || selectedSnapIdx >= visibleTimeline.length) {
       selectedSnapIdx = visibleTimeline.length - 1;
     }
     const activeSnap = visibleTimeline[selectedSnapIdx] || null;
     const isPartsTime = item.rung === 'parts';
+    const isListDiffTime = isPartsTime || isArchiveDiffTime;
     const organNode = (item.nodes || []).find((n) => n.kind === 'organ') || null;
     const organId = (organNode && organNode.id) || item.focus_id || null;
+    const organNameNow = (organNode && organNode.label && organNode.label !== organNode.id) ? organNode.label : '';
     const nowMembers = Number((organNode && organNode.facts && (organNode.facts.now_members || organNode.facts.member_count)) || (activeSnap && activeSnap.now_members) || 0);
     const thenMembers = activeSnap
       ? Number(activeSnap.then_members || 0)
       : Number((organNode && organNode.facts && organNode.facts.then_members) || 0);
-    const thenAt = activeSnap ? activeSnap.taken_at : item.join_at;
-    const born = isPartsTime ? (item.born || []) : (activeSnap ? (activeSnap.born || []) : (item.born || []));
-    const gone = isPartsTime ? (item.gone || []) : (activeSnap ? (activeSnap.gone || []) : (item.gone || []));
+    const thenAt = isArchiveDiffTime ? item.join_at : (activeSnap ? activeSnap.taken_at : item.join_at);
+    const born = isListDiffTime ? (item.born || []) : (activeSnap ? (activeSnap.born || []) : (item.born || []));
+    const gone = isListDiffTime ? (item.gone || []) : (activeSnap ? (activeSnap.gone || []) : (item.gone || []));
     const inferredMatch = activeSnap ? activeSnap.inferred_match : (item.inferred_match || (item.inferred_matches && item.inferred_matches[0]) || null);
+    const relatedMap = item.related || {};
     const nowIdSpace = (activeLensPayload && activeLensPayload.id_space) || (data && data.id_space) || 'carried';
-    const mixedWithNow = Boolean(activeSnap && (activeSnap.mixed_with_now || (activeSnap.id_space && activeSnap.id_space !== nowIdSpace)));
-    const snapUnread = item.snapshot_unread && !activeSnap;
+    const mixedWithNow = !isArchiveDiffTime && Boolean(activeSnap && (activeSnap.mixed_with_now || (activeSnap.id_space && activeSnap.id_space !== nowIdSpace)));
+    const snapUnread = !isArchiveDiffTime && item.snapshot_unread && !activeSnap;
     const pastUnread = String(item.note || '').startsWith('UNREAD:') ? item.note : 'no earlier snapshot';
     const snapHasOrgan = !snapUnread && !mixedWithNow && (!activeSnap || activeSnap.has_organ !== false) && Boolean(organId);
 
-    // Non-history rungs (flows, capacities, portrait) explicitly say so instead of drawing empty cards
-    if (item.rung === 'flows' || item.rung === 'capacities' || item.rung === 'portrait') {
+    // Non-history rungs (portrait, or flows/capacities without an archived day) explicitly say so instead of empty cards
+    if ((item.rung === 'flows' || item.rung === 'capacities' || item.rung === 'portrait') && !isArchiveDiffTime) {
       timeView.style.display = 'none';
       overlay.append(el('div', 'bav-warn-center', item.note || `The ${item.rung} rung has no history yet.`));
       return;
     }
 
-    // The cards name a few changed parts; the full lists are in the payload. The now organ is drawn as one cluster.
-    const nameCap = isPartsTime ? 20 : 3;
+    // The cards name a few changed parts/flows; the full lists are in the payload. The now organ is drawn as one cluster.
+    const nameCap = isListDiffTime ? 20 : 3;
     const cutBy = { picked_by: 'first by id' };
-    noteDrawn('born parts named', snapHasOrgan || isPartsTime ? Math.min(born.length, nameCap) : 0, { total: snapHasOrgan || isPartsTime ? born.length : 0, ...cutBy });
-    noteDrawn('gone parts named', snapHasOrgan || isPartsTime ? Math.min(gone.length, nameCap) : 0, { total: snapHasOrgan || isPartsTime ? gone.length : 0, ...cutBy });
+    noteDrawn('born parts named', snapHasOrgan || isListDiffTime ? Math.min(born.length, nameCap) : 0, { total: snapHasOrgan || isListDiffTime ? born.length : 0, ...cutBy });
+    noteDrawn('gone parts named', snapHasOrgan || isListDiffTime ? Math.min(gone.length, nameCap) : 0, { total: snapHasOrgan || isListDiffTime ? gone.length : 0, ...cutBy });
 
     // Build Frame 8 split DOM (twin rounded cards + red UNREAD banner + timeline scrubber + footer)
     const grid = el('div', 'bav-time-grid');
 
     const leftCard = el('section', 'bav-time-card');
-    const leftIdSpace = activeSnap && activeSnap.id_space ? ` (${activeSnap.id_space})` : '';
+    const leftIdSpace = !isArchiveDiffTime && activeSnap && activeSnap.id_space ? ` (${activeSnap.id_space})` : '';
+    const diffUnit = item.rung === 'flows' ? 'flow(s)' : (item.rung === 'capacities' ? 'holder link(s)' : 'part(s)');
     leftCard.append(
       el('div', 'bav-time-head', snapUnread ? 'SNAPSHOT UNREAD' : `SNAPSHOT ${compactIso(thenAt || 'then')}${leftIdSpace}`),
-      el('div', 'bav-time-sub', isPartsTime
-        ? (snapUnread ? pastUnread : `${gone.length} part(s) gone since then`)
+      el('div', 'bav-time-sub', isListDiffTime
+        ? (snapUnread ? pastUnread : `${gone.length} ${diffUnit} gone since then`)
         : (!organId
           ? 'No focus organ on this read'
           : (snapUnread
@@ -2144,14 +2169,19 @@ if (pane) {
                 ? `${organId} • not on this snapshot under that id`
                 : `${inferredMatch ? inferredMatch.past_id : organId} • ${thenMembers} members`))))),
     );
-    if (inferredMatch && !isPartsTime) {
+    if (inferredMatch && !isListDiffTime) {
       leftCard.append(el(
         'div',
         'bav-inferred-badge',
         `Inferred match ${inferredMatch.past_id} → ${inferredMatch.now_id} (Jaccard ${Number(inferredMatch.jaccard).toFixed(3)}) — not identity`,
       ));
     }
-    if (isPartsTime && gone.length) {
+    const relEntries = Object.entries(relatedMap);
+    if (relEntries.length && !isListDiffTime) {
+      const relTxt = relEntries.map(([k, v]) => `${k} → ${(v || []).join(', ')}`).join(' · ');
+      leftCard.append(el('div', 'bav-inferred-badge', `Split / merge related: ${relTxt}`));
+    }
+    if (isListDiffTime && gone.length) {
       const list = el('div', 'bav-parts-diff');
       gone.slice(0, 20).forEach((pid) => list.append(el('div', 'bav-parts-diff-item is-gone', `- ${pid}`)));
       leftCard.append(list);
@@ -2160,8 +2190,8 @@ if (pane) {
     const rightCard = el('section', 'bav-time-card');
     rightCard.append(el('div', 'bav-time-head', `NOW ${compactIso(nowAsOf)}`));
     const rightSub = el('div', 'bav-time-sub');
-    if (isPartsTime) {
-      rightSub.textContent = `${born.length} part(s) born since snapshot`;
+    if (isListDiffTime) {
+      rightSub.textContent = `${born.length} ${diffUnit} born since snapshot`;
       rightCard.append(rightSub);
       if (born.length) {
         const list = el('div', 'bav-parts-diff');
@@ -2172,7 +2202,7 @@ if (pane) {
       rightSub.textContent = 'No focus organ on this read';
       rightCard.append(rightSub);
     } else {
-      rightSub.append(document.createTextNode(`${organId} • `));
+      rightSub.append(document.createTextNode(`${organId}${organNameNow ? ` ("${organNameNow}")` : ''} • `));
       if (snapHasOrgan && born.length === 0 && gone.length === 0 && thenMembers === nowMembers && nowMembers > 0) {
         rightSub.append(el('span', 'is-green', 'still '), document.createTextNode(`${nowMembers} members`));
       } else {
@@ -2211,6 +2241,10 @@ if (pane) {
       const srcNames = unread.map((u) => u.source.replace(/^live:/, '')).join(', ');
       banner.append(el('span', '', `${srcNames} — UNREAD on this read, not gone.`));
       timeView.append(banner);
+    }
+
+    if (isArchiveDiffTime && (item.reader_change || []).length) {
+      timeView.append(el('div', 'bav-time-banner', `Some of this may be the reader, not the body: ${item.reader_change.length} source(s) did not read the same on these two days. The ids drawer names them.`));
     }
 
     // Interactive Multi-Day Timeline Scrubber ending in hollow white NOW marker
@@ -2267,7 +2301,13 @@ if (pane) {
     hands.setAttribute('fill', 'none'); hands.setAttribute('stroke', '#8c95a6'); hands.setAttribute('stroke-width', '1.3');
     hands.setAttribute('stroke-linecap', 'round');
     clockSvg.append(circ, hands);
-    leftFoot.append(clockSvg, el('span', '', 'flows rung has no history yet.'));
+    const archiveDaysList = item.archive_days || (activeLensPayload && activeLensPayload.archive_days) || (data && data.archive_days) || [];
+    leftFoot.append(
+      clockSvg,
+      el('span', '', archiveDaysList.length
+        ? `daily archive: ${archiveDaysList.length} day(s) for flows & capacities.`
+        : 'flows rung has no history yet.'),
+    );
     const rightFoot = el('div');
     if (hasPreCutover) {
       const tgl = el('button', 'bav-cutover-toggle', showPreCutover ? `Hide pre-${cutover}` : `Show pre-${cutover} (member_hash)`);
@@ -2310,7 +2350,7 @@ if (pane) {
       cam.position.set(0, 0.18, 7.3);
       cam.lookAt(0, -0.25, 0);
 
-      const shouldDrawCluster = !isPartsTime && (side === 'right' ? Boolean(organNode) : Boolean(organNode && snapHasOrgan));
+      const shouldDrawCluster = !isListDiffTime && (side === 'right' ? Boolean(organNode) : Boolean(organNode && snapHasOrgan));
       if (!shouldDrawCluster) {
         return { sc, cam, pivot };
       }
@@ -2476,7 +2516,46 @@ if (pane) {
       w.style.color = '#f0a642';
       drawer.append(w);
     }
+    const staleList = item.stale || (voyage && voyage.stale) || [];
+    if (staleList.length) {
+      const sLine = staleList.map((s) => `STALE ${s.id}${writtenOn(s.written_at)}: ${s.failed}`).join(' · ');
+      const sw = el('p', 'bav-note', sLine);
+      sw.style.color = '#f0a642';
+      drawer.append(sw);
+    }
+    if ((item.unchecked || []).length) {
+      const uw = el('p', 'bav-note', item.unchecked.map((s) => `CANNOT BE CHECKED ${s.id}${writtenOn(s.written_at)}: ${s.failed}. Last check that could tell: ${s.last_check}`).join(' · '));
+      uw.style.color = '#f0a642';
+      drawer.append(uw);
+    }
+    const worded = (item.nodes || []).filter((x) => x.label && x.label !== x.id);
+    if (worded.length) {
+      worded.slice(0, 8).forEach((x) => {
+        drawer.append(el('p', 'bav-note', `${x.id} — ${x.label}${writtenOn(x.facts && x.facts.written_at)}`));
+      });
+    }
+    (item.nodes || []).forEach((x) => {
+      if (x.facts && x.facts.held_by) drawer.append(el('p', 'bav-note', `${x.id} holds ${x.facts.held_by}`));
+      if (x.facts && x.facts.evidence) drawer.append(el('p', 'bav-note', `${x.id}: ${x.facts.evidence}`));
+      if (x.facts && x.facts.candidates) drawer.append(el('p', 'bav-note', `${x.id}: a rule suggests ${x.facts.candidates}, not a holder`));
+    });
+    const unworn = item.unworn_names || [];
+    if (unworn.length) {
+      drawer.append(el('p', 'bav-note', `${unworn.length} of Orion's organ names are on no organ now. They stay in Orion's ledger:`));
+      unworn.forEach((u) => {
+        const now = (u.parts_now_in || []).join(', ');
+        drawer.append(el('p', 'bav-note', `"${u.name}"${writtenOn(u.written_at)}, given to ${u.organ_id} → ${now ? `parts of it are now in ${now}` : `its parts are in no organ now${u.blind ? `, as far as this read could see (${u.blind})` : ''}`}`));
+      });
+    }
+    (item.reader_change || []).forEach((r) => {
+      drawer.append(el('p', 'bav-note', `reader changed: ${r.source} (${r.detail})`));
+    });
+    if (item.day_note) drawer.append(el('p', 'bav-note', item.day_note));
     if (item.note) drawer.append(el('p', 'bav-note', item.note));
+    const relEntries = Object.entries(item.related || {});
+    if (relEntries.length) {
+      drawer.append(el('p', 'bav-ids', `related: ${relEntries.map(([k, v]) => `${k} → ${(v || []).join(', ')}`).join(' · ')}`));
+    }
     ((item.counts) || []).forEach((c) => {
       drawer.append(el('p', 'bav-note', `in this lens: ${c.shown} of ${c.total} ${c.what}${c.shown < c.total && c.picked_by ? ` (${c.picked_by})` : ''}`));
     });
@@ -2647,7 +2726,26 @@ if (pane) {
           copyBtn.textContent = spec.focus_id;
         }
       });
-      fRow.append(clr, copyBtn);
+      const askBtn = el('button', 'bav-pill-btn', 'Ask Orion');
+      askBtn.type = 'button';
+      askBtn.addEventListener('click', async () => {
+        const asOf = (activeLensPayload && activeLensPayload.atlas_as_of) || (data && data.atlas_as_of) || '';
+        const block = `> body: ${spec.focus_id} (${spec.rung} / ${spec.projection}${asOf ? ` · as_of ${compactIso(asOf)}` : ''})`;
+        if (window.parent && window.parent !== window) {
+          window.parent.postMessage({ type: 'inner-sky:ask-body', ref: spec.focus_id, text: block }, location.origin);
+          askBtn.textContent = 'In chat box';
+          setTimeout(() => { askBtn.textContent = 'Ask Orion'; }, 1400);
+        } else {
+          try {
+            await navigator.clipboard.writeText(block);
+            askBtn.textContent = 'Copied quote';
+            setTimeout(() => { askBtn.textContent = 'Ask Orion'; }, 1400);
+          } catch (_err) {
+            askBtn.textContent = spec.focus_id;
+          }
+        }
+      });
+      fRow.append(clr, copyBtn, askBtn);
       g3.append(fRow);
       lensBar.append(g3);
     }
@@ -2723,21 +2821,36 @@ if (pane) {
     const pastMoment = (lens.moments || []).find((m) => m.at && m.at !== lens.atlas_as_of);
     const organNode = (lens.nodes || []).find((n) => n.kind === 'organ');
     const pastOrgan = (lens.nodes || []).find((n) => n.kind === 'organ_past');
-    const timeline = moments.map((m) => {
-      const isActive = Boolean(pastMoment && (m.taken_at === pastMoment.at || m.date === String(pastMoment.at).slice(0, 10)));
-      return {
-        taken_at: m.taken_at,
-        date: m.date,
-        id_space: m.id_space,
-        mixed_with_now: Boolean(m.id_space && m.id_space !== (lens.id_space || 'carried')),
-        has_organ: isActive ? Boolean(pastOrgan) : true,
-        then_members: isActive && pastOrgan ? Number((pastOrgan.facts && pastOrgan.facts.member_count) || 0) : 0,
-        now_members: organNode ? Number((organNode.facts && organNode.facts.member_count) || 0) : 0,
-        born: isActive ? (lens.born || []) : [],
-        gone: isActive ? (lens.gone || []) : [],
-        inferred_match: isActive && lens.inferred_matches && lens.inferred_matches[0] ? lens.inferred_matches[0] : null,
-      };
-    });
+    const isArchiveRung = spec.rung === 'flows' || spec.rung === 'capacities';
+    const archiveDays = lens.archive_days || (data && data.archive_days) || [];
+    const timeline = isArchiveRung
+      ? archiveDays.map((d) => ({
+        taken_at: d,
+        date: d,
+        id_space: lens.id_space || 'carried',
+        mixed_with_now: false,
+        has_organ: true,
+        then_members: 0,
+        now_members: 0,
+        born: [],
+        gone: [],
+        inferred_match: null,
+      }))
+      : moments.map((m) => {
+        const isActive = Boolean(pastMoment && (m.taken_at === pastMoment.at || m.date === String(pastMoment.at).slice(0, 10)));
+        return {
+          taken_at: m.taken_at,
+          date: m.date,
+          id_space: m.id_space,
+          mixed_with_now: Boolean(m.id_space && m.id_space !== (lens.id_space || 'carried')),
+          has_organ: isActive ? Boolean(pastOrgan) : true,
+          then_members: isActive && pastOrgan ? Number((pastOrgan.facts && pastOrgan.facts.member_count) || 0) : 0,
+          now_members: organNode ? Number((organNode.facts && organNode.facts.member_count) || 0) : 0,
+          born: isActive ? (lens.born || []) : [],
+          gone: isActive ? (lens.gone || []) : [],
+          inferred_match: isActive && lens.inferred_matches && lens.inferred_matches[0] ? lens.inferred_matches[0] : null,
+        };
+      });
     return {
       n: frameTemplateForLens(lens),
       title: `${spec.rung} / ${spec.projection}`,
@@ -2748,6 +2861,14 @@ if (pane) {
       nodes: lens.nodes || [],
       edges: lens.edges || [],
       unread: lens.unread || [],
+      stale: lens.stale || [],
+      unchecked: lens.unchecked || [],
+      unworn_names: lens.unworn_names || [],
+      day_note: lens.day_note || '',
+      wired: lens.wired || {},
+      related: lens.related || {},
+      reader_change: lens.reader_change || [],
+      archive_days: lens.archive_days || [],
       note: lens.note || '',
       counts: spec.projection === 'time' ? [] : (lens.counts || []),
       born: lens.born || [],
@@ -2852,6 +2973,14 @@ if (pane) {
   function renderItem(n, item) {
     (RENDERERS[n] || renderFrame1)(item);
     drawCounts(item);
+    if (item.day_note) { // one earlier day on its own: say on the picture what that day could not read
+      const seen = overlay.querySelector('.bav-unread-amber');
+      if (seen) seen.remove(); // the same sources, without the day
+      const said = el('div', 'bav-unread-amber', item.day_note);
+      // At the top, small: at the bottom it covered the names of the machines.
+      Object.assign(said.style, { whiteSpace: 'normal', bottom: 'auto', top: '96px', font: '500 12px var(--f-mono)', padding: '8px 16px', maxWidth: 'min(640px, calc(100vw - 48px))' });
+      overlay.append(said);
+    }
   }
 
   function drawFrame(voyage, n) {

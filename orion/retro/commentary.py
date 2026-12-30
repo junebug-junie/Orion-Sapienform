@@ -9,9 +9,9 @@ back of the now). Pure: no I/O and no clock of its own. Hub's process runs it
 A line is a real unified turn of Orion's (stance, motor, finalize), started by a funded bid of family
 ``hub.retro_commentary``. It is given the game block below and the newest frames of the screen as percepts.
 Silence is a valid answer: a turn that ends in PASS writes a decision row and no act. The prompt names that silence
-as a choice the turn can see while it speaks (``build_prompt``: "Nobody asked you for this line"). The row has
-carried ``client_meta.unsolicited`` since Nov 2026, but until 2026-12-30 no line of this prompt said it, so on this
-door the unscripted frame existed only for a reader of the table, not for the turn writing it.
+as a choice the turn can see while it speaks (``build_prompt``: "Nobody asked you for this line"). The send already
+stamps ``client_meta.unsolicited`` on the chat row (endogenous_outreach.py: ``deliver_line`` -> ``_publish_history``),
+so before this line the unasked frame existed only for a reader of that table, not for the turn writing it.
 
 The turn also judges the look notes it was shown. A note is CHECKABLE when its frames' window overlaps the window
 of the frames this turn sees (looks are >= 60 s apart and a turn sees the last 30 s, so at most about 1 in 12 shown

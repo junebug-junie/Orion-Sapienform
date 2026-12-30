@@ -314,6 +314,13 @@ A frame that is missing, invalid, older than `PERSONALITY_CUE_MAX_AGE_SEC=3600`,
 Log (one per build): `personality_cue corr=... rendered=true|false ids=... skip=disabled|fetch_failed|invalid_frame|stale|empty|render_failed`.
 Kill switch: `PERSONALITY_CUE_ENABLED=false`.
 
+### What Orion set for their own runs (one line, ships off)
+
+`app/shown_choice_cue.py` reads `orion_shown_choice` (written by Hub from `dig shown`) and gives `stance_react.j2` one line of
+record, `shown_choice`, on Juniper's own turns, only while a setting is changed. It asks for nothing. Nothing changed, a choice past its end date, not her
+turn, unread or over 1 s: no line, and the prompt is the same as without it. Switch: `SHOWN_CHOICE_CUE_ENABLED=false`. Needs the grant in
+`scripts/sql/2026-12-30_grant_services_shown_choice.sql`. Log: `shown_choice_cue`, `shown_choice_cue_skipped`.
+
 ## Self-monitor track record for stance_react (self-monitor spec step 3)
 
 What Orion is failing at or misjudging right now, from their own settled bets, in plain first-person

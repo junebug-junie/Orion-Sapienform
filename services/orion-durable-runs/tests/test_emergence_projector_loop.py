@@ -22,8 +22,11 @@ from app.settings import Settings  # noqa: E402
 
 
 @pytest.fixture(autouse=True)
-def _isolate_env(monkeypatch: pytest.MonkeyPatch) -> None:
+def _isolate_env(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     monkeypatch.delenv("DATABASE_URL", raising=False)
+    (tmp_path / "wiki").mkdir()
+    (tmp_path / "wiki" / "long-ago.md").write_text("wiki:long-ago v1 turn:t-0 written:2026-01-01T00:00:00Z\nTitle\nBody\n")   # no page at all is a fault
+    monkeypatch.setenv("ORION_EMERGENCE_WIKI_DIR", str(tmp_path / "wiki"))     # never the live one, which is the default
 
 
 _SIGHTING_ERROR = "boom_sighting"  # a name, so a traceback's source line does not show the text
@@ -284,6 +287,17 @@ def test_every_read_has_a_row_limit_that_is_checked() -> None:
     assert set(_ROW_LIMITS) == set(_TIME_COLUMN)
 
 
+def test_a_wiki_that_was_not_read_is_named_even_when_every_row_limit_was_reached() -> None:
+    """An unlock's note shows only the start of the reason, so the long list of row limits comes last."""
+    from app.emergence_projector_loop import _ROW_LIMITS, run_problems
+    from orion.emergence.door import build_unlock_snapshot
+
+    problem = "; ".join(run_problems({name: [{}] * limit for name, limit in _ROW_LIMITS.items()}, None, "scratch wiki not read in full"))
+    assert problem.startswith("scratch wiki not read in full; designed bus wiring not read; row limit reached: ")
+    assert "scratch wiki not read in full" in build_unlock_snapshot("turn:w", [], projector_status="partial", projector_problem=problem).note
+    assert "...." in build_unlock_snapshot("turn:w", [], projector_status="partial", projector_problem=problem).note  # cut, and it says so
+
+
 @pytest.mark.asyncio
 async def test_the_log_carries_no_closed_count(caplog: pytest.LogCaptureFixture) -> None:
     # Orion can read this service's log with `docker logs`. It gets what GET /health gets.
@@ -340,3 +354,45 @@ async def test_projector_rolls_back_atomic_tx_and_closes_falkor_and_unlocks_on_e
     assert conn.tx_rolled_back == 1
     assert falkor.closed is True
     assert conn.unlocked is True
+
+
+@pytest.mark.asyncio
+async def test_the_loop_reads_the_wiki_inside_its_window_and_says_when_it_could_not(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    for name, day in (("new", "2026-12-20"), ("old", "2026-10-01")):
+        (tmp_path / "wiki" / f"{name}.md").write_text(
+            f"wiki:{name} v1 turn:t-{name} written:{day}T00:00:00Z kind:finding from:pursuit:pursuit_0123456789ab\nTitle\nBody\n")
+
+    async def tick() -> tuple[dict[str, Any], tuple[Any, ...]]:
+        conn = _FakeConn()
+        settings = Settings(_env_file=None, POSTGRES_URI="postgresql://unused", FALKORDB_URI="redis://localhost:6380")
+        loop = EmergenceProjectorLoop(settings=settings, pool=_FakePool(conn), falkor_client_factory=lambda uri: _FakeFalkor(),
+                                      now=lambda: datetime(2026, 12, 28, 12, 0, tzinfo=timezone.utc))
+        res = await loop.tick_once()
+        return res, next(params for sql, params, _ in conn.executed if "INSERT INTO public.emergence_projector_run" in sql)
+
+    with_wiki, run = await tick()
+    assert with_wiki["status"] == "ok" and '"scratch_wiki": "2026-12-20T00:00:00Z"' in run[14]
+    monkeypatch.setenv("ORION_EMERGENCE_WIKI_DIR", "")
+    switched_off, run = await tick()
+    assert switched_off["status"] == "ok" and '"scratch_wiki": "switched off"' in run[14]
+    assert (with_wiki["wiki"], switched_off["wiki"]) == ("read", "switched off")
+    assert with_wiki["edges"] == switched_off["edges"] + 2, "one write and one origin; the old page is outside the window"
+    monkeypatch.setenv("ORION_EMERGENCE_WIKI_DIR", str(tmp_path / "missing"))
+    caplog.clear()
+    missing, run = await tick()
+    assert (missing["status"], missing["error"]) == ("partial", "scratch wiki not found")
+    assert '"scratch_wiki": "scratch wiki not found"' in run[14]
+    done = next(r for r in caplog.records if "emergence_projector_done" in r.getMessage())
+    assert done.levelname == "WARNING" and "'wiki': 'scratch wiki not found'" in done.getMessage()
+    monkeypatch.setenv("ORION_EMERGENCE_WIKI_DIR", str(tmp_path / "wiki"))
+    (tmp_path / "wiki" / "new.md").unlink()
+    quiet, run = await tick()
+    assert (quiet["status"], quiet["wiki"]) == ("ok", "read") and '"scratch_wiki": null' in run[14], "read, and nothing in the window"
+
+
+def test_compose_mounts_the_wiki_read_only_and_an_empty_dir_stays_empty() -> None:
+    text = (SERVICE_DIR / "docker-compose.yml").read_text(encoding="utf-8")
+    assert "${ORION_EMERGENCE_WIKI_HOST:-/mnt/orion-fcc/wiki}:${ORION_EMERGENCE_WIKI_DIR:-/mnt/orion-fcc/wiki}:ro" in text
+    assert "ORION_EMERGENCE_WIKI_DIR=${ORION_EMERGENCE_WIKI_DIR-/mnt/orion-fcc/wiki}" in text

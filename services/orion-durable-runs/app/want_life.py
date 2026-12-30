@@ -9,7 +9,8 @@ One loop beside the link writers (app/experience_graph.py). Each pass, for each 
 
 Between Orion's own plans and what touched a want, a need that rose may bring one held want Orion named for it, or come as an open need
 (``_needs_turn``; rules: orion/wants/needs.py; ORION_NEED_REACH_ENABLED, off by default). A funded one is one ``orion_need_reach`` row. The same step
-notes when a need went quiet. Its offers share the day's room with all the others.
+notes when a need went quiet. Its offers share the day's room with all the others. A rise that a rule refused is one ``orion_need_refusal`` row
+for each reason, written after the offer and apart from it: a record that can not be written costs no offer.
 
 A link Orion drew by hand (a mark that names a want and a record) becomes a touch first, held or not (``store_links``).
 
@@ -40,6 +41,8 @@ from orion.schemas.physiology_want import WantV1
 from orion.temporal_self.now import HELD_FROM_READERS, SHADOW_NOW_EXCLUDED_KINDS, now_label
 from orion.wants import needs as wn
 from orion.wants import offers as wo
+from orion.wants.refusals import NOT_FUNDED, REASONS, REFUSALS_SHOWN, WANT_IN_A_TURN, Refusal, refusal_text
+from orion.wants.shown import offer_rows, shown_by_id, shown_sql
 from orion.wants.story import NOTHING_CAN_TOUCH, HeldWant, as_time, began_as, fold_story, held_wants, serves_in_force, story_text
 
 logger = logging.getLogger("orion-durable-runs.want_life")
@@ -186,6 +189,18 @@ VALUES (%(reach_id)s, %(need)s, %(need_ref)s, %(line)s, %(want_id)s, %(reached_a
 """
 QUIET_SQL = "UPDATE orion_need_reach SET quiet_at = %(at)s WHERE reach_id = ANY(%(ids)s::text[]) AND quiet_at IS NULL"
 
+REFUSAL_READY_SQL = """
+SELECT coalesce(has_table_privilege(to_regclass('orion_need_refusal')::oid, 'SELECT')
+    AND has_table_privilege(to_regclass('orion_need_refusal')::oid, 'INSERT')
+    AND has_column_privilege(to_regclass('orion_need_refusal')::oid, 'last_at', 'UPDATE')
+    AND has_column_privilege(to_regclass('orion_need_refusal')::oid, 'passes', 'UPDATE'), false) AS y
+"""
+KEEP_REFUSAL_SQL = """
+INSERT INTO orion_need_refusal (need, need_ref, reason, first_at, last_at) VALUES (%(need)s, %(need_ref)s, %(reason)s, %(at)s, %(at)s)
+ON CONFLICT (need, need_ref, reason) DO UPDATE SET last_at = EXCLUDED.last_at, passes = orion_need_refusal.passes + 1
+"""
+REFUSAL_TIMEOUT_MS = 3_000  # a record must not hold up the offers of the wants that come after it
+
 
 async def _rows(conn: Any, sql: str, **params: Any) -> list[dict]:
     return [dict(r) for r in await (await conn.execute(sql, params)).fetchall()]
@@ -266,6 +281,8 @@ class WantLifeLoop:
         self.need_inputs, self.learning = need_inputs, learning
         self.needs_state = "starting" if need_inputs is not None else "off"
         self.need_totals = {"reached_with_a_want": 0, "reached_open": 0, "went_quiet": 0, "bids_not_funded": 0, "bid_again": 0}
+        self.refused = dict.fromkeys(REASONS, 0)  # passes, not rises: one long silence adds one in each pass
+        self.refusals_state = self.needs_state
         self.state = "starting"
         self.last: dict[str, Any] = {}
         self.totals = {"passes": 0, "touches": 0, "offers": 0, "bids_not_funded": 0, "held_by_day_cap": 0, "bid_again": 0,
@@ -279,7 +296,9 @@ class WantLifeLoop:
         return {"state": self.state, "offers_enabled": self.offers_enabled, "interval_sec": self.interval_sec, "last": dict(self.last),
                 "since_boot": dict(self.totals), "errors": dict(self.errors), "marked_by_kind": dict(self.marked),
                 "camera_visits": {"stayed": sum(self.judged.values()), "too_brief": len(self.judged) - sum(self.judged.values())},
-                "links_refused": len(self.refused_links), "needs": {"state": self.needs_state, "since_boot": dict(self.need_totals)}}
+                "links_refused": len(self.refused_links), "needs": {
+                    "state": self.needs_state, "refusal_records": self.refusals_state,
+                    "since_boot": {**self.need_totals, "refused_passes": dict(self.refused)}}}
 
     def _error(self, where: str, exc: BaseException) -> None:
         # Type only: a database error's text can hold a row's words.
@@ -380,7 +399,8 @@ class WantLifeLoop:
 
     async def _needs_turn(self, conn: Any, inputs: Any, learning: Any, reaches: list[dict], events: list[dict], now: datetime,
                           last: dict[str, Any]) -> list[dict]:
-        """Notes which needs went quiet, and makes at most one offer for a need that rose. The rows as they are after it."""
+        """Notes which needs went quiet, makes at most one offer for a need that rose, and then records what a rule refused. The rows as they are after it."""
+        refused: list[Refusal] = []
         try:
             quiet = wn.gone_quiet(reaches, inputs, learning, now)
             if quiet:
@@ -391,9 +411,10 @@ class WantLifeLoop:
                 self._bid_reach(wn.reach_of(r), r["reached_at"]) for r in reaches
                 if r["quiet_at"] is None and now < r["reached_at"] + wo.OFFER_LIFE and r["want_id"] not in in_a_turn], now)
             offers = await _rows(conn, ALL_OFFERS_SQL, ids=sorted({e["want_id"] for e in events}), since=now - wo.OFFER_LIFE)
-            reach = wn.due_reach(wn.risen(inputs, learning, now), held=held_wants(events, offers), reaches=reaches, offers=offers, now=now)
+            reach, refused = wn.judge_rises(wn.risen(inputs, learning, now), held=held_wants(events, offers), reaches=reaches, offers=offers, now=now)
             if reach is not None and reach.want_id in in_a_turn:
                 self.totals["quiet_for_pursuit"] += 1
+                refused.append((reach.need, reach.need_ref, WANT_IN_A_TURN))
                 reach = None  # the need waits for the turn to end
             if reach is not None and await self._bid(self._bid_reach(reach, now), now):
                 await conn.execute(INSERT_REACH_SQL, reach.row(now))
@@ -403,11 +424,32 @@ class WantLifeLoop:
             elif reach is not None:
                 self.need_totals["bids_not_funded"] += 1
                 last["not_funded"] += 1
+                refused.append((reach.need, reach.need_ref, NOT_FUNDED))
             self.needs_state = "running"
         except Exception as exc:  # noqa: BLE001 -- nothing stored: tried again on the next pass
             self.needs_state = "failing"
             self._error("need", exc)
+        await self._keep_refused(conn, refused, now)
         return reaches
+
+    async def _keep_refused(self, conn: Any, refused: Sequence[Refusal], now: datetime) -> None:
+        """After the offer, in a transaction of its own: whatever goes wrong here undoes no offer and stops none."""
+        for _need, _ref, reason in refused:
+            self.refused[reason] += 1
+        try:
+            async with conn.transaction():
+                await conn.execute(f"SET LOCAL statement_timeout = {REFUSAL_TIMEOUT_MS}")
+                if not (await _rows(conn, REFUSAL_READY_SQL))[0]["y"]:
+                    if self.refusals_state != "waiting_for_tables":
+                        logger.warning("want_life_refusals_waiting reason=manual_migration_orion_need_refusal_v1.sql or its grants are not in place")
+                    self.refusals_state = "waiting_for_tables"
+                    return
+                for need, need_ref, reason in refused:
+                    await conn.execute(KEEP_REFUSAL_SQL, {"need": need, "need_ref": need_ref, "reason": reason, "at": now})
+            self.refusals_state = "running"
+        except Exception as exc:  # noqa: BLE001 -- counted; the next pass refuses the same rise again
+            self.refusals_state = "failing"
+            self._error("refusal", exc)
 
     async def _touch(self, conn: Any, want: HeldWant, events: list[dict], now: datetime) -> int:
         async with conn.transaction():
@@ -508,6 +550,23 @@ NEED_STORY_READS = {
     "projects": "SELECT project_id, title, status, opened_at FROM orion_project WHERE from_want_id = %(id)s",
 }
 
+PURSUITS_OF_SQL = "SELECT pursuit_id, state, opened_at, ended_at FROM orion_pursuit WHERE want_id = %(id)s"
+SHOWN_SQL = shown_sql("SELECT * FROM unnest(%(ids)s::text[], %(refs)s::text[], %(ats)s::timestamptz[])")
+REFUSED_SQL = f"SELECT * FROM orion_need_refusal WHERE need = ANY(%(needs)s::text[]) ORDER BY (reason = 'already_offered'), last_at DESC LIMIT {REFUSALS_SHOWN}"
+_CLOSED = (UndefinedTable, UndefinedColumn, InsufficientPrivilege)
+
+
+async def _shown(conn: Any, offers: Sequence[dict], reaches: Sequence[dict]) -> dict[str, str]:
+    """How often Prime saw each offer, in words, by its row id. Empty when that could not be read: the story then says so on each line."""
+    asked = offer_rows(offers, reaches)
+    if not asked:
+        return {}
+    ids, refs, ats = (list(x) for x in zip(*asked))
+    try:
+        return shown_by_id(await _rows(conn, SHOWN_SQL, ids=ids, refs=refs, ats=ats))
+    except _CLOSED:
+        return {}
+
 
 async def read_story(pool: Any, want_id: str, *, limit: int = STORY_CHARS, need_reach: bool = False) -> Optional[dict[str, Any]]:
     """One want's story, or None when there is no such want. A table that could not be read is named in ``unread``, never shown as
@@ -521,16 +580,29 @@ async def read_story(pool: Any, want_id: str, *, limit: int = STORY_CHARS, need_
         for name, sql in (*STORY_READS.items(), ("acts", ACTS_SQL), *(NEED_STORY_READS.items() if need_reach else ())):
             try:
                 rows[name] = await _rows(conn, sql, id=want_id, goal=wo.goal_ref(want_id))
-            except (UndefinedTable, UndefinedColumn, InsufficientPrivilege):
+            except _CLOSED:
                 rows[name] = []
                 unread.append(name)
-    lines = fold_story(events, **rows)
+        shown = await _shown(conn, rows["offers"], rows.get("reaches", ()))
+        pursuits: list[dict] = []
+        try:
+            if (await _rows(conn, PURSUIT_TABLE_SQL))[0]["y"]:
+                pursuits = await _rows(conn, PURSUITS_OF_SQL, id=want_id)
+        except _CLOSED:
+            unread.append("pursuits")
+        refused, needs = [], list(serves_in_force(events)) if need_reach else []
+        try:
+            refused = await _rows(conn, REFUSED_SQL, needs=needs) if needs else []
+        except _CLOSED:
+            unread.append("refusals")
+    lines = fold_story(events, **rows, pursuits=pursuits, shown=shown)
     held = next(iter(held_wants(events, rows["offers"])), None)
     return {
         "want_id": want_id, "held": held is not None, "words": held.words if held else None,
         "held_at": as_time(held.held_at) if held else None, "about": list(held.about) if held else [],
         "wait_for": held.wait_for if held else None,
-        **({"serves": list(serves_in_force(events)), "began_as": began_as(events, rows["reaches"])} if need_reach else {}),
+        **({"serves": list(serves_in_force(events)), "began_as": began_as(events, rows["reaches"]),
+            "refused_rises": [refusal_text(r) for r in refused]} if need_reach else {}),
         "nothing_can_touch": NOTHING_CAN_TOUCH if held is not None and not held.touchable else None,
         "unread": unread, "lines": [{"at": x.at, "what": x.what, "text": x.text, "ref": x.ref} for x in lines],
         "text": story_text(lines, limit),

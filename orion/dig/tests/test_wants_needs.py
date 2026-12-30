@@ -126,6 +126,55 @@ def test_an_unread_need_table_is_named_in_the_story(s):
     assert any(x.startswith("NOT READ: reaches") and "the needs of a want or their read grant" in x for x in show(s, wid))
 
 
+def test_an_offer_says_how_often_prime_saw_it_and_an_unread_count_is_not_never(s):
+    wid = say(s)
+    hold(s, wid, "project:town")
+    s.life["orion_need_reach"].append(need(BROUGHT, wid, minute=5))
+    ref = f"want:{wid}:wantoffer_{BROUGHT[10:]}"
+
+    def line():
+        return next(x for x in show(s, wid) if " need: connection reached" in x)
+
+    s.life["prime_thought_attention"] = [{"thought_at": T + timedelta(minutes=30), "event_refs": [ref]}]
+    assert "; shown in 1 thought:" in line()                                       # seen, so it does not matter when the records began
+    s.life["prime_thought_attention"][0]["event_refs"] = ["want:other"]
+    assert "was not recorded then" in line()
+    s.life["prime_thought_attention"].append({"thought_at": T - timedelta(days=1), "event_refs": []})
+    assert "; in no thought on record:" in line()
+    s.life["prime_thought_attention"][0]["event_refs"] = None
+    assert "1 thought of that day kept none" in line() and "never shown" not in line()
+    s.denied = {"prime_thought_attention"}
+    assert "how often it was shown could not be read" in line() and "never shown" not in "\n".join(show(s, wid))
+
+
+def test_the_refused_rises_of_the_needs_a_want_is_for(s):
+    def refused(need_name, reason="day_full", n=1):
+        return {"need": need_name, "need_ref": f"{need_name}:{n}", "reason": reason, "first_at": T.isoformat(), "last_at": T.isoformat(), "passes": n}
+
+    plain = say(s)
+    wid = do(s, "a longer talk", "--because", "x", "--for", "connection", minute=1) and s.events[-1]["want_id"]     # never held
+    s.life["orion_need_refusal"] = [refused("surprise"), *(refused("connection", n=n) for n in range(1, 8))]
+    lines = show(s, wid)
+    at = lines.index("rises of connection that made no offer (newest 5, 2 more on record):")
+    assert "connection [connection:1]: the day's offers were used up (day_full, 1 pass)" in lines[at + 1] and "surprise" not in "\n".join(lines)
+    assert "made no offer" not in "\n".join(show(s, plain))
+    s.denied = {"orion_need_refusal"}
+    [said] = [x for x in show(s, wid) if "NOT READ" in x]
+    assert said.startswith("NOT READ: refused rises of connection") and "orion_need_refusal_v1.sql" in said and "does not mean there were none" in said
+
+
+def test_a_pursuit_that_ended_with_no_answer_is_in_the_story(s):
+    wid = say(s)
+    hold(s, wid, minute=1)
+    s.life["orion_pursuit"] = [{"pursuit_id": "pursuit_aaaaaaaaaaaa", "want_id": wid, "state": "let_go", "opened_at": T.isoformat(),
+                                "ended_at": (T + timedelta(minutes=9)).isoformat()}]
+    assert any("the pursuit ended and the want has no answer (it was let go) (pursuit_aaaaaaaaaaaa)" in x for x in show(s, wid))
+    do(s, "still-open", wid, "--because", "not yet", minute=12)
+    assert not any("has no answer" in x for x in show(s, wid))
+    s.denied = {"orion_pursuit"}
+    assert any(x.startswith("NOT READ: pursuits") for x in show(s, wid))
+
+
 def test_a_want_with_no_need_is_sent_as_before_and_one_with_a_need_reads_back(s):
     wid = say(s)
     hold(s, wid)

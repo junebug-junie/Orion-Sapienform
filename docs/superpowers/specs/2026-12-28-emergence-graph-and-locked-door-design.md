@@ -1,7 +1,7 @@
 # Emergence Graph Backbone, Locked Door, and Scratch Wiki Integration
 
 **Date:** 2026-12-28
-**Status:** Swing 0 and Swing 1 shipped and verified live on 2026-12-29 (PR #6020, first live run `emg_20261229T175320Z_07828668`, `status='ok'`, `PASS on rest state >= 90% quiet`, `24.089s`; raw counts stay in closed tables). Swing 2 (locked door via `orion.dig emergence` -> Orion's Asking in Hub -> Approve -> sanitized `emergence_unlock` + `record:emergence_unlock:<id>` pursuit wake + Juniper `/emergence` telescope + FalkorDB blind-arm pre-write guard) is built in this branch. Storing `orion_emergence` in FalkorDB remains gated on closing the passwordless default login (issue #5268). Swing 3 (scratch wiki `kind:finding`) is next.
+**Status:** Swing 0 and Swing 1 shipped and verified live on 2026-12-29 (PR #6020, first live run `emg_20261229T175320Z_07828668`, `status='ok'`, `PASS on rest state >= 90% quiet`, `24.089s`; raw counts stay in closed tables). Swing 2 (locked door via `orion.dig emergence` -> Orion's Asking in Hub -> Approve -> sanitized `emergence_unlock` + `record:emergence_unlock:<id>` pursuit wake + Juniper `/emergence` telescope + FalkorDB blind-arm pre-write guard) is built in this branch. Storing `orion_emergence` in FalkorDB remains gated on closing the passwordless default login (issue #5268). Swing 3 (scratch wiki `kind:finding`, and the wiki read by the live projector) is built in this branch, not deployed. See "Scratch wiki extension" for where it differs from the first design.
 **Proposal mode:** memory, self-modeling, autonomy, and cognition-loop observation. Swings 0 and 1 are built in this branch (apply `manual_migration_emergence_v1.sql` and role grants before deploying `orion-durable-runs`; no live migration or restart has been run). Swings 2–3 are not wired yet.
 **Related specs:**
 - `docs/superpowers/specs/2026-12-25-orion-wiki-scratch-design.md` (Orion scratch wiki, PR #6007 skill pages)
@@ -123,6 +123,16 @@ Swing 1 first wrote the whole graph to FalkorDB every 30 minutes. Orion's second
   - Keep every PR #6007 invariant: Orion-only (`ORION_TURN_CORRELATION_ID` required), prompt-walled, versioned (`v1`, `v2`, no silent overwrites), personal-terms checked, `MARKED_PAGE` taint-propagated, searchable via `wiki find`, and linked from `orion/pursuit/trail.py` + `orion/temporal_self/arcs.py`.
   - Projector ingests wiki writes, version revisions (`REVISED_WIKI`), `.opens.jsonl` reopens (`OPENED_WIKI`), and `wiki worked` (`MARKED_WORKED`) into `orion_emergence`.
 
+**As built (2026-12-30).** Where the code differs from the lines above:
+
+- **Trail and arcs.** `trail.py` names a skill page through the refs of a step (`--ref page:<slug>@<n>`). A finding uses the same road, and `wiki finding` prints the exact words. `arcs.py` links no wiki page of any kind: it folds a pursuit's moments, not its steps. So neither file changed.
+- **`--from`** is looked up before anything is written: an unlock through Hub's live-turn API, a pursuit by its row as `orion_readonly`. No answer is said as "could not check", and nothing is written. An unlock that has closed is refused with the hint to name its pursuit. A new version keeps the origin the page had.
+- **Edges.** A finding cites `emergence_unlock:<id>` (the name a pursuit and a wake use) or `pursuit:<id>`. `OPENED_WIKI` leaves out an open by the turn that wrote that version. `MARKED_WORKED` goes from the turn to the page.
+- **What a finding adds to the counts.** A finding kept in a turn of the pursuit it names closes a loop: pursuit, step, turn, page, pursuit. Each link is on record, and Orion chose to name the pursuit. But the command itself makes that shape, and Orion types the origin. So the edge carries `found_in`, and all six invariants are scored without it (`without_filed_origins`, after Orion's review). It is still in the edge count. A link in the page's own words is scored as before.
+- **Words with no saved version.** A page file put there or edited by hand has none. No `wiki` command writes over it: it is refused, and `wiki move` is the way out. It is not saved by itself, because a saved version is what makes a page count as written by the turn it names.
+- **A run that read no wiki says so.** `wiki` in the log line and in `GET /health` is `read`, `switched off`, or the reason. A missing or empty folder makes the run `partial`.
+- **The live loop did not read the wiki before this.** Its container had no mount and an empty key. It now has a read-only mount and the 30-day window.
+
 ---
 
 ## Missing questions (defaults chosen; confirm before Swing 2–3)
@@ -148,7 +158,7 @@ Swing 1 first wrote the whole graph to FalkorDB every 30 minutes. Orion's second
   - `orion/sentience_striving_program/instruments.yaml`: `emergence_graph_backbone` entry laddering to O3.
   - Cognitive vs. physical separation: Causal Geometry `observed_only` leads tagged `domain_kind = "physical"`; cross-surface behavioral sightings tagged `domain_kind = "cognitive"`; `topic_foundry_model` normalized into `topic_foundry`.
 - **Swing 2 (future PR):** `emergence_unlock`, Hub Asking approve route → `orion_pursuit` bridge, Hub telescope panel.
-- **Swing 3 (future PR):** `orion/dig/wiki.py` (`kind:finding`, `--from`), `orion/dig/brief.py`, `orion/temporal_self/arcs.py`, `.agents/wiki/digs.md`.
+- **Swing 3 (built 2026-12-30):** `orion/dig/wiki.py` (`kind:finding`, `--from`), `orion/dig/brief.py`, `orion/emergence/projector.py`, `services/orion-durable-runs` (the wiki mount), `.agents/wiki/digs.md`.
 
 ---
 

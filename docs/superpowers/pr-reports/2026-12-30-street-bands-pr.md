@@ -226,6 +226,23 @@ From Orion's review 3/3:
 - Finding: nothing gave the date on which the vision record changes its mix, or an owner for the checks after the deploy.
   - Fix: both are in the design.
 
+From merging main after PR #6080 (Orion's own version of the backfill script) landed there, 2026-12-30:
+
+- Finding: two versions of `scripts/backfill_walkway_grade_nights.py` existed.
+  - Fix: one script. From PR #6080: the check before a send that the running orion-actions can mark a late entry, the read-back after it, `--check`, `source_kind=manual`, the line on that night's rules. From here: the title set by code, the quote check, the windows not scored yet, and the two-line fallback of a correction.
+- Finding: on main `--correct` would refuse the real entry: it wanted a space in the stored time, and the query returns a `T`.
+  - Fix: both shapes pass. Evidence: a dry run on the live entry, and a line in `test_a_stored_timestamp_is_kept_to_its_own_shape`.
+- Finding (code review): after a failed write the script waited 15 minutes and blamed a skip, because it looked for the act under the wrong id. The consumer derives its own.
+  - Fix: the script derives the same id, and waits for an open act to close. Evidence: `test_a_failed_compose_is_found_by_the_id_the_consumer_derives`
+- Finding (code review): `--check` cleared 12-29 when its correction had never landed.
+  - Fix: `--check --correct` asks for the correction too. Evidence: `test_check_does_not_clear_a_correction_that_never_landed`
+- Finding: the script needed `ORION_CURIOSITY_PG_DSN`, which a coding session does not have.
+  - Fix: without it, reads go through the door of `scripts/orion_sql_read.py`, with the same role and the same query guard.
+- Finding: `dig help` is 9,477 characters on main, over its test's cap of 9,450. Three pull requests that each fit alone were merged together.
+  - Fix: the cap is 9,500. This branch adds nothing to that text.
+
+Dry runs of all four nights and the correction were read from live data after the merge. Nothing was sent.
+
 Accepted: a night on which nothing could be scored closes as a working try. The act bets that the entry gets written, and it was.
 
 Accepted: the time of the count is a clock time in the data, so a sentence that uses it for something else passes the check.

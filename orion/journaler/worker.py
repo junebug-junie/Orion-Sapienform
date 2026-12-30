@@ -44,6 +44,8 @@ def code_built_title(trigger: JournalTriggerV1, *, created_at: datetime) -> str:
     day the entry was written.
     """
     kind = str(trigger.trigger_kind or "journal").replace("_", " ").strip().capitalize()
+    if str(trigger.source_ref or "").endswith(":correction"):  # beside the entry it corrects, which has the same date
+        kind += " correction"
     dates = _ISO_DATE_RE.findall(str(trigger.source_ref or ""))
     return f"{kind} · {dates[-1] if dates else created_at.date().isoformat()}"
 

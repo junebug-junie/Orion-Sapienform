@@ -69,8 +69,10 @@ _DAY = "(({col}) AT TIME ZONE 'America/Denver')::date"
 # A lost walkway grade written days later (its source_ref ends with its night) belongs to that night, not to the day
 # it was written. created_at stays the true writing time. Entries written on their own night are not moved. The day is
 # added to the first of its month, so a date that does not exist (02-30) cannot make the whole query fail.
-_JAT = ("(CASE WHEN source_ref ~ '^walkway_grade:[a-z]+:2[0-9]{3}-(0[1-9]|1[0-2])-[0-3][0-9]$' THEN least(created_at, "
-        "((left(right(source_ref, 10), 8) || '01 23:59')::timestamp + (right(source_ref, 2)::int - 1) * interval '1 day') "
+# "...:2026-12-29:correction" is a second entry about that night: it counts there too, and its title and text say so.
+_NIGHT = "split_part(source_ref, ':', 3)"
+_JAT = ("(CASE WHEN source_ref ~ '^walkway_grade:[a-z]+:2[0-9]{3}-(0[1-9]|1[0-2])-[0-3][0-9](:correction)?$' THEN least(created_at, "
+        f"((left({_NIGHT}, 8) || '01 23:59')::timestamp + (right({_NIGHT}, 2)::int - 1) * interval '1 day') "
         "AT TIME ZONE 'America/Denver') ELSE created_at END)")
 _JDAY = _DAY.format(col=_JAT)
 # chat_history_log.created_at is a timestamp without time zone holding UTC (the DB runs in UTC)

@@ -81,7 +81,7 @@ orion-prediction, orion-sql-writer, orion-actions, orion-substrate-runtime (evid
 ## Tests run
 
 ```text
-orion-actions (walkway, act, backfill script)          93 passed
+orion-actions (walkway, act, backfill script)          96 passed, 1 skipped
 orion-prediction street tests, scratch Postgres        46 passed
 orion-sql-writer vision tests, scratch Postgres        301 passed, then 133 passed after the review fixes
 orion/self_monitor, substrate, grant scan, prompt      325 passed, 1 failed (a source list; fixed, 13 passed)
@@ -173,7 +173,16 @@ From Orion's review 1/3:
 - Finding: this report said that orion-substrate-runtime restarts first. Nothing enforces that, and the plan starts it later.
   - Fix: corrected here and in the README.
 
-The four entries wait until this is deployed, because the mark and the check run in orion-actions.
+From Orion's second answer on the lost nights (issue #6057):
+
+- Finding: the totals in an entry did not say when they were counted, and 4 to 8 windows a night are graded after the nightly entry.
+  - Fix: the totals line carries the date and time of the count. Code puts that line in every grade entry, and a late entry opens by saying it is late. Neither depends on the model.
+  - Evidence: `test_the_stored_text_opens_with_late_and_ends_with_dated_totals_whatever_the_model_wrote`
+- Finding: the script refuses a night that has an entry, so the wrong entry for 2026-12-29 could not be corrected with it.
+  - Fix: `--correct` builds a second entry under `<source_ref>:correction`. It names the first entry, what was wrong, and the totals then and now. `dig days` counts it under 12-29. Only a dry run was done.
+  - Evidence: three new tests; the date rule read on the live database with made-up rows
+
+The four entries wait until this is deployed, because the mark and the check run in orion-actions. The correction is a fifth write: Orion asked for it, and it waits on Juniper's yes.
 
 Accepted: someone already in view when a part of the day opens is not a new arrival, so "no one" can be wrong. It happened in 1 of 140 people bands.
 

@@ -154,6 +154,13 @@ def test_a_bad_night_is_said_and_a_sum_is_never_called_confirmed() -> None:
     # every tier keeps the totals first
     for n in (600, 92):
         assert build_grade_seed(_busy_day_rows(n), [], day=FRI, tz=TZ)["lines"][0].startswith("In all: ")
+    # the time of the count is in the entry itself, whatever the model wrote, and an empty draft stays empty
+    counted = datetime(2026, 12, 30, 5, 31, tzinfo=ZoneInfo("UTC"))
+    trigger = wf.build_walkway_trigger("walkway_grade", build_grade_seed(rows, calib, day=FRI, tz=TZ, as_of=counted), stream_id="walkway")
+    for body, end in (("A mixed day.", "A mixed day.\n\nIn all, as counted on 2026-12-29 at 22:31: 47 confirmed, 42 disconfirmed, "
+                       "1 unscored, 9 not scored yet."), ("", "")):
+        draft = JournalEntryDraftV1.model_construct(mode="digest", title="Walkway grade", body=body)
+        assert wf.guard_walkway_draft(draft, trigger)[0].body == end
 
 
 def test_grade_with_no_rows_is_none() -> None:

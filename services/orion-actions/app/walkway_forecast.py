@@ -481,14 +481,16 @@ def grade_seed_note(trigger: Any) -> str:
     their own detail in the seed, over rows the day had. The last tier has no rows
     of its own, so it gives the day's totals: ``day_graded=600 day_not_scored_yet=0``.
     ``bands=15`` is how many parts-of-the-day forecasts it held; 0 means none were stated or readable.
-    ``written_late`` ends the note of a lost night written by hand (scripts/backfill_walkway_grade_nights.py).
+    ``written_late`` ends the note of a lost night written by hand (scripts/backfill_walkway_grade_nights.py);
+    ``correction written_late`` ends the note of an entry that corrects another one.
     """
     if getattr(trigger, "trigger_kind", None) != "walkway_grade":
         return ""
     try:
         seed = json.loads(trigger.prompt_seed or "")
         tier = seed.get("seed_trimmed") or "whole"
-        bands = f" bands={len(seed.get('bands') or [])}" + (" written_late" if seed.get("written_late") else "")
+        bands = f" bands={len(seed.get('bands') or [])}" + "".join(
+            f" {mark}" for mark in ("correction", "written_late") if seed.get(mark))
         if "graded" not in seed:
             return (f"seed={tier} day_graded={seed['graded_rows']} "
                     f"day_not_scored_yet={seed['not_scored_yet_rows']}{bands}")
@@ -506,8 +508,10 @@ def build_grade_seed(
     tz: ZoneInfo,
     bands: dict[str, Any] | None = None,
     bands_unread: bool = False,
+    as_of: datetime | None = None,
 ) -> dict[str, Any] | None:
-    """Today's expectations with their verdicts. None when there were none and no ``bands``
+    """Today's expectations with their verdicts, counted at ``as_of`` (some windows are graded after the nightly
+    entry, so its totals move by the next morning). None when there were none and no ``bands``
     (``walkway_bands.grade_part``) either.
 
     The seed is bounded to ``GRADE_SEED_MAX_CHARS``: it carries one item per
@@ -542,9 +546,12 @@ def build_grade_seed(
     # Said first and kept by every tier. The seed used to hold only the sum, and the entry for 2026-12-29 called it
     # "90 confirmed" when 47 were.
     head_lines = list(bands["lines"]) if bands else [walkway_bands.UNREAD_LINE] if bands_unread else []
+    totals_line = ""
     if graded or pending:
-        head_lines.append("In all: " + ", ".join(
-            [f"{n} {w}" for w, n in totals.items()] + ([f"{len(pending)} not scored yet"] if pending else [])) + ".")
+        counted = f", as counted on {as_of.astimezone(tz):%Y-%m-%d at %H:%M}" if as_of else ""
+        totals_line = f"In all{counted}: " + ", ".join(
+            [f"{n} {w}" for w, n in totals.items()] + ([f"{len(pending)} not scored yet"] if pending else [])) + "."
+        head_lines.append(totals_line)
     lines = head_lines + _grade_lines(graded, pending)
     extra: dict[str, Any] = {}
     if bands:
@@ -580,6 +587,7 @@ def build_grade_seed(
             "not_scored_yet": pending,
             "calibration_last_14_days": calibration,
             "verdict_totals": totals,
+            "say_last": totals_line,  # guard_walkway_draft puts it in the entry word for word
             "lines": lines,
             **extra,
         },
@@ -724,7 +732,8 @@ def wrong_verdict_counts(prose: str, seed: dict[str, Any]) -> list[str]:
     bad = []
     for numbers, word in said:
         w = word.lower()
-        allowed = {totals.get(w, 0)} | {c.get(w) for c in seed.get("calibration_last_14_days") or []}
+        allowed = ({totals.get(w, 0), (seed.get("totals_when_written") or {}).get(w)}
+                   | {c.get(w) for c in seed.get("calibration_last_14_days") or []})
         # "47 of 90 were confirmed" and "3 of the 47 confirmed" are both true: one of the two is the count.
         if not any(int(n) in allowed for n in numbers if n):
             bad.append(f"{numbers[0]} {w}")
@@ -734,7 +743,9 @@ def wrong_verdict_counts(prose: str, seed: dict[str, Any]) -> list[str]:
 def guard_walkway_draft(draft: Any, trigger: JournalTriggerV1) -> tuple[Any, list[str]]:
     """Phrase, never invent. For walkway kinds: if the composed title/body states a number the
     seed does not hold, the body becomes the seed's template ``lines`` (and an offending title the
-    trigger summary). Returns (draft, unsupported numbers found)."""
+    trigger summary). A grade also opens with the seed's ``say_first`` (written late, a correction) and ends with its
+    ``say_last`` (the totals and when they were counted), so neither depends on the model repeating them.
+    Returns (draft, unsupported numbers found)."""
     if trigger.trigger_kind not in WALKWAY_GUARDED_KINDS or not trigger.prompt_seed:
         return draft, []
     try:
@@ -749,15 +760,20 @@ def guard_walkway_draft(draft: Any, trigger: JournalTriggerV1) -> tuple[Any, lis
     people = bare_living_counts if ranged else (lambda _t: [])
     body_bad, title_bad = (unsupported_numbers(t, seed) + people(t) + wrong_verdict_counts(t, seed)
                            for t in (str(draft.body or ""), str(draft.title or "")))
-    if not body_bad and not title_bad:
-        return draft, []
     update: dict[str, Any] = {}
     if body_bad and lines:
         update["body"] = "\n\n".join(lines)
     if title_bad:
         update["title"] = trigger.summary
-    logger.warning("walkway_journal_guard kind=%s replaced=%s unsupported=%s", trigger.trigger_kind,
-                   ",".join(sorted(update)) or "none", ",".join((body_bad + title_bad)[:10]))
+    if body_bad or title_bad:
+        logger.warning("walkway_journal_guard kind=%s replaced=%s unsupported=%s", trigger.trigger_kind,
+                       ",".join(sorted(update)) or "none", ",".join((body_bad + title_bad)[:10]))
+    body = update.get("body", str(draft.body or ""))
+    first, last = (str(seed.get(k) or "") for k in ("say_first", "say_last"))
+    whole = "\n\n".join([*([first] if first and first not in body else []), body,
+                         *([last] if last and last not in body else [])])
+    if body.strip() and whole != body:  # an empty draft stays empty: it is a failed compose, not an entry
+        update["body"] = whole
     return (draft.model_copy(update=update) if update else draft), body_bad + title_bad
 
 
@@ -913,7 +929,8 @@ async def collect_walkway_jobs(
             {"stream_id": stream_id, "days": CALIBRATION_LOOKBACK_DAYS},
             label="walkway_calibration",
         ) or []
-        grade = build_grade_seed(grade_rows, calibration, day=today, tz=tz, bands=band_grade, bands_unread=bands_unread)
+        grade = build_grade_seed(grade_rows, calibration, day=today, tz=tz, bands=band_grade, bands_unread=bands_unread,
+                                 as_of=now_utc)
         if grade is not None:
             jobs.append(
                 WalkwayJournalJob(

@@ -94,7 +94,7 @@ def test_queries_are_plain_sql_the_readonly_runner_accepts():
 def test_a_grade_written_late_counts_under_its_own_night():
     a, b = days.window(date(2026, 12, 21), date(2026, 12, 21))[2:]
     for sql in (days.counts_sql(a, b), days.entries_sql(a, b), days.day_sql("journal", J1)):
-        assert "right(source_ref, 10), 8) || '01 23:59'" in sql and "least(created_at" in sql
+        assert "left(split_part(source_ref, ':', 3), 8) || '01 23:59'" in sql and "(:correction)?$" in sql and "least(created_at" in sql
     assert "source_ref LIKE 'walkway_grade:%'" in days.counts_sql(a, b)
 
 

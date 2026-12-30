@@ -2855,7 +2855,7 @@ every clip, and `{"kind": "tts_finished"}` when no more clips will come, also af
   (`settles_first_reply`). Nothing goes into the promise ledger from the ack alone.
 - Every line is one row in `chat_autopilot_line`, written when it is said (`scripts/autopilot_lines.py`, the only writer): the
   words, how its turn ended, and if it was settled. An ack that did not come is a row with `miss_reason`. It is the only copy:
-  `client_meta.quick_ack` is only on rows from before 2026-12-31.
+  `client_meta.quick_ack` is only on rows from before this table.
 - When its turn was stopped, failed or never started, or the judge said that something still stands, the next turn in that
   thread is told of the line (`HarnessRunRequestV1.earlier_lines`, at most 5). Once: after a delivered reply it does not come
   back. A no of Orion's is an answer, so nothing comes back after it. `UnansweredChatLoop` closes the rows of turns that died with

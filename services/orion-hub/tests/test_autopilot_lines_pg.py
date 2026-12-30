@@ -73,7 +73,8 @@ def world(engine, caplog):
     world = World(engine)
     yield world
     world.lines._thread.shutdown(wait=True)
-    assert "autopilot_lines_failed" not in caplog.text and "autopilot_lines_not_read" not in caplog.text
+    said = [r.getMessage() for r in caplog.get_records("call")]  # caplog.text is only the teardown's here
+    assert not [m for m in said if m.startswith("autopilot_lines_")]
 
 
 def test_a_reply_that_settles_the_ack_and_one_that_does_not(world):
@@ -126,6 +127,22 @@ def test_a_no_is_an_answer_and_a_message_without_a_turn_is_not(world, end, comes
     world.ack("m1")
     world.lines.ended("m1", end)
     assert bool(world.tell("m2")) is comes_back
+
+
+def test_a_turn_without_a_quick_ack_leaves_no_row(world):
+    """Acceptance check 6, the table's half: a curiosity run or a voice turn ends or answers here too, and only an ack makes a row."""
+    world.lines.answered(["run-1"], answered_in="run-1", session_id=S, settled=None)
+    world.lines.ended("run-2", "failed")
+    world.sweep()
+    assert world.rows() == []
+
+
+def test_only_the_hub_socket_asks_for_a_quick_line_or_keeps_one():
+    """Acceptance check 6: curiosity runs, room chat and the car's own turns never go through it."""
+    found = {str(path.relative_to(ROOT)) for top in ("orion", "services") for path in (ROOT / top).rglob("*.py")
+             if "/tests/" not in str(path) and "/node_modules/" not in str(path)
+             and re.search(r"quick_ack\.(ack|mutter)_line\(|autopilot_lines\.(ack|mutter)\(", path.read_text(errors="ignore"))}
+    assert found == {"services/orion-hub/scripts/websocket_handler.py"}
 
 
 def test_a_miss_is_one_row_with_its_reason_and_never_comes_back(world):

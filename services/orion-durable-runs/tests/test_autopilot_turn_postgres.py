@@ -45,6 +45,8 @@ def test_a_dead_turn_with_lines_is_on_the_timeline_without_a_word_of_them():
         await _line(w, 4, "left", end="answered", settled="open")
         await _line(w, 5, "missed", line=None, why="too_slow", end="answered")
         await _line(w, 6, "runs")
+        await _line(w, 7, "half", end="stopped")
+        await _line(w, 8, "half", kind="mutter")  # one line is not closed yet, so the count is not final
         await w.run(T0 + 60 * MIN)
         dead, left = await _rows(w)
         assert dead["event_id"] == "autopilot_turn:dead" and dead["correlation_id"] == "dead" and dead["subject_ref"] is None

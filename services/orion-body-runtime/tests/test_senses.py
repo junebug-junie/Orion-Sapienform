@@ -131,6 +131,45 @@ def test_camera_leaf_clock_skew_garbage_reads_none_never_a_number():
     assert leaf.value["clock_skew_s"] is None and leaf.value["clock_skew_age_s"] is None
 
 
+def test_camera_leaf_skew_number_must_be_finite():
+    """inf / NaN would ride the leaf into body state and out to Postgres as a number no
+    comparison behaves sanely on."""
+    health = {"ring_last_frame_age_s": 0.2, "clock_skew_s": float("inf"),
+              "clock_skew_min_abs_s": float("nan")}
+    leaf = senses.camera_leaf(health, True, now=NOW)
+    assert leaf.value["clock_skew_s"] is None and leaf.value["clock_skew_min_abs_s"] is None
+
+
+def test_camera_leaf_carries_the_skew_spread_that_separates_a_slow_pin_from_a_skew():
+    """The estimate is one-way (offset + request latency), so a single over-limit sample
+    cannot tell a skewed clock from a jammed pin call. The spread can: latency varies
+    call to call, an offset does not."""
+    health = {"ring_last_frame_age_s": 0.2, "clock_skew_s": 0.5, "clock_skew_age_s": 1.0,
+              "clock_skew_min_abs_s": 0.04, "clock_skew_max_abs_s": 0.5}
+    leaf = senses.camera_leaf(health, True, now=NOW)
+    assert leaf.value["clock_skew_min_abs_s"] == 0.04
+    assert leaf.value["clock_skew_max_abs_s"] == 0.5
+
+
+def test_camera_leaf_carries_clock_refusal_counts_verbatim():
+    """From inside the motion record a clock guard that refuses every drive looks exactly
+    like a car that never moved, so Retina counts its refusals and the leaf copies them.
+    An empty dict is a real answer (nothing refused); None means not reported."""
+    health = {"ring_last_frame_age_s": 0.2, "clock_refusals": {"clock_skew": 3, "clock_lag": 1}}
+    assert senses.camera_leaf(health, True, now=NOW).value["clock_refusals"] == {"clock_skew": 3, "clock_lag": 1}
+    assert senses.camera_leaf({**health, "clock_refusals": {}}, True, now=NOW).value["clock_refusals"] == {}
+    assert senses.camera_leaf({**health, "clock_refusals": None}, True, now=NOW).value["clock_refusals"] is None
+    assert senses.camera_leaf({**health, "clock_refusals": ["nope"]}, True, now=NOW).value["clock_refusals"] is None
+    assert "clock_refusals" not in senses.camera_leaf({"ring_last_frame_age_s": 0.2}, True, now=NOW).value
+
+
+def test_camera_leaf_drops_unusable_refusal_counts_and_keeps_the_rest():
+    health = {"ring_last_frame_age_s": 0.2,
+              "clock_refusals": {"clock_lag": -1, "before_order": True, "clock_skew": 2}}
+    leaf = senses.camera_leaf(health, True, now=NOW)
+    assert leaf.value["clock_refusals"] == {"clock_skew": 2}
+
+
 @pytest.mark.parametrize("poll_age,expected", [(5.0, "observed"), (9.0, "observed"), (10.0, "observed"),
                                                (10.01, "unreachable"), (60.0, "unreachable"),
                                                (float("inf"), "unreachable"), (float("nan"), "unreachable")])

@@ -163,6 +163,17 @@ def witness_calibrated(health: Optional[Mapping[str, Any]]) -> bool:
     return math.isfinite(raw)
 
 
+def clock_refusal_counts(raw: Any) -> Optional[dict[str, int]]:
+    """Retina's clock-guard refusal counts, copied honestly: a dict of non-negative ints,
+    or None when Retina reported something that is not counts. An empty dict is a real
+    answer (the guards have refused nothing); None means not reported. Both differ from
+    a car that never moved: this counts drives refused for a named clock reason."""
+    if not isinstance(raw, dict):
+        return None
+    return {str(k): v for k, v in raw.items()
+            if isinstance(v, int) and not isinstance(v, bool) and v >= 0}
+
+
 def camera_leaf(
     health: Optional[Mapping[str, Any]],
     enabled: bool,
@@ -220,16 +231,20 @@ def camera_leaf(
              "witness_calibrated": witness_calibrated(health)}
     # The clock-skew estimate rides along when Retina reports it (body-ring guard): a
     # permanently skewed clock must not read as a car that never moves, so the newest
-    # pin-time offset and its age reach the state leaf instead of only a warning log.
-    # None = Retina has never measured one. Absent from an older Retina: absent reads
-    # "not reported", never zero.
-    if "clock_skew_s" in health:
-        skew = health.get("clock_skew_s")
-        value["clock_skew_s"] = (round(skew, 3) if isinstance(skew, (int, float))
-                                 and not isinstance(skew, bool) else None)
-        skew_age = health.get("clock_skew_age_s")
-        value["clock_skew_age_s"] = (round(skew_age, 3) if isinstance(skew_age, (int, float))
-                                     and not isinstance(skew_age, bool) else None)
+    # pin-time offset, its age, the spread across recent pins and the guards' refusal
+    # counts reach the state leaf instead of only a warning log. None = Retina has
+    # never measured one. Absent from an older Retina: absent reads "not reported",
+    # never zero. `clock_refusals` is the key that answers "am I blind to my own motion
+    # right now" — a nonzero count is drives refused by a clock guard, not wheels that
+    # stayed still; `clock_skew_min_abs_s` near zero with `clock_skew_max_abs_s` over
+    # the limit means slow pin calls, while a min over the limit is a real offset.
+    for key in ("clock_skew_s", "clock_skew_age_s", "clock_skew_min_abs_s", "clock_skew_max_abs_s"):
+        if key in health:
+            raw = health.get(key)
+            value[key] = (round(raw, 3) if isinstance(raw, (int, float))
+                          and not isinstance(raw, bool) and math.isfinite(raw) else None)
+    if "clock_refusals" in health:
+        value["clock_refusals"] = clock_refusal_counts(health.get("clock_refusals"))
     if age < CAMERA_OBSERVED_MAX_AGE_S:
         return PhysicalBodyLeafV1(
             availability="observed", observed_at=last_frame_at, source=CAMERA_SOURCE, value=value

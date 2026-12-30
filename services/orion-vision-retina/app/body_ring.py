@@ -103,6 +103,11 @@ PIN_TOMBSTONES = 32
 # Refusal is late_pair with a null, never a verdict.
 CLOCK_SKEW_LIMIT_S = AFTER_DELAY_S   # refuse when |estimated offset| exceeds this
 CLOCK_SKEW_TRUST_S = 60.0            # a ring-path (no-pin) witness trusts an estimate this fresh
+# The estimate is one-way: it is (true offset + request latency), so a merely SLOW pin
+# on a healthy clock reads over the limit too. One sample cannot tell them apart; a
+# window of recent samples can, because request latency varies and a clock offset does
+# not. This is how many recent held-pin estimates health() reports, oldest first.
+SKEW_SAMPLE_WINDOW = 16
 
 
 @dataclass(frozen=True)
@@ -414,11 +419,22 @@ class BodyRingService:
         # Newest clock-offset estimate: (this clock - the runtime's clock, this-clock
         # timestamp of the measurement). Set by every pin call that reaches us.
         self.last_skew: Optional[tuple[float, float]] = None
+        # Recent held-pin estimates (estimate, this-clock stamp), oldest first: the
+        # spread separates "our clocks disagree" from "that pin call was slow".
+        self.skew_samples: deque[tuple[float, float]] = deque(maxlen=SKEW_SAMPLE_WINDOW)
+        # Clock-guard refusals by `missing` reason, lifetime. A guard that refuses
+        # forever looks exactly like a car that never moves from inside the motion
+        # record; this counter is what says otherwise without reading the log.
+        self.clock_refusals: dict[str, int] = {}
 
     def health(self) -> dict[str, Any]:
         newest = self.ring.newest() if self.enabled else None
         age = None if newest is None else round(max(0.0, self.clock() - newest.ts), 3)
         skew = self.last_skew  # one snapshot: the two keys below must come from the same sample
+        # Snapshot the sample window once, then filter: pins arrive on a worker thread.
+        fresh_estimates = [e for (e, seen) in list(self.skew_samples)
+                           if self.clock() - seen <= CLOCK_SKEW_TRUST_S]
+        abs_est = [abs(e) for e in fresh_estimates]
         return {
             "enabled": self.enabled,
             "stream_id": self.stream_id,
@@ -437,6 +453,19 @@ class BodyRingService:
             # runtime's clock) and how old that measurement is. None = never measured.
             "clock_skew_s": None if skew is None else round(skew[0], 3),
             "clock_skew_age_s": None if skew is None else round(max(0.0, self.clock() - skew[1]), 3),
+            # Slow pin or skewed clock? Each estimate is (offset + request latency), so a
+            # single over-limit sample proves nothing on its own. Over recent samples the
+            # smallest |estimate| is the tightest bound available: latency varies, a clock
+            # offset does not, so if even the smallest exceeds CLOCK_SKEW_LIMIT_S no request
+            # delay explains it and the clocks genuinely disagree (for a LAGGING clock the
+            # one-way estimate can under-read — that direction is proved directly at witness
+            # time by `clock_lag`, which needs no estimate). None = no fresh sample.
+            "clock_skew_samples_s": [round(e, 3) for e in fresh_estimates],
+            "clock_skew_min_abs_s": None if not abs_est else round(min(abs_est), 3),
+            "clock_skew_max_abs_s": None if not abs_est else round(max(abs_est), 3),
+            # How many witnesses each clock guard has refused, lifetime, by `missing`
+            # reason: an empty dict means the guards have never cost a verdict.
+            "clock_refusals": dict(self.clock_refusals),
             # Free roam: the camera reflex. nav_compute_ms is what one frame cost on the capture thread.
             "nav": self.nav is not None and self.enabled,
             "nav_compute_ms": (self.nav.latest() or {}).get("compute_ms") if self.nav is not None else None,
@@ -495,7 +524,16 @@ class BodyRingService:
         # where an over-read errs safe — refusing a pair or moving the AFTER window
         # later — never to shift the before selection.)
         self.last_skew = (now - float(at), now)
+        self.skew_samples.append((now - float(at), now))
         return {"pinned": True}
+
+    def _refuse_clock(self, action_id: str, missing: str, **extra: Any) -> dict[str, Any]:
+        """A clock-guard refusal: count it, and answer `late_pair` with a null verdict.
+        Counting is not decoration — from inside the motion record a guard that refuses
+        every drive is indistinguishable from a car that never moves, so the refusal has
+        to have a number somewhere a reader can see."""
+        self.clock_refusals[missing] = self.clock_refusals.get(missing, 0) + 1
+        return {"witness_reason": "late_pair", "motion_observed": None, "missing": missing, **extra}
 
     def _select(self, rf: RingFrame, selection: str, action_id: Optional[str]) -> SelectedFrame:
         jpeg = encode_jpeg(rf.frame, self.jpeg_quality)
@@ -543,8 +581,7 @@ class BodyRingService:
             est = None
         if est is not None and abs(est) > CLOCK_SKEW_LIMIT_S:
             logger.warning(f"[BODY-RING] witness {action_id} refused for clock skew {est:+.3f}s")
-            return {"witness_reason": "late_pair", "motion_observed": None,
-                    "missing": "clock_skew", "clock_skew_s": round(est, 3)}, []
+            return self._refuse_clock(action_id, "clock_skew", clock_skew_s=round(est, 3)), []
         if ended_at - arrived > CLOCK_SKEW_LIMIT_S:
             # The witness call is sent after the drive ends, so an arrival stamp
             # below ended_at proves our clock runs behind theirs by at least that.
@@ -555,8 +592,8 @@ class BodyRingService:
             # ended_at by more than the limit, so this never fires on its own.
             logger.warning(f"[BODY-RING] witness {action_id} refused: our clock lags the "
                            f"runtime's by >= {ended_at - arrived:.3f}s (arrival below ended_at)")
-            return {"witness_reason": "late_pair", "motion_observed": None,
-                    "missing": "clock_lag", "clock_lag_s": round(arrived - ended_at, 3)}, []
+            return self._refuse_clock(action_id, "clock_lag",
+                                      clock_lag_s=round(arrived - ended_at, 3)), []
         skew = est if est is not None else 0.0
         if pin is not None:
             before = pin.frame
@@ -567,8 +604,7 @@ class BodyRingService:
             if before.ts > applied_at + skew:
                 logger.warning(f"[BODY-RING] witness {action_id} refused: pinned before frame "
                                f"{before.ts:.3f} does not predate the drive start")
-                return {"witness_reason": "late_pair", "motion_observed": None,
-                        "missing": "before_order", "before_ts": before.ts}, []
+                return self._refuse_clock(action_id, "before_order", before_ts=before.ts), []
         else:
             # No pin: the ring, exactly as before Phase 6. Pick before first: the
             # ring is only 3 s deep, and waiting for the after frame could push it out.
@@ -589,8 +625,7 @@ class BodyRingService:
                 # safe ahead, and only the lag direction needs the refusal.
                 logger.warning(f"[BODY-RING] witness {action_id} refused: ring before frame "
                                f"{before.ts:.3f} does not predate the drive start under skew {est:+.3f}s")
-                return {"witness_reason": "late_pair", "motion_observed": None,
-                        "missing": "before_order", "before_ts": before.ts}, []
+                return self._refuse_clock(action_id, "before_order", before_ts=before.ts), []
         due = ended_at + skew + AFTER_DELAY_S
         deadline = min(due + AFTER_WAIT_S, arrived + MAX_REQUEST_WAIT_S)
         after = self.ring.first_at_or_after(due)
@@ -612,8 +647,7 @@ class BodyRingService:
             # would put a wrong "stood still" into my body record.
             logger.warning(f"[BODY-RING] witness {action_id} refused: no clock-offset estimate "
                            f"brackets this drive, refusing rather than guessing")
-            return {"witness_reason": "late_pair", "motion_observed": None,
-                    "missing": "no_estimate"}, []
+            return self._refuse_clock(action_id, "no_estimate"), []
         w = witness_pair(before.frame, after.frame, strength_threshold=self.strength_threshold)
         sel_b = self._select(before, "drive_window", action_id)
         sel_a = self._select(after, "drive_window", action_id)

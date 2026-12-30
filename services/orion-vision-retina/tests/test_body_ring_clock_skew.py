@@ -12,7 +12,8 @@ from __future__ import annotations
 
 import numpy as np
 
-from app.body_ring import AFTER_DELAY_S, BodyRingService, CLOCK_SKEW_LIMIT_S, FrameRing
+from app.body_ring import (AFTER_DELAY_S, BodyRingService, CLOCK_SKEW_LIMIT_S,
+                           CLOCK_SKEW_TRUST_S, FrameRing, SKEW_SAMPLE_WINDOW)
 
 
 def _scene(seed: int = 1, h: int = 540, w: int = 700) -> np.ndarray:
@@ -133,6 +134,8 @@ def test_a_small_offset_is_corrected_and_rescues_a_move_the_raw_window_would_mis
     assert answer["after_ts"] == 1001.0
     assert answer["clock_skew_s"] == 0.2
     assert len(frames) == 2
+    # A witness that answers is not a refusal: the guard counter stays empty.
+    assert rig.svc.health()["clock_refusals"] == {}
 
 
 def test_an_arrival_below_ended_at_proves_lag_and_refuses_without_any_pin():
@@ -262,3 +265,81 @@ def test_an_after_frame_from_before_the_move_start_is_refused_on_order():
 
 def test_the_skew_limit_is_the_after_delay_it_trusts():
     assert CLOCK_SKEW_LIMIT_S == AFTER_DELAY_S
+
+
+# ------------------------------------------------- slow pin versus a real offset
+# The estimate is one-way: (true clock offset + request latency), so it bounds the
+# offset from above and a merely SLOW pin call on aligned clocks reads over the
+# limit too. One sample cannot tell those apart. A window of recent samples can,
+# because request latency varies from call to call and a clock offset does not.
+
+
+def test_a_slow_pin_leaves_a_floor_in_the_window_that_a_standing_offset_cannot():
+    # Fake clocks identical; the pins are slow, which is what queueing does to this
+    # measurement (the runtime sends `at` late). The fastest recent pin still says
+    # "no offset", so the window reads congestion rather than a skewed clock.
+    rig = Rig()
+    rig.run_to(1000.5)
+    for i, latency in enumerate((0.05, 0.5, 0.08)):
+        assert rig.pin(f"slow-{i}", 1000.5 - latency, kind="rc")["pinned"] is True
+    health = rig.svc.health()
+    assert health["clock_skew_samples_s"] == [0.05, 0.5, 0.08]
+    assert health["clock_skew_min_abs_s"] == 0.05
+    assert health["clock_skew_max_abs_s"] == 0.5
+    assert health["clock_skew_min_abs_s"] <= CLOCK_SKEW_LIMIT_S < health["clock_skew_max_abs_s"]
+
+
+def test_a_standing_offset_keeps_every_sample_in_the_window_over_the_limit():
+    # The other shape: no recent pin came in fast, and the samples cluster. Nothing
+    # in the window says "aligned", so this reads as clocks that disagree, not jam.
+    rig = Rig()
+    rig.run_to(1000.5)
+    for i, at in enumerate((1000.05, 1000.0, 1000.02)):
+        assert rig.pin(f"off-{i}", at, kind="rc")["pinned"] is True
+    health = rig.svc.health()
+    assert health["clock_skew_min_abs_s"] == 0.45 > CLOCK_SKEW_LIMIT_S
+    assert health["clock_skew_max_abs_s"] == 0.5
+
+
+def test_a_sample_older_than_the_trust_window_stops_anchoring_the_floor():
+    # The newest estimate is still reported, with its age. Past the trust window it
+    # stops being a bound a new drive could believe, so the window empties and the
+    # floor reads null instead of a stale limit.
+    rig = Rig()
+    rig.run_to(1000.5)
+    assert rig.pin("old-1", 1000.45, kind="rc")["pinned"] is True      # est +0.05
+    assert rig.svc.skew_samples.maxlen == SKEW_SAMPLE_WINDOW
+    rig.run_to(1000.5 + CLOCK_SKEW_TRUST_S + 0.5)
+    health = rig.svc.health()
+    assert health["clock_skew_s"] == 0.05
+    assert health["clock_skew_age_s"] > CLOCK_SKEW_TRUST_S
+    assert health["clock_skew_samples_s"] == []
+    assert health["clock_skew_min_abs_s"] is None
+
+
+def test_clock_guard_refusals_are_counted_by_reason():
+    # From inside the motion record a guard that refuses every drive looks exactly
+    # like a car that never moved, so the refusal needs a number a reader can see
+    # without reading a log. Both clock refusals for one skewed drive count; an
+    # empty dict is the healthy answer.
+    rig = Rig(skew=0.5, threshold=TEST_THRESHOLD, moved_from=1001.2)
+    assert rig.svc.health()["clock_refusals"] == {}
+    rig.run_to(1000.5)
+    assert rig.pin("a-1", 1000.0, duration_ms=500)["pinned"] is True   # est +0.5
+    rig.run_to(1001.6)
+    pinned, frames = rig.witness("a-1", 1000.0, 1000.5)
+    assert pinned["missing"] == "clock_skew" and frames == []
+    assert rig.svc.health()["clock_refusals"] == {"clock_skew": 1}
+    ring, frames = rig.witness("b-unpinned", 1000.0, 1000.5)           # same estimate, ring path
+    assert ring["missing"] == "clock_skew" and frames == []
+    assert rig.svc.health()["clock_refusals"] == {"clock_skew": 2}
+
+
+def test_a_no_estimate_refusal_counts_too():
+    rig = Rig(skew=0.5, threshold=TEST_THRESHOLD, moved_from=1058.2)
+    rig.run_to(1000.5)
+    assert rig.pin("a-1", 1000.0, duration_ms=500)["pinned"] is True
+    rig.run_to(1058.5)
+    answer, frames = rig.witness("b-later", 1057.0, 1057.5)
+    assert answer["missing"] == "no_estimate" and frames == []
+    assert rig.svc.health()["clock_refusals"] == {"no_estimate": 1}

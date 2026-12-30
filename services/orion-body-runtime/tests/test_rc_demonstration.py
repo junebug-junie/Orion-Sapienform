@@ -60,6 +60,7 @@ def test_rc_drive_in_a_session_is_one_row_with_its_trace(rig):
     # The witness pair is asked for the whole drive: first rc sample to last.
     w = [x for x in rig.fake.witnesses() if x["action_id"] == d["action_id"]][0]
     assert w["ended_at"] - w["applied_at"] == pytest.approx(0.95, abs=0.06)
+    assert w["applied_at"] < w["ended_at"] < rig.clock.wall(), "first/last rc sample: both past, never a plan"
     assert d["witness_reason"] == "uncalibrated" and d["witness"]["anchor"] == "rc_first_sample"
     # A demonstration is Juniper's act: it spends no Orion move and stays out of the action dedupe table.
     assert ls.moves_used == 0 and rig.store.action_status(d["action_id"]) is None

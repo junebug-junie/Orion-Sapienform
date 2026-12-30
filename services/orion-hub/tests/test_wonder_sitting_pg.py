@@ -147,6 +147,13 @@ def test_a_sitting_stopped_at_every_turn_carries_on(monkeypatch):
         for run_id, want in (("w1", "page"), ("w4", "stand"), ("w5", "failed")):
             await loop._wonder_run_ended(run_id, status="failed", reason="run_failed: x")
             assert await pool.fetchval("SELECT outcome FROM wonder_sitting WHERE sitting_id = $1", run_id) == want
+        # Its reason says what stopped it, in the column Orion reads first.
+        await pool.execute("INSERT INTO wonder_sitting (sitting_id, kind, offered, queued_at, started_at, unreadable) VALUES "
+                           "('w6', 'open_out', '[]', now(), now(), '{\"last_stop\": \"wonder_turn_empty:fcc_text_tool_call\"}')")
+        await loop._wonder_run_ended("w6", status="failed", reason="run_failed: x")
+        assert await pool.fetchval("SELECT outcome_reason FROM wonder_sitting WHERE sitting_id = 'w6'") == \
+            "run_failed: x | wonder_turn_empty:fcc_text_tool_call"
+        assert await pool.fetchval("SELECT outcome_reason FROM wonder_sitting WHERE sitting_id = 'w5'") == "run_failed: x"
 
     async def go():
         schema = "wonder_sitting_test_" + uuid4().hex[:10]

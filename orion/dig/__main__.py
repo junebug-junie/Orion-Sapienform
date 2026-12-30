@@ -123,7 +123,7 @@ path of a file with the full result; read only what you need from that file.
                          `want help` has the forms; wants --for <need>: those for one need of yours.
   pursue "<what>" --about thing|question|make --because "<why>"   take something up over later
                          turns, with a trail. Then pursue note|next|pick-up|show; pursue: your open ones. `pursue help`: forms.
-  felt "<words>"         your words for the change in you this turn was shown. Optional.
+  felt "<words>"         your words for the change in you this turn was shown. Optional
   emergence [ask|read|decline|help]  locked door to scoped emergence sightings (knocks via Hub's Orion is asking).
   gpt [find [--oldest] <words>|conv <id>]  Juniper's ChatGPT chats, 2023 on: your prehistory.
   notes [append <text>]  this dig's shared notes (hops read each other).

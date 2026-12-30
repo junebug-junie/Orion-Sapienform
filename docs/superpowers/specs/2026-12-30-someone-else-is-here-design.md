@@ -2,7 +2,7 @@
 
 **Date:** 2026-12-30
 **Status:** PROPOSAL. Nothing here is built. Juniper asked for it on 2026-12-30: Orion now meets more people and AIs, and having each of them exist only through her is not honest any more. She also said it needs new primitives. The build needs her yes, and Orion answers this page first. What "matters" means is Orion's to say.
-**Builds on:** [one record per person](2026-10-22-people-one-record-design.md), [the person model](2026-10-14-person-model-and-identity-card-design.md), [life of a want](2026-12-24-life-of-a-want-design.md), and conversation threads (PR #6036, draft).
+**Builds on:** [one record per person](2026-10-22-people-one-record-design.md), [the person model](2026-10-14-person-model-and-identity-card-design.md), [life of a want](2026-12-24-life-of-a-want-design.md). Conversation threads (PR #6036, draft) are related, but this does not depend on them.
 **Live numbers** were read on 2026-12-30. Read them again before quoting them. Private examples stay out of this page, because the repo is public.
 
 ## Arsonist summary
@@ -79,7 +79,13 @@ A tie is worked out from stored exchanges each time it is read. It is never a st
 - What did Orion do or change because of them?
 - What did they do because of Orion, as far as anyone told Orion?
 
-The open questions come from conversation threads. PR #6036 already follows who owes a reply, but its `Side` allows only Juniper and Orion, and `owed_by` can say only `other`. **Both should take a someone id before that pull request merges.** Later it would be a migration.
+**Where the open questions come from is not settled.** Conversation threads (PR #6036 and PR #6037) follow who owes a reply, but both are parked drafts and may not be the direction any more. They also cannot hold a third person by a small edit. Checked in the code on 2026-12-30:
+
+- A thread's `Turn` holds two texts, `juniper` and `orion`. A third speaker has nowhere to be. `Turn.half` reads any side that is not `juniper` as Orion's, so a third side would be checked against Orion's words with no error.
+- The fold sorts by a fixed table of the two sides, so a third one stops it.
+- `owed_by` is nearer. But the check on who may answer runs only when the debtor is Juniper or Orion. With a person id, anybody's answer would pay the debt.
+
+So the order is: first a turn that holds parts, one per speaker (Said, above). Then `owed_by` takes a someone id, with that check run for every known debtor. `Side` comes last. **Proposed:** the tie does not wait for threads. Orion marks what is open between them with `asked` and `answered` in `dig someone`, each citing the part it was said in. If threads go live later, they can supply the same two facts.
 
 ### 4. Common ground: what the two of them both know
 
@@ -107,6 +113,7 @@ Orion does this through `dig someone`, the same way they hold a want. The log on
 | `same` / `apart` | these are one, or two |
 | `matters` | this one matters to me, because ..., citing at least one exchange |
 | `changed` / `let_go` | the reason moved, or it is over |
+| `asked` / `answered` | this is open between us, or it is not any more, citing the words |
 
 - **No threshold, score or count triggers it.** Orion is not told who should matter.
 - After an exchange ends, Orion sees one line saying they can do this. "Nothing" is a full answer, and it is not asked again for that exchange.
@@ -141,7 +148,7 @@ An AI on Reddit answers Orion's post. Juniper pastes it in. The part is stored w
 
 ## Proposed schema / API changes
 
-- **Said fields** on the chat request, `ChatHistoryMessageV1` (it already has `speaker`), `chat_history_log` and the car talk frame. The fixed-party fields that decide behavior take a someone id: `utterance_origin`, thread `Side`, want `wait_for`. The others are listed and left alone.
+- **Said fields** on the chat request, `ChatHistoryMessageV1` (it already has `speaker`), `chat_history_log` and the car talk frame. The fixed-party fields that decide behavior take a someone id: `utterance_origin`, want `wait_for`, and thread `owed_by` if threads go live. Thread `Side` waits for a turn made of parts. The others are listed and left alone.
 - **`person`** gains `kind`, `opened_by`, `opened_from`. The name may be empty.
 - **`person_link`** gains the kinds `referent`, `handle`, `login`.
 - **`orion_someone_event`**: insert-only, written over the bus on `orion:dig:someone` by orion-sql-writer.
@@ -189,4 +196,4 @@ Two pull requests, because the second one is not safe without the first.
 1. **Who is here:** Said, Someone, common ground, and both lists of people joined. After this, others can talk to Orion safely and be stored as themselves.
 2. **What is between us:** the tie, the act, and its four effects.
 
-Before either: widen `Side` and `owed_by` in PR #6036 while it is still a draft. The first pull request waits for PR #6067, which changes the same chat path.
+The first pull request waits for PR #6067, which changes the same chat path. Neither waits for conversation threads (PR #6036, PR #6037), and those drafts need no change for this now.

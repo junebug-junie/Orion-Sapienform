@@ -142,3 +142,48 @@ def test_juniper_turns_still_follow_rule3():
     turns = [_entry("j1", 0)]
     assert episode_shadow.episode_boundary(turns, _shadow("juniper", "next_day"), 20 * 3600, worker.settings) == (
         True, "v2:phase_next_day")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("initiated_by, scored", [("juniper", True), ("someone_else", False)])
+async def test_somebody_elses_turn_goes_only_to_the_episode_tracker(monkeypatch, caplog, initiated_by, scored):
+    classify = AsyncMock(return_value={"memory_classify_status": "ok"})
+    monkeypatch.setattr(worker, "classify_turn", classify)
+    monkeypatch.setattr(worker, "publish_spark_meta_patch", AsyncMock())
+    window_store, episode_store = AsyncMock(), AsyncMock()
+    window_store.find_windowed_turn = AsyncMock(return_value=None)
+    episode_store.observe_turn = AsyncMock(return_value=None)
+    episode_store.unpublished_closed = AsyncMock(return_value=[])
+    turn = MemoryTurnPersistedV1(correlation_id="00000000-0000-0000-0000-000000000002", prompt="is this your street",
+                                 response="It is, yes.", initiated_by=initiated_by)
+    caplog.set_level("INFO")
+    await worker.handle_memory_turn_persisted(_env(turn), bus=AsyncMock(), window_store=window_store,
+                                              suggest_runner=AsyncMock(), episode_store=episode_store)
+    assert classify.await_count == int(scored)
+    assert ("memory_turn_someone_else" in caplog.text) is not scored
+    if not scored:
+        assert window_store.mock_calls == []
+    episode_store.observe_turn.assert_awaited_once()
+    assert episode_store.observe_turn.call_args.args[0].initiated_by == initiated_by
+
+
+def _closed(*turns):
+    ev = episode_shadow.build_closed_event(episode_id="ep", source_platform=None, started_at=T0, closing=_closing(),
+                                           close_reason="v2:no_phase_time_gap", turns=list(turns))
+    return ev.episode_status, ev.skip_reason, ev.juniper_turn_count, ev.command_turn_count
+
+
+def test_somebody_elses_turns_are_distilled_but_not_counted_as_junipers():
+    assert _closed(_entry("s1", 0, "someone_else"), _entry("s2", 5, "someone_else")) == ("closed", None, 0, 0)
+    assert _closed(_entry("j1", 0), _entry("s1", 5, "someone_else"), _entry("o1", 9, "orion")) == ("closed", None, 1, 0)
+    assert _closed(_entry("s1", 0, "someone_else", is_command=True)) == ("skipped", "command_only", 0, 1)
+
+
+def test_a_stranger_is_not_answering_what_orion_wrote_to_juniper():
+    outreach = [_entry("o1", 0, "orion")]
+    is_boundary, reason = episode_shadow.episode_boundary(
+        outreach, _shadow("someone_else", "next_day"), 6 * 3600, worker.settings)
+    assert (is_boundary, reason) == (True, "v2:phase_next_day")
+    # And once a stranger has spoken in it, the episode is no longer only Orion's.
+    mixed = [*outreach, _entry("s1", 5, "someone_else")]
+    assert episode_shadow.episode_boundary(mixed, _shadow("juniper", "next_day"), 6 * 3600, worker.settings)[0] is True

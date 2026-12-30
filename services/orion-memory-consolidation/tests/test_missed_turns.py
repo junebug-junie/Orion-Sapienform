@@ -45,7 +45,7 @@ def _sql_writer_initiator():
 @pytest.mark.parametrize("meta", [None, {}, {"unsolicited": True}, {"unsolicited": "yes"}, {"room_claude": True},
                                   {"room_claude": True, "unsolicited": True}, '{"room_claude": true}',
                                   '{"unsolicited": true}', "not json"])
-@pytest.mark.parametrize("origin", [None, "", "car_clock", "hub"])
+@pytest.mark.parametrize("origin", [None, "", "car_clock", "car_voice", "hub"])
 @pytest.mark.parametrize("speaker", [None, "juniper", "unknown", "orion"])
 def test_rule_matches_the_live_publisher(prompt, meta, origin, speaker):
     """sql-writer decides which turns are sent; looking for any other set would invent memories."""

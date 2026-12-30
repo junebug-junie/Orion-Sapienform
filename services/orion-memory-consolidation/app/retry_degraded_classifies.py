@@ -10,6 +10,7 @@ from orion.core.bus.async_service import OrionBusAsync
 from orion.rest_mode.state import LLM_HOST
 from orion.rest_mode.store import RestReader
 from orion.schemas.memory_consolidation import MemoryTurnPersistedV1
+from orion.schemas.said import speaker_is_juniper_sql
 
 from app.boundary import legacy_view
 from app.classify import classify_turn
@@ -47,15 +48,18 @@ async def _prior_turns_for(pool, *, session_id: str | None, created_at) -> list[
     session's OLDEST 20 turns: once a session passed 20 turns, every retry
     scored novelty/shift against a turn from the start of the thread, and
     Hub's ``orion_sid`` never expires, so that was most sessions.
+
+    Only Juniper's turns: the live window holds no others.
     """
     if not session_id or created_at is None:
         return []
     rows = await pool.fetch(
-        """
+        f"""
         SELECT correlation_id, prompt, response, spark_meta
         FROM chat_history_log
         WHERE session_id = $1
           AND created_at < $2
+          AND {speaker_is_juniper_sql()}
           AND coalesce(trim(prompt), '') <> ''
           AND coalesce(trim(response), '') <> ''
         ORDER BY created_at DESC
@@ -84,13 +88,15 @@ async def retry_degraded_classifies(
     window_store: WindowStore,
     suggest_runner: ConsolidationSuggestRunner,
 ) -> None:
+    # The live path does not score a turn somebody else opened, so it is not missing a score.
     rows = await pool.fetch(
-        """
+        f"""
         SELECT correlation_id, prompt, response, spark_meta, session_id, created_at
         FROM chat_history_log
         WHERE coalesce(trim(prompt), '') <> ''
           AND coalesce(trim(response), '') <> ''
           AND created_at > now() - interval '7 days'
+          AND {speaker_is_juniper_sql()}
           AND (
             spark_meta->'turn_change_appraisal' IS NULL
             OR spark_meta->'turn_change_appraisal'->>'turn_change_status' = 'degraded'

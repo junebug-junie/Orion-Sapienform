@@ -77,13 +77,13 @@ def world(monkeypatch):
             self.now = datetime.now(timezone.utc)
             missed._seen_missing.clear()
 
-        async def save(self, corr, hours_ago, *, orion=False, spark_meta=None, speaker=None):
+        async def save(self, corr, hours_ago, *, orion=False, spark_meta=None, speaker=None, origin=None):
             """A row in the chat log, as orion-sql-writer leaves it (naive UTC)."""
             at = self.now - timedelta(hours=hours_ago)
             await self.pool.execute(
-                "INSERT INTO chat_history_log VALUES ($1, $2, 'reply', $3::jsonb, $4::jsonb, NULL, 's', $5, $6)",
+                "INSERT INTO chat_history_log VALUES ($1, $2, 'reply', $3::jsonb, $4::jsonb, $7, 's', $5, $6)",
                 corr, None if orion else "hello", json.dumps(spark_meta or {}),
-                json.dumps({"unsolicited": True}) if orion else None, at.replace(tzinfo=None), speaker)
+                json.dumps({"unsolicited": True}) if orion else None, at.replace(tzinfo=None), speaker, origin)
             return at
 
         async def live(self, corr, hours_ago, *, orion=False, phase=None):
@@ -341,4 +341,15 @@ def test_junipers_last_message_is_not_somebody_elses(world):
         assert before["now"] == at["juniper"].replace(tzinfo=None)
         await w.run()
         assert [ids for _, ids in await w.episodes()] == [["None", "juniper", "unknown", "now"]]   # nothing vanished
+    world(t)
+
+
+@pytest.mark.parametrize("speaker, counted", [(None, 1), ("juniper", 1), ("unknown", 0)])
+def test_a_car_voice_turn_opens_an_episode_and_only_junipers_is_counted_as_hers(world, speaker, counted):
+    async def t(w):
+        await w.save("car", 40.0, origin="car_voice", speaker=speaker)
+        await w.live("c", 1.0)      # much later: the car turn's episode is closed
+        await w.run()
+        car = next(e for e in w.bus.closed if e["turn_ids"] == ["car"])
+        assert (car["episode_status"], car["juniper_turn_count"]) == ("closed", counted)
     world(t)

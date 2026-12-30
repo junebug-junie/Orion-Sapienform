@@ -165,6 +165,9 @@ start_before:
   orion-cortex-exec:
     - orion-mind
     - orion-body-roam
+  # A turn someone other than Juniper opened is sent as initiated_by someone_else. An old memory-consolidation refuses it.
+  orion-memory-consolidation:
+    - orion-sql-writer
   # An old writer refuses a wider payload (a new column, a new question key) and
   # stores it in bus_fallback_log, which is not replayed. Start the writer first.
   orion-sql-writer:

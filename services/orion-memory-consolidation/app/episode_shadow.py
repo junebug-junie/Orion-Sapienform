@@ -34,7 +34,7 @@ from orion.schemas.memory_episode import CLOSE_MISSED_TURN, MemoryEpisodeClosedV
 logger = logging.getLogger(__name__)
 
 SKIP_COMMAND_ONLY = "command_only"
-SKIP_NO_JUNIPER_TURN = "no_juniper_turn"  # only Orion's own messages, no reply from Juniper
+SKIP_NO_JUNIPER_TURN = "no_juniper_turn"  # only Orion's own messages, no reply from anyone
 
 # The bus handler and the missed-turn loop both write episodes. One transaction at a time, so
 # neither can open a second open episode or place one turn twice.
@@ -141,7 +141,8 @@ def _entries(row: Any) -> list[dict[str, Any]]:
     return [t for t in turns if isinstance(t, dict)] if isinstance(turns, list) else []
 
 
-def _juniper_turns(turns: list[Any]) -> int:
+def _people_turns(turns: list[Any]) -> int:
+    """Turns a person opened: Juniper, or someone else."""
     return sum(1 for t in turns if isinstance(t, dict) and not t.get("is_command")
                and t.get("initiated_by", "juniper") != "orion")
 
@@ -154,15 +155,16 @@ def episode_boundary(turns: list[Any], shadow: "ShadowTurn", gap_sec: float, set
     * a Juniper turn joins an episode that holds only Orion's messages when it arrives within
       MEMORY_EPISODE_ORION_REPLY_WINDOW_SEC of the last one: she is answering Orion, even though
       her own phase stamp (measured from HER last turn) says long_gap;
-    * everything else is Rule 3 unchanged.
+    * everything else is Rule 3 unchanged. Someone else's turn too: Orion wrote to Juniper, so a stranger is not
+      answering that.
     """
     if shadow.initiated_by == "orion":
         if gap_sec >= float(settings.MEMORY_EPISODE_ORION_CLOSE_GAP_SEC):
             return True, "v2:orion_after_silence"
         return False, "v2:orion_joins"
-    orion_only = bool(turns) and _juniper_turns(turns) == 0 and any(
+    orion_only = bool(turns) and _people_turns(turns) == 0 and any(
         isinstance(t, dict) and t.get("initiated_by") == "orion" for t in turns)
-    if orion_only and gap_sec <= float(settings.MEMORY_EPISODE_ORION_REPLY_WINDOW_SEC):
+    if shadow.initiated_by == "juniper" and orion_only and gap_sec <= float(settings.MEMORY_EPISODE_ORION_REPLY_WINDOW_SEC):
         return False, "v2:reply_to_orion"
     return rule3_boundary(phase=shadow.phase_change, boundary_score=shadow.boundary_score,
                           gap_sec=gap_sec, settings=settings)
@@ -187,9 +189,10 @@ def build_closed_event(
     ended_at = max((_parse_ts(t.get("at")) for t in real_turns if _parse_ts(t.get("at"))), default=started_at)
     commands = sum(1 for t in real_turns if t.get("is_command"))
     orion_only = sum(1 for t in real_turns if not t.get("is_command") and t.get("initiated_by") == "orion")
-    juniper = len(real_turns) - commands - orion_only
-    status = "skipped" if real_turns and juniper == 0 else "closed"
-    # An episode of only Orion's own messages (no reply from Juniper) is not distilled.
+    someone_else = sum(1 for t in real_turns if not t.get("is_command") and t.get("initiated_by") == "someone_else")
+    juniper = len(real_turns) - commands - orion_only - someone_else
+    status = "skipped" if real_turns and juniper + someone_else == 0 else "closed"
+    # An episode of only Orion's own messages (no reply from anyone) is not distilled.
     skip_reason = (SKIP_COMMAND_ONLY if not orion_only else SKIP_NO_JUNIPER_TURN) if status == "skipped" else None
     return MemoryEpisodeClosedV1(
         episode_id=episode_id,

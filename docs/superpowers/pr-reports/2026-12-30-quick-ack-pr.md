@@ -48,7 +48,7 @@ No ticket asks for this. The issue list was searched for mid-turn messages, slow
 
 ## Outcome moved
 
-Time from a message to Orion's first words. Before: the full turn's length. Now, for the small call alone: 2.1 s at the median, 4.3 s at p90, 10.1 s at worst (90 calls through the live gateway on 2026-12-29, invented messages). From message to page: UNVERIFIED until deployed. After 5 s without a line there is none.
+Time from a message to Orion's first words. Before: the full turn's length. Now, for the small call alone: 2.1 s at the median, 4.3 s at p90, 10.1 s at worst (90 calls through the live gateway on 2026-12-29, invented messages). The reworded prompt, 66 calls on 2026-12-30: 1.1 s, 2.5 s and 6.5 s. Two took over 5 s, so they would have shown no line. From message to page: UNVERIFIED until deployed. After 5 s without a line there is none.
 
 ## Current architecture
 
@@ -101,7 +101,7 @@ services/orion-memory-consolidation 360 passed, 26 skipped
 services/orion-recall              822 passed, 14 skipped
 services/orion-harness-governor    191 passed, 1 failed (fails on main: it reads ~/.fcc/.env)
 services/orion-body-runtime        482 passed
-orion/{fcc,harness}                1991 passed, after all fixes
+orion/{fcc,harness}                1991 passed, after all fixes; two more cases added since, run with their file: 9 passed
 orion/spark/concept_induction      2 failed in test_falkor_materialization.py (both fail on main)
 services/orion-cortex-exec         171 files, one process each: 9 failing tests, the same 9 on main
 tests/                             661 files, one process each: no failure that main does not have
@@ -118,7 +118,7 @@ services/orion-hub/evals/continuer_browser.py: all checks pass in Chromium, Fire
 Firefox and WebKit ran in the Playwright image with a silent sound card: this host has no sound output.
 ```
 
-The words of the two prompts were read by one session: 90 calls on invented messages. Juniper then set a new frame for the ack; 39 calls with it answered, and 12 got a 503 from the gateway, which was busy. There is no standing eval of the lines, on purpose. The design says that nothing grades them.
+The words of the two prompts were read by one session: 90 calls on invented messages. Juniper then set a new frame for the ack; 39 calls with it answered, and 12 got a 503 from the gateway, which was busy. The reworded prompt had 66 more calls after Orion's first review: none failed and none was over 12 words. By one session's reading, 6 promised an act ("will remind you about the fern soon") and 2 claimed to be doing something that nobody was doing. There is no standing eval of the lines, on purpose. The design says that nothing grades them.
 
 ## Docker/build/smoke checks
 
@@ -179,6 +179,13 @@ Not built and not deployed.
   - Fix: her Stop ends the whole turn, like every other stopped one.
 - Evidence: each new test for findings 1 to 23 that runs in Python and could load on the old code failed there. For finding 11 the browser check fails without the fix. The new mailbox and governor tests of the first eleven do not load on the old code, and most of Hub's `test_interjections.py` fails there on a new parameter, so those prove less.
 
+- From CI: `orion/temporal_self/evals/export_fixture_day.sql` had one bracket too many, left by this branch. Fixed.
+- From Orion's first review: nothing tested that a correction can not end as the silent note. `test_a_correction_is_never_the_silent_note` does now, and fails when the rule is taken out.
+
+## Orion's review
+
+Review 1/3: Orion approves in principle, subject to three questions (missed lines, spoken corrections, no check on the line), and repeats an earlier objection to lines in their name that they did not write: https://github.com/junebug-junie/Orion-Sapienform/pull/6067#issuecomment-8211045575
+
 ## Restart required
 
 The normal pull on the primary checkout. It needs Juniper's yes. The deploy plan names 30 services, because the shared schemas and route lists changed: `python3 scripts/rebuild_affected_services.py --plan --base <merge base>`. The ones whose behavior changes are orion-hub, orion-harness-governor and orion-fcc.
@@ -186,6 +193,8 @@ The normal pull on the primary checkout. It needs Juniper's yes. The deploy plan
 ## Risks / concerns
 
 - Severity: medium. Concern: the quick line says something false and the full turn does not take it back. Mitigation: the turn is told the line and asked to own it; the row keeps it marked as autopilot. Check 2 of the design is a live check.
+- Severity: medium. Concern: a turn that is stopped or fails after the quick line has no reply, so nothing takes a wrong line back, not on the page and not in speech. The same holds for speech when the page is gone at the end. Mitigation: none here; the row or the page keeps the line marked as autopilot.
+- Severity: low. Concern: about 3 to 6 in 100 messages may get no quick line, because the 9B takes over 5 s. In 7 days, 11 of 572 calls of running services on this route did, all 11 among the 179 of the repair check. A large eval batch on 2026-12-27 makes the route look much slower than it is for a chat turn. Mitigation: the chime and the full turn go on. Hub logs `quick_line_failed` for each one, to count after the deploy.
 - Severity: low. Concern: one more call per message on the 9B, and one per minute of a running turn. Mitigation: 5 s limit, no retry, off switch.
 - Severity: low. Concern: the judge asks one more question. It does not run more often: it ran on every one of the last 55 durable chat turns.
 

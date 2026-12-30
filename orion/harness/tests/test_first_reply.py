@@ -65,3 +65,17 @@ async def test_only_the_judges_own_yes_or_no_is_kept(answer, first, kept):
         user_message="which bench?", cortex_client=judge, first_reply=first)
     assert reflection.reflection_source == "substrate_informed_pass"
     assert reflection.revises_first_reply is kept
+
+
+@pytest.mark.parametrize("revises,adds", [(True, True), (False, False)])
+@pytest.mark.asyncio
+async def test_a_correction_is_never_the_silent_note(revises, adds):
+    """A reply with adds_to_first_reply false is not spoken. One that takes something back always is."""
+    async def judge(_req):
+        return {"final_text": json.dumps({**GOOD_JUDGEMENT, "revises_first_reply": revises, "adds_to_first_reply": False})}
+
+    reflection, _, _ = await run_finalize_reflection(
+        correlation_id="c", draft_text="Bench one.", thought=make_thought(repair_pressure_level=0.9),
+        substrate_appraisal=make_appraisal(surprise_level=0.5), repair_overlay=make_repair_overlay(),
+        user_message="which bench?", cortex_client=judge, first_reply=FIRST)
+    assert reflection.adds_to_first_reply is adds

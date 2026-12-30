@@ -656,6 +656,9 @@ class Settings(BaseSettings):
     # copies them into the process environment when they are missing, so a .env load is enough.
     falkordb_uri: str = Field("redis://orion-athena-falkordb:6379", alias="FALKORDB_URI")
     falkordb_bus_graph: str = Field("orion_bus_synapse", alias="FALKORDB_BUS_GRAPH")
+    # Read-only Postgres DSN (role orion_readonly) so BodyLensCacheTicker reads live Postgres atlas sources
+    # over TCP instead of falling back to `docker exec` (which does not exist in this container).
+    orion_mesh_edge_pg_dsn: str = Field("", alias="ORION_MESH_EDGE_PG_DSN")
     # Daily reminiscence, Patch 2 (docs/superpowers/specs/2026-11-07-daily-reminiscence-design.md, section 6):
     # every REMINISCENCE_POLL_SEC, inside the Denver window [REMINISCENCE_HOUR_LOCAL, REMINISCENCE_END_HOUR_LOCAL),
     # submit one reminiscence.episode run for today (five hop turns and one cross-read turn on the agent
@@ -676,6 +679,10 @@ class Settings(BaseSettings):
     body_lens_cache_enabled: bool = Field(True, alias="BODY_LENS_CACHE_ENABLED")
     body_lens_cache_dir: str = Field("/mnt/orion-fcc/body_lens", alias="BODY_LENS_CACHE_DIR")
     body_lens_cache_refresh_sec: float = Field(21600.0, ge=300.0, alias="BODY_LENS_CACHE_REFRESH_SEC")
+    # Patch 4 (PR #5952): include Orion's already-checked organ names, capacity sentences, portrait lines,
+    # and STALE checks in the cache file (which is guarded by the self-ledger partition gate).
+    # false -> structure-only cache (Patch 2 behavior).
+    body_lens_include_words: bool = Field(True, alias="BODY_LENS_INCLUDE_WORDS")
     # The full-history clone `dig reminisce` reads (orion/dig ORION_DIG_REPO), mounted read-only. The tick
     # counts main's commits per week in it, so a run of weeks with no commit is joined onto the next week
     # that has one (the dig's rule, orion/body_atlas/reminiscence.py pick_period). Unreadable -> no run that

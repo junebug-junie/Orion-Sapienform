@@ -1,6 +1,6 @@
 ## Why this exists
 
-Saturday evening Juniper said hia on the laptop. Orion went back to a punctuation thread from that same laptop and never mentioned the hospital conversation she had on the phone that morning. The phone lines were stored in `chat_history_log`. The laptop turn never loaded them. PR #5081 wrote the design for fixing that; this pull request builds it.
+Saturday evening Juniper said hia on the laptop. Orion went back to a punctuation thread from that same laptop and never mentioned the longer conversation she had on the phone that morning. The phone lines were stored in `chat_history_log`. The laptop turn never loaded them. PR #5081 wrote the design for fixing that; this pull request builds it.
 
 ## The broader arc
 
@@ -24,7 +24,7 @@ When she sends a Hub message, that turn reads recent rows from her other browser
 
 ## What this does not do
 
-It does not turn the flag on. It does not change the stance, the short-greeting recall skip, the 8-message harness cap, or the 12-pair Hub cap. It does not add a device-name column, a cron, a summary, or a merged screen. It does not write blended lines back to `chat_history_log` or onto the connection's `history`. It does not make Orion ask about the hospital — that is the stance's call, named out of scope by the design.
+It does not turn the flag on. It does not change the stance, the short-greeting recall skip, the 8-message harness cap, or the 12-pair Hub cap. It does not add a device-name column, a cron, a summary, or a merged screen. It does not write blended lines back to `chat_history_log` or onto the connection's `history`. It does not make Orion ask about the phone conversation — that is the stance's call, named out of scope by the design.
 
 ## Summary
 

@@ -24,7 +24,7 @@ from pathlib import Path
 from typing import Any, Awaitable, Callable, Optional
 
 from orion.evals.model_replay import agent_loop, scoring, write_claims
-from orion.evals.model_replay.fixture import FIXTURE_PATH, ReplayTaskV1
+from orion.evals.model_replay.fixture import FIXTURE_PATH, FixtureError, ReplayTaskV1, fixture_sha256
 from orion.evals.model_replay.pool_hold import (
     ACQUIRE_ORDER, SEATS, ControlTransport, Grant, HoldLedger, HoldRefused, PoolHolds, gateway_headers,
     gateway_route,
@@ -52,6 +52,10 @@ class ReplayConfig:
     grant_timeout_sec: float = 1800.0
     seed: int = 20261009
     fixture_path: Path = FIXTURE_PATH
+    fixture_sha: Optional[str] = None    # from read_fixture, with the tasks; hashed from fixture_path when unset
+
+    def sha(self) -> str:
+        return self.fixture_sha or fixture_sha256(self.fixture_path)
 
 
 @dataclass
@@ -83,8 +87,25 @@ def plan(cfg: ReplayConfig) -> dict[str, Any]:
         "cards": "gpu1 (agent, :8015) and gpu2 (agent-gpu2, :8016), held together for each task, released between tasks",
         "expected_wall_hours": round(expected / 3600.0, 1),
         "worst_case_wall_hours": round(worst / 3600.0, 1),
-        "fixture_sha256": hashlib.sha256(cfg.fixture_path.read_bytes()).hexdigest() if cfg.fixture_path.exists() else None,
+        "fixture_sha256": cfg.sha(),
     }
+
+
+def check_same_fixture(cfg: ReplayConfig) -> None:
+    """Refuse to add to, or re-score, a results directory made with another task file: its answers would sit
+    next to questions the models were not asked. A directory with no answers yet is free to start."""
+    now = cfg.sha()
+    if not (cfg.out_dir / "results.jsonl").exists() and not any((cfg.out_dir / "transcripts").glob("*.json")):
+        return
+    try:
+        then = json.loads((cfg.out_dir / "plan.json").read_text(encoding="utf-8")).get("fixture_sha256")
+    except (FileNotFoundError, json.JSONDecodeError):
+        then = None
+    if then != now:
+        raise FixtureError(
+            f"{cfg.out_dir} holds answers to another task file (fixture_sha256 {then or 'not recorded'}; "
+            f"{cfg.fixture_path.name} is {now}). Nothing was changed. Start a new directory, or use the commit "
+            "that has that task file.")
 
 
 def _count(values) -> dict[str, int]:
@@ -298,8 +319,10 @@ async def run_replay(cfg: ReplayConfig, transport: ControlTransport, rig_factory
                      sweep: Optional[Callable[[], Any]] = None, seat_wait_sec: float = 3 * 3600.0,
                      seat_poll_sec: float = 60.0, max_refusals: int = 3) -> dict[str, Any]:
     STOP.clear()
+    check_same_fixture(cfg)
+    planned = plan(cfg)
     cfg.out_dir.mkdir(parents=True, exist_ok=True)
-    (cfg.out_dir / "plan.json").write_text(json.dumps(plan(cfg), indent=1), encoding="utf-8")
+    (cfg.out_dir / "plan.json").write_text(json.dumps(planned, indent=1), encoding="utf-8")
     ledger = HoldLedger(cfg.out_dir / "holds.jsonl")
     done = done_task_ids(cfg.out_dir)
     for i, task in enumerate(cfg.tasks, start=1):
@@ -337,7 +360,7 @@ async def run_replay(cfg: ReplayConfig, transport: ControlTransport, rig_factory
             stopped = f"recalled: {getattr(transport, 'recall_reason', None) or 'seat taken back'}"
             log(f"    {task.task_id}: GPU pool took a seat back ({stopped}); stopping. Resume later with "
                 f"--out {cfg.out_dir}")
-            summary = finalize(cfg)
+            summary = finalize(cfg, planned)
             summary["stopped"] = stopped
             (cfg.out_dir / "summary.json").write_text(json.dumps(summary, indent=1, default=str), encoding="utf-8")
             return summary
@@ -350,12 +373,17 @@ async def run_replay(cfg: ReplayConfig, transport: ControlTransport, rig_factory
         log(f"    released after {time.time() - t0:.0f}s: " +
             ", ".join(f"{s.model}={'ok' if s.finished else s.end}" +
                       (f" misreported={s.misreported_writes}" if s.misreported_writes else "") for s in scores))
-    return finalize(cfg)
+    return finalize(cfg, planned)
 
 
-def finalize(cfg: ReplayConfig) -> dict[str, Any]:
+def finalize(cfg: ReplayConfig, planned: Optional[dict[str, Any]] = None) -> dict[str, Any]:
+    """``planned``: the plan this run started with, so a task file edited during a long run does not lose
+    the report. Without it (``--finalize`` on an old directory) the task file must be the one that run used."""
     from orion.evals.model_replay import report
 
+    if planned is None:
+        check_same_fixture(cfg)
+        planned = plan(cfg)
     scores = load_scores(cfg.out_dir)
     summary = scoring.summarize(scores)
     scored = {s.task_id for s in scores}
@@ -366,7 +394,7 @@ def finalize(cfg: ReplayConfig) -> dict[str, Any]:
         d["verdict"] = (f"PARTIAL: {len(missing)} of {len(cfg.tasks)} tasks not scored yet, so no verdict "
                         f"(so far: {d['verdict']})")
         d["missing_tasks"] = missing
-    summary["plan"] = plan(cfg)
+    summary["plan"] = planned
     summary["repo_head"] = _git_head(cfg.repo)
     summary["generated_at"] = datetime.now(timezone.utc).isoformat()
     summary["tasks"] = [s.as_dict() for s in scores]

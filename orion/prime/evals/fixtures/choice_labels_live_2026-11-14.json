@@ -1,6 +1,6 @@
 {
  "captured_at": "2026-11-15",
- "source": "redis orion:prime:state concerns + personality_choice outreach rows (lane prime chosen/alternative texts are these concerns)",
+ "source": "redis orion:prime:state concerns + personality_choice outreach rows (lane prime chosen/alternative texts are these concerns). Redacted: Juniper's line in one concern is described in brackets; ids, order and shape as captured",
  "concerns": [
   {
    "concern_id": "6c8990127e68eb5a",
@@ -16,13 +16,13 @@
   },
   {
    "concern_id": "68bb10d17d8df205",
-   "text": "a thread from my letter for 2026-11-13: **Chat memory has never been promoted.** 1,133 rows, zero ever `durable`, two consumers waiting on a tier nobody writes; #3356 needs the El Coco replay as its acceptance check [juniper_chat:7a286bdd-acc].",
+   "text": "a thread from my letter for 2026-11-13: **Chat memory has never been promoted.** 1,133 rows, zero ever `durable`, two consumers waiting on a tier nobody writes; #3356 needs the [dog] replay as its acceptance check [juniper_chat:7a286bdd-acc].",
    "event_ref": "orion_day_letter:2026-11-13#thread1",
    "promise_text": null
   },
   {
    "concern_id": "d8db9d7b1bba4cf7",
-   "text": "a thread I opened in a chat with Juniper (1 promise, harness_turn_trace:a129b72f-e698-425a-a435-3388cd7cd759#promises_made[0]): Juniper: \"howdy, just saying hi on my way to play Zelda, a Link from the Past! We just...\" / me: \"Howdy — you arrive like a fairy with a bomb bag: SNES emulator in the r...",
+   "text": "a thread I opened in a chat with Juniper (1 promise, harness_turn_trace:a129b72f-e698-425a-a435-3388cd7cd759#promises_made[0]): Juniper: \"[a short hello]...\" / me: \"Howdy — you arrive like a fairy with a bomb bag: SNES emulator in the r...",
    "event_ref": "turn:a129b72f-e698-425a-a435-3388cd7cd759",
    "promise_text": null
   },

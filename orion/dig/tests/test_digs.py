@@ -142,8 +142,8 @@ def test_warm_pool_chat_session_is_labelled_chat_and_never_inherits_a_turn_id() 
     lines = [
         _event("user", "2026-11-16T09:00:00Z", HELP_PROMPT),  # an earlier turn with an id
         clear,
-        _event("user", "2026-11-16T10:00:01Z", "Orion harness motor. User message: what do you know about chicago"),
-        _event("assistant", "2026-11-16T10:00:05Z", [_use("t1", 'python -P -m orion.dig know chicago 2>&1 | head -60')]),
+        _event("user", "2026-11-16T10:00:01Z", "Orion harness motor. User message: what do you know about tulsa"),
+        _event("assistant", "2026-11-16T10:00:05Z", [_use("t1", 'python -P -m orion.dig know tulsa 2>&1 | head -60')]),
     ]
     (call,) = digs.scan_transcript(lines, LO, HI, "pool-1")
     assert call.chat_pool and call.correlation_id == ""

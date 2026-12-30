@@ -1,8 +1,10 @@
 # A rename Juniper states in chat becomes a name rule (issue #4705)
 
+Private details in this file are in brackets.
+
 ## Why this exists
 
-When a dog or a thing gets a new name, Orion needs a rule that says the old name and the new name are one thing. Until now only a hand-run operator pass could make that rule (the Arturo Sol to el Coco pass). A rename Juniper said herself in chat could not. Juniper handed the choice to us in issue #4705. The decision: a rename Juniper states herself in chat becomes a rule. A "(formerly X)" that Orion or the distiller writes on its own does not.
+When a dog or a thing gets a new name, Orion needs a rule that says the old name and the new name are one thing. Until now only a hand-run operator pass could make that rule (the [old name] to [dog] pass). A rename Juniper said herself in chat could not. Juniper handed the choice to us in issue #4705. The decision: a rename Juniper states herself in chat becomes a rule. A "(formerly X)" that Orion or the distiller writes on its own does not.
 
 ## The broader arc
 
@@ -11,7 +13,7 @@ The cognition-walls arc, design `docs/superpowers/specs/2026-12-04-cognition-wal
 ## What came before
 
 - PR #4671 (merged 2026-12-08) made the governor and the page fold read name pairs from the records, and limited the pairs to the operator rename pass (Orion round 1, question 2). This patch adds the second, narrow way in that issue #4705 asked about.
-- The Arturo rename pass (`scripts/arturo_rename_supersede.py`, rows `rename_alias.v1`) is still the only source of live pairs today.
+- The [old name] rename pass (`scripts/arturo_rename_supersede.py`, rows `rename_alias.v1`) is still the only source of live pairs today.
 
 ## Related tickets
 
@@ -94,7 +96,7 @@ Pairs came only from `episode_memory` successors with `prompt_version LIKE 'rena
 SELECT prompt_version, count(*) FILTER (WHERE supersedes_memory_id IS NOT NULL) FROM episode_memory GROUP BY 1;
   memory_episode_distill.v2..v6  0     <- the distiller has never written a successor
   juniper_revision               6     <- Hub "Revise" answers; old row invalid_reason NULL, so never an 'update' pair
-  rename_alias.v1                4     <- the Arturo operator pass
+  rename_alias.v1                4     <- the [old name] operator pass
 SELECT actor, evidence->>'relation', count(*) FROM episode_memory_event WHERE op='superseded' GROUP BY 1,2;
   memory.arturo_rename_alias | update     | 4
   memory.supersede_pass      | correction | 2

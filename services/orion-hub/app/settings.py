@@ -1254,6 +1254,18 @@ class Settings(BaseSettings):
     HUB_CURIOSITY_ASK_JUNIPER_ENABLED: bool = Field(
         default=True, alias="HUB_CURIOSITY_ASK_JUNIPER_ENABLED"
     )
+    # Orion learns Juniper by guessing (docs/superpowers/specs/2026-12-29-orion-learns-juniper-by-guessing-design.md).
+    # An answered question card becomes one episode_memory row with her exact words (orion/memory/episode/card_answer.py).
+    # Off = answers stay on the card only; the pass after it is on again picks them up.
+    HUB_ASK_ANSWER_MEMORY_ENABLED: bool = Field(default=True, alias="HUB_ASK_ANSWER_MEMORY_ENABLED")
+    # A run that asks may write down what it thinks she will say; a second call to the same model, without Orion's
+    # memories, guesses too; she taps the closer one after answering (scripts/juniper_guess.py). Off = no guess is asked
+    # for, stored or shown, here or on the page of past questions, and no model is called. Rows stay, and so do the memory,
+    # "Correct this" and "Forget this".
+    HUB_JUNIPER_GUESS_ENABLED: bool = Field(default=True, alias="HUB_JUNIPER_GUESS_ENABLED")
+    # "Forget this" keeps one-way marks of her words, so a copy of them is still kept off GitHub, and of the question, so it is not
+    # asked again (scripts/taken_back.py). Off = Forget keeps no marks, and no check asks any that are there.
+    HUB_TAKEN_BACK_MARKS_ENABLED: bool = Field(default=True, alias="HUB_TAKEN_BACK_MARKS_ENABLED")
     # Reveries that ask (2026-11-18 spec, Patch 1): orion-thought's reverie may queue its question
     # (invocation_context "reverie": origin forced self, never replaces a pending focus) at most this
     # many times in a rolling 24 h. 0 = refused. Same key and meaning as orion-thought's own cap (it

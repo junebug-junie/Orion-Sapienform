@@ -13,7 +13,7 @@ zero misreported writes, and finish rate within 5 points of Q4.
 
 | file | what |
 |---|---|
-| `fixtures/tasks.v1.jsonl` | 10 curiosity briefs, 4 self-sense questions x 2 snapshots, 6 reading turns (2 with the historical fetch failure), 6 stance_react prompts. Re-extract: `scripts/extract_model_replay_fixture.py` (`--check` diffs). |
+| `fixtures/tasks.v1.jsonl` | 10 curiosity briefs, 4 self-sense questions x 2 snapshots, 6 reading turns (2 with the historical fetch failure), 6 stance_react prompts. Re-extract: `scripts/extract_model_replay_fixture.py --out PATH`, outside any git checkout, because a fresh extract can hold private chat (`--check` names the tasks that differ, never their text). |
 | `pool_hold.py` | background operator holds per task (`LeaseHoldTransport`, heartbeated): gpu1 via class `operator_agent`, gpu2 via class `operator_agent_gpu2`, role+profile verified, waits behind Orion's own work, a recall stops the run (partial report, exit 3), model calls go through orion-llm-gateway as children of the hold, released on every exit path; `holds.jsonl` ledger + pool sweep + `--release-leftovers`. |
 | `sandbox.py` | the tool surface and the no-write lanes (shell in a `--network none --read-only` container; SQL as `orion_readonly` in a READ ONLY transaction; SQL meta-commands refused; HTTP GET only, no private addresses except the Hub API; docker ps/logs/images only; the shell sees a `git archive` snapshot of the repo, no .env files). |
 | `graph_scratch.py` | graph reads/writes go to a fresh local FalkorDB per (task, model) loaded from a start-of-run DUMP; production FalkorDB only ever sees DUMP/PING/EXISTS. |
@@ -21,4 +21,4 @@ zero misreported writes, and finish rate within 5 points of Q4.
 | `write_claims.py` | the write-claim check: write-up vs what landed in the scratch graph (catches d4db8c2bacb4). |
 | `scoring.py`, `report.py` | finished / contract / length / tokens / time, decision rule, `report.md`, blind A/B sheet. |
 
-Results go to `~/.orion/model-replay/<UTC timestamp>/` (`--out DIR` to resume).
+Results go to `~/.orion/model-replay/<UTC timestamp>/` (`--out DIR` to resume). A missing task file stops the run. Resuming or `--finalize` is refused when the directory's answers were made with another task file (`fixture_sha256` in `plan.json`).

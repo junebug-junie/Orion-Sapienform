@@ -6,6 +6,7 @@
   // GET /api/inner-sky/explain and INSERTS a "> sky:" block into the chat box. It never sends.
   var POCKET_MESSAGE = 'inner-sky:pocket';
   var ASK_MESSAGE = 'inner-sky:ask';
+  var ASK_BODY_MESSAGE = 'inner-sky:ask-body';
   var SEV_LABEL = { red: 'broken', amber: 'went wrong', normal: 'normal', unknown: 'unknown' };
 
   function insertAt(value, caret, text, win) {
@@ -104,6 +105,10 @@
       if (!f || !f.contentWindow || ev.source !== f.contentWindow) return; // only the sky frame, not another same-origin frame
       if (ev.data.type === POCKET_MESSAGE && ev.data.item) add(ev.data.item);
       else if (ev.data.type === ASK_MESSAGE && typeof ev.data.ref === 'string' && ev.data.ref) askOrion(ev.data.ref);
+      else if (ev.data.type === ASK_BODY_MESSAGE && typeof ev.data.text === 'string' && ev.data.text.trim()) {
+        insertBlock(ev.data.text.trim());
+        say('In the chat box. Nothing was sent.');
+      }
     });
     // The sky opened in its own tab writes the same key; another tab's change arrives here.
     win.addEventListener('storage', function (ev) { if (ev.key === core.POCKET_KEY) { items = load(); render(); } });
@@ -112,7 +117,7 @@
     return { add: add, remove: remove, askOrion: askOrion, items: function () { return items.slice(); } };
   }
 
-  var api = { POCKET_MESSAGE: POCKET_MESSAGE, ASK_MESSAGE: ASK_MESSAGE, mount: mount, insertAt: insertAt };
+  var api = { POCKET_MESSAGE: POCKET_MESSAGE, ASK_MESSAGE: ASK_MESSAGE, ASK_BODY_MESSAGE: ASK_BODY_MESSAGE, mount: mount, insertAt: insertAt };
   global.OrionSkyPocket = api;
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   if (typeof document !== 'undefined' && typeof window !== 'undefined') {

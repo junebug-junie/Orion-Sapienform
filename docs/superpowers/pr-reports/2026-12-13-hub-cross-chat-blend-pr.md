@@ -1,6 +1,6 @@
 ## Why this exists
 
-Saturday evening Juniper said hia on the laptop. Orion went back to a punctuation thread from that same laptop and never mentioned the hospital conversation she had on the phone that morning. The phone lines were already stored. The laptop turn never loaded them. The design is `docs/superpowers/specs/2026-12-13-hub-cross-chat-blend-design.md`.
+Saturday evening Juniper said hia on the laptop. Orion went back to a punctuation thread from that same laptop and never mentioned the longer conversation she had on the phone that morning. The phone lines were already stored. The laptop turn never loaded them. The design is `docs/superpowers/specs/2026-12-13-hub-cross-chat-blend-design.md`.
 
 ## The broader arc
 
@@ -24,7 +24,7 @@ A person reading the repo can see the decision. When she sends a Hub message, th
 
 ## What this does not do
 
-It does not build the lookup. It does not add the flag to config. It does not turn anything on. It does not add a cron, merge the two screens, or raise the 8-message cap the stance sees. It does not change how Orion chooses to answer, so it does not by itself make him ask about the hospital. It is not verified on the running system.
+It does not build the lookup. It does not add the flag to config. It does not turn anything on. It does not add a cron, merge the two screens, or raise the 8-message cap the stance sees. It does not change how Orion chooses to answer, so it does not by itself make them ask about the phone conversation. It is not verified on the running system.
 
 ## Summary
 
@@ -42,7 +42,7 @@ The decision is written down. Before, a laptop tab could not see a newer phone c
 
 ## Current architecture
 
-The model sees the open tab's in-memory list, not the chat table. That list is restored only when it is empty, and only for that browser's session id, inside 48 hours. Hub can hold 12 pairs. The stance sees the last 8 messages. The block is titled as this session. Saturday's hello saw the laptop's comma thread. The phone's hospital lines were in `chat_history_log` under a different session id and were not in the harness.
+The model sees the open tab's in-memory list, not the chat table. That list is restored only when it is empty, and only for that browser's session id, inside 48 hours. Hub can hold 12 pairs. The stance sees the last 8 messages. The block is titled as this session. Saturday's hello saw the laptop's comma thread. The phone's lines were in `chat_history_log` under a different session id and were not in the harness.
 
 ## Architecture touched
 
@@ -104,7 +104,7 @@ No restart required.
 ## Risks / concerns
 
 - Severity: low
-- Concern: a reader could think the blend is already live. The stance can still refuse to bring the hospital up after the words are in the block. The 8-message cap can drop the older thread when the other chat is long.
+- Concern: a reader could think the blend is already live. The stance can still refuse to bring the phone topic up after the words are in the block. The 8-message cap can drop the older thread when the other chat is long.
 - Mitigation: the spec status is DESIGN. Acceptance check 3 locks the cap. The stance is named out of scope. Live proof stays UNVERIFIED until the flag is on. No issue opened. No issue closed.
 
 ## PR link

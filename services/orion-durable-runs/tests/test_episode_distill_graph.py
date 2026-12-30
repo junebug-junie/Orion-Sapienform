@@ -39,18 +39,19 @@ T0 = datetime(2026, 9, 28, 12, 26, tzinfo=timezone.utc)
 BRIEF = {"episode_id": "ep-1", "turn_ids": ["c-1", "c-2"], "started_at": T0.isoformat(),
          "ended_at": (T0 + timedelta(hours=3)).isoformat(), "close_reason": "v2:phase_next_day",
          "llm_route": "memory_distill", "timeout_sec": 30.0}
+# Example text: made-up messages, replies and memories.
 ROWS = [
-    {"correlation_id": "c-1", "prompt": "Headed to Austin and will fly back on Wednesday.",
-     "response": "Austin! Safe travels.", "created_at": T0},
+    {"correlation_id": "c-1", "prompt": "Off to Dayton now and should be home by Thursday.",
+     "response": "Dayton! Safe travels.", "created_at": T0},
     {"correlation_id": "c-2", "prompt": "Run github compactor.", "response": "Workflow: GitHub Compactor",
      "created_at": T0 + timedelta(hours=3)},
 ]
 GOOD = ('{"memories": ['
-        '{"purpose": "happened", "voice": "juniper_said", "statement": "Juniper flew to Austin and returns Wednesday.",'
-        ' "referents": [{"key": "event:austin-offsite-2026-09", "aliases": ["austin"]}],'
-        ' "evidence": [{"turn": "t1", "field": "prompt", "quote": "Headed to Austin"}]},'
-        '{"purpose": "about_juniper", "voice": "juniper_said", "statement": "Juniper said she loves flying to Austin.",'
-        ' "evidence": [{"turn": "t1", "field": "prompt", "quote": "I love flying"}]}'
+        '{"purpose": "happened", "voice": "juniper_said", "statement": "Juniper went to Dayton and returns Thursday.",'
+        ' "referents": [{"key": "event:dayton-festival-2026-09", "aliases": ["dayton"]}],'
+        ' "evidence": [{"turn": "t1", "field": "prompt", "quote": "Off to Dayton"}]},'
+        '{"purpose": "about_juniper", "voice": "juniper_said", "statement": "Juniper said she loves singing in Dayton.",'
+        ' "evidence": [{"turn": "t1", "field": "prompt", "quote": "I love singing"}]}'
         '], "questions": []}')
 
 
@@ -71,7 +72,7 @@ class Distiller:
 
     async def call_llm(self, prompt, *, brief, run_id, correlation_id, gpu_lease):
         assert gpu_lease.model_dump() == self.world.ref()        # attaches to the run's hold
-        assert "Headed to Austin" in prompt and "COMMAND" in prompt
+        assert "Off to Dayton" in prompt and "COMMAND" in prompt
         self.calls.append(correlation_id)
         answer = self.answers.pop(0)
         text, finish = answer if isinstance(answer, tuple) else (answer, "stop")
@@ -115,7 +116,7 @@ class CheckingDistiller(Distiller):
 def test_supersede_check_runs_on_the_hold_and_its_links_reach_persist():
     async def link(result, ask, *, episode_id, **_kw):
         assert episode_id == "ep-1"
-        assert [m.statement for m in result.memories] == ["Juniper flew to Austin and returns Wednesday."]
+        assert [m.statement for m in result.memories] == ["Juniper went to Dayton and returns Thursday."]
         assert await ask("CHECK: does B correct A?") == "yes"
         from orion.memory.episode.supersede import CHECK_VERSION
 
@@ -233,7 +234,7 @@ def test_loads_first_waits_for_the_hold_then_distills_and_persists_validated_mem
         assert kw["episode_id"] == "ep-1" and kw["model_route"] == "memory_distill"
         assert kw["usage"] == {"prompt_tokens": 900, "completion_tokens": 120}
         kept = kw["result"].memories
-        assert [m.statement for m in kept] == ["Juniper flew to Austin and returns Wednesday."]
+        assert [m.statement for m in kept] == ["Juniper went to Dayton and returns Thursday."]
         assert [r.reason for r in kw["result"].rejections] == ["no_verified_quote"]
         assert kw["coverage"] == 1.0                              # the only content turn is cited
         assert finish_detail(result) == {"line": "memory", "episode_id": "ep-1", "turns": 2, "memories": 1,
@@ -346,8 +347,8 @@ def test_candidate_referents_reach_validation_so_an_imported_name_is_asked_about
     """The load node's candidate keys are the names the validator checks. A statement naming a
     known place Juniper never said in the episode is kept but escalated (situation-graph spec §7)."""
     imported = ('{"memories": [{"purpose": "happened", "voice": "juniper_said", "stakes": "low", "stakes_reason": "none",'
-                ' "statement": "Juniper flew from Seattle to Austin and returns Wednesday.",'
-                ' "evidence": [{"turn": "t1", "field": "prompt", "quote": "Headed to Austin"}]}], "questions": []}')
+                ' "statement": "Juniper went from Seattle to Dayton and returns Thursday.",'
+                ' "evidence": [{"turn": "t1", "field": "prompt", "quote": "Off to Dayton"}]}], "questions": []}')
 
     class WithCandidates(Distiller):
         async def load(self, brief):

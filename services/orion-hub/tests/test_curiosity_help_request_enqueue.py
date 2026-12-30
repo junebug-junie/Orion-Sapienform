@@ -7,6 +7,10 @@ Durable completed state enqueues; dispatched-only tick does not.
 from __future__ import annotations
 
 import asyncio
+import os
+import subprocess
+import sys
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -289,3 +293,30 @@ def test_dispatched_only_tick_publishes_nothing() -> None:
     assert asyncio.run(loop.tick()) == "dispatched"
     assert _help_publishes(bus) == []
     assert not [e for c, e in bus.published if c == PEER_BRIEF_CONSUMED_CHANNEL]
+
+
+def _cannot_import(monkeypatch, *names: str) -> None:
+    import scripts
+
+    for name in names:
+        monkeypatch.setitem(sys.modules, f"scripts.{name}", None)
+        monkeypatch.delattr(scripts, name, raising=False)
+
+
+def test_a_card_module_that_cannot_be_imported_does_not_stop_the_tick(monkeypatch, caplog) -> None:
+    """2026-12-29: the tick asked juniper_guess whether it is on, juniper_guess imports taken_back, and taken_back held a web route."""
+    _cannot_import(monkeypatch, "juniper_guess", "taken_back")
+    loop = _peer_loop(_FakeBus(), reader=None)  # type: ignore[arg-type]
+    assert asyncio.run(loop.tick()) == "dispatched"
+    assert "juniper_guess_not_loaded err=ModuleNotFoundError" in caplog.text
+    # An answer of hers that was already claimed for this run still reaches it.
+    assert asyncio.run(loop._with_juniper_guesses(None, [{"ask_id": "c1"}], RUN_ID)) == [{"ask_id": "c1"}]
+
+
+def test_what_a_tick_imports_for_the_cards_needs_no_web_framework() -> None:
+    hub = Path(__file__).resolve().parents[1]
+    code = ("import sys; sys.modules['fastapi'] = sys.modules['starlette'] = None\n"
+            "import scripts.taken_back, scripts.juniper_guess, scripts.curiosity_ask_juniper")
+    done = subprocess.run([sys.executable, "-c", code], cwd=hub, capture_output=True, text=True, timeout=120,
+                          env={**os.environ, "PYTHONPATH": f"{hub}:{hub.parents[1]}"})
+    assert done.returncode == 0, done.stderr[-2000:]

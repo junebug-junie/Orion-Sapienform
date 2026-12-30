@@ -1,3 +1,5 @@
+Private details in this file are in brackets.
+
 ## Summary
 
 Orion can now look up their own memories on demand, and is told to do so before saying "I don't remember". Recall now also writes down, for every chat turn, whether memory search ran and why it brought nothing back. (Recall rev 2, step 3.)
@@ -87,7 +89,7 @@ scripts/apply_post_pull_migrations.py --dry-run (new migration): NOT APPLIED, "w
 
 ```text
 found the target for 8 of 9 items (bar: 5) -> PASS
-  el Coco (the 2026-11-14 false-denial turn): target strong, rank 3
+  [dog] (the 2026-11-14 false-denial turn): target strong, rank 3
   birthday: 3 targets strong, ranks 1/2/4
   hecate V100: strong, rank 4
   Zelda (game name): strong, rank 5
@@ -99,7 +101,7 @@ found the target for 8 of 9 items (bar: 5) -> PASS
 latency per lookup: 0.3-0.8 s (no rewrite)
 ```
 
-End-to-end `python -P -m orion.dig know el Coco` from the harness-governor image against the throwaway endpoint: printed 8 strong hits, the 2026-11-11 target third; the would-be telemetry row had `corr_id` = the turn id from `ORION_TURN_CORRELATION_ID`, verb `dig.know`, `lived_status` `ok`. With "Coco stitches" the same target came back as a weak hit (rank 3), showing the weak label doing its job.
+End-to-end `python -P -m orion.dig know [dog]` from the harness-governor image against the throwaway endpoint: printed 8 strong hits, the 2026-11-11 target third; the would-be telemetry row had `corr_id` = the turn id from `ORION_TURN_CORRELATION_ID`, verb `dig.know`, `lived_status` `ok`. With a second plain word added to the name (left out here, so this lookup cannot be reproduced from the report) the same target came back as a weak hit (rank 3), showing the weak label doing its job.
 
 **Turn replay: not run.** A safe eval path exists (Hub `POST /api/chat`, `no_write`, eval session, as PR #3603 does), but it would exercise the deployed code, which has neither `dig know` nor the prompt rule. Replay after deploy. UNVERIFIED until then: that Orion actually runs `know` before denying.
 

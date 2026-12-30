@@ -109,10 +109,10 @@ def test_question_to_orion_is_answered_not_deflected_into_curiosity() -> None:
 def test_shared_life_news_selects_the_natural_follow_up_as_the_ask() -> None:
     frame = build_attention_frame(
         ctx={
-            "user_message": "I'll be pretty busy the next few days with work travel.",
+            "user_message": "I'll be tied up most of this week with a choir tour.",
             "current_turn_llm_read": _READ_SHARING,
             "current_turn_llm_signals": [
-                {"phrase": "work travel", "type": "plan", "natural_question": "Where are you headed?"}
+                {"phrase": "choir tour", "type": "plan", "natural_question": "Where are you headed?"}
             ],
         },
         inputs=_inputs(),

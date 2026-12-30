@@ -39,7 +39,7 @@ UNAVAILABLE = "unavailable"
 # The read worked and found no pairs. Distinct from ran, so an idle guard never reads as a healthy one.
 EMPTY = "empty"
 # Juniper's own message says a former name: the turn is about the name, so the reply is not rewritten
-# (the motor's memory still is). Live 2026-12-03 rename turn: "did he ever turn around for Arturo?"
+# (the motor's memory still is). Live 2026-12-03 rename turn: "did he ever turn around for [old name]?"
 USER_NAMED_FORMER = "user_named_former"
 _DIGEST_FIELDS = ("memory_digest", "continuity_digest", "belief_digest")
 _LIST_FIELDS = ("relationship_summary", "identity_summary")
@@ -224,7 +224,7 @@ def name_check_trace(status: str, aliases: Sequence[NameAlias], *, digest: Any =
         "reply_rewrites": detail.hits,
         "reply_spans": detail.spans,
         "left": detail.left,
-        # Sentences whose subject is the former name before a being verb ("Arturo Sol is no more"): left
+        # Sentences whose subject is the former name before a being verb ("[old name] is no more"): left
         # as written, counted here so a reader can find them (Orion r2 b).
         "kept_name_subject": detail.left.get("name_subject", 0),
         "skipped_user_named": sum(h["count"] for h in held.hits) if held else 0,

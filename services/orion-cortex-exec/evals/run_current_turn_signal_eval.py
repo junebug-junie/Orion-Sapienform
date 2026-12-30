@@ -130,17 +130,17 @@ _FIXTURES: list[tuple[str, list[dict[str, str]], list[str]]] = [
 # Object-shaped reads (the probe's current output contract). Same floor applies
 # inside "items"; wants_direct_answer must survive only as a real bool.
 # (label, raw model text, expected surviving phrases, expected wants_direct_answer,
-#  expected natural_question per survivor)
+#  expected natural_question per survivor). The phrases are example text.
 _READ_FIXTURES: list[tuple[str, str, list[str], bool | None, list[str | None]]] = [
     (
         "read_travel_disclosure_beab81a3",
         json.dumps(
             {
                 "wants_direct_answer": False,
-                "items": [{"phrase": "work travel the next few days", "type": "plan", "question": "Where are you headed?"}],
+                "items": [{"phrase": "choir tour most of this week", "type": "plan", "question": "Where are you headed?"}],
             }
         ),
-        ["work travel the next few days"],
+        ["choir tour most of this week"],
         False,
         ["Where are you headed?"],
     ),

@@ -150,3 +150,40 @@ def test_killed_atlas_over_skewed_cache_leaves_file_untouched_and_backs_off(worl
     assert bad.status == "unread"
     assert path.read_text() == skewed  # prior file stays intact on disk
     assert ticker._needs_refresh() is False  # honors unread backoff via publishes.jsonl
+
+
+def test_tick_once_publishes_pg_dsn_env(world, tmp_path, monkeypatch):
+    import os
+
+    monkeypatch.delenv("ORION_MESH_EDGE_PG_DSN", raising=False)
+    ticker = _ticker(tmp_path, orion_mesh_edge_pg_dsn="postgresql://orion_readonly@db:5432/conjourney")
+    asyncio.run(ticker.tick_once())
+    assert os.environ.get("ORION_MESH_EDGE_PG_DSN") == "postgresql://orion_readonly@db:5432/conjourney"
+
+
+def test_flipping_the_words_switch_does_not_wait_six_hours(world, tmp_path):
+    """Orion, PR #6059 review 1 Q10: the kill switch works at the next poll, even while rebuilds fail."""
+    (tmp_path / "self").mkdir()
+    on = _ticker(tmp_path, body_lens_include_words=True)
+    assert asyncio.run(on.tick_once()).words is not None and on._needs_refresh() is False
+    off = _ticker(tmp_path, body_lens_include_words=False)
+    assert off._needs_refresh() is True
+    world["atlas"] = None  # the live atlas cannot be built
+    assert asyncio.run(off.tick_once()).words is None
+    assert off._needs_refresh() is False  # words are gone, so the ordinary back-off holds again
+    world["atlas"] = _atlas().model_copy(update={"as_of": datetime.now(timezone.utc).isoformat()})
+    assert asyncio.run(off.tick_once()).words is None and off._needs_refresh() is False
+    assert on._needs_refresh() is True  # and turning it back on does not wait either
+
+
+def test_the_switch_turned_off_over_an_unreadable_file_does_not_wait_for_the_back_off(world, tmp_path):
+    """Code review of ffcfcd3157: a writer that follows the log could put the words back in that half hour."""
+    (tmp_path / "self").mkdir()
+    on, off = _ticker(tmp_path, body_lens_include_words=True), _ticker(tmp_path, body_lens_include_words=False)
+    asyncio.run(on.tick_once())
+    on._cache_path().write_text("{")
+    world["atlas"] = None
+    asyncio.run(on.tick_once())  # a failed refresh leaves the file and starts the back-off
+    assert on._needs_refresh() is False and off._needs_refresh() is True
+    asyncio.run(off.tick_once())
+    assert off._needs_refresh() is False  # logged as off: the ordinary back-off holds again

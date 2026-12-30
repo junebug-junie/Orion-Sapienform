@@ -38,6 +38,8 @@ def refresh_body_lens_cache(
     cache_dir: str | Path,
     *,
     self_dir: str | Path | None = None,
+    include_words: bool = False,
+    now_root: str | Path | None = None,
 ) -> BodyLensCacheV1:
     """Rebuild-or-reuse the live carried atlas and write ``atlas_latest.json`` atomically."""
     target = Path(cache_dir) / CACHE_FILENAME
@@ -45,10 +47,18 @@ def refresh_body_lens_cache(
         atlas = _as_atlas(_cached_live_atlas())
     except Exception as exc:
         log.warning("body_lens_cache_rebuild_error err=%s", exc)
-        return write_unread_receipt(f"live atlas error: {type(exc).__name__}", target, writer=WRITER)
+        return write_unread_receipt(f"live atlas error: {type(exc).__name__}", target, writer=WRITER,
+                                    include_words=include_words)
     if atlas is None:
-        return write_unread_receipt("live atlas unavailable", target, writer=WRITER)
-    return write_cache(atlas, target, self_dir=Path(self_dir) if self_dir else None, writer=WRITER)
+        return write_unread_receipt("live atlas unavailable", target, writer=WRITER, include_words=include_words)
+    return write_cache(
+        atlas,
+        target,
+        self_dir=Path(self_dir) if self_dir else None,
+        writer=WRITER,
+        include_words=include_words,
+        now_root=Path(now_root) if now_root else None,
+    )
 
 
 class BodyLensCacheTicker:
@@ -61,6 +71,9 @@ class BodyLensCacheTicker:
 
     def _cache_path(self) -> Path:
         return Path(self._settings.body_lens_cache_dir) / CACHE_FILENAME
+
+    def _include_words(self) -> bool:
+        return bool(getattr(self._settings, "body_lens_include_words", True))
 
     def _in_unread_backoff(self, written_at: str | None) -> bool:
         if not written_at:
@@ -80,25 +93,37 @@ class BodyLensCacheTicker:
         if cache is None:
             # When an unreadable/skewed prior file was left untouched on disk, still honor unread backoff.
             pub = last_publish(cache_path.parent)
+            if pub and not self._include_words() and pub.get("words_status") != "off":
+                return True  # the switch is off and the log does not say so yet: a writer that follows it would not know
             if pub and pub.get("status") != "ok" and self._in_unread_backoff(pub.get("written_at")):
                 return False
             return True
+        if cache.words is not None and not self._include_words():
+            return True  # the switch is off: take the words down now, back-off or not (even a failed rebuild drops them)
         if cache.status != "ok":
             # Back off after a recent failed refresh instead of hammering 200 s rebuilds every poll.
             return not self._in_unread_backoff(cache.written_at)
         if cache.atlas is None or age_h is None:
             return True
+        if cache.words is None and self._include_words():
+            return True  # the switch was turned on, or another writer made the first file: do not wait six hours
         return age_h * 3600.0 >= float(self._settings.body_lens_cache_refresh_sec)
 
     async def tick_once(self) -> BodyLensCacheV1:
         from app.body_map_pool import for_hub
         from app.pr_review_brief_preview import publish_atlas_env
 
-        publish_atlas_env(self._settings.falkordb_uri, self._settings.falkordb_bus_graph)
+        publish_atlas_env(
+            self._settings.falkordb_uri,
+            self._settings.falkordb_bus_graph,
+            getattr(self._settings, "orion_mesh_edge_pg_dsn", ""),
+        )
         receipt = await for_hub(
             refresh_body_lens_cache,
             self._settings.body_lens_cache_dir,
             self_dir=self._settings.reminiscence_ledger_dir,
+            include_words=self._include_words(),
+            now_root=getattr(self._settings, "review_brief_now_root", "/mnt/scripts/Orion-Sapienform"),
         )
         self.last_status = receipt.status
         self.last_as_of = receipt.atlas_as_of

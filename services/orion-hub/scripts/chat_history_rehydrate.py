@@ -432,7 +432,7 @@ def merge_live_lines(history: List[Dict[str, Any]], lines: Iterable[Dict[str, An
 # Juniper chats from two browsers: the laptop and the phone. Each holds its own
 # ``orion_sid``, so each connection's in-memory ``history`` is one browser only.
 # Saturday 2026-12-12 she said "hia" on the laptop at 01:24 UTC; the turn read
-# the laptop's comma thread from Friday and never saw the hospital conversation
+# the laptop's comma thread from Friday and never saw the longer conversation
 # she'd had on the phone that morning (phone session rows sat in
 # chat_history_log the whole time). Connect-time restore cannot fix that: an
 # open tab never re-runs it. The lookup belongs on the turn she sends.

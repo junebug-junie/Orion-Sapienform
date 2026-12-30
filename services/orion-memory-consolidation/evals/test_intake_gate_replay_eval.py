@@ -23,10 +23,10 @@ def _report():
 
 def test_real_memories_are_still_kept():
     assert _report()["named_keepers"] == {
-        "austin": "kept",
-        "offsite": "kept",
-        "labs": "kept",
-        "family": "kept",
+        "trip_a": "kept",
+        "trip_b": "kept",
+        "redacted_a": "kept",
+        "redacted_b": "kept",
     }
 
 
@@ -57,7 +57,7 @@ def test_the_gate_still_keeps_most_windows():
 
 
 def test_synthetic_keepers_are_all_kept():
-    # Labs and family are redacted in the fixture and cannot be judged junk by
+    # Two named keepers are redacted in the fixture and cannot be judged junk by
     # construction; these synthetic messages are the real over-drop guard.
     synth = _report()["synthetic_keepers"]
     assert len(synth) == len(ev.SYNTHETIC_KEEPERS)
@@ -71,3 +71,35 @@ def test_review_change_is_the_only_new_keep():
     assert report["dropped"] == 6
     kept_prompts = [k["prompts"] for k in report["kept_rows"]]
     assert ["hi", "hey, which queue?"] in kept_prompts
+
+
+def test_a_refresh_stores_the_description_for_the_two_trip_day_turns():
+    fixture = json.loads(ev.FIXTURE.read_text(encoding="utf-8"))
+    stored = {t["correlation_id"]: t for w in fixture["windows"] for t in w["turns"]
+              if t["correlation_id"] in ev.DESCRIPTIONS}
+    assert set(stored) == set(ev.DESCRIPTIONS)
+    assert fixture["source"].endswith(ev._described_note(fixture["windows"])) and "2 turns are described" in fixture["source"]
+    assert ev._described_note([{"turns": [{"correlation_id": "another"}]}]) == ""
+    for cid, turn in stored.items():
+        assert turn["prompt"] == ev.DESCRIPTIONS[cid] and turn["prompt_chars"] == len(turn["prompt"])
+        fresh = ev._redact({"correlation_id": cid, "prompt": "a live sentence that must not be stored"})
+        assert fresh["prompt"] == ev.DESCRIPTIONS[cid] and fresh["redacted"] is False
+        assert turn["described"] is True and fresh["described"] is True
+
+
+def test_a_refresh_fails_when_the_live_trip_text_is_dropped(monkeypatch, tmp_path, capsys):
+    """The stand-ins always pass, so the exit code must judge the live text as well."""
+    import copy
+
+    windows = json.loads(ev.FIXTURE.read_text(encoding="utf-8"))["windows"]
+    live = copy.deepcopy(windows)
+    trip = next(cid for cid, label in ev.NAMED_KEEPERS.items() if label == "trip_a")
+    for w in live:
+        if any(t["correlation_id"] == trip for t in w["turns"]):
+            w["turns"] = [{**t, "prompt": "hi", "repair_level": 0.0} for t in w["turns"]]
+    monkeypatch.setattr(ev, "FIXTURE", tmp_path / "fixture.json")
+    monkeypatch.setattr(ev, "_psql_json", lambda sql: windows)
+    assert ev.main(["--refresh", "--json"]) == 0
+    monkeypatch.setattr(ev, "_psql_json", lambda sql: live)
+    assert ev.main(["--refresh", "--json"]) == 1
+    assert "trip" in capsys.readouterr().err

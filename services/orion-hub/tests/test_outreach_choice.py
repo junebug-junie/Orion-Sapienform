@@ -668,8 +668,9 @@ def test_tick_shows_a_chat_thread_and_orion_picks_it(monkeypatch) -> None:
     from scripts.outreach_world_topics import chat_thread_source
 
     now = datetime.now(timezone.utc)
-    turn = {"correlation_id": "c-44", "session_id": "s", "created_at": (now - timedelta(days=1)).replace(tzinfo=None),
-            "prompt": "I'm going to turn 44 in February.", "response": "Two of us.\n\nSo what's the plan for 44?"}
+    # Example text: made up.
+    turn = {"correlation_id": "c-bulbs", "session_id": "s", "created_at": (now - timedelta(days=1)).replace(tzinfo=None),
+            "prompt": "I'm going to plant 60 bulbs in November.", "response": "A cold month.\n\nSo what's the plan for 60?"}
 
     class _Conn:
         async def fetch(self, sql, *args):
@@ -706,23 +707,23 @@ def test_tick_shows_a_chat_thread_and_orion_picks_it(monkeypatch) -> None:
     o = _choice_outreach()
     o.economy_mode = "on"
     o.topic_sources.append(chat_thread_source(lambda: _Pool(), tz_name="America/Denver"))
-    _stub_tick(monkeypatch, replies=["Pick: 2\nStill curious what 44 looks like.\nWhy Juniper: her birthday."],
+    _stub_tick(monkeypatch, replies=["Pick: 2\nStill curious where 60 bulbs go.\nWhy Juniper: her garden."],
                prompts=prompts, delivered=delivered)
 
     result = asyncio.run(o.maybe_outreach())
 
     assert result["outreach"] is True and result["reason"] == "sent"
     assert "1. A daydream" in prompts[0] and "2. An open thread with Juniper" in prompts[0]
-    assert result["choice"]["chosen_subject"] == "chat_thread:c-44"
-    assert result["choice"]["shown"][1]["evidence_ref"] == "chat_history_log:c-44"
-    assert delivered == ["Still curious what 44 looks like."]
+    assert result["choice"]["chosen_subject"] == "chat_thread:c-bulbs"
+    assert result["choice"]["shown"][1]["evidence_ref"] == "chat_history_log:c-bulbs"
+    assert delivered == ["Still curious where 60 bulbs go."]
     (choice,) = _choices(o)
-    assert choice.chosen.key == "chat_thread:c-44" and choice.chosen_market_rank == 2
-    assert choice.situation["evidence"] == "2=chat_history_log:c-44"
+    assert choice.chosen.key == "chat_thread:c-bulbs" and choice.chosen_market_rank == 2
+    assert choice.situation["evidence"] == "2=chat_history_log:c-bulbs"
     assert choice.situation["option_kinds"] == "chat_thread,daydream"
     assert len(seen) == 1 and "An open thread with Juniper" in seen[0] and "A daydream" in seen[0]
     # The next tick does not show the same thread again (the 7-day subject ledger).
-    assert "chat_thread:c-44" in fold_said_subjects(
+    assert "chat_thread:c-bulbs" in fold_said_subjects(
         {"reason": r.get("reason"), "choice": r.get("choice")} for r in ledger.rows)
 
 

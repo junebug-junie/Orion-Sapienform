@@ -269,6 +269,7 @@ def runtime_deps(settings: Any, pool: Any) -> ReviewBriefDeps:
         publish_atlas_env(
             getattr(settings, "falkordb_uri", None),
             getattr(settings, "falkordb_bus_graph", None),
+            getattr(settings, "orion_mesh_edge_pg_dsn", None),
         )
         return map_changed_paths(files, root=root)
 

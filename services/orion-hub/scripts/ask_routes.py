@@ -77,7 +77,7 @@ from fastapi import APIRouter, HTTPException, Query, Request, Response
 from pydantic import BaseModel, Field
 
 from orion.core.bus.bus_schemas import BaseEnvelope, ServiceRef
-from orion.curiosity.ask_juniper import ASK_KIND
+from orion.memory.episode.card_answer import CARD_KINDS
 from orion.memory.episode.confirmation import (
     MAX_NOTE_CHARS,
     RESOLUTION_ASK_STATUS,
@@ -91,6 +91,8 @@ from orion.memory.episode.confirmation import (
 from orion.schemas.ask import OrionAskAnsweredV1
 from orion.schemas.attention_salience import AttentionLoopOutcomeV1
 from scripts import eval_label_review as elr
+from scripts import juniper_guess
+from scripts.curiosity_ask_juniper import remember_card_answers
 
 try:
     from asyncpg.exceptions import (
@@ -119,9 +121,9 @@ CHANNEL_ASK_ANSWERED = "orion:ask:answered"
 ASK_ANSWERED_KIND = "orion.ask.answered.v1"
 CHANNEL_LOOP_OUTCOME = "orion:attention:loop_outcome"
 MAX_ANSWER_CHARS = 500
-# "Orion wants to know" (scripts/curiosity_ask_juniper.py): a real answer needs room, and Orion is shown her
-# exact words, so line breaks and capitals are kept.
-CURIOSITY_QUESTION_KIND = ASK_KIND
+# "Orion wants to know" (scripts/curiosity_ask_juniper.py), from a curiosity run or a wonder sitting: a real answer needs
+# room, and Orion is shown her exact words, so line breaks and capitals are kept. Her answer becomes a memory.
+OWN_QUESTION_KINDS = CARD_KINDS
 MAX_LONG_ANSWER_CHARS = 2000
 MAX_LIST = 50
 
@@ -167,7 +169,7 @@ ANSWER_BLOCKED_KINDS = tuple(RESOLVABLE_KINDS) + (EVAL_LABEL_REVIEW_KIND,)
 CLOSE_ASK_SQL = """
 UPDATE orion_ask
 SET status = $2, answer = $3::text, answered_at = now(),
-    answer_detail = CASE WHEN source_kind = 'curiosity_question' THEN answer_detail ELSE $7::jsonb END
+    answer_detail = CASE WHEN source_kind IN ('curiosity_question', 'wonder_question') THEN answer_detail ELSE $7::jsonb END
 WHERE ask_id = $1
   AND status = 'open'
   AND (expires_at IS NULL OR expires_at > now())
@@ -444,7 +446,7 @@ async def list_asks(
                 FROM orion_ask
                 WHERE status = $1
                   AND ($1 <> 'open' OR expires_at IS NULL OR expires_at > now())
-                ORDER BY (source_kind = 'curiosity_question') DESC, created_at DESC
+                ORDER BY (source_kind IN ('curiosity_question', 'wonder_question')) DESC, created_at DESC
                 LIMIT $2
                 """,
                 status,
@@ -460,8 +462,9 @@ async def list_asks(
 
 
 async def _attach_curiosity_question(conn: Any, asks: list[dict[str, Any]]) -> None:
-    """Why it matters to Orion and what they already found, on "Orion wants to know" cards."""
-    mine = {a["ask_id"]: a for a in asks if a.get("source_kind") == CURIOSITY_QUESTION_KIND}
+    """Why it matters to Orion and what they already found, on "Orion wants to know" cards. ``has_guess`` is all a page is
+    ever told of a guess here: its words leave Hub only with the answer (scripts/juniper_guess.py)."""
+    mine = {a["ask_id"]: a for a in asks if a.get("source_kind") in OWN_QUESTION_KINDS}
     if not mine:
         return
     rows = await conn.fetch(
@@ -469,6 +472,28 @@ async def _attach_curiosity_question(conn: Any, asks: list[dict[str, Any]]) -> N
         "WHERE ask_id = ANY($1::text[])", list(mine))
     for r in rows:
         mine[r["ask_id"]]["why"], mine[r["ask_id"]]["found"] = r["why"] or "", r["found"] or ""
+        mine[r["ask_id"]]["has_guess"] = False
+    if not juniper_guess.enabled():
+        return
+    try:
+        async with conn.transaction():
+            guessed = await juniper_guess.cards_with_a_guess(conn, list(mine))
+    except Exception as exc:  # noqa: BLE001 -- the card is there without it
+        logger.warning("ask_guess_lookup_failed error=%s", type(exc).__name__)
+        return
+    for ask_id in guessed:
+        mine[ask_id]["has_guess"] = True
+
+
+async def _open_guesses(pool: Any, ask_id: str) -> Optional[dict[str, Any]]:
+    """Both guesses, without names, once her answer is stored. Never raises: she can still tap on the page of past questions."""
+    if not juniper_guess.enabled():
+        return None
+    try:
+        return await juniper_guess.open_envelope(pool, ask_id)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("ask_guess_open_failed ask_id=%s error=%s", ask_id, type(exc).__name__)
+        return None
 
 
 async def _attach_eval_label_review(conn: Any, asks: list[dict[str, Any]]) -> None:
@@ -602,7 +627,7 @@ async def _close_ask(
             async with conn.transaction():
                 if exact_answer is not None and (exact_answer != answer or len(exact_answer) > MAX_ANSWER_CHARS):
                     kind = await conn.fetchval("SELECT source_kind FROM orion_ask WHERE ask_id = $1", ask_id)
-                    if kind == CURIOSITY_QUESTION_KIND:
+                    if kind in OWN_QUESTION_KINDS:
                         answer = exact_answer
                     elif answer is not None and len(answer) > MAX_ANSWER_CHARS:
                         raise HTTPException(status_code=422, detail="answer_too_long")
@@ -648,6 +673,10 @@ async def _close_ask(
 
     event = _event_from_row(row, (detail or {}).get("names"))
     published = await _publish_answered(event)
+    guesses = None
+    if new_status == "answered" and row["source_kind"] in OWN_QUESTION_KINDS:
+        await remember_card_answers(pool)  # never raises: her answer is stored, and the next pass finds it again
+        guesses = await _open_guesses(pool, row["ask_id"])
     logger.info(
         "ask_closed ask_id=%s status=%s source_kind=%s source_ref=%s names=%d pictures=%d dont_know=%s "
         "why_chars=%d published=%s",
@@ -668,7 +697,8 @@ async def _close_ask(
         closed_ids.append(closed_event.ask_id)
         logger.info("ask_closed_by_pair ask_id=%s pair_ask_id=%s individual_id=%s published=%s",
                     closed_event.ask_id, event.ask_id, closed_event.source_ref, closed_published)
-    return {"ok": True, "ask": event.model_dump(mode="json"), "published": published, "closed_asks": closed_ids}
+    return {"ok": True, "ask": event.model_dump(mode="json"), "published": published, "closed_asks": closed_ids,
+            **({"guesses": guesses} if guesses else {})}
 
 
 @router.post("/api/asks/{ask_id}/answer")

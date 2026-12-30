@@ -2947,7 +2947,11 @@ async def body_map_preview(pr_number: int):
     from app.body_map_pool import for_hub
     from app.pr_review_brief_preview import preview_pr, publish_atlas_env
 
-    publish_atlas_env(_settings.falkordb_uri, _settings.falkordb_bus_graph)
+    publish_atlas_env(
+        _settings.falkordb_uri,
+        _settings.falkordb_bus_graph,
+        getattr(_settings, "orion_mesh_edge_pg_dsn", ""),
+    )
     result = await for_hub(
         preview_pr, pr_number, repo=_settings.field_note_github_repo, root=_settings.review_brief_now_root,
         enabled=_settings.review_brief_enabled)

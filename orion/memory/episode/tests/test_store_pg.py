@@ -46,17 +46,17 @@ async def _with_db(fn):
             await admin.execute(f'DROP DATABASE IF EXISTS "{name}" WITH (FORCE)')
 
 
-def _result():
+def _result():  # example text
     d = EpisodeDistillationV1.model_validate({
         "memories": [
             _mem(),
-            _mem(voice="juniper_said", statement="Juniper hopes the trip to Austin goes smoothly for her.",
+            _mem(voice="juniper_said", statement="Juniper hopes the trip to Dayton goes smoothly for her.",
                  evidence=[{"turn": "t2", "field": "response", "quote": "I hope the trip goes smoothly"}]),
             _mem(statement="Juniper is flying to Denver tomorrow morning.",
                  evidence=[{"turn": "t2", "field": "prompt", "quote": "flying to Denver"}]),
         ],
         "questions": [{"text": "Is being away from home hard for Juniper?",
-                       "evidence": [{"turn": "t1", "field": "prompt", "quote": "days with work travel"}]}],
+                       "evidence": [{"turn": "t1", "field": "prompt", "quote": "week with a choir tour"}]}],
     })
     return validate_distillation(d, TURNS, episode_id="ep-pg")
 
@@ -90,10 +90,10 @@ def test_persist_is_complete_and_replay_safe():
             ops = sorted(r["op"] for r in await (await conn.execute("SELECT op FROM episode_memory_event")).fetchall())
             rejected = await (await conn.execute(
                 "SELECT memory_id, reason FROM episode_memory_event WHERE op = 'rejected_invalid'")).fetchall()
-        assert voices == ["juniper_said", "orion_thought"]      # the downgrade was stored, not the claim
+        assert voices == ["orion_thought", "juniper_said"]      # the downgrade was stored, not the claim
         assert ops.count("created") == 2 and "downgraded_voice" in ops
         assert [(r["memory_id"], r["reason"]) for r in rejected] == [(None, "no_verified_quote")]
-        assert await candidate_referent_keys(pool) == ["event:austin-ai-ml-offsite-2026-09"]
+        assert await candidate_referent_keys(pool) == ["event:dayton-choir-festival-2026-09"]
 
     asyncio.run(_with_db(body))
 

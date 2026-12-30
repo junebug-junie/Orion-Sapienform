@@ -7,7 +7,7 @@
 
 What it answers: of the chat windows the intake actually judged in the last 30
 days, how many would the new gate keep, how many would it drop and why, and are
-the real memories (Austin, the offsite, the labs result, the family weekend)
+the real memories (two messages about a trip, and two stored only as placeholders)
 still kept? Label-free: "junk" is whatever the new rule drops; Juniper reads the
 kept list if she wants to, she never labels anything.
 
@@ -24,9 +24,9 @@ What the gate sees per window, and where each input comes from on replay:
 PRIVACY. This repo is public and the spec says it never holds Juniper's
 family or health content. `--refresh` keeps a prompt verbatim only when the
 new gate itself classifies it as a greeting/filler or a Hub command (there is
-nothing in it), or when it is one of the Austin-day lines the spec already
-quotes. Every other prompt is stored as `[redacted prompt: N chars]`; the
-labs and family keepers are checked by correlation id, never by text.
+nothing in it). The two trip keepers are stored as a description in brackets of the same
+length (DESCRIPTIONS). Every other prompt is stored as `[redacted prompt: N chars]`; the
+two redacted keepers are checked by correlation id, never by text.
 Consequence, stated plainly: a redacted prompt is replayed as non-junk by
 construction, so this fixture cannot catch a FUTURE rule that over-drops
 private content. `--refresh` re-classifies the real text and reports that
@@ -64,19 +64,20 @@ MIN_NOVELTY = 0.35  # orion-memory-consolidation settings defaults
 MIN_SIGNIFICANCE = 0.40
 
 # Real memories the gate must keep, by the chat turn's correlation id. Labels
-# only -- the labs and family text is never written to the repo.
+# only -- the text of the two redacted ones is never written to the repo.
 NAMED_KEEPERS: dict[str, str] = {
-    "c15a7a3a-7c56-4982-be70-421ac65e5408": "austin",
-    "df63a23c-d397-45a4-a60b-b7bb7fbbf871": "offsite",
-    "81bb95de-b559-43ab-8906-241d57972c56": "labs",
-    "5f519ca1-b467-4e26-8ddc-402edad703a9": "family",
+    "c15a7a3a-7c56-4982-be70-421ac65e5408": "trip_a",
+    "df63a23c-d397-45a4-a60b-b7bb7fbbf871": "trip_b",
+    "81bb95de-b559-43ab-8906-241d57972c56": "redacted_a",
+    "5f519ca1-b467-4e26-8ddc-402edad703a9": "redacted_b",
 }
-# What the named keepers can and cannot prove. Austin and offsite are stored
-# verbatim, so the replay really judges their text. Labs and family are
+# What the named keepers can and cannot prove. The two trip messages
+# hold a description in brackets of the same length, so the replay judges that, not her
+# sentence; a --refresh judges the live text before it is replaced. The other two are
 # redacted placeholders, which the rule can never call junk -- in the fixture
 # they only prove the window was not dropped for some OTHER reason. The real
 # protection for content like theirs is SYNTHETIC_KEEPERS below.
-VERBATIM_KEEPERS = frozenset({"austin", "offsite"})
+TEXT_KEEPERS = frozenset({"trip_a", "trip_b"})
 
 # Synthetic, non-private messages that must always be kept: one per
 # over-dropping finding from the review of PR #2457, plus a greeting-prefixed
@@ -89,7 +90,7 @@ SYNTHETIC_KEEPERS: dict[str, str] = {
     "I'm not ok": "short_negation",
     "not good": "short_negation",
     "rough day": "short_feeling",
-    "Do a journal pass about my labs": "command_plus_content",
+    "Do a journal pass about my garden": "command_plus_content",
     "run a self review on my divorce": "command_plus_content",
     "when is the surgery?": "short_real_question",
     "where is mom?": "short_real_question",
@@ -97,11 +98,13 @@ SYNTHETIC_KEEPERS: dict[str, str] = {
     "hi, my son was diagnosed today": "greeting_prefixed_real",
 }
 
-# Austin-day lines the spec (2026-09-30-memory-episode-redesign-design.md)
-# already quotes; safe to keep verbatim.
-PUBLIC_VERBATIM_IDS = {
-    "c15a7a3a-7c56-4982-be70-421ac65e5408",
-    "df63a23c-d397-45a4-a60b-b7bb7fbbf871",
+# Stored in place of these two messages: what was said, in brackets, as long as the live prompt.
+DESCRIPTIONS: dict[str, str] = {
+    "c15a7a3a-7c56-4982-be70-421ac65e5408": "[thanks; leaving for a trip, says when she will be back]",
+    "df63a23c-d397-45a4-a60b-b7bb7fbbf871": (
+        "[says what the trip is for and who will be there, that it is a nice change from the project work"
+        " but also tiring for her, and names a trait of her own as the reason; described, not quoted]"
+    ),
 }
 
 _CAPTURE_SQL = f"""
@@ -154,10 +157,15 @@ def _psql_json(sql: str) -> Any:
 
 def _redact(turn: dict[str, Any]) -> dict[str, Any]:
     prompt = str(turn.get("prompt") or "")
-    keep = turn["correlation_id"] in PUBLIC_VERBATIM_IDS or prompt_junk_reason(prompt) is not None
+    stand_in = DESCRIPTIONS.get(turn["correlation_id"])
+    keep = prompt_junk_reason(prompt) is not None
     out = dict(turn)
     out["prompt_chars"] = len(prompt)
-    if not keep:
+    if stand_in is not None:
+        out["prompt"] = stand_in
+        out["redacted"] = False   # the junk rule still judges it
+        out["described"] = True   # not her words: what was said, in brackets
+    elif not keep:
         out["prompt"] = f"[redacted prompt: {len(prompt)} chars]"
         out["redacted"] = True
     else:
@@ -180,13 +188,22 @@ def _redact_old_row(row: dict[str, Any] | None) -> dict[str, Any] | None:
     return out
 
 
-def refresh_fixture() -> dict[str, Any]:
+def _described_note(windows: list[dict[str, Any]]) -> str:
+    """Says how many turns hold a stand-in; nothing when the captured days hold none of them."""
+    n = len({t["correlation_id"] for w in windows for t in (w.get("turns") or [])} & set(DESCRIPTIONS))
+    return (f". Redacted: the messages of {n} turns are described in brackets; "
+            "scores, lengths and counts as measured") if n else ""
+
+
+def refresh_fixture() -> tuple[dict[str, Any], dict[str, Any]]:
+    """The stored fixture, and the replay of the live text it was made from."""
     windows = _psql_json(_CAPTURE_SQL)
     live_report = replay(windows)  # judged on the REAL text, before redaction
     fixture = {
         "captured_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "lookback_days": LOOKBACK_DAYS,
-        "source": "memory_consolidation_windows (chat, consolidated) + repair_pressure_appraisal_log",
+        "source": "memory_consolidation_windows (chat, consolidated) + repair_pressure_appraisal_log"
+                  + _described_note(windows),
         "windows": [
             {
                 **w,
@@ -206,7 +223,7 @@ def refresh_fixture() -> dict[str, Any]:
             "prompt the rule now drops; inspect before trusting the fixture.",
             file=sys.stderr,
         )
-    return fixture
+    return fixture, live_report
 
 
 def _gate_turn(t: dict[str, Any]) -> dict[str, Any]:
@@ -291,7 +308,7 @@ def replay(windows: list[dict[str, Any]]) -> dict[str, Any]:
             label: ("kept" if "propose" in actions else ("dropped" if actions else "absent"))
             for label, actions in keeper_seen.items()
         },
-        "named_keepers_verbatim": sorted(VERBATIM_KEEPERS),
+        "named_keepers_with_text": sorted(TEXT_KEEPERS),
         "synthetic_keepers": {
             prompt: consolidation_memory_gate(
                 turns=[_gate_turn({"prompt": prompt})],
@@ -322,8 +339,8 @@ def _print(report: dict[str, Any]) -> None:
     print(f"Kept rows whose summary is a greeting/command: {report['kept_with_junk_summary']}")
     print(
         f"Named keepers: {report['named_keepers']} "
-        f"(only {', '.join(report['named_keepers_verbatim'])} are judged on real text; "
-        "labs/family are redacted placeholders)"
+        f"(only {', '.join(report['named_keepers_with_text'])} are judged on a description; "
+        "the others are redacted placeholders)"
     )
     synth = report["synthetic_keepers"]
     print(f"Synthetic keepers kept: {sum(v == 'kept' for v in synth.values())}/{len(synth)}")
@@ -344,8 +361,9 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--json", action="store_true")
     args = ap.parse_args(argv)
     if args.refresh:
-        fixture = refresh_fixture()
+        fixture, live_report = refresh_fixture()
     else:
+        live_report = None
         fixture = json.loads(FIXTURE.read_text(encoding="utf-8"))
     report = replay(fixture["windows"])
     report["captured_at"] = fixture.get("captured_at")
@@ -356,6 +374,11 @@ def main(argv: list[str] | None = None) -> int:
         _print(report)
     missing = [k for k, v in report["named_keepers"].items() if v != "kept"]
     missing += [k for k, v in report["synthetic_keepers"].items() if v != "kept"]
+    if live_report is not None:  # the stand-ins pass by design; the live text must pass too
+        live_missing = [k for k, v in live_report["named_keepers"].items() if v != "kept"]
+        if live_missing:
+            print(f"LIVE TEXT NOT KEPT: {', '.join(live_missing)}", file=sys.stderr)
+        missing += live_missing
     return 1 if missing else 0
 
 

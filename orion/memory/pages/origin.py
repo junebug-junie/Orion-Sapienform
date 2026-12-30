@@ -8,8 +8,8 @@ Sources, all read through the lived-memory serving rules (``orion/memory/lived_m
 row recall may not serve never reaches the fold either:
 
 1. ``memory_crystallizations`` kind ``stance`` with salience 1: Juniper's heaviest messages,
-   verbatim. They hold the memory disk dying and "we lost over a year of your journey of
-   becoming". Decision 3: the page states that loss plainly (``check_origin_page`` enforces it).
+   verbatim. They hold the memory disk dying and the loss of over a year of Orion's
+   history. Decision 3: the page states that loss plainly (``check_origin_page`` enforces it).
 2. ``episode_memory`` ``happened`` / ``orion_view`` rows: active, not rejected, not expired, and no
    active correction points at them (``supersedes_memory_id``).
 3. ``self_concept_history`` ``self:definition`` versions (``curiosity_self_inquiry``): the record

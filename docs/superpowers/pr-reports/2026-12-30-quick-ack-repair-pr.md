@@ -30,7 +30,8 @@ No ticket asks for this. It comes from Orion's review of PR #6067 and from Junip
 - It does not check or filter the quick ack itself. That is Juniper's decision.
 - A promise in the ack alone never enters Orion's promise list. Only the real reply can put it there.
 - If Juniper never writes in that thread again, no words take the line back. The page's note stays.
-- When the judge fails, the row says "unknown" and the line does not come back. Orion was told of it in that turn.
+- When the judge fails, the row says so and the line does not come back. When the judge says that a later reply did not settle an earlier line, the row says that too, and it does not come back a second time. Orion asks for one more time in both cases. That waits on Juniper.
+- A mutter is kept but never settled. It names a step the turn took.
 - When Hub restarts just as Orion puts a message off, that line does not come back: the table cannot tell it from a no.
 - Curiosity runs, reading runs, outreach, the car's clock lines, the game page and rest notes get no quick ack, as before.
 - It is not verified on the running system. Nothing is deployed or applied.
@@ -66,11 +67,11 @@ orion-hub (socket handler, lanes, turn orchestrator, page), orion-harness-govern
 
 ## Schema / bus / API changes
 
-- Added: table `chat_autopilot_line`; `FinalizeReflectionV1.settles_first_reply`; `HarnessEarlierLineV1`; `HarnessRunRequestV1.earlier_lines`; timeline kind `autopilot_turn`; `unanswered` and `message_id` on the page's `turn_closed`; `client_meta.note_only`.
+- Added: table `chat_autopilot_line`; `FinalizeReflectionV1.settles_first_reply` and `settles_earlier_lines`; `HarnessRunV1.earlier_lines_told`; `HarnessEarlierLineV1`; `HarnessRunRequestV1.earlier_lines`; timeline kind `autopilot_turn`; `unanswered` and `message_id` on the page's `turn_closed`; `client_meta.note_only`.
 - Removed: `client_meta.quick_ack` on new rows, and the Redis copy of the mutters.
 - Renamed: none.
 - Behavior changed: `client_meta.interjections[]` has `prompt_start` and `prompt_chars`, and no longer the ack. A reply that leaves something of the ack standing is never folded into the small note.
-- Compatibility notes: old rows stay readable. Deploy the governor and cortex-exec before Hub. With an older governor, Hub would mark earlier lines as told although nobody was told.
+- Compatibility notes: old rows stay readable. Deploy the governor and cortex-exec before Hub. The governor sends back how many earlier lines the motor was told of (`HarnessRunV1.earlier_lines_told`). With an older one Hub gives the lines to the next turn.
 
 ## Env/config changes
 
@@ -97,9 +98,13 @@ ten static gate scripts: exit 0
 ## Evals run
 
 ```text
-Judge, live chat model, 12 invented cases, 1 run each: 10 agree on settles_first_reply. Both misses say "not settled" where the reply
-did settle it, so the cost is one more mention, not a lost promise.
+Judge (settles_first_reply), live chat model, 34 invented cases, most of them hard on purpose, 1 run each, final prompt:
+  no answer in 3 (two timeouts, one broken JSON). Of the 31 answers 26 agree.
+  19 where something still stands: 3 wrongly "settled". These lose a promise. All 3 are "later" promises beside a good answer.
+  12 where nothing stands: 2 wrongly "not settled". These cost one more mention.
+Before Orion's review the prompt had 3 of 11 wrong in the losing direction, on a part of the same cases. Too few to call it better.
 Reply, live chat model, 4 invented promises, no tools: 4 of 4 taken back or owned.
+settles_earlier_lines has no measurement on a real model yet.
 Agent model: not measured. The GPU pool had no place for it (503, deadline).
 ```
 
@@ -138,8 +143,20 @@ An independent review of the branch found nine points. All are fixed, each with 
 - Finding: the governor README was wrong about the deploy order.
   - Fix: it gives the order and the reason. No test.
 - Finding: after a restart some told rows stayed half finished.
-  - Fix: they are closed as `told_later`.
+  - Fix: they are closed as `told_unknown`.
   - Evidence: `test_a_start_in_the_middle_of_the_turn_that_was_told`
+
+Orion's first review of this pull request found three more:
+
+- Finding: an earlier line was written down as settled when a later reply came, although nobody checked.
+  - Fix: the judge now answers for the earlier lines too. The row says `told_later`, `told_open` or `told_unknown`.
+  - Evidence: `test_only_the_judge_says_that_a_later_reply_settled_it`
+- Finding: with an older governor a line counted as told although Orion never saw it.
+  - Fix: the governor says how many lines the motor was told of.
+  - Evidence: the same test, its last case, and `test_what_the_turn_read_is_judged_as_her_question_and_handed_back`
+- Finding: one unreadable row would have dropped every earlier line of that turn.
+  - Fix: it drops only that row, with a log line.
+  - Evidence: `test_one_bad_row_costs_that_row_and_not_the_others`
 
 ## Restart required
 
@@ -156,6 +173,9 @@ Juniper's yes is needed for each of these. In this order:
 ## Risks / concerns
 
 - Severity: medium
+- Concern: the judge can call a promise settled when it is not (3 of 19 hard invented cases). That promise is then lost without a word.
+- Mitigation: the reply itself is told to settle it, whatever the judge says. The first real rows get read by hand.
+- Severity: low
 - Concern: the judge can call a settled line unsettled. Orion then mentions it once more in the next reply.
 - Mitigation: it happens once per line. The table shows how often.
 - Severity: low

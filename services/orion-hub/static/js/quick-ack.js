@@ -85,7 +85,7 @@
     return note;
   }
 
-  // After a new connection Hub said that a running turn may still answer it here.
+  // A lost message after all: a running turn may still answer it on this page, or just did.
   function mayStillCome(container, corr) {
     const row = container && rowFor(container, corr);
     const note = row && row.querySelector('.om-quick-none');

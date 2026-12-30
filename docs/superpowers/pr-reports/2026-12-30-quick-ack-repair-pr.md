@@ -1,0 +1,170 @@
+## Why this exists
+
+The quick ack answers Juniper within seconds, before Orion has thought. It can promise something ("I'll remind you at four") that nobody then does. A promise is not free, so the real reply now has to deal with it. If the turn dies, the promise is not forgotten.
+
+## The broader arc
+
+Fast chat with Orion, at the desk and at the car. The design of this step is `docs/superpowers/specs/2026-12-30-quick-ack-repair-design.md`. Juniper approved it on 2026-12-30. It follows `2026-12-29-quick-ack-design.md`.
+
+## What came before
+
+- PR #6067 added the quick ack and the mutters, and is live. Orion's third review of it named most of what is built here.
+- PR #6001 added the chime that says her voice was heard. It is unchanged.
+
+## Related tickets
+
+No ticket asks for this. It comes from Orion's review of PR #6067 and from Juniper's question about what the chat table keeps.
+
+## What this changes
+
+- Orion's real reply has to do what the quick ack promised, take it on in Orion's own words, or take it back.
+- The check at the end of a turn says if that happened. When something is left standing, the reply is always shown whole.
+- When a turn was stopped, failed or was put off, the next message in that thread makes Orion settle the line, once.
+- The page says under the quick line when no real answer came, also in the car panel.
+- Every line is kept, also when its turn died: what was said, how the turn ended, whether it was settled. An ack that did not come is kept with its reason. Orion can read all of it.
+- Orion's timeline shows that a turn had lines on autopilot and how it ended, without their words.
+- A saved chat row says when only the small note was shown, and where each message sent mid-turn starts.
+
+## What this does not do
+
+- It does not check or filter the quick ack itself. That is Juniper's decision.
+- A promise in the ack alone never enters Orion's promise list. Only the real reply can put it there.
+- If Juniper never writes in that thread again, no words take the line back. The page's note stays.
+- When the judge fails, the row says "unknown" and the line does not come back. Orion was told of it in that turn.
+- When Hub restarts just as Orion puts a message off, that line does not come back: the table cannot tell it from a no.
+- Curiosity runs, reading runs, outreach, the car's clock lines, the game page and rest notes get no quick ack, as before.
+- It is not verified on the running system. Nothing is deployed or applied.
+
+## Summary
+
+- New table `chat_autopilot_line`, one row per line, written by Hub when the line is said. It replaces `client_meta.quick_ack`.
+- New judge answer `settles_first_reply`, and `HarnessRunRequestV1.earlier_lines` for what an earlier turn left.
+- New timeline kind `autopilot_turn`, counts and the end only.
+- `client_meta.note_only`, and `prompt_start` / `prompt_chars` on each later message.
+
+## Outcome moved
+
+A false promise on autopilot no longer stands without a word. Four invented promises, put to the live chat model with the new prompt and no tools: all four were taken back or owned. The share of lines settled on real messages is UNVERIFIED until deployed. The new table is what will show it.
+
+## Current architecture
+
+The lines were in Redis for 7 days and on the saved chat row. A turn that failed saves no row, so its lines were lost. The reply was told what the ack said, but nothing checked if a promise was dealt with.
+
+## Architecture touched
+
+orion-hub (socket handler, lanes, turn orchestrator, page), orion-harness-governor (prompt and judge), orion-cortex-exec (judge prompt text), orion-durable-runs (timeline), and the shared schemas.
+
+## Files changed
+
+- `services/orion-hub/scripts/autopilot_lines.py`: the only writer of the table, on one thread of its own.
+- `services/orion-hub/scripts/websocket_handler.py`, `turn_lanes.py`, `unanswered_chat.py`: when a line is written, and how its turn ended.
+- `orion/hub/turn_orchestrator.py`: what the turn is told, and what the saved reply settles.
+- `orion/harness/prefix.py`, `orion/harness/finalize.py`, `orion/fcc/interject.py`, `harness_finalize_reflect.j2`: the rule, and the judge's answer.
+- `orion/temporal_self/sources.py`, `services/orion-durable-runs/app/temporal_self_*.py`: the timeline.
+- `static/js/quick-ack.js`, `app.js`: the note on the page.
+- `services/orion-sql-db/manual_migration_chat_autopilot_line_v1.sql` and three grant files.
+
+## Schema / bus / API changes
+
+- Added: table `chat_autopilot_line`; `FinalizeReflectionV1.settles_first_reply`; `HarnessEarlierLineV1`; `HarnessRunRequestV1.earlier_lines`; timeline kind `autopilot_turn`; `unanswered` and `message_id` on the page's `turn_closed`; `client_meta.note_only`.
+- Removed: `client_meta.quick_ack` on new rows, and the Redis copy of the mutters.
+- Renamed: none.
+- Behavior changed: `client_meta.interjections[]` has `prompt_start` and `prompt_chars`, and no longer the ack. A reply that leaves something of the ack standing is never folded into the small note.
+- Compatibility notes: old rows stay readable. Deploy the governor and cortex-exec before Hub. With an older governor, Hub would mark earlier lines as told although nobody was told.
+
+## Env/config changes
+
+- Added, removed or renamed keys: none.
+- `.env_example` updated: not needed.
+- local `.env` synced: not needed.
+- skipped keys requiring operator action: none.
+
+## Tests run
+
+```text
+services/orion-hub, full: 2 failed, 7709 passed, 980 skipped. Both failures are also on main:
+  test_the_real_repo_is_clean, test_pdf_fills_fields_and_saves_nothing
+services/orion-hub/tests/test_autopilot_lines_pg.py, on a throwaway Postgres 16: 22 passed
+orion/harness hub fcc temporal_self schemas understanding integration wants: 3329 passed
+services/orion-harness-governor: 1 failed, 192 passed (also on main: test_start_passes_settings_into_pool_config)
+services/orion-thought: 753 passed. services/orion-mind: 1106 passed
+services/orion-durable-runs, timeline on Postgres: 147 passed, 56 skipped
+services/orion-prediction: 27 failed, 866 passed. The failing ones are fits; a Python module is missing on this host
+services/orion-cortex-exec: stops at collection with 16 errors, the same 16 without this change. NOT TESTED here; CI has to say
+ten static gate scripts: exit 0
+```
+
+## Evals run
+
+```text
+Judge, live chat model, 12 invented cases, 1 run each: 10 agree on settles_first_reply. Both misses say "not settled" where the reply
+did settle it, so the cost is one more mention, not a lost promise.
+Reply, live chat model, 4 invented promises, no tools: 4 of 4 taken back or owned.
+Agent model: not measured. The GPU pool had no place for it (503, deadline).
+```
+
+## Docker/build/smoke checks
+
+```text
+services/orion-hub/evals/continuer_browser.py in the Playwright image: exit 0 in Chromium, Firefox and WebKit
+No image was built. Nothing was started, applied or deployed.
+```
+
+## Review findings fixed
+
+An independent review of the branch found nine points. All are fixed, each with a test unless it says otherwise.
+
+- Finding: a claimed pull request ("review PR 12") was shown as a failed turn.
+  - Fix: it counts as an answer, and the ack is marked as not known to it.
+  - Evidence: `test_a_claimed_pull_request_is_an_answer_that_no_turn_wrote`
+- Finding: a turn over the page's HTTP way could take an earlier line, die, and lose it.
+  - Fix: every way in gives it back. Rest notes and the game page no longer take any.
+  - Evidence: `test_a_turn_without_a_reply_gives_back_what_it_was_told_on_every_way_in`
+- Finding: an ack that came after the reply was started was never settled.
+  - Fix: it is marked `unseen` and comes back.
+  - Evidence: `test_a_reply_that_did_not_know_of_the_line_leaves_it_for_the_next_turn`
+- Finding: after a Hub restart the next message did not hear of the line for 10 minutes.
+  - Fix: one minute, and the check also runs when a message comes in.
+  - Evidence: `test_after_a_new_start_the_next_message_hears_of_it_within_a_minute_or_two`
+- Finding: a page that lost its connection showed no note.
+  - Fix: it does, and the note goes when the answer comes after all.
+  - Evidence: `continuer_browser.py`, parts 14 and 16
+- Finding: an ack could appear after its turn was closed.
+  - Fix: the turn is checked again after the hand-over.
+  - Evidence: `test_a_turn_that_ends_while_its_ack_is_handed_over_never_said_it`
+- Finding: a message that Orion put off was called a failure.
+  - Fix: it has its own end, `deferred`.
+  - Evidence: `test_a_message_orion_puts_off_says_so_and_a_failed_stance_does_not`
+- Finding: the governor README was wrong about the deploy order.
+  - Fix: it gives the order and the reason. No test.
+- Finding: after a restart some told rows stayed half finished.
+  - Fix: they are closed as `told_later`.
+  - Evidence: `test_a_start_in_the_middle_of_the_turn_that_was_told`
+
+## Restart required
+
+Juniper's yes is needed for each of these. In this order:
+
+```text
+1. services/orion-sql-db/manual_migration_chat_autopilot_line_v1.sql (the pull applies it)
+2. the writer grants for orion_hub and orion_durable_runs (the pull applies them)
+3. orion-harness-governor, orion-cortex-exec, then orion-hub
+4. orion-thought, orion-mind, orion-prediction, then orion-durable-runs
+5. python3 scripts/apply_orion_readonly_grant.py scripts/sql/2026-12-30_grant_orion_readonly_chat_autopilot_line.sql
+```
+
+## Risks / concerns
+
+- Severity: medium
+- Concern: the judge can call a settled line unsettled. Orion then mentions it once more in the next reply.
+- Mitigation: it happens once per line. The table shows how often.
+- Severity: low
+- Concern: while services run different versions, the judge can fail on a turn. The reply is then shown as usual, and the line reads "unknown".
+- Mitigation: the deploy order above.
+- Severity: low
+- Concern: open drafts PR #6084, PR #6037 and PR #6073 touch some of the same files.
+- Mitigation: whichever merges later takes main in first.
+
+## PR link
+
+@@LINK@@

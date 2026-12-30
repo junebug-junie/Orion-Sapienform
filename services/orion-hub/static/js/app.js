@@ -12364,7 +12364,10 @@ document.addEventListener("DOMContentLoaded", () => {
               window.OrionQuickAck.foldReply(conversationDiv, finalNode, d.correlation_id);
               place.settle();
             }
-            (d.interjections || []).forEach((item) => noteAnsweredBelow(ackedTurns.get(item.id)));
+            (d.interjections || []).forEach((item) => {
+              noteAnsweredBelow(ackedTurns.get(item.id));
+              window.OrionQuickAck.mayStillCome(conversationDiv, item.id);
+            });
             updateMemoryPanelFromResponse(d);
             syncSocialInspectionFromRouteDebug(d.routing_debug);
           }

@@ -22,7 +22,7 @@ rules look at. The microphone itself is a tone made in the page: only Chromium h
       one that was still being decoded.
   13. A reply with nothing to add is one folded note. A click opens the words and Inspect.
   14. A message that another turn read says "answered below", also when the socket dropped before Hub could say so.
-  16. A turn that was stopped or failed says under its quick line that no real answer came, also in the panel.
+  16. A turn that was stopped or failed says under its quick line that no real answer came, also in the panel. A lost one too.
   15. After a drop, one that the running turn may have read is not called lost. That turn's end says which it was.
 
     python services/orion-hub/evals/continuer_browser.py [chromium firefox webkit]
@@ -459,12 +459,15 @@ def run(p, engine: str) -> list:
     page.wait_for_timeout(100)
     sockets[-1].close()
     until(lambda: "connection lost" in clock("Fourth question"), 5)
+    dropped = page.locator('#conversation [data-quick-ack="corr-q4"] .om-quick-none')
+    check(dropped.count() == 1 and "connection dropped" in dropped.inner_text(), "a lost turn says so under its quick line")
     until(lambda: len(sockets) > 1, 6)
     page.wait_for_timeout(300)
     frame({"type": "final", "correlation_id": "corr-q3", "llm_response": "Both again.", "mode": "orion",
            "interjections": [{"id": "corr-q4", "text": "Fourth question"}]})
     page.wait_for_timeout(200)
     check(clock("Fourth question").endswith("· answered below"), f"also after a dropped socket ({clock('Fourth question')!r})")
+    check(dropped.count() == 0, "and then its quick line no longer says that no answer will come")
     close(third, "corr-q3")
 
     # 16

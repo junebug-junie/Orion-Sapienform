@@ -140,6 +140,17 @@ def test_a_bad_night_is_said_and_a_sum_is_never_called_confirmed() -> None:
     assert bad("The day's grade arrived with 90 confirmed rows and 9 not scored yet.") == ["90 confirmed"]
     assert bad("47 were disconfirmed.") == ["47 disconfirmed"]
     assert bad("47 confirmed, 42 disconfirmed. The black dog had 6 confirmed in the last 14 days.") == []
+    for wrong in ("90 graded rows were confirmed.", "The grade came back with 90 graded rows confirmed.",
+                  "All 90 of them were confirmed.", "90 rows were all confirmed.", "90 rows came back confirmed.",
+                  "90 predictions were confirmed.", "90 have been confirmed.", "**90** confirmed.", "All of the 90 were confirmed.",
+                  "90 of 90 were confirmed.", "Confirmed: 90."):
+        assert bad(wrong) == ["90 confirmed"], wrong
+    for right in ("47 of 90 were confirmed.", "47 out of 90 expectations were confirmed, 42 disconfirmed.",
+                  "42 of the 90 were disconfirmed.", "Not all 90 were confirmed: 47 were.", "Most of the 90 were confirmed.",
+                  "What I expected on December 29 was disconfirmed 42 times.", "Of 90, 47 were confirmed.",
+                  "Graded: 90\nConfirmed: 47\nDisconfirmed: 42.", "1 unscored and none confirmed twice.",
+                  "All 47 confirmed rows, 42 disconfirmed, 1 unscored and 9 not scored yet."):
+        assert bad(right) == [], right
     # every tier keeps the totals first
     for n in (600, 92):
         assert build_grade_seed(_busy_day_rows(n), [], day=FRI, tz=TZ)["lines"][0].startswith("In all: ")

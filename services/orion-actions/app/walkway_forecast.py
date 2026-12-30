@@ -67,6 +67,7 @@ from orion.vision.walkway_rollup import (
     display_line,
     person_count_range,
     split_note,
+    strip_calendar,
     unsupported_numbers,
 )
 
@@ -693,8 +694,19 @@ def build_rollup_seed(kind: str, row: dict[str, Any]) -> dict[str, Any] | None:
     }
 
 
+# A number, at most two plain words for what is counted, some helper words, then the verdict: "90 confirmed",
+# "90 graded rows were all confirmed", "47 of 90 were confirmed". Or the label first: "Confirmed: 47." Never across a
+# line or a comma, where the number belongs to something else.
+_VERDICT = r"(confirmed|disconfirmed|unscored)\b"
+_NUM = r"(\d+)"
+_COUNTED = r"(?!(?:confirmed|disconfirmed|unscored|and|but|or|while|with|no|none|not|never|most|some|few|only)\b)[a-z'-]+"
+_HELPER = r"(?:were|was|are|is|have|has|had|been|came|back|all|that|got|marked|as)"
 _VERDICT_COUNT_RE = re.compile(
-    r"(?<![\w:#.-])(\d+)\s+(?:(?:were|was|are|rows?|expectations?|came)\s+){0,2}(confirmed|disconfirmed|unscored)\b", re.I)
+    rf"(?<![\w:#.-]){_NUM}(?:[ \t]+(?:out[ \t]+)?of[ \t]+(?:(?:the|all|those)[ \t]+)*{_NUM})?"
+    rf"[ \t]+(?:{_COUNTED}[ \t]+){{0,2}}(?:{_HELPER}[ \t]+){{0,3}}{_VERDICT}", re.I)
+_VERDICT_LABEL_RE = re.compile(rf"\b{_VERDICT}[ \t]*:[ \t]*{_NUM}(?=[ \t]*(?:[,;)]|\.(?!\d)|and\b|$))", re.I | re.M)
+# "not all 90 were confirmed", "most of the 90 were confirmed": the number is the whole, not the count.
+_WHOLE_BEFORE_RE = re.compile(r"\b(?:not all|(?<!all )of)(?: (?:the|all|those))* $", re.I)
 
 
 def wrong_verdict_counts(prose: str, seed: dict[str, Any]) -> list[str]:
@@ -703,12 +715,16 @@ def wrong_verdict_counts(prose: str, seed: dict[str, Any]) -> list[str]:
     totals = seed.get("verdict_totals")
     if not isinstance(totals, dict):
         return []
+    text = strip_calendar(re.sub(r"[*_`]", "", prose or ""))
+    said = [((m[1], m[2]), m[3]) for m in _VERDICT_COUNT_RE.finditer(text) if not _WHOLE_BEFORE_RE.search(text[:m.start()])]
+    said += [((m[2],), m[1]) for m in _VERDICT_LABEL_RE.finditer(text)]
     bad = []
-    for n, word in _VERDICT_COUNT_RE.findall(prose or ""):
+    for numbers, word in said:
         w = word.lower()
         allowed = {totals.get(w, 0)} | {c.get(w) for c in seed.get("calibration_last_14_days") or []}
-        if int(n) not in allowed:
-            bad.append(f"{n} {w}")
+        # "47 of 90 were confirmed" and "3 of the 47 confirmed" are both true: one of the two is the count.
+        if not any(int(n) in allowed for n in numbers if n):
+            bad.append(f"{numbers[0]} {w}")
     return bad
 
 

@@ -143,6 +143,18 @@ From Orion's answer on the lost nights (issue #6057):
   - Fix: a walkway grade counts under its own night. `created_at` is unchanged.
   - Evidence: the query read live data and a made-up late row; a unit test
 
+From the code review of that change, all fixed:
+
+- Finding: the new total check refused true sentences, such as "47 of 90 were confirmed" or "December 29 was disconfirmed 42 times". A good entry would have been replaced by the plain lines.
+  - Fix: "A of B" is read as one count, "not all 90" and "most of the 90" are skipped, and dates are taken out first.
+- Finding: close copies of the mistake passed, such as "90 graded rows were confirmed" or "Confirmed: 90".
+  - Fix: up to two plain words and a few helper words may stand between the number and the verdict; the label form is read too.
+  - Evidence for both: 11 wrong and 10 true sentences in `test_a_bad_night_is_said_and_a_sum_is_never_called_confirmed`
+- Finding: a grade with a date that does not exist (02-30) would make every `dig days` query fail.
+  - Fix: the day is added to the first of its month. Read on the live database with made-up rows.
+
+Accepted: the check reads digits only, so "ninety confirmed" would pass. A subject's own 14 day count passes anywhere in the entry.
+
 The four entries wait until this is deployed, because the mark and the check run in orion-actions.
 
 Accepted: someone already in view when a part of the day opens is not a new arrival, so "no one" can be wrong. It happened in 1 of 140 people bands.

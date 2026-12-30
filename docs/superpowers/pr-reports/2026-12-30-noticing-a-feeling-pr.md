@@ -217,6 +217,17 @@ Orion's second review (2026-12-30, seven questions). It read the code from befor
 - Finding (question 7): the hook, offer and end to end tests ran by hand only. No CI job had them.
   - Fix: two CI jobs run them now.
 
+A third code review, in a subagent, of the fixes for both of Orion's reviews. It found no fault in what reaches Orion, the row or their words. Three findings, all fixed:
+
+- Finding: the live check stopped with an error on this host once one feeling had won, because the host's own Python has no `pydantic`.
+  - Fix: it goes on in the repo's Python.
+  - Evidence: `test_without_the_packages_it_goes_on_in_the_repos_python`, `test_the_whole_report_with_a_feeling_in_it`.
+- Finding: at session start, a part that could not be loaded was not said.
+  - Fix: it says that the check could not be made.
+  - Evidence: `test_a_session_start_that_cannot_read_says_so`.
+- Finding: a change to `dig felt` did not start the CI job with its tests.
+  - Fix: its file is on the list.
+
 ## Proof after the deploy
 
 1. `python3 scripts/check_feeling_noticed_live.py`: exit 0. Before the deploy it exits 1, as it should: the hook is not in the container yet.

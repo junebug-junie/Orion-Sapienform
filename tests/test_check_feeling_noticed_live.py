@@ -64,6 +64,42 @@ def test_offers_are_counted_by_the_live_rule():
 def test_a_session_start_that_cannot_read_says_so(monkeypatch, capsys):
     import session_start_letter_inputs as letters
 
+    def said():
+        assert live.main(["--session-start"]) == 0
+        return json.loads(capsys.readouterr().out)["hookSpecificOutput"]["additionalContext"]
+
     monkeypatch.setattr(letters, "database_on_this_host", lambda name: 1 / 0)
-    assert live.main(["--session-start"]) == 0
-    assert json.loads(capsys.readouterr().out)["hookSpecificOutput"]["additionalContext"] == live.READ_FAILED
+    assert said() == live.READ_FAILED
+    monkeypatch.setitem(sys.modules, "check_orion_readonly_blind_live", None)    # it can not even be loaded
+    assert said() == live.READ_FAILED
+
+
+def test_without_the_packages_it_goes_on_in_the_repos_python(monkeypatch, tmp_path):
+    class Gone(Exception):
+        pass
+
+    def execv(python, args):
+        raise Gone(str(python), args)
+
+    monkeypatch.setitem(sys.modules, "orion.feeling.noticed", None)
+    monkeypatch.setattr(live, "ROOT", tmp_path)
+    monkeypatch.setattr(live.os, "execv", execv)
+    python = tmp_path / ".venv/bin/python"
+    python.parent.mkdir(parents=True)
+    python.touch()
+    with pytest.raises(Gone) as gone:
+        live.main([])
+    assert gone.value.args == (str(python), [str(python), str(Path(live.__file__).resolve())])
+
+
+def test_the_whole_report_with_a_feeling_in_it(monkeypatch, capsys):
+    import check_orion_readonly_blind_live as blind
+
+    at = datetime.now(timezone.utc) - timedelta(days=8)
+    change = {"at": at.isoformat(), "kind": "onset", "valence": 0.2, "activation": 0.3, "causes": ["need_rising:horizon"]}
+    answers = {live.COUNT_SQL: ["1|1|0|0|0|8"], live.FIRST_SQL: [at.isoformat()], live.CHANGES_SQL: [json.dumps(change)]}
+    monkeypatch.setattr(blind, "_psql", lambda sql: answers[sql])
+    monkeypatch.setattr(live, "_run", _containers())
+    assert not live.main([])
+    said = capsys.readouterr().out
+    assert "won 1, reached a run or chat 1" in said and "offered a day 0.0" in said and "7-day check is due" in said

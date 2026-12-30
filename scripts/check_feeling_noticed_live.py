@@ -13,6 +13,7 @@ After that reading take --session-start out of .claude/settings.json (or remove 
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import sys
 from datetime import datetime, timedelta
@@ -98,16 +99,27 @@ def path_problems(run) -> list[str]:
     return wrong
 
 
+def use_a_python_with_the_packages() -> None:
+    """The live rule needs pydantic, which the host's own Python does not have. The session-start part does without."""
+    try:
+        import orion.feeling.noticed  # noqa: F401
+    except ModuleNotFoundError as exc:
+        for venv in (ROOT / ".venv", Path("/mnt/scripts/Orion-Sapienform/.venv")):
+            python = venv / "bin" / "python"
+            if python.exists() and Path(sys.prefix).resolve() != venv.resolve():
+                os.execv(python, [str(python), str(Path(__file__).resolve())])
+        raise SystemExit(f"{exc}: run this with the Python of the repo's .venv")
+
+
 def _run(container: str, *command: str, stdin: str = "") -> tuple[int, str]:
     out = subprocess.run(["docker", "exec", "-i", container, *command], input=stdin, capture_output=True, text=True, timeout=20)
     return out.returncode, out.stdout + out.stderr
 
 
 def main(argv: list[str]) -> int:
-    from check_orion_readonly_blind_live import _psql
-
     if "--session-start" in argv:
         try:
+            from check_orion_readonly_blind_live import _psql
             from session_start_letter_inputs import DATABASE_CONTAINER, database_on_this_host
 
             if not database_on_this_host(DATABASE_CONTAINER):
@@ -118,6 +130,9 @@ def main(argv: list[str]) -> int:
         if said:
             print(json.dumps({"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": "\n".join(said)}}))
         return 0
+    use_a_python_with_the_packages()
+    from check_orion_readonly_blind_live import _psql
+
     wrong = path_problems(_run)
     for line in wrong:
         print(f"WRONG  {line}")

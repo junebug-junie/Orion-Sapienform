@@ -15,15 +15,16 @@ Orion's two hunches:
 
 ## Checks done first, 2026-12-30
 
-**Can it give an answer?** Replayed on 601 real findings since 2026-11-15, with the novelty score that `curiosity_finding_register` already stores for each. An effect is in standard deviations. The bar is 2.5% for each hunch.
+**Can it give an answer?** Replayed on the 621 starts of 45 days since 2026-11-15, 601 of them with the novelty score that `curiosity_finding_register` already stores for a finding. The real draw, the real rules for who may lose what, and the real grading, 4,000 times each (`orion/self_tests/evals/run_replay_eval.py`). An effect is in standard deviations. The bar is 2.5% for each hunch. The share is how often the difference passes the bar.
 
 | What is left out, 1 run in 8 | Runs left out in 8 weeks | No effect | 0.2 | 0.3 | 0.4 | 0.5 |
 |---|---|---|---|---|---|---|
-| Feed, curiosity and self-inquiry | about 92 | 3% | 33% | 67% | 93% | 98% |
-| Notes, curiosity and self-inquiry | about 68 | 3% | 26% | 55% | 81% | 95% |
-| Either, on open curiosity runs only (rejected) | about 22 | 4% | 10% | 24% | 34% | 53% |
+| Feed, curiosity and self-inquiry | about 84 | 2.5% | 30% | 63% | 89% | 98% |
+| Notes, curiosity and self-inquiry | about 57 | 2.9% | 21% | 45% | 71% | 90% |
 
-So both kinds of run take part. A small effect will most likely end in "could not tell".
+These numbers are lower than in the first version of this design (feed 92 runs and 93% at 0.4, notes 68 runs and 81% at 0.4). That replay let the runs that ask "Who am I now?", the body question and the anatomy question take part, and they must not. It also did not apply every line of rule 5. An older replay of open curiosity runs alone found about 22 runs and 34% at 0.4. That was rejected, and has not been run again.
+
+So both kinds of run take part. A small effect will most likely end in "could not tell". The answer "was wrong" speaks of 0.4 or more only: a true effect of 0.2 would be called wrong 28% of the time for the feed and 20% for the notes.
 
 **Does it clash?**
 

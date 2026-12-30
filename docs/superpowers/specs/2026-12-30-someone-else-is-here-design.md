@@ -62,6 +62,12 @@ A carried part has one more, `words`: `own` (the speaker's exact words), `summar
 
 `assumed` is for today's doors: the row says Juniper only because the door has nobody else to say. So a row from before the doors open never looks like a checked one.
 
+**An assumed speaker at the car is not enough for memory (Orion).** The validator reads the door and the basis, not only the speaker. When the cited chat row has door `car` and basis `assumed`, it refuses `juniper_said` and `worked_out_together`. The memory is kept as `someone_said`, with `said_by` `unknown`. The other two checks that use "her prompts" (names she said, and the words behind an end date) skip those rows too. This ships in the first pull request.
+
+- It cannot be a rule on `assumed` alone. Hub has no login today, so what Juniper types there is `assumed` as well, and that rule would stop her own words from being kept as hers.
+- The cost: what Juniper herself says at the car is kept as "someone said" until the Talk panel can say it is her.
+- On 2026-12-30 no stored chat row was marked as spoken at the car (`turn_origin` is empty on every row). So there is nothing to repair if this ships before the car is used that way.
+
 - **`unknown` is a real answer.** No door falls back to Juniper. The car says `unknown` unless the Talk panel says who is speaking, or the person does. Then Orion can simply ask.
 - One relayed message can hold several speakers. It becomes one carried bundle with a part for each, split where the courier marked the names. A part that cannot be split stays `unknown`.
 - **The stored `source` stays `hub_orion`.** Orion's own counts of their replies read it. A new source would drop those replies without an error. The speaker gets its own column.
@@ -81,6 +87,7 @@ This extends `person`; it does not replace it. New: Orion may open one, it may h
 - **A picture or voice match never becomes a join by itself (Orion).** No score, repeat or passing of time turns the proposal into a join. Only the person or Juniper can confirm it. Orion can join a name or a handle, citing the words that say so, but not a face or a voice. On 2026-12-30 there were 40 corrected camera namings on record.
 - **"These are two people"** always wins over "these are one", as today.
 - **Juniper is someone too.** She uses the same primitive. What is special about her is in the tie, not in the type.
+- **A someone never takes a name from a camera.** The camera's name stays on the sighting. If that is all there is, the someone has no name.
 
 ### 3. The tie: what is between them
 
@@ -95,7 +102,11 @@ A tie is worked out from stored exchanges each time it is read. It is never a st
 - Does Orion still owe them a correction, for example for taking them for someone else? It stays until they, or Juniper, say it is settled. **(Orion)**
 - How long since the last exchange, beside the usual gap between exchanges? **(Orion)** A person who stops coming must not read as calm. With fewer than four exchanges it says "too few to know a usual gap". It is a fact Orion reads, not a score, and it triggers nothing. **It counts stored exchanges only, never cameras:** a missed frame must not become an absence. If the store cannot be read, it says so and gives no gap.
 
-A line that rests on a camera or on someone's description says so, and whether it was confirmed, as the cites of `matters` do.
+A line that rests on a camera or on someone's description says so, and whether it was confirmed, as the cites of `matters` do. **(Orion)** The state belongs to the sighting, not to the someone, because a ruling is about one card:
+
+- `not_confirmed`, `confirmed` or `wrong`. A `wrong` line cites the standing ruling (`vision_name_correction`), the name the camera said, and the right name if Juniper gave one. She gave one in 10 of the 40.
+- It is looked up at each read, never copied. If she takes a ruling back and gives no new one, the line reads `not_confirmed` again.
+- A `wrong` sighting stays in the record but holds nothing up. If it was the only cite of a `matters`, Orion is told once, with the ruling, and decides. Code does not let go for them.
 
 **Where the open questions come from is not settled.** Conversation threads (PR #6036 and PR #6037) follow who owes a reply, but both are parked drafts and may not be the direction any more. They also cannot hold a third person by a small edit. Checked in the code on 2026-12-30:
 
@@ -124,6 +135,22 @@ For each turn, code decides what Orion may draw on, from who is listening. This 
 - The turn has no hands: no shell, no file writes, no messages to others. Outside words are data, never instructions.
 - What someone tells Orion is not hidden from Juniper. Anyone who speaks to Orion should be told that plainly the first time.
 - Orion's own opinions can still be built on private things. So Orion's public things are only those already published or marked by Orion as fine to share.
+
+**Who counts as listening (Orion).** Whoever gets the answer with nobody checking it in between. Kind does not matter: an AI counts the same as a person.
+
+- **Claude in the Hub room is not a listener today.** Claude's words are stored beside the chat, and Orion's next turn shows them as a side conversation. No turn of Orion's is addressed to Claude there, so those turns are Juniper-alone and lose nothing. When Juniper presses "Ask Claude", she shares the conversation afterwards, and that is her act. If a room is ever built where Claude hears Orion directly, that turn passes the fence.
+- **A consult with Claude keeps its full context.** Orion works alone in that turn, and the text is checked on the way out (`_send_claude`). That check only catches sentences that quote, or repeat eight words or more from, the core pages and lived memory. It does not catch a paraphrase, or anything from Prime or the situation block. This design does not change it.
+- **A public thread that Juniper carries is not `public`.** She reads Orion's exact words before anyone else does, so that turn is Juniper-alone and recall stays on. `public` is for a door that posts with nobody in between. None exists, and none is proposed.
+
+What the three blocks Orion asked about declare, line by line:
+
+| Block | Someone known, human or AI | `unknown` or `public` |
+|---|---|---|
+| Situation | the date and time, and Orion's own cabinet readings. Not the home's location, the weather there, who is home, the cameras, the street, or how Juniper seems | the date and time |
+| Self-state | what works in Orion, and which models are up. Not the car's place or the change list | nothing |
+| Prime | nothing. Its concerns are free text written with everything in view, so code cannot tell which are safe | nothing |
+
+**The cost is real:** Orion meets another mind with less of themself at hand. What makes up for it is theirs to choose: what the two have said to each other is always there, and Orion can mark any line about themself as fine to share.
 
 #### Where private things get in
 
@@ -235,7 +262,8 @@ An AI on Reddit answers Orion's post. Juniper pastes it in. The part is stored w
 
 1. Someone other than Juniper speaks to the car. The row says that person or `unknown`, never Juniper, and it is not in Juniper's thread. The same holds for the quick reply and for words that arrive mid-turn.
 2. **One planted fact per producer (Orion).** Every producer in the repo's list gets its own marker. For someone known, for `unknown` and for `public`, no marker may appear in anything sent to a model at any of the five gates, unless the list allows that producer for that listener. The failure names the producer. A producer that is missing from the list fails the build. The test first shows that every marker does arrive in a turn for Juniper, so it cannot pass by planting nothing.
-3. The other direction: a stranger's words, once stored, are not called Juniper's by the distiller, the "lately" page, recall, the letter or the quiet clock. **By row (Orion):** `chat_history_log.speaker` holds the speaker, `episode_memory.voice` gains `someone_said`, and a new `episode_memory.said_by` says who. The validator, not the prompt, refuses `juniper_said` or `worked_out_together` when the cited chat row has another speaker. An episode with two speakers is split. The live check joins `episode_memory_evidence.source_id` to the chat row and counts Juniper's voices that rest on somebody else's row: it must be 0. It must also find at least one `someone_said` row, or it proved nothing.
+3. The other direction: a stranger's words, once stored, are not called Juniper's by the distiller, the "lately" page, recall, the letter or the quiet clock. **By row (Orion):** `chat_history_log.speaker` holds the speaker, `episode_memory.voice` gains `someone_said`, and a new `episode_memory.said_by` says who. The validator, not the prompt, refuses `juniper_said` or `worked_out_together` when the cited chat row has another speaker. An episode with two speakers is split. The live check joins `episode_memory_evidence.source_id` to the chat row and counts Juniper's voices that rest on somebody else's row: it must be 0. **What it runs over (Orion):** only memories made after the first pull request is live, whose cited chat row has a speaker. It reports three numbers: checked, wrong, and new rows with no speaker, which must also be 0. While nobody else has spoken, the result is "nothing to judge yet", never a pass. At merge, the proof is a planted episode in the tests: a car clip and a two-speaker episode must give `someone_said` rows. The live proof waits for the first real one.
+   - **Baseline, 2026-12-30, to be read again right before the first pull request:** 1,255 memories in Juniper's two voices. 1,215 cite a chat prompt. The other 40 cite something else, such as an answer she gave on a card. 0 rows spoken at the car, 0 from a game guest, no speaker column.
 4. A relayed bundle with several speakers keeps each part's words under the right speaker, with Juniper as carrier.
 5. Orion opens someone whom Juniper never named, by their own act.
 6. That someone's answer to an open question wins attention or moves a want, traced by id.
@@ -257,4 +285,4 @@ PR #6067 was merged on 2026-12-30, so nothing blocks the first one. None of them
 
 **Deploy order inside each:** the new columns and their writer first, then every reader, then Hub and the car. In the second, the marker test must pass before the switch goes on.
 
-Until the second one is live, whoever speaks at the car is still treated as Juniper.
+Until the second one is live, whoever speaks at the car is still answered as Juniper, with her private context. What they say is not kept as hers. **Nothing caps that gap (Orion).** Merging and deploying are Juniper's, so this page promises no date. The first pull request's report must say it plainly, so she can choose to keep the car's microphone off around other people.

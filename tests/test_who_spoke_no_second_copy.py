@@ -12,15 +12,13 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 READS_CHAT = re.compile(r"\bFROM\s+chat_history_log\b", re.I)
 HAS_A_PROMPT = re.compile(r"\bprompt\b[^\n]{0,30}(<>|!=)\s*''|\bprompt\s+IS\s+NOT\s+NULL|length\([^\n]{0,30}\bprompt\b[^\n]{0,20}\)\s*(>|BETWEEN)", re.I)
-SHARED = re.compile(r"\b(speaker_is_juniper|words_are_junipers|juniper_turn_predicate|JUNIPER_TURN_PREDICATE|JUNIPER_IDLE_MINUTES_SQL)")
+SHARED = re.compile(r"\b(chat_asker|speaker_is_juniper|words_are_junipers|juniper_turn_predicate|JUNIPER_TURN_PREDICATE|JUNIPER_IDLE_MINUTES_SQL)")
 
-# Reads that do not use the rule, with why. "OPEN" is a known gap, not a pass: the prompt is still written as hers.
+# Reads that do not use the rule, with why.
 ANY_SPEAKER = {
     "orion/prime/agenda_view.py": "shows the turn as 'chat: ...', with no name",
     "services/orion-durable-runs/app/experience_graph.py": "the turn Orion is in now, whoever speaks",
     "services/orion-graphiti-adapter/scripts/graphiti_trial2_inputs.py": "one-off trial input, over old rows",
-    "services/orion-hub/scripts/room_claude_context.py": "OPEN: the transcript for Claude names every prompt Juniper",
-    "services/orion-recall/app/lived_rewrite.py": "OPEN: the search prompt says every message is from Juniper",
     "services/orion-thought/app/reverie_dice.py": "a moment to daydream about, with no name on it",
 }
 

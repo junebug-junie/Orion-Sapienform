@@ -32,7 +32,8 @@ from orion.grammar import promise_view  # noqa: E402
 from orion.living_memory import report as marks_report, sql as marks_sql  # noqa: E402
 from orion.living_memory.tests import world  # noqa: E402
 from orion.look_back import gather as look_back  # noqa: E402
-from orion.orion_day.juniper_chat import JUNIPER_CHAT_SOURCES, JUNIPER_CHAT_SQL  # noqa: E402
+from orion.orion_day.gather import gather_juniper_chat  # noqa: E402
+from orion.orion_day.juniper_chat import JUNIPER_CHAT_SQL  # noqa: E402
 from orion.regulation.juniper_turns import JUNIPER_IDLE_MINUTES_SQL  # noqa: E402
 from orion.reverie.seed_selection import REHEARSE_LAST_TURN_SQL  # noqa: E402
 from orion.temporal_self.sources import ADAPTERS  # noqa: E402
@@ -109,7 +110,6 @@ READS = {
     "look back: what she wrote next": (look_back.NEXT_CHAT_SQL, {"after": LO}, SHE_SAID),
     "look back: it came up with her": (look_back.CHAT_NAMING_SQL, {"after": LO, "key": "pot"}, SHE_SPOKE),
     "reverie: her last turn": (REHEARSE_LAST_TURN_SQL, {}, SHE_SAID),
-    "day letter and story": (_marks(JUNIPER_CHAT_SQL), {"p1": LO, "p2": HI, "p3": list(JUNIPER_CHAT_SOURCES)}, SHE_SAID),
     "promise ledger: her starts": (ledger.JUNIPER_STARTS_SQL, {"since": LO}, SHE_SPOKE),
 }
 
@@ -197,3 +197,21 @@ def test_the_previous_turn_is_hers_only_when_she_spoke_it(conn):
     params = {"sid": "s", "corr": OTHER, "ttl": 3600}
     sql = _marks(promise_view.PREVIOUS_TURN_SQL)
     assert counted(conn, lambda: conn.execute(sql, params).fetchone()["is_juniper"]) == SHE_SPOKE
+
+
+def test_the_day_letter_keeps_a_talk_at_the_car_and_leaves_out_somebody_else_at_the_hub(conn, monkeypatch):
+    monkeypatch.setitem(SAID, "unknown, at the hub", ("unknown", "none", "hub"))
+    monkeypatch.setitem(SAID, "car clock", ("orion", "none", "car"))
+    asker = {}
+
+    class Reader:
+        async def fetch(self, sql, start, end, sources):
+            assert sql == JUNIPER_CHAT_SQL
+            return conn.execute(_marks(sql), {"p1": start, "p2": end, "p3": list(sources)}).fetchall()
+
+    for kind in SAID:
+        conn.execute("TRUNCATE chat_history_log")
+        put(conn, kind)
+        asker[kind] = [(t.asker, t.prompt) for t in asyncio.run(gather_juniper_chat(Reader(), LO, HI))]
+    assert asker == {"not recorded": [("Juniper", WORDS)], "juniper": [("Juniper", WORDS)], "unknown": [("Someone at the car", WORDS)],
+                     "car, assumed": [("Someone at the car", WORDS)], "car clock": [("Orion", "")], "unknown, at the hub": []}

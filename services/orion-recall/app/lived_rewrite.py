@@ -42,6 +42,8 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Awaitable, Callable, List, Optional, Sequence
 from uuid import uuid4
 
+from orion.regulation.chat_asker import JUNIPER, ORION, chat_asker
+
 MAX_QUERIES = 3
 QUERY_MAX_CHARS = 120
 MESSAGE_MAX_CHARS = 800
@@ -133,6 +135,7 @@ Rewriter = Callable[..., Awaitable[List[str]]]
 class ContextTurn:
     user: str
     orion: str
+    asker: str = JUNIPER
 
 
 def _clip(text: Any, n: int) -> str:
@@ -142,9 +145,11 @@ def _clip(text: Any, n: int) -> str:
 
 def build_prompt(message: str, context: Sequence[ContextTurn], *, short: bool = False) -> str:
     lines = []
+    if any(turn.asker != JUNIPER for turn in context):
+        lines.append('(A line that starts with "Someone" is not known to be from Juniper.)')
     for turn in context:
         if turn.user:
-            lines.append(f"User: {_clip(turn.user, CONTEXT_TURN_CHARS)}")
+            lines.append(f"{'User' if turn.asker == JUNIPER else turn.asker}: {_clip(turn.user, CONTEXT_TURN_CHARS)}")
         if turn.orion:
             lines.append(f"Orion: {_clip(turn.orion, CONTEXT_TURN_CHARS)}")
     return (SHORT_PROMPT if short else PROMPT).format(context="\n".join(lines) or "(none)", message=_clip(message, MESSAGE_MAX_CHARS),
@@ -181,7 +186,7 @@ def parse_queries(text: str) -> List[str]:
 
 
 CONTEXT_SQL = """
-SELECT prompt, response, correlation_id
+SELECT prompt, response, correlation_id, speaker, speaker_basis, door
 FROM chat_history_log
 WHERE session_id = $1 AND created_at < $2 AND created_at >= $3
   AND length(trim(coalesce(prompt, ''))) > 0
@@ -210,7 +215,8 @@ async def fetch_context(pool: Any, session_id: Optional[str], *, before: datetim
             continue
         if skip_text and " ".join(str(r.get("prompt") or "").split()) == skip_text:
             continue
-        turns.append(ContextTurn(user=str(r.get("prompt") or ""), orion=str(r.get("response") or "")))
+        asker = chat_asker(r)
+        turns.append(ContextTurn(user="" if asker == ORION else str(r.get("prompt") or ""), orion=str(r.get("response") or ""), asker=asker))
         if len(turns) >= limit:
             break
     return list(reversed(turns))

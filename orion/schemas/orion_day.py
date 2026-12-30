@@ -263,11 +263,15 @@ class JuniperChatTurnV1(_Model):
     """One chat turn between Juniper and Orion (``chat_history_log``), full text.
 
     ``unsolicited`` = Orion wrote to Juniper first (a curiosity outreach: empty prompt,
-    ``client_meta.unsolicited``); ``prompt`` is then empty and ``response`` is what Orion sent."""
+    ``client_meta.unsolicited``); ``prompt`` is then empty and ``response`` is what Orion sent.
+
+    ``asker``: who the prompt is from. Not "Juniper" only for a talk at the car (orion/regulation/chat_asker.py).
+    ROLLOUT: Hub writes this and orion-durable-runs reads it with a forbid model. Deploy them together."""
 
     turn_id: str
     correlation_id: str | None = None
     at: datetime
+    asker: str = "Juniper"
     prompt: str = ""
     response: str = ""
     unsolicited: bool = False

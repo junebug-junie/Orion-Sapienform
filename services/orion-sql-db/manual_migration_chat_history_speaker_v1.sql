@@ -1,4 +1,4 @@
--- ORION-MIGRATION-REQUIRED-BY: orion-hub, orion-sql-writer, orion-memory-consolidation, orion-durable-runs, orion-dream, orion-thought, orion-prediction, orion-cortex-exec, orion-attention-runtime, orion-substrate-runtime, orion-harness-governor, orion-notify
+-- ORION-MIGRATION-REQUIRED-BY: orion-hub, orion-sql-writer, orion-memory-consolidation, orion-durable-runs, orion-dream, orion-thought, orion-prediction, orion-cortex-exec, orion-attention-runtime, orion-substrate-runtime, orion-harness-governor, orion-notify, orion-recall, orion-topic-foundry
 -- Who spoke a stored chat row, how we know, and through which door (orion/schemas/said.py;
 -- docs/superpowers/specs/2026-12-30-someone-else-is-here-design.md, "Said").
 --

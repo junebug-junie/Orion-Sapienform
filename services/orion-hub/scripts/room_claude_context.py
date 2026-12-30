@@ -40,6 +40,8 @@ from typing import Any, Dict, Iterable, List, Mapping, Optional, Tuple
 
 from scripts.chat_history_rehydrate import _is_error_shaped, _row_ts
 
+from orion.regulation.chat_asker import JUNIPER, ORION, chat_asker
+
 logger = logging.getLogger("orion-hub.room_claude_context")
 
 LONG_ROW_CHARS = 12_000
@@ -113,9 +115,10 @@ def row_entries(row: Mapping[str, Any], *, claude_name: str = "Claude") -> List[
             })
         return out
 
-    if prompt:
+    asker = chat_asker(row)
+    if prompt and asker != ORION:
         out.append({
-            **base, "speaker_id": "juniper", "speaker_name": "Juniper", "speaker_kind": "human",
+            **base, "speaker_id": "juniper" if asker == JUNIPER else "someone", "speaker_name": asker, "speaker_kind": "human",
             "text": clip_long_text(prompt),
         })
     if response and not _is_error_shaped(response):
@@ -168,7 +171,7 @@ def _day(value: Any) -> Optional[str]:
 # -- database ------------------------------------------------------------------------
 
 _SESSION_ROWS_SQL = """
-SELECT id, correlation_id, prompt, response, created_at, client_meta
+SELECT id, correlation_id, prompt, response, created_at, client_meta, speaker, speaker_basis, door
 FROM chat_history_log
 WHERE session_id = :sid
 ORDER BY created_at DESC NULLS LAST

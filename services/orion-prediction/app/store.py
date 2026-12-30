@@ -12,6 +12,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Sequence
 
 from orion.grammar.promise_acts import SHADOW_ACT_SIGNALS_SQL
+from orion.schemas.said import speaker_is_juniper_sql
 
 from app.series import CLOSET_ENV_KEYS, OFFICE_ENV_KEYS, SeriesSpec
 
@@ -72,7 +73,11 @@ TURN_SELF_BET_COLS = ("bet_id", "correlation_id", "faculty", "claim_kind", "call
 
 # Juniper's own messages to Orion: user turns outside Orion's own sessions (orion_journal, ...).
 # Checked 2026-11-10: chat_history_log's non-empty prompts agree with this to within 1 of 121 rows.
-JUNIPER_MESSAGE_SQL = "role = 'user' AND coalesce(session_id, '') NOT LIKE 'orion\\_%%'"
+# chat_message has no speaker, so a turn that chat_history_log says somebody else spoke is taken out. chat_history_log is not
+# read for the times: its row can come minutes later, and crosses the hour for about 1 message in 27 (30 days to 2026-12-30).
+JUNIPER_MESSAGE_SQL = (
+    "role = 'user' AND coalesce(session_id, '') NOT LIKE 'orion\\_%%' AND NOT EXISTS (SELECT 1 FROM chat_history_log h "
+    f"WHERE h.correlation_id = chat_message.correlation_id AND NOT {speaker_is_juniper_sql('h')})")
 # Orion's unsolicited messages to Juniper (endogenous outreach, curiosity, retro commentary): the hub stamps
 # client_meta.unsolicited = true (jsonb boolean; orion-hub outreach_provenance._meta_unsolicited).
 # No session filter: with no browser attached, outreach is stored under orion_outreach (orion_journal before

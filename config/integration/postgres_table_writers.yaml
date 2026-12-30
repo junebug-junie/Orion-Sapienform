@@ -1913,6 +1913,7 @@ services:
       tables:
       - public.want_ledger
     reads:
+    - public.chat_history_log
     - public.chat_message
     - public.closet_env_sample
     - public.curiosity_finding_bet

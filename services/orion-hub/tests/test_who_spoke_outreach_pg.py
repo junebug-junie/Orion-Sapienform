@@ -93,3 +93,48 @@ def test_a_thread_somebody_else_began_is_no_topic_for_her(put):
             return c.execute(text(sql)).fetchall()
 
     assert counted(put, hit) == SHE_SAID
+
+
+def test_only_her_reply_is_shown_under_a_curiosity_run(put):
+    from sqlalchemy import text
+
+    from scripts.curiosity_run_store import CHAT_SQL
+
+    sql = CHAT_SQL.replace("$1::text[]", "ARRAY['run-key']")
+
+    def hit():
+        with put.engine.begin() as c:
+            c.execute(text("""UPDATE chat_history_log SET client_meta = '{"in_reply_to": "run-key"}'"""))
+            return c.execute(text(sql)).fetchall()
+
+    assert counted(put, hit) == SHE_SAID
+
+
+def test_the_paint_notice_knows_whose_words_it_quotes(put):
+    import asyncio
+    from contextlib import asynccontextmanager
+
+    import asyncpg
+    from sqlalchemy import text
+
+    from scripts.paint_routes import PostgresPaintStore
+
+    with put.engine.begin() as c:
+        schema = c.execute(text("SELECT current_schema()")).scalar()
+        c.execute(text("CREATE TABLE harness_turn_trace (correlation_id text, chat_correlation_id text, workflow text, run_artifact jsonb,"
+                       " created_at timestamptz)"))
+
+    class Pool:
+        @asynccontextmanager
+        async def acquire(self):
+            conn = await asyncpg.connect(PG, server_settings={"search_path": schema})
+            try:
+                yield conn
+            finally:
+                await conn.close()
+
+    seen = {}
+    for kind in SAID:
+        put(kind)
+        seen[kind] = asyncio.run(PostgresPaintStore(Pool()).load_turn("c"))["asker"]
+    assert seen == {"not recorded": "Juniper", "juniper": "Juniper", "unknown": "Someone at the car", "car, assumed": "Someone at the car"}

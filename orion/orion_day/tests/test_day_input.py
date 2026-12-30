@@ -5,10 +5,13 @@ from __future__ import annotations
 import asyncio
 import re
 from datetime import date, datetime, timedelta, timezone
+from zoneinfo import ZoneInfo
+
+import pytest
 
 from orion.orion_day import day_input as di
 from orion.orion_day.budget import chronology_citations, extract_refs, material_refs
-from orion.orion_day.day_input import build_day_input, latest_self_sense, render_day_input
+from orion.orion_day.day_input import _juniper_section, build_day_input, latest_self_sense, render_day_input
 from orion.orion_day.gather import JUNIPER_CHAT_SOURCES, JUNIPER_CHAT_SQL, TEMPORAL_CORE_EVENTS_SQL, gather_orion_day
 from orion.orion_day.temporal_core import render_temporal_core
 from orion.orion_day.tests import fixtures as fx
@@ -28,6 +31,7 @@ from orion.temporal_self.day_block import render_closed_day_block
 from orion.temporal_self.tests.patch4_fixtures import day_1009
 
 NOW = datetime(2026, 9, 30, 14, 30, tzinfo=timezone.utc)
+TZ = ZoneInfo("America/Denver")
 
 
 def _material(**kw) -> OrionDayMaterialV1:
@@ -354,3 +358,20 @@ def test_a_correction_has_its_own_section_and_says_whether_juniper_agreed():
     agreed = render_day_input(_material(corrections=fx.CORRECTIONS)).digest_md
     assert "I recorded that Juniper agreed to this, in a chat with her." in agreed
     assert "I recorded this alone" not in agreed
+
+
+@pytest.mark.parametrize("said", [{}, {"speaker": "juniper", "speaker_basis": "assumed", "door": "hub"}])
+def test_her_own_turns_read_as_they_always_did(said):
+    old = asyncio.run(gather_orion_day(fx.FakeConn(juniper_chat=fx.JUNIPER_CHAT), fx.LETTER_DATE, now=NOW))
+    new = asyncio.run(gather_orion_day(fx.FakeConn(juniper_chat=[{**r, **said} for r in fx.JUNIPER_CHAT]), fx.LETTER_DATE, now=NOW))
+    assert _juniper_section(new, TZ) == _juniper_section(old, TZ)
+    assert "Juniper: Pizza helped." in _juniper_section(new, TZ) and "Talk at the car" not in _juniper_section(new, TZ)
+
+
+def test_a_talk_at_the_car_is_told_and_never_as_hers():
+    car = {**fx.JUNIPER_CHAT[2], "speaker": "unknown", "speaker_basis": "none", "door": "car"}
+    clock = {**car, "id": "turn-0004-dddddddd", "prompt": "Say hello.", "speaker": "orion"}
+    text = _juniper_section(asyncio.run(gather_orion_day(fx.FakeConn(juniper_chat=[car, clock]), fx.LETTER_DATE, now=NOW)), TZ)
+    assert "Someone at the car: Pizza helped." in text and "Me: Good. Tell me what you got." in text
+    assert "Juniper: Pizza" not in text and "0 turns where she wrote" in text and "Say hello." not in text
+    assert "No message this day is known to be Juniper's." in text

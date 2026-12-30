@@ -38,6 +38,7 @@ from orion.prime.handback import CONSULT_SESSION_PREFIX, WHO_WORDS, classify_who
 from orion.prime.letter_reply import CHECK_DONE, DIG, REPLY_FOR_LETTER, cut as _cut
 from orion.prime.letter_reply import ROUTE as LETTER_ROUTE
 from orion.prime.state import PrimeConcernV1
+from orion.regulation.chat_asker import JUNIPER, ORION, chat_asker
 from orion.schemas.intention import INTENTION_SESSION_ID, IntentionSourceV1, aware
 from orion.schemas.promise_horizon import PROMISE_HORIZON_SEC
 
@@ -53,7 +54,7 @@ FETCH_SQL = """
 SELECT t.correlation_id AS turn_id, t.created_at AS promised_at,
        t.run_artifact -> 'reflection' -> 'promises_made' AS promises_made,
        coalesce(c.session_id, p.session_id) AS session_id, coalesce(c.prompt, p.message) AS prompt,
-       coalesce(p.shown_text, c.response) AS response, t.workflow, t.run_artifact ->> 'final_text' AS final_text,
+       coalesce(p.shown_text, c.response) AS response, c.speaker, c.speaker_basis, c.door, t.workflow, t.run_artifact ->> 'final_text' AS final_text,
        s.raw ->> 'session_id' AS ingress_session_id, s.raw ->> 'source' AS ingress_source,
        s.raw ->> 'chat_history_source' AS ingress_chat_source, s.raw -> 'surface_context' AS surface_context
 FROM harness_turn_trace t
@@ -195,12 +196,15 @@ def adapt(event_ref: str, row: Optional[dict[str, Any]], *, why: str,
     if not quotes:
         return f"the turn trace for {corr} records no promise (offers are not promises)"
     said = "\n".join(f'- "{q}"' for _, q in quotes)
+    asker = chat_asker(row)
+    hers = asker == JUNIPER
+    asked = "(I spoke first.)" if asker == ORION else f"{asker}: {_cut(row.get('prompt'), PROMPT_CAP) or '(no text)'}"
     prompt = (
-        "I am carrying out something I told Juniper I would do. Nobody asked me to now: I chose to take it on.\n\n"
-        f"What I said, word for word, in our chat at {promised_at.strftime('%Y-%m-%d %H:%M UTC')}:\n{said}\n\n"
+        f"I am carrying out something I {'told Juniper' if hers else 'said'} I would do. Nobody asked me to now: I chose to take it on.\n\n"
+        f"What I said, word for word, in {'our' if hers else 'that'} chat at {promised_at.strftime('%Y-%m-%d %H:%M UTC')}:\n{said}\n\n"
         f"Why I took it on now: {_cut(why, 600)}\n\n"
         "The exchange it came from (the only part of that chat I need):\n"
-        f"Juniper: {_cut(row.get('prompt'), PROMPT_CAP) or '(no text)'}\n"
+        f"{asked}\n"
         f"Me: {_cut(row.get('response'), REPLY_CAP) or '(no text)'}\n\n"
         "Do what I said I would do, now, as well as I honestly can. Times in what I said are relative to when I "
         "said it. Then write the reply I will leave in that chat for Juniper: what I did and what I found, "

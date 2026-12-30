@@ -65,6 +65,7 @@ from orion.cognition.compactor.index import build_compactor_index
 from orion.cognition.github_compactor.digest import stable_github_compactor_journal_entry_id
 from orion.dream.introspect_sql import H_COLS, HYPOTHESIS_BLIND_WHERE, NARRATIVE_WINDOW_SQL
 from orion.orion_day.juniper_chat import JUNIPER_CHAT_SOURCES, JUNIPER_CHAT_SQL
+from orion.regulation.chat_asker import JUNIPER, ORION, chat_asker
 from orion.orion_day.pursuit_day import gather_pursuits
 from orion.orion_day.reminiscence_day import reminiscence_for_letter
 from orion.orion_day.temporal_core import render_temporal_core
@@ -560,10 +561,14 @@ async def gather_temporal_core(conn: Any, day: TemporalSelfDayV1, tz_name: str,
 
 
 async def gather_juniper_chat(conn: Any, start: datetime, end: datetime) -> list[JuniperChatTurnV1]:
-    return [JuniperChatTurnV1(
-        turn_id=str(r["id"]), correlation_id=r["correlation_id"], at=_aware(r["created_at"]),
-        prompt=(r["prompt"] or "").strip(), response=(r["response"] or "").strip(), unsolicited=bool(r["unsolicited"]),
-    ) for r in await conn.fetch(JUNIPER_CHAT_SQL, start, end, JUNIPER_CHAT_SOURCES)]
+    out = []
+    for r in await conn.fetch(JUNIPER_CHAT_SQL, start, end, JUNIPER_CHAT_SOURCES):
+        asker = JUNIPER if r["unsolicited"] else chat_asker(r)
+        out.append(JuniperChatTurnV1(
+            turn_id=str(r["id"]), correlation_id=r["correlation_id"], at=_aware(r["created_at"]), asker=asker,
+            prompt="" if asker == ORION else (r["prompt"] or "").strip(), response=(r["response"] or "").strip(),
+            unsolicited=bool(r["unsolicited"])))
+    return out
 
 
 async def gather_organ_roundup(conn: Any, letter_date: date) -> OrganRoundupV1:

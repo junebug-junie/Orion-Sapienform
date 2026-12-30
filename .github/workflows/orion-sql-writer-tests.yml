@@ -331,6 +331,7 @@ jobs:
             services/orion-sql-writer/tests/test_vision_rollup.py \
             services/orion-sql-writer/tests/test_vision_handoff_pg.py \
             services/orion-sql-writer/tests/test_vision_rhythm_pg.py \
+            services/orion-sql-writer/tests/test_vision_walkway_faces_stationary.py \
             services/orion-sql-writer/tests/test_vision_hourly_frames_pg.py \
             services/orion-sql-writer/tests/test_vision_office_sessions_pg.py \
             services/orion-sql-writer/tests/test_person_record_pg.py \

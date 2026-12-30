@@ -31,7 +31,8 @@ issues #3285 and #3286:
   ``RULE_EXPLORATION_FLOOR`` (2%) of the family's asks opened over the rolling week
   (``camera_ask_acts.under_rule_floor``, counted from the same 30-day ask read, plus this process's own floor opens
   until a read contains it). Each floor open raises the rule's share, so it stops itself at about 2% of the week's
-  asks (2-3 vehicle asks a week at today's ~100 asks a week): vehicle (answered ~13%) stays mostly held. The card is stamped like a funded one (the market did answer). Flag
+  asks (2-3 asks a week at ~100 asks a week). The floor was built for vehicle asks; since 2026-12-30 no opener
+  asks about a car, so it now guards the other rules. The card is stamped like a funded one (the market did answer). Flag
   ``ORION_CAMERA_ASK_RULE_FLOOR_ENABLED`` (default true).
 * **The daily caps stay** a hard ceiling: the openers check them before they ask; a held candidate takes no slot.
 * **Quiet cameras.** A stream marked ``asks: false`` in config/vision_zones.yaml (the laptop webcam) opens no card

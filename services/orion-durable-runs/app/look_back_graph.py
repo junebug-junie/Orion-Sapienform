@@ -21,7 +21,7 @@ the files at every start, failure and end."""
 from __future__ import annotations
 
 import asyncio
-from datetime import date
+from datetime import date, datetime
 from typing import Any, Awaitable, Callable, TypedDict
 
 from app.admitted_graph import (
@@ -100,9 +100,11 @@ def finish_detail(state: dict[str, Any]) -> dict[str, Any]:
 
 
 def build_look_back_graph(run_turn: RunTurn, ask: Callable[..., Awaitable[dict[str, str]]], admission: AdmissionDeps, checkpointer: Any,
-                          *, store: Any, uncover: Callable[[list[str]], Awaitable[None]], chronicle: Callable[[date], Awaitable[Any]],
+                          *, store: Any, cover: Callable[[list[str], datetime], Awaitable[Any]],
+                          uncover: Callable[[list[str]], Awaitable[None]], chronicle: Callable[[date], Awaitable[Any]],
                           enabled: Callable[[], bool] = lambda: True):
-    """``ask``: runner._call_verb_reply. ``store``: app.look_back_store.LookBackStore. ``uncover(act_ids)`` ends the covering of marks.
+    """``ask``: runner._call_verb_reply. ``store``: app.look_back_store.LookBackStore. ``cover(act_ids, until)`` covers
+    marks and ``uncover(act_ids)`` ends that.
     ``enabled()``: LOOK_BACK_ENABLED. A run that is already there asks nothing more once it is off: nothing is covered then.
     ``chronicle(day)`` puts the finished day in Orion's chronology (app/look_back_event.py)."""
     from langgraph.graph import END, START, StateGraph
@@ -196,6 +198,10 @@ def build_look_back_graph(run_turn: RunTurn, ask: Callable[..., Awaitable[dict[s
             return {"step_key": step_key, "outcome": "written", "text": "", "final_len": len(got["text"]), "model": got["model"]}
 
         async def answer(held: dict[str, Any]) -> dict[str, Any]:
+            # Prime can have started a run for a concern since the day was drawn. Covering again takes it in, and changes nothing else. Never
+            # for an act that is settled: an attempt before this one can have saved after this step began.
+            if step_key not in await asyncio.to_thread(done_on_file, brief.day, brief.items):
+                await cover([item.act_id], await asyncio.to_thread(store.cover_until, brief.day))
             # require_lookup=False: looking things up is Orion's choice here. Hub's rule (3 steps or more) would blank a short reply,
             # and a no with it.
             try:

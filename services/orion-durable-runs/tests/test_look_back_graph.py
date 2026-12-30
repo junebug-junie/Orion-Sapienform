@@ -49,6 +49,7 @@ class World:
         self.dir, self.now, self.granted = tmp_path, NOW, False
         self.store = LookBackStore(tmp_path)
         self.log, self.asks, self.turns, self.releases, self.uncovered = [], [], [], [], []
+        self.covered = []
         self.told, self.enabled = [], True
         self.ask_replies, self.turn_replies, self.max_attempts = [], [], max_attempts
         asyncio.run(day_for(Life([act(1), act(2, "message")]).fetch, tmp_path, day=DAY, now=NOW, cover_until=NOW, save=True))
@@ -77,6 +78,9 @@ class World:
 
     async def chronicle(self, day):
         self.told.append(self.store.looked_back_at(day))
+
+    async def cover(self, ids, until):
+        self.covered.append((list(ids), until))
 
     async def uncover(self, ids):
         self.uncovered += [i for i in ids if i not in self.uncovered]
@@ -108,7 +112,7 @@ class World:
     def graph(self, saver):
         return build_look_back_graph(self.turn, self.ask, AdmissionDeps(
             self.register, self.lease, self.execute, self.release, self.event, now=lambda: self.now, max_attempts=self.max_attempts,
-            retry_base_seconds=10.0), saver, store=self.store, uncover=self.uncover,
+            retry_base_seconds=10.0), saver, store=self.store, cover=self.cover, uncover=self.uncover,
             chronicle=self.chronicle, enabled=lambda: self.enabled)
 
     async def start(self, saver, items=2):
@@ -150,6 +154,27 @@ def test_a_first_answer_without_tools_then_a_turn_with_them_for_each_act(tmp_pat
     assert detail["turns"] == 2 and detail["outcome"] == "complete"
     state = json.dumps(asyncio.run(w.graph(saver).aget_state(CFG)).values, default=str)
     assert SECRET not in state and "lemon tree" not in state and SECRET not in json.dumps(detail)
+
+
+def test_each_open_act_is_covered_again_right_before_its_turn_with_tools(tmp_path):
+    """Prime can start a run for a concern after the day was drawn. That run is an act of its own, and covering again takes it in."""
+    w, before = World(tmp_path), []
+    w.turn_replies = [lambda n: (before.append((n, list(w.covered))), w.save(n))[1]] * 2
+    assert asyncio.run(w.start(InMemorySaver()))["status"] == "completed"
+    assert before == [(1, [(w.acts(1), NOW)]), (2, [(w.acts(1), NOW), (w.acts(2), NOW)])]
+
+
+def test_an_act_answered_while_its_step_waited_is_not_covered_again(tmp_path):
+    w = World(tmp_path, max_attempts=1)
+    real = w.execute
+
+    async def execute(state, node):
+        if w.store.firsts(DAY) == {1} and not w.store.answered(DAY):
+            w.save(1)                              # the turn of an attempt before this one saves after the step began
+        return await real(state, node)
+    w.execute = execute
+    asyncio.run(w.start(InMemorySaver()))
+    assert w.acts(1) not in [ids for ids, _ in w.covered] and w.acts(2) in [ids for ids, _ in w.covered]
 
 
 def test_the_first_call_is_a_verb_with_no_tools():
@@ -277,12 +302,16 @@ def test_a_no_after_a_save_in_the_same_turn_takes_the_answer_back_for_every_read
     mine = core.load_answers(tmp_path)[0][0]
     assert mine.worth == "declined" and SECRET not in "\n".join(core.answer_lines(mine))
     day0, far = datetime(2000, 1, 1, tzinfo=timezone.utc), datetime(2100, 1, 1, tzinfo=timezone.utc)
-    assert len(w.store.story_lines(day0, far)) == 1
+
+    async def no_chat(sql, params):
+        return []
+    told = lambda: asyncio.run(w.store.story_lines(no_chat, day0, far))   # noqa: E731
+    assert len(told()[0]) == 1
     said = "\n".join(report_look_back.report(tmp_path))
     assert "answers: yes 1, partly 0, no 0, cant_tell 0" in said and "declined, counted apart: 1" in said
     # The same words saved again, after the no, are a newer answer: they stand for every reader but the counts.
     w.save(1)
-    assert w.store.refused(DAY) == set() and set(w.store.answered(DAY)) == {1, 2} and len(w.store.story_lines(day0, far)) == 2
+    assert w.store.refused(DAY) == set() and set(w.store.answered(DAY)) == {1, 2} and len(told()[0]) == 2
     said = "\n".join(report_look_back.report(tmp_path))
     assert "yes 1, partly 0, no 0, cant_tell 0" in said and "counted apart: 1" in said and "marks came back: 1 " in said
 

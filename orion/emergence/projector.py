@@ -6,6 +6,7 @@ so unit tests run in milliseconds without touching live Postgres or FalkorDB.
 from __future__ import annotations
 
 import json
+import logging
 import re
 from datetime import datetime, timezone
 from pathlib import Path
@@ -13,6 +14,8 @@ from typing import Any, Iterable, Mapping
 
 from orion.dig import wiki
 from orion.emergence.model import EmergenceGraph, GraphEdge, GraphNode
+
+logger = logging.getLogger("orion.emergence.projector")
 
 # Matches SQL table references in Orion's psql tool invocations.
 _SQL_TABLE_RE = re.compile(
@@ -286,6 +289,7 @@ def project_grammar_acts(graph: EmergenceGraph, acts: Iterable[Mapping[str, Any]
     ``act_links`` can resurrect them.
     """
     act_list = list(acts)
+    unlisted: set[str] = set()
     for act in act_list:
         act_id = str(act.get("act_id") or "").strip()
         if not act_id:
@@ -373,6 +377,9 @@ def project_grammar_acts(graph: EmergenceGraph, acts: Iterable[Mapping[str, Any]
             )
             # Same-surface act -> object_ref output is designed plumbing, not cross-surface surplus.
             edge_layer = "designed" if obj_surface == surface else "observed"
+            wired_by = act_object_wiring(actor, verb, obj_ref) if edge_layer == "observed" else None
+            if wired_by == "unlisted":
+                unlisted.add(f"{actor}/{verb}/{obj_kind}")
             graph.add_edge(
                 GraphEdge(
                     src=ref,
@@ -382,8 +389,11 @@ def project_grammar_acts(graph: EmergenceGraph, acts: Iterable[Mapping[str, Any]
                     ts=ts,
                     source_table="orion_scope.grammar_acts",
                     source_id=f"obj:{act_id}",
+                    meta={"wired_by": wired_by} if wired_by else {},
                 )
             )
+    if unlisted:
+        logger.warning("emergence_act_object_unlisted kinds=%s", sorted(unlisted))
 
 
 def project_act_links(graph: EmergenceGraph, links: Iterable[Mapping[str, Any]]) -> None:
@@ -418,6 +428,73 @@ def project_act_links(graph: EmergenceGraph, links: Iterable[Mapping[str, Any]])
         )
 
 
+# Links the house writes by itself. Orion did not choose them, so they are wiring and not surplus. Each entry names the
+# code that writes the link. A link of the same shape that Orion chose (writer ``cites``) is not in here and still counts.
+TURN_STAMP = "turn_stamp"  # code wrote down the id of the turn a record was made in
+WIRED_EXPERIENCE_LINKS: dict[tuple[str, str, str, str], str] = {
+    # services/orion-durable-runs/app/experience_graph.py, WRITERS. (written_by, from kind, kind, to kind); "*" = any.
+    ("held", "orion_want", "cites", "chat_turn"): TURN_STAMP,           # orion_want_event.turn_corr
+    ("pursuit", "pursuit", "cites", "chat_turn"): TURN_STAMP,           # orion_pursuit_moment.turn_id
+    ("chat", "memory_episode", "cites", "chat_turn"): "memory_source",  # no memory is stored without a quoted turn
+    ("held", "reverie_question", "about", "*"): "question_seed",        # the seed code picked before the question was asked
+    ("held", "dream_day", "cites", "memory_episode"): "run_output",     # the ids of the memories that dream stored
+    ("curiosity", "reverie_question", "caused", "curiosity_run"): "run_id",  # the run the house gave the question to
+    ("reading", "curiosity_run", "caused", "*"): "run_id",              # the run a reading was started from
+    ("letter_verify", "curiosity_run", "about", "*"): "house_question",  # a question code wrote, about an act code picked
+    ("pursuit", "act", "caused", "pursuit"): "parent_act",              # the take-on the house matched by turn (pursuit_store._open)
+}
+# ``written_by`` names the reader, and two readers write both kinds of link. Both reads of experience_edge (alias e) select this
+# instead, so the two are told apart by the record the link rests on. No percent signs: one caller passes it to psycopg.
+WRITTEN_BY_SQL = (
+    # A dream picks the records its memories quote, a chat turn included. A memory of a chat quotes the turn it had to quote.
+    "CASE WHEN strpos(e.evidence_ref, ':dream_ref:') > 0 THEN 'dream_ref' "
+    # services/orion-hub/scripts/letter_verify_desk.py queues a question of its own, with origin "self".
+    "WHEN EXISTS (SELECT 1 FROM curiosity_focus_request f WHERE e.evidence_ref = 'curiosity_focus_request:' || f.focus_id "
+    "AND starts_with(f.chat_correlation_id, 'letter_verify:')) THEN 'letter_verify' ELSE e.written_by END AS written_by"
+)
+# (actor, verb, start of object_ref), for acts whose object is on another surface. Each kind has one answer, here or in
+# CHOSEN_ACT_OBJECTS. One that is on neither list is not a find either, and the log names it: see act_object_wiring.
+# Wired: the act names the card, call, letter, session or page it is itself about, or a question it was handed, or its own work.
+WIRED_ACT_OBJECTS: tuple[tuple[str, str, str], ...] = (
+    ("vision.ask", "ask", "orion_ask:"),             # orion/grammar/camera_ask_acts.py
+    ("prime", "infer", "claude_tools:consent:"),     # orion/prime/consent.py
+    ("prime", "make", "orion_day_letter:"),          # orion/prime/day_letter.py, opened by a daily clock
+    ("hub.retro_coplay", "play", "retro_session:"),  # services/orion-hub/scripts/act_emit.py, the session being played
+    ("hub.retro_leisure", "play", "retro_session:"),  # services/orion-hub/scripts/act_emit.py, the session being played
+    ("hub.world_pulse_read", "look", "file:"),       # services/orion-hub/scripts/act_emit.py, the page being read, like a web address
+    ("curiosity.replica.answer", "ask", "curiosity_focus:"),  # orion/curiosity/replica/answers.py, the question it was handed
+    ("curiosity.replica.answer", "ask", "prime_signal:"),     # orion/curiosity/replica/answers.py, the signal it was handed
+    ("orion.watch_choice", "regulate", "retro_sitting:"),  # orion/dig/watch.py, the sitting that is open now
+    ("prime", "look", "steer:"),                     # orion/prime/agenda_acts.py, the change to Prime's own work
+    ("topic_foundry.run", "maintain", "topic_foundry_run:"),  # services/orion-topic-foundry/app/services/act_emit.py, its own run
+)
+# Orion picked the object, so the link can be a find.
+CHOSEN_ACT_OBJECTS: tuple[tuple[str, str, str], ...] = (
+    ("orion.look", "look", "camera:"),               # orion/dig/look.py, which camera to look through
+    ("orion.look_check", "infer", "vision_record:"),  # orion/dig/look.py, which record to check against the look
+    ("orion.memory_hold", "regulate", "episode_memory:"),  # orion/dig/holding.py, which memory to hold, let go or call false
+    ("orion.memory_hold", "regulate", "stance:"),    # orion/dig/holding.py
+    ("orion.memory_hold", "regulate", "person_fact:"),  # orion/dig/holding.py
+    ("orion.watch_choice", "regulate", "retro_game:"),  # orion/dig/watch.py, which game to watch or not
+    ("prime", "look", "camera:"),                    # orion/prime/look.py, which camera to look through
+)
+
+
+def act_object_wiring(actor: str, verb: str, obj_ref: str) -> str | None:
+    """Why this act's link to its object is not a find, or None when Orion picked the object."""
+    for rules, why in ((WIRED_ACT_OBJECTS, "act_object"), (CHOSEN_ACT_OBJECTS, None)):
+        if any((actor, verb) == (a, v) and obj_ref.startswith(p) for a, v, p in rules):
+            return why
+    return "unlisted"
+
+
+def wired_experience_link(written_by: str, src: str, kind: str, dst: str) -> str | None:
+    """Why the house wrote this link by itself, or None when it did not (or the row does not say who wrote it)."""
+    a, b = src.split(":", 1)[0], dst.split(":", 1)[0]
+    key = (written_by, a, kind.lower())
+    return WIRED_EXPERIENCE_LINKS.get((*key, b)) or WIRED_EXPERIENCE_LINKS.get((*key, "*"))
+
+
 def project_experience_edges(graph: EmergenceGraph, edges: Iterable[Mapping[str, Any]]) -> None:
     """Project ``public.experience_edge`` (distinguishing earned vs. backfill edges)."""
     for row in edges:
@@ -443,7 +520,10 @@ def project_experience_edges(graph: EmergenceGraph, edges: Iterable[Mapping[str,
                 ts=ts,
                 source_table="experience_edge",
                 source_id=f"{src}->{dst}:{kind}:{origin}",
-                meta={"origin": origin, "backfill": is_backfill, "weight": row.get("weight")},
+                meta={
+                    "origin": origin, "backfill": is_backfill, "weight": row.get("weight"),
+                    "wired_by": wired_experience_link(str(row.get("written_by") or ""), src, kind, dst),
+                },
             )
         )
 
@@ -641,7 +721,7 @@ def project_wants_and_pursuits(
                     ts=ts,
                     source_table="orion_want_event",
                     source_id=f"orig:{wid}:{action}",
-                    meta={"carried_by": "self"},
+                    meta={"carried_by": "self", "wired_by": TURN_STAMP},
                 )
             )
         if w.get("supersedes_event_id"):
@@ -707,7 +787,7 @@ def project_wants_and_pursuits(
                     ts=ts,
                     source_table="orion_pursuit",
                     source_id=f"turn2pursuit:{pid}",
-                    meta={"carried_by": carrier},
+                    meta={"carried_by": carrier, "wired_by": TURN_STAMP},
                 )
             )
         about_ref = str(p.get("about_ref") or "").strip()
@@ -767,7 +847,7 @@ def project_wants_and_pursuits(
                     ts=ts,
                     source_table="orion_pursuit_step",
                     source_id=f"sturn:{sid}",
-                    meta={"carried_by": "self"},
+                    meta={"carried_by": "self", "wired_by": TURN_STAMP},
                 )
             )
 

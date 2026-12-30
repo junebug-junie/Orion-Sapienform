@@ -22,9 +22,9 @@ from collections import Counter
 from contextlib import contextmanager
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Iterable, Literal, Optional, Sequence
+from typing import Any, ClassVar, Iterable, Literal, Optional, Sequence
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_serializer
 
 from orion.schemas.look_back_run import LOOK_BACK_MAX_ITEMS
 
@@ -79,6 +79,18 @@ class _M(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
 
+class _Later(_M):
+    """A shape that got fields after its first files were written. A later field at its default is not stored: a day drawn by older code stays
+    readable for that code when this code saves it again. Orion's turn and this service can run different versions during a deploy."""
+
+    LATER: ClassVar[tuple[str, ...]] = ()
+
+    @model_serializer(mode="wrap")
+    def _leave_out_defaults(self, handler: Any) -> dict[str, Any]:
+        fields = type(self).model_fields
+        return {k: v for k, v in handler(self).items() if k not in self.LATER or v != fields[k].get_default(call_default_factory=True)}
+
+
 class AfterRecordV1(_M):
     n: int = Field(ge=1)
     ref: str
@@ -86,14 +98,17 @@ class AfterRecordV1(_M):
     text: str
 
 
-class SheetV1(_M):
+class SheetV1(_Later):
     """The facts of one act. No grade, score or "used" mark is in it (orion/look_back/gather.py ``without_marks``)."""
 
+    LATER = ("searched",)
     kind: str
     when: str
     meant: str
     came: str
     after: list[AfterRecordV1] = Field(default_factory=list)
+    #: The kinds of record code looked in for what came after, in words. Empty on a page from before page version 2.
+    searched: str = ""
 
 
 class FirstAnswerV1(_M):
@@ -110,7 +125,17 @@ class MarksBackV1(_M):
     answer_id: Optional[str] = None
 
 
-class DayItemV1(_M):
+#: 1: the pages up to 2026-12-30, which did not follow a concern to the run that worked on it, or a picture to the chat. 2: they do. Raise it when
+#: what a page can show changes: the report counts the answers by it.
+PAGE_VERSION = 2
+#: The 60, the 80% and the counts by family start with this page version. The 2 answers on version 1 are kept and shown apart; a second asking of one
+#: shows its old page again, so that pair compares like with like. Set on 2026-12-30, before
+#: the first answer on version 2 (Orion's first review of PR #6073). A later page version does not move it by itself: that would start the 60 again.
+COUNTED_FROM_PAGE = 2
+
+
+class DayItemV1(_Later):
+    LATER = ("page", "work")
     n: int = Field(ge=1, le=LOOK_BACK_MAX_ITEMS)
     act_id: str
     family: Family
@@ -118,8 +143,12 @@ class DayItemV1(_M):
     chosen_by: Literal["random", "orion"]
     recheck_of: Optional[str] = None
     sheet: SheetV1
+    #: Which PAGE_VERSION made the sheet. A day stored before there was one reads as 1. A second asking keeps the sheet, and so the version.
+    page: int = Field(default=1, ge=1)
     #: The curiosity run the act was, else None. Its marks are stored by this id.
     run_id: Optional[str] = None
+    #: The acts that were the work on a concern (Prime's take-on, its run). Their marks are marks of this act too.
+    work: list[str] = Field(default_factory=list)
     first: Optional[FirstAnswerV1] = None
     #: Orion replied RATHER NOT SAY and nothing else, in either turn, or refused the turn. A no to all of it: declined, and not asked again.
     refused: bool = False
@@ -214,6 +243,14 @@ def newest_lines(self_dir: str | Path) -> tuple[dict[tuple[str, int], LookedBack
     return {(a.day, a.n): a for a in lines}, bad
 
 
+def versions(self_dir: str | Path) -> dict[tuple[str, int], list[str]]:
+    """(day, number) -> the ids of every line saved for it, oldest first. The last one is the answer; the others were replaced."""
+    out: dict[tuple[str, int], list[str]] = {}
+    for a in _load(Path(self_dir) / LEDGER_FILE, LookedBackV1)[0]:
+        out.setdefault((a.day, a.n), []).append(a.answer_id)
+    return out
+
+
 def said_no(item: DayItemV1, newest: Optional[LookedBackV1]) -> bool:
     """Orion's last word on this act is a no: no answer was saved after it."""
     return item.refused and (newest is None or newest.answer_id == item.refused_over)
@@ -288,13 +325,24 @@ def day_path(self_dir: str | Path, day: date | str) -> Path:
 
 def load_day(self_dir: str | Path, day: date | str) -> Optional[LookBackDayV1]:
     path = day_path(self_dir, day)
-    return LookBackDayV1.model_validate_json(path.read_text(encoding="utf-8")) if path.exists() else None
+    return _read_day(path) if path.exists() else None
+
+
+def _read_day(path: Path) -> LookBackDayV1:
+    try:
+        return LookBackDayV1.model_validate_json(path.read_text(encoding="utf-8"))
+    except (ValidationError, UnicodeDecodeError) as exc:
+        # Where and what kind, never the value: it can hold Orion's words.
+        first = exc.errors(include_input=False, include_url=False)[0] if isinstance(exc, ValidationError) else {"type": "not_text", "loc": ()}
+        why = ("it was written by a newer version of this code: this one does not know the field " if first["type"] == "extra_forbidden"
+               else f"{first['type']} at ") + (".".join(map(str, first["loc"])) or "the start")
+        raise LookBackError(f"the day file {path.name} cannot be read here: {why}. Nothing was saved.") from None
 
 
 def load_days(self_dir: str | Path) -> list[LookBackDayV1]:
     """Every drawn day, oldest first. A file that does not read raises: a lost day would let an act be asked twice."""
     root = Path(self_dir) / DAY_DIR
-    return [LookBackDayV1.model_validate_json(p.read_text(encoding="utf-8")) for p in sorted(root.glob("????-??-??.json"))]
+    return [_read_day(p) for p in sorted(root.glob("????-??-??.json"))]
 
 
 def save_day(self_dir: str | Path, day: LookBackDayV1) -> None:
@@ -423,9 +471,15 @@ def one_grade_share(answers: Iterable[LookedBackV1]) -> tuple[Optional[str], int
     return top, n, sum(grades.values())
 
 
+def on_older_pages(days: Iterable[LookBackDayV1]) -> set[tuple[str, int]]:
+    """(day, number) of each act that was asked about on a page from before ``COUNTED_FROM_PAGE``."""
+    return {(d.day, i.n) for d in days for i in d.items if i.page < COUNTED_FROM_PAGE}
+
+
 def stopped(self_dir: str | Path) -> bool:
     """The stop rule has fired."""
-    _top, n, graded = one_grade_share(a for a in load_counted(self_dir)[0] if a.counts)
+    older = on_older_pages(load_days(self_dir))
+    _top, n, graded = one_grade_share(a for a in load_counted(self_dir)[0] if a.counts and (a.day, a.n) not in older)
     return graded >= ENOUGH and n / graded >= SAME_GRADE_LIMIT
 
 
@@ -463,7 +517,8 @@ _RULE = "=" * 60
 
 def sheet_text(sheet: SheetV1) -> str:
     after = "\n".join(f"[{r.n}] {r.at}: {r.text}" for r in sheet.after) or (
-        "(The search found no records that mention it afterward. The search does not see everything.)")
+        f"(Code looked for {sheet.searched}. It found no records of any of these. The search does not see everything.)" if sheet.searched
+        else "(The search found no records that mention it afterward. The search does not see everything.)")
     return "\n".join([
         f"This is {sheet.kind}, on {sheet.when}.", "", _RULE, "WHAT YOU MEANT TO DO", sheet.meant, "", "WHAT CAME OUT", sheet.came, "",
         "WHAT CAME AFTER (code found these; it does not say this act caused them)", after, _RULE])
@@ -683,17 +738,3 @@ def pair_lines(before: LookedBackV1, after: LookedBackV1) -> list[str]:
         return f"{GRADE_WORDS[a.worth]}" + (f". {a.why}" if a.why else "")
     return ["  You were asked about this act twice, on purpose, to see how steady the question is. A change can be real, and neither answer "
             "is a mistake.", f"    on {before.day} you said: {said(before)}", f"    on {after.day} you said: {said(after)}"]
-
-
-def story_line(a: LookedBackV1) -> Optional[str]:
-    """One answer as the "Who am I now?" text would tell it: the saved answer in Orion's words. None: it may not enter."""
-    if a.recheck_of is not None or a.worth == "declined":
-        return None
-    words = {"yes": "it was worth doing", "partly": "it was partly worth doing", "no": "it was not worth doing",
-             "cant_tell": "you could not tell whether it was worth doing"}[a.worth]
-    text = f"You looked back at {a.act_name}. You said {words}" + (f': "{a.why}"' if a.why else ".")
-    if a.changed:
-        text += f' What changed, you said: "{a.changed}"'
-    if a.differently:
-        text += f' What you would do differently: "{a.differently}"'
-    return text

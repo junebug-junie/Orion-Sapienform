@@ -19,6 +19,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 from scripts import backfill_walkway_grade_nights as bf  # noqa: E402
 
 NIGHT = date(2026, 12, 21)
+NOW = datetime(2026, 12, 30, 18, 5, tzinfo=timezone.utc)
 COUNTED = datetime(2026, 12, 30, 13, 0, tzinfo=timezone.utc)
 ROW = {"expectation_id": "e1", "subject_key": "individual:x", "subject_label": "vehicle #1b9205", "peak_minute": 353,
        "status": "met", "window_start": "2026-12-21T12:40:00+00:00", "window_end": "2026-12-21T13:05:00+00:00"}
@@ -53,7 +54,7 @@ def test_the_queries_stop_at_the_night() -> None:
     assert "< '2026-12-22T00:00:00-07:00'" in bf.calibration_sql(NIGHT)
 
 
-def test_reads_go_over_tcp_not_docker_and_refuse_writes(monkeypatch) -> None:
+def test_reads_go_over_tcp_when_a_dsn_is_set_and_refuse_writes(monkeypatch) -> None:
     seen = []
 
     def fake_run(argv, **_kw):
@@ -69,9 +70,9 @@ def test_reads_go_over_tcp_not_docker_and_refuse_writes(monkeypatch) -> None:
         bf.read("SELECT 1; UPDATE journal_entries SET title = 'x'")
     with pytest.raises(ValueError, match="outside the transaction"):
         bf.read("SELECT set_config('search_path', 'x', false)")
-    monkeypatch.delenv(bf.DSN_ENV)
-    with pytest.raises(SystemExit, match=bf.DSN_ENV):
-        bf.read("SELECT 1")
+    monkeypatch.delenv(bf.DSN_ENV)   # no DSN: the repo's one read door, same role, still read only
+    assert bf.read("SELECT 1 AS one") == []
+    assert seen[-1][:2] == ["docker", "exec"] and "orion_readonly" in seen[-1] and "BEGIN READ ONLY" in seen[-1]
 
 
 def test_read_back_sql_refuses_anything_that_is_not_a_plain_id() -> None:
@@ -96,6 +97,8 @@ def test_a_stored_timestamp_is_kept_to_its_own_shape() -> None:
     # psql prints created_at with a space, which _safe refuses on purpose -- the timestamp read back for
     # --correct goes through a validator made for its shape instead, injection and all.
     assert f"scored_at <= '{STORED_AT}'" in bf.then_sql(NIGHT, STORED_AT)
+    through_json = "2026-12-30T05:31:33.202745+00:00"  # what read() really returns: json_agg writes a T
+    assert f"scored_at <= '{through_json}'" in bf.then_sql(NIGHT, through_json)
     with pytest.raises(SystemExit, match="shape"):
         bf.then_sql(NIGHT, "2026-12-30 05:31:33+00' OR 1=1 --")
 
@@ -328,6 +331,30 @@ def test_a_correction_lands_beside_the_entry_it_corrects() -> None:
     assert "81 confirmed" in seed["lines"][0] and "Correction of the walkway grade" in trigger.summary
 
 
+def test_a_failed_compose_is_found_by_the_id_the_consumer_derives(monkeypatch, capsys) -> None:
+    """The act carries a derived id, not the envelope's. An open act is waited for, a failed one is not a skip."""
+    trigger = bf.build_trigger(NIGHT, [ROW], [], counted_at=COUNTED)
+    want = bf.act_emit.compose_correlation_id(bf.cooldown_key_for_trigger(trigger), "corr-1")
+    assert bf.act_corr(trigger, "corr-1") == want != "corr-1"
+    acts = [{**_act_row(""), "outcome_value": None, "closed_at": None},
+            {**_act_row("error=RuntimeError written_late"), "outcome_value": 0}]
+    monkeypatch.setattr(bf, "VERIFY_POLL_SEC", 0)
+    monkeypatch.setattr(bf, "read", lambda q: [acts.pop(0)] if f"correlation_id = '{want}'" in q else [])
+    assert bf.verify_write(NIGHT, trigger.source_ref, corr=want, wait_sec=60) == 1
+    out = capsys.readouterr().out
+    assert acts == [] and "the compose failed" in out and "MISSING" not in out and "still open" not in out
+
+
+def test_check_does_not_clear_a_correction_that_never_landed(monkeypatch, capsys) -> None:
+    nightly = {"entry_id": "e-old", "created_at": STORED_AT, "source_kind": "scheduler"}
+    monkeypatch.setattr(bf, "read", lambda q: [] if ":correction" in q else [nightly] if "journal_entries" in q
+                        else [_act_row(ACT_NOTE_BARE)])
+    monkeypatch.setattr(sys, "argv", ["x", "2026-12-29", "--check", "--correct"])
+    assert bf.main() == 1 and "MISSING" in capsys.readouterr().out
+    monkeypatch.setattr(sys, "argv", ["x", "2026-12-29", "--check"])
+    assert bf.main() == 0
+
+
 def test_a_dry_run_sends_nothing(monkeypatch, capsys) -> None:
     async def never(*_a):
         raise AssertionError("sent")
@@ -335,3 +362,57 @@ def test_a_dry_run_sends_nothing(monkeypatch, capsys) -> None:
     monkeypatch.setattr(bf, "read", lambda q: [ROW] if "expectation_id" in q else [])
     monkeypatch.setattr(sys, "argv", ["x", "2026-12-21"])
     assert bf.main() == 0 and "nothing was sent" in capsys.readouterr().out
+
+
+def test_the_stored_text_opens_with_late_and_ends_with_dated_totals_whatever_the_model_wrote() -> None:
+    from orion.journaler.schemas import JournalEntryDraftV1
+
+    trigger = bf.build_trigger(NIGHT, [ROW], [], counted_at=NOW)
+    seed = json.loads(trigger.prompt_seed)
+    for body in ("A quiet page that forgets both.", "90 confirmed."):   # kept, and replaced by the plain lines
+        draft, _ = bf.wf.guard_walkway_draft(JournalEntryDraftV1(mode="digest", title="A quiet street", body=body), trigger)
+        assert draft.title == "Walkway grade · 2026-12-21 (written late)"
+        assert draft.body.startswith("This entry is written late, on 2026-12-30.")
+        assert draft.body.count(seed["lines"][0]) == 1
+        assert draft.body.count("In all, as counted on 2026-12-30 at 11:05: 1 confirmed.") == 1
+        assert bf.wf.guard_walkway_draft(draft, trigger) == (draft, [])   # its own lines pass the check
+
+
+def test_a_correction_stands_beside_the_entry_and_says_what_was_wrong() -> None:
+    from orion.journaler.schemas import JournalEntryDraftV1
+
+    night = date(2026, 12, 29)
+    then = {"confirmed": 47, "disconfirmed": 42, "unscored": 1, "not scored yet": 9}
+    trigger = bf.build_trigger(night, [ROW], [], counted_at=NOW, corrects=("2026-12-30T05:31:33+00:00", then))
+    assert trigger.source_ref == "walkway_grade:walkway:2026-12-29:correction"
+    assert bf.wf.grade_seed_note(trigger).endswith(" correction written_late")
+    first = json.loads(trigger.prompt_seed)["lines"][0]
+    assert first == ("This corrects the entry for 2026-12-29, written on 2026-12-29 at 22:31. It said '90 confirmed rows', "
+                     "but 90 was every verdict together. When it was written: 47 confirmed, 42 disconfirmed, 1 unscored, "
+                     "9 not scored yet.")
+
+    def check(body: str):
+        return bf.wf.guard_walkway_draft(JournalEntryDraftV1(mode="digest", title=None, body=body), trigger)
+
+    for true in ("The first entry said 90 confirmed, but 90 was every verdict together.", "My first entry called all 90 confirmed.",
+                 "When it was written 47 were confirmed. Now it is 1 confirmed."):
+        draft, bad = check(true)
+        assert bad == [] and draft.body.startswith(first) and true in draft.body, true
+        assert draft.title == "Walkway grade correction · 2026-12-29"
+    for wrong in ("All 90 were confirmed.", "Now 47 were confirmed.", "The entry was wrong. In truth 90 were confirmed."):
+        draft, bad = check(wrong)
+        assert bad and draft.body.split("\n\n") == [first, "In all, as counted on 2026-12-30 at 11:05: 1 confirmed."], wrong
+
+
+def test_only_a_known_wrong_entry_can_be_corrected_and_only_once(monkeypatch, capsys) -> None:
+    monkeypatch.setattr(sys, "argv", ["x", "2026-12-21", "--correct"])
+    with pytest.raises(SystemExit):
+        bf.main()
+    monkeypatch.setattr(sys, "argv", ["x", "2026-12-29", "--correct"])
+    monkeypatch.setattr(bf, "read", lambda q: [])
+    assert bf.main() == 0 and "no entry to correct" in capsys.readouterr().out
+    entry = {"entry_id": "a", "created_at": "2026-12-30T05:31:33+00:00", "body": "It arrived with 90 confirmed rows."}
+    monkeypatch.setattr(bf, "read", lambda q: [entry])
+    assert bf.main() == 0 and "already has" in capsys.readouterr().out
+    entry["body"] = "47 confirmed."   # the quote must stand in the stored text
+    assert bf.main() == 0 and "does not say '90 confirmed rows'" in capsys.readouterr().out

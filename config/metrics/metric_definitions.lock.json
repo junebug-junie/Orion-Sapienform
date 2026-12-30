@@ -2,14 +2,10 @@
   "_comment": "Definition lock for scripts/check_definition_drift.py. Generated, never hand-edited. Regenerate with --update; the resulting diff IS the definition-change alert. Unlike the *_baseline.json ratchets this tracks current truth in both directions -- a definition change is an event, not a defect.",
   "metric_count": 793,
   "_last_change": {
-    "change_count": 5,
-    "high_severity_count": 2,
+    "change_count": 1,
+    "high_severity_count": 1,
     "changes": [
-      "high   removed metric://bus_channel/orion-hub/orion:thin_turn:kept",
-      "high   removed metric://bus_channel/orion-hub/orion:thought:artifact",
-      "medium added metric://bus_channel/orion-harness-governor/orion:harness:run:interject:result:*",
-      "medium added metric://bus_channel/orion-hub/orion:harness:run:interject",
-      "medium added metric://bus_channel/orion-thought/orion:thought:artifact"
+      "high   semantics_changed metric://field_channel/orion-substrate-runtime/node:prediction.street_rhythm.prediction_error (meaning: \u2026window Orion's street rhythm learner states how likely a kn\u2026\u2026 -> \u2026window Orion states how likely it is that something shows u\u2026\u2026)"
     ]
   },
   "definitions": {
@@ -5324,7 +5320,7 @@
       "registry_source": "config/field/field_channel_glossary.v1.yaml"
     },
     "metric://field_channel/orion-substrate-runtime/node:prediction.street_rhythm.prediction_error": {
-      "meaning": "How surprised the walkway rhythm forecast was by who did or didn't appear: before each window Orion's street rhythm learner states how likely a known subject (a person, a car it knows, the mail truck) is to show up on the walkway, and afterwards the window is scored. This is the forecasts scored in the last 30 minutes, as excess surprise over what the stated probabilities expected, in units of its calm spread (a z-score), 3 sigma = 1.0. 0 = the street went the way the forecast leaned. A window the camera did not watch is not a miss and is not counted. A miss can also mean a subject was re-identified under a new id, not that it stayed away. Until its 7-day calm check passes it is recorded but not attended: attention and curiosity skip it.",
+      "meaning": "How surprised the walkway rhythm forecast was by who did or didn't appear: before each window Orion states how likely it is that something shows up on the walkway (someone they know, at the usual time, or a person, a dog or the mail truck in a part of the day), and afterwards the window is scored. This is the forecasts scored in the last 30 minutes, as excess surprise over what the stated probabilities expected, in units of its calm spread (a z-score), 3 sigma = 1.0. 0 = the street went the way the forecast leaned. A window the camera did not watch is not a miss and is not counted. A miss can also mean a subject was re-identified under a new id, not that it stayed away. Until its 7-day calm check passes it is recorded but not attended: attention and curiosity skip it.",
       "value_kind": "surprise_excess",
       "rest": "0.0 = the forecasts scored in the last 30 min surprised their stated probabilities no more than calibration predicts (z <= 0). Reachable by theory (calm z about N(0, 1): exact 0 about half the time); 14-day replay (2026-11-11..25, 403 writes): exact 0 on 65 % of writes, p90 0.47, p99 0.82. In SHADOW until its 7-day calm check passes: recorded, not yet competing.",
       "rest_range": [

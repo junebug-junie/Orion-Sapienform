@@ -100,3 +100,20 @@ def test_cycle_grades_parked_as_unscorable_a_true_absence_as_missed_and_an_arriv
     # No "it did not come" row is written about the parked car.
     assert events == {"rhythm-exp-absent": "expected_absent", "rhythm-exp-arrived": "arrived_as_expected",
                       "rhythm-exp-both": "arrived_as_expected"}
+
+
+def test_an_unnamed_car_is_not_predicted_and_a_named_one_or_a_person_is(pg) -> None:
+    """2026-12-30: the camera cannot tell cars apart, so "vehicle #ab12cd" is not one known thing.
+    A label:<kind> subject is gone too: parts of the day are orion-prediction's (street_band_forecast)."""
+    from sqlalchemy import text
+
+    with pg.begin() as conn:
+        for iid, kind, label in (("unnamed", "vehicle", None), ("named", "vehicle", "the neighbour's car"),
+                                 ("walker", "person", None)):
+            conn.execute(text(
+                "INSERT INTO vision_individual (individual_id, stream_id, kind, label, centroid, first_seen_at, "
+                "last_seen_at, sighting_count) VALUES (:i, 'walkway', :k, :l, :c, :t, :t, 20)"),
+                {"i": iid, "k": kind, "l": label, "c": [1.0, 0.0], "t": WS})
+        conn.execute(text("UPDATE vision_scene_inventory SET counts = '{\"vehicle\": 2}'::jsonb"))
+        subjects = vr._load_subjects(conn, NOW, vr.RhythmConfig())
+    assert {s.key for s in subjects} == {"individual:named", "individual:walker"}

@@ -30,6 +30,7 @@ def form(**over):
 def home(tmp_path, monkeypatch):
     monkeypatch.setenv("ORION_DIG_HOME", str(tmp_path))
     monkeypatch.setattr(dig, "_look_back_covered", lambda runner=None: [])          # no test reads the live table
+    monkeypatch.setattr(dig, "_look_back_told", lambda runner=None: [])
     sheet = core.SheetV1(kind="a painting you made", when="2027-03-15", meant="a lit window", came="a lit window",
                          after=[core.AfterRecordV1(n=1, ref="journal:j1", at="t", text="It stayed with me.")])
     core.save_day(tmp_path / "self", core.LookBackDayV1(day=TODAY.isoformat(), seed="s", drawn_at="t", cover_until=(datetime.now(dig.ZONE) + timedelta(hours=1)).isoformat(), items=[
@@ -78,6 +79,39 @@ def test_it_lists_what_is_covered_now_and_until_when(home, capsys, monkeypatch):
     monkeypatch.setattr(dig, "_look_back_covered", denied)
     code, out, _ = run(capsys, "look-back")
     assert code == 0 and "could not be read: needs GRANT SELECT" in out and "no act's marks" not in out
+
+
+def test_each_answer_says_which_sitting_held_its_line(home, capsys, monkeypatch):
+    sat = lambda answer_id, run_id, on: {"answer_id": answer_id, "run_id": run_id, "day": on}   # noqa: E731
+    rows = [sat("lb:2026-01-01:1:0", "r0", "2027-01-02")]                          # an answer that is not shown here
+    monkeypatch.setattr(dig, "_look_back_told", lambda runner=None: rows)
+    assert "sitting" not in run(capsys, "look-back")[1]                              # no answers yet, so nothing to say
+    run(capsys, "look-back", "write", "1", said=form())
+    assert 'none of these answers was in the text of a "Who am I now?" sitting' in run(capsys, "look-back")[1]
+    (first,), _ = core.load_answers(home / "self")
+    rows.append(sat(first.answer_id, "r1", "2027-03-21"))
+    out = run(capsys, "look-back", TODAY.isoformat())[1]
+    assert '  this line was in the text of your "Who am I now?" sitting of 2027-03-21 (self_now_sitting:r1)' in out and "none of these" not in out
+    # Replaced: the new answer is not marked, the old one is named as an earlier version.
+    run(capsys, "look-back", "write", "1", said=form(WHY="Other words."))
+    out = run(capsys, "look-back")[1]
+    assert "this line was" not in out and f"an earlier version of this answer, {first.answer_id}, was in the text" in out and "replaced it since" in out
+    # Taken back after a sitting: said so, and not marked as what stands.
+    (now_,), _ = core.load_answers(home / "self")
+    rows.append(sat(now_.answer_id, "r2", "2027-03-22"))
+    day = core.load_day(home / "self", TODAY)
+    core.save_day(home / "self", day.model_copy(update={"items": [day.items[0].model_copy(update={"refused": True, "refused_over": now_.answer_id})]}))
+    out = run(capsys, "look-back")[1]
+    assert "this line was" not in out and "you have taken this answer back. Before that it was in the text" in out and "self_now_sitting:r2" in out
+
+
+def test_a_failed_read_of_the_sittings_is_said_and_is_never_none(home, capsys, monkeypatch):
+    def denied(runner=None):
+        raise RuntimeError("needs GRANT SELECT ON self_now_sitting TO orion_readonly")
+    run(capsys, "look-back", "write", "1", said=form())
+    monkeypatch.setattr(dig, "_look_back_told", denied)
+    code, out, _ = run(capsys, "look-back")
+    assert code == 0 and out.startswith("UNREAD: which of these answers") and "needs GRANT SELECT" in out and "none of these" not in out and WORDS in out
 
 
 @pytest.mark.parametrize("seen,said", [("yes", "yes"), ("no", "no"), ("cannot_tell", "cannot tell"), (None, "cannot tell")])

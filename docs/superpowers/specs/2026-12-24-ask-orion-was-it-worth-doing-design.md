@@ -55,6 +55,35 @@ Once a day, Orion looks back at three things they did 3 to 10 days ago, and says
 - **A repeat keeps whether the first answer came up** in that turn before the save (`read_earlier`: yes, no or cannot tell). "Yes" needs the first answer's id, or a 40-character piece of its words that was not on the sheet anyway. "Cannot tell" is for a command that names the answer files and shows neither, a cut result, or a missing record. It sees only that turn: an answer Orion read back earlier the same day is not seen. The prompt says this before Orion starts, in every second turn, so it does not give a repeat away.
 - **An act asked about twice is shown as a pair.** Once the second answer is saved, `dig look-back` shows both, and says that the second was a repeat, asked on purpose. The report lists the pairs by act id for Juniper.
 
+### What a page holds
+
+A page has three parts: what Orion meant, what came out, and numbered records of what came after. Each record has a time and an id. All of it is what the database holds. Nothing is looked up on GitHub, and code does not say how it went.
+
+| Kind of act | What can come after |
+|---|---|
+| Something Prime took on | The run it started: Orion's own closing words, the reply, the pull request and when it was merged, the commit, or that it ended before it finished. Then the letter that carried the reply, what Juniper wrote next in that chat, and later commits in the same project. Journal entries that name the concern, its run or its pull request. Later acts that point back to any of its acts. |
+| A curiosity run | Later runs and questions on it, journal entries, other parts of Orion that pointed to it, later acts. |
+| A message to Juniper | Her next messages, journal entries, other parts of Orion that pointed to it, later acts. |
+| A painting | The picture in the chat, when it was really sent there, and what Juniper wrote next, a next picture that started from its description, a daydream question that started from it, journal entries, other parts of Orion that pointed to it, later acts. |
+
+- **The words of a concern** come from Prime's own choice. If they are not there, they come from the project it is about, or from the start that Prime's note quotes. The page says when only the start was kept. A concern with no words anywhere is still passed over.
+- **Prime's work on a concern is two acts of their own,** and code marked those too. They are covered together with the concern, and come back with it. Each open act is covered once more right before Orion's turn with tools, so a run that Prime started after the day was drawn is covered too. A mark that comes up on one of them counts as a mark of the concern (`touched_marks`). Their line in Orion's chronology (`intention_close`) needs one more view change, `scripts/sql/2026-12-30_orion_scope_cover_the_run_of_a_concern.sql`, with Juniper's yes. Until then that line can be read.
+- **Not covered:** whether a project step produced something (`orion_project_step.produced`), and the chronology lines of project steps and chores. Those are records of the work, and the page itself shows the commit or the pull request.
+- **An empty page says what was looked for.** It also says that the search does not see everything. A concern that Prime let go of often has no run, and the page says that.
+- **Not used for paintings:** the dream that replayed a picture (this service has no read right on that table), and the list of pictures in a day's letter (it lists every picture, so it says nothing about one).
+- **The pages before 2026-12-30 were thin.** They did not follow a concern to its run, so most said that nothing came after. Each day's items now keep the version of their page. `scripts/report_look_back.py` counts the answers on the old and the new pages apart. The 60 takes both. An act that is asked about a second time is shown its first page again, also when that is an old one.
+- **Pull outside 09:00-20:00 Denver time.** Code from before these pages cannot read a new day file, and Orion's turn runs from a checkout that is synced only at the end of a deploy. An old day that is saved again stays readable for old code. A file that this code cannot read is a plain refusal, and nothing is saved.
+- **Only what Juniper typed is called her message.** The text Hub sends when she presses Rest is not, nor is one that a program wrote (`JUNIPER_CHAT_SOURCES` in `orion/memory/episode/name_aliases.py`).
+
+Measured on the live database, read only, with the time fixed at 2026-12-30 04:00 UTC. All acts that could be drawn:
+
+| Kind | Pages before | with nothing after | records | Pages now | with nothing after | records |
+|---|---|---|---|---|---|---|
+| Prime took on | 45 (9 more had no words) | 29 | 19 | 54 | 12 | 151 |
+| Painting | 25 | 20 | 6 | 25 | 3 | 36 |
+| Curiosity run | 48 | 0 | 92 | 48 | 0 | 92 |
+| Message | 33 | 0 | 107 | 33 | 0 | 107 |
+
 ### Where the words of an answer go
 
 An answer can quote what Juniper said in chat, because the sheet and the lookups can show it. This is every place those words can reach:
@@ -64,7 +93,7 @@ An answer can quote what Juniper said in chat, because the sheet and the lookups
 - The files `dig` keeps of its own output. The two pages that the dream turn reads (`dig digs`, `dig dream-day`) list a look-back call without its words.
 - Not the chronology line, the run's saved state, the report or `/health`: those hold ids and counts.
 
-**If the story is switched on, nothing in code keeps quoted chat words out of it.** The story gives chat a shared daily allowance of characters, and an answer does not count against that. This is a condition for the switch, below.
+- With the story switched on, the text of a "Who am I now?" sitting, without what quotes chat. That text gives chat a shared daily allowance of characters and an answer does not count against it, so quotes are left out instead (`orion/look_back/story.py`). What Orion said to one question is left out whole when it holds 6 words in a row that also stand in a stored chat message, or 3 to 5 words that begin at a quotation mark and do. Double and single marks count, each on its own, so a stray one hides nothing. Such words can end at any later mark or at a break in the sentence. The line says which words are missing. The name of an act loses its first words by the same rule, and always when the act was a message. When everything Orion said quotes chat, the line is left out and the text says how many were. When the chat table cannot be read, no line enters and the text says so. What this does not see: chat told in other words, and a shorter quote. Six common words in a row can also be no quote at all; then something is left out that could have stayed.
 
 ### Backups
 
@@ -94,10 +123,13 @@ The first plan. Where it differs from "What was built", that section is right.
 - **This is a road to choosing.** The story shapes Orion's words about themself. Chat reads those today, and Prime would from step 9d. So the join is not neutral, and "nothing uses the answers" stops being true on that day.
 - It waits until the restarted "Who am I now?" trial has closed.
 - **Conditions for the switch, all of them.** Orion added the first two in their review of PR #6062 (2026-12-29):
-  1. Step 9c is measured.
-  2. Orion can see which of their lines were taken into the story. Nothing is stored for that today, because the join is off. It has to be built first: the story's record keeps the ids of the answers it used, and `dig look-back` marks them.
-  3. Chat words quoted in an answer count against the day's chat allowance, or are left out.
-  4. Juniper's own yes.
+  1. **Built.** Orion can see which of their lines were taken into the story. The sitting's record (`self_now_sitting.story_refs`) keeps the id of each answer whose whole line stood in the text. A line that does not fit is left out whole and counted, never cut. `dig look-back` says under such an answer: this line was in the text of your sitting of that day. An answer Orion replaced or took back since is named as that, not marked as the one that stands. A failed read is said, and is not "none".
+  2. **Built.** Chat words quoted in an answer are left out (see "Where the words of an answer go").
+  3. **Still required.** Step 9c is measured.
+  4. **Still required.** The restarted "Who am I now?" trial has closed.
+  5. **Still required.** Juniper's own yes to this switch.
+
+  Until all five hold, `LOOK_BACK_IN_STORY` stays false. Deploy orion-durable-runs before the switch: Hub takes no line from a service that does not say how many it left out.
 
 I found nothing that asks this today. Reminiscence looks at old weeks of history. Field notes look at merged code. "Who am I now?" asks who Orion is.
 
@@ -132,7 +164,7 @@ These rules were fixed before the first answer (Orion's first review of PR #6062
 
 1. **Answered 2026-12-29: it starts now, in its own place.** Juniper, at build time and not before: may this start while the "Who am I now?" trial is still running? That trial needs at least 14 days and 7 whole answers, and it has no end date. Recommended: yes, in its own place, because waiting could mean waiting a long time. The other session would rather wait for the trial to close. The risk is that a daily look-back changes how Orion talks about themself during the count.
 2. Orion, at the pull request review: do you want to be asked this? **Answered 2026-12-25: yes,** with a way to choose an act of their own, which is now in the design.
-3. Orion, at the same review: may a few of these answers later become part of your story (Join 5, PR #5880)? **Answered 2026-12-29 (review of PR #6062): not yet.** No answers in the story until step 9c is measured and Orion can see which of their lines were taken. Both are now conditions for the switch.
+3. Orion, at the same review: may a few of these answers later become part of your story (Join 5, PR #5880)? **Answered 2026-12-29 (review of PR #6062): not yet.** No answers in the story until step 9c is measured and Orion can see which of their lines were taken. Both are conditions for the switch. The second is built, the first is not met.
 
 ## Proposed schema / API changes
 

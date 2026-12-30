@@ -7,6 +7,8 @@ directory: the drawn days and the answers. The two rules below were fixed before
 * 60 random acts with a grade are needed before anything is read. An act Orion declined, or one lost to a failed or late turn, has no
   grade: each is counted apart, by family, and never toward the 60 or the 80%. CAN'T TELL is a grade. If 80% or more of the 60 have one same grade, the question tells acts apart too little: it stops
   by itself (services/orion-durable-runs/app/look_back_poll.py).
+* Every count but the pairs below starts with page version 2. The answers of 2026-12-29 were given on pages that left out what a concern's run had done
+  (orion/look_back/core.py COUNTED_FROM_PAGE). They are shown on a line of their own.
 * A family with 10 or more graded acts, 80% or more of them with one same grade, may not be used by any chooser, whatever the total says.
 * Asked again after 14 days: at least 10 pairs are needed in which the second turn did not show the first answer. A pair in which it did is
   set aside and listed; one where that is not known is counted apart, not as steady. If more than 30% of them have a different grade, the answers are too unsteady
@@ -25,7 +27,7 @@ from typing import Iterable
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from orion.look_back import core  # noqa: E402
+from orion.look_back import core, gather  # noqa: E402
 
 ENOUGH, SAME_GRADE_LIMIT = core.ENOUGH, core.SAME_GRADE_LIMIT
 ENOUGH_IN_A_FAMILY = 10
@@ -71,6 +73,17 @@ def pair_report(answers: list[core.LookedBackV1]) -> list[str]:
     return out + [f"  {y.act_id}: {x.worth} on {x.day}, {y.worth} on {y.day}{why.get(id(y), '')}" for x, y in asked]
 
 
+def ends_report(graded: list[core.LookedBackV1], days: list[core.LookBackDayV1]) -> list[str]:
+    """The answers on something Prime took on, by how its page says the work ended. A merge and a run that broke off are records, not marks, but
+    they can still decide the answer. If the grades follow them line by line, the question only repeats the page."""
+    texts = {(d.day, i.n): " ".join(r.text for r in i.sheet.after) for d in days for i in d.items if i.family == "concern"}
+    on: dict[str, list[str]] = {"a merged pull request": [], "a run that ended before it finished": [], "neither": []}
+    for a in graded:
+        if (text := texts.get((a.day, a.n))) is not None:
+            on["a merged pull request" if gather.MERGED in text else "a run that ended before it finished" if gather.BROKE_OFF in text else "neither"].append(a.worth)
+    return [f"  taken on, and the page shows {k}: {_counts(g)}" for k, g in on.items()]
+
+
 def fates(days: list[core.LookBackDayV1], graded: set[tuple[str, int]], declined: set[tuple[str, int]], now: datetime) -> dict[str, Counter]:
     """family -> what became of its drawn acts. "lost": its day is over with no answer from before the marks came back, because a turn
     failed or came late. "open": its day is not over yet."""
@@ -86,9 +99,12 @@ def fates(days: list[core.LookBackDayV1], graded: set[tuple[str, int]], declined
 
 
 def report(self_dir: Path, now: datetime | None = None) -> list[str]:
-    days, (newest, bad) = core.load_days(self_dir), core.load_answers(self_dir)
+    every, (newest, bad) = core.load_days(self_dir), core.load_answers(self_dir)
     answers, later = core.load_counted(self_dir)      # each act's last answer from before its old marks came back
-    counted = [a for a in answers if a.counts]
+    older = core.on_older_pages(every)
+    days = [d.model_copy(update={"items": kept}) for d in every if (kept := [i for i in d.items if (d.day, i.n) not in older])]
+    counted = [a for a in answers if a.counts and (a.day, a.n) not in older]
+    before = [a.worth for a in answers if a.counts and (a.day, a.n) in older and a.worth != "declined"]
     said = [(a.family, a.worth) for a in counted]
     answered = {(a.day, a.n) for a in counted}
     # A no to all of it is a decline. An answer saved after it came with the marks in sight, and is not counted.
@@ -103,6 +119,7 @@ def report(self_dir: Path, now: datetime | None = None) -> list[str]:
            f"drawn on {len(days)} days: {total['drawn']}; lost to a failed or late turn, and not asked again: {total['lost']}; still open today: {total['open']}"]
     out += [f"  {f}: drawn {c['drawn']}, graded {c['graded']}, declined {c['declined']}, lost {c['lost']}" + (f", still open {c['open']}" if c["open"] else "")
             for f, c in fate.items() if c["drawn"]]
+    out.append(f"given on the first pages, which often listed nothing although records existed: {len(before)} ({_counts(before)}). Kept, and in no count here")
     out.append(f"answers changed or added after the old marks came back: {later} (the counts use the answer from before)")
     if bad:
         out.append(f"UNREAD: {bad} line(s) of the answers file could not be read")
@@ -116,6 +133,7 @@ def report(self_dir: Path, now: datetime | None = None) -> list[str]:
     looked = {"none": lambda a: a.lookups == 0, "one or more": lambda a: bool(a.lookups), "not known": lambda a: a.lookups is None}
     out += [f"  looked up before saving, {k}: {_counts(a.worth for a in graded if f(a))}" for k, f in looked.items()]
     out += marks_report(graded)
+    out += ends_report(graded, days)
     both = [a for a in graded if a.first_worth is not None]
     out.append(f"saved grade differs from the first one, before anything could be looked up: {sum(a.first_worth != a.worth for a in both)} of {len(both)}"
                + (f" ({len(graded) - len(both)} first answers named no single grade)" if len(both) < len(graded) else ""))
@@ -128,7 +146,7 @@ def report(self_dir: Path, now: datetime | None = None) -> list[str]:
         out.append(f"  {family}: {sum(c.values())}" + (" (" + ", ".join(f"{g} {c[g]}" for g in (*GRADES, "declined") if c[g]) + ")" if c else "")
                    + (f". May not be used by any chooser: {n} of {of} are {top}" if of >= ENOUGH_IN_A_FAMILY and n / of >= SAME_GRADE_LIMIT else ""))
     skipped = Counter()
-    for d in days:
+    for d in every:
         skipped.update(d.skipped)
     if skipped:
         out.append("passed over, no facts to show: " + ", ".join(f"{k} {v}" for k, v in sorted(skipped.items())))

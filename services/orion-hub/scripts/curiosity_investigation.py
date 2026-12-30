@@ -340,6 +340,8 @@ from orion.curiosity.self_question_pool import (
     pick_question,
     self_now_eligible,
 )
+from orion.curiosity.wonder_mine import MEETINGS_SQL, STANDS_SQL, mine_from_rows, positions_open
+from orion.curiosity.wonder_shown import stepping_back
 from orion.curiosity.outreach_prompt import build_outreach_composition_prompt
 from orion.curiosity.value import (
     ARM_REPLICA_ORDER,
@@ -4501,6 +4503,7 @@ class CuriosityInvestigation:
         except Exception as exc:  # noqa: BLE001
             logger.warning("curiosity_open_lived_questions_pool_failed err=%s", exc)
             return []
+        pool = await self._drop_stepped_back(pool, now=datetime.now(timezone.utc))
         # A question the door has not admitted is not offered either: offering it would let a sitting
         # answer it as self-inquiry, which the door exists to prevent.
         # lived.voice and showing.* are answered only in their own self-inquiry run, which shows the readout first.
@@ -5157,6 +5160,24 @@ class CuriosityInvestigation:
             kept.append(q)
         return kept
 
+    async def _stepped_back(self, *, now: Optional[datetime] = None) -> tuple[str, ...]:
+        """The old self-questions that a position Orion lived by took the place of (wonders design, W3). Their stored
+        answers stay. When the positions can not be read, none has stepped back."""
+        if not positions_open():
+            return ()
+        now = now or datetime.now(timezone.utc)
+        try:
+            async with self._pool_provider().acquire() as conn:
+                mine = mine_from_rows(await conn.fetch(STANDS_SQL), await conn.fetch(MEETINGS_SQL), now=now)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("curiosity_self_questions_step_back_unread err=%s", type(exc).__name__, exc_info=exc)
+            return ()
+        return stepping_back(mine)
+
+    async def _drop_stepped_back(self, pool: list, *, now: datetime) -> list:
+        back = await self._stepped_back(now=now)
+        return [q for q in pool if q.question_id not in back]
+
     # --- "Who am I now?" -----------------------------------------------------
     #
     # Spec: docs/superpowers/specs/2026-12-17-orion-evolving-self-design.md, Rev 11. A sitting is a durable run whose one
@@ -5382,7 +5403,7 @@ class CuriosityInvestigation:
         )
         if not await governor_supports_wonder_binding(gov_url):
             logger.info("wonder_skipped reason=governor_lacks_wonder_binding url=%s", gov_url)
-            return "governor_lacks_wonder_binding"
+            return await _mark("governor_lacks_wonder_binding")  # `dig wonder` says it; a refused start is no sitting row
 
         def _is_missing_relation(exc: Exception) -> bool:
             cls = type(exc).__name__
@@ -5494,7 +5515,7 @@ class CuriosityInvestigation:
                     "outcome_reason": "durable_dispatch_refused",
                 }
             )
-            return "dispatch_failed"
+            return await _mark("dispatch_failed")
         request = CuriosityTurnRequestV1(
             run_id=run_id,
             correlation_id=correlation_id,
@@ -5555,7 +5576,9 @@ class CuriosityInvestigation:
             outcome = "gave_up_waiting" if never_started else "failed"
             await pool.execute(
                 # What Orion finished stands, even when the run then failed: a position or page of theirs is not a failure.
-                "UPDATE wonder_sitting s SET finished_at = $2, outcome_reason = $4, outcome = CASE "
+                # The reason carries what last stopped it, so a hand that failed never reads as "nothing to think about".
+                "UPDATE wonder_sitting s SET finished_at = $2, "
+                "outcome_reason = left(concat_ws(' | ', $4::text, nullif(unreadable->>'last_stop', '')), 300), outcome = CASE "
                 "WHEN EXISTS (SELECT 1 FROM wonder_stand w WHERE w.sitting_id = s.sitting_id) THEN 'stand' "
                 "WHEN EXISTS (SELECT 1 FROM wonder_page p WHERE p.sitting_id = s.sitting_id) THEN 'page' ELSE $3 END "
                 "WHERE sitting_id = $1 AND outcome IS NULL",
@@ -5769,6 +5792,7 @@ class CuriosityInvestigation:
             )
         )
         pool = await self._drop_stepped_aside(pool, now=now)
+        pool = await self._drop_stepped_back(pool, now=now)
         # Pre-pick branch: one naming sitting instead of a pool question, when durable-runs has a
         # disposition due and Juniper's pinned floor is not overdue (spec section 1).
         packet = await self._choose_naming_packet(pool, now=now)
@@ -6912,10 +6936,11 @@ class CuriosityInvestigation:
 
     async def _current_gists_for_prompt(self) -> list[CurrentLivedGist]:
         states = await self._read_lived_gist_states()
+        back = await self._stepped_back()  # chat does not carry these, and this list says that it does
         out: list[CurrentLivedGist] = []
         for qid, st in (states or {}).items():
             row = st.get("gist_row")
-            if st.get("state") == GIST_STATE_CURRENT and row:
+            if st.get("state") == GIST_STATE_CURRENT and row and qid not in back:
                 out.append(CurrentLivedGist(
                     question_id=qid, gist_entry_id=str(row.get("entry_id") or ""),
                     gist=str(row.get("content") or "").strip(),
@@ -7010,6 +7035,7 @@ class CuriosityInvestigation:
         states = await self._read_lived_gist_states()
         if not states:
             return 0
+        skip = skip | set(await self._stepped_back())
         due = [
             (qid, st) for qid, st in states.items()
             if qid not in skip and st.get("answer") and st.get("state") not in (GIST_STATE_CURRENT, GIST_STATE_RETIRED)

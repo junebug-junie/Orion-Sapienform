@@ -133,6 +133,16 @@ EXPERIMENTS: tuple[Experiment, ...] = (
         "near a coin flip); padding held_back frames was rejected because filler tokens are themselves a treatment confound.",
     ),
     Experiment(
+        "prime_position_holdback",
+        ("services/orion-durable-runs/app/prime_positions.py:position_arm",),
+        {"prime_position_arm": ("arm", "salt")},
+        {},
+        "Whether Prime read the positions Orion has lived by in this thought (wonders test 3, built closed). The arm is a hash of the "
+        "thought's id and the row's own salt, and Orion's login has no right to the table at all. A hint is left: shown "
+        "words make the prompt longer, and llm_call_usage and bus_tract show sizes. At most 1,500 characters, about 375 tokens, against a mind_prime spread of 2,440 (2026-12-30): near a coin flip for "
+        "one thought alone. Neighbouring thoughts are alike in size, so what two in a row give away is not measured; owed before it opens.",
+    ),
+    Experiment(
         "now_shuffle",
         ("services/orion-durable-runs/app/main.py:temporal_self_now",),
         {},
@@ -204,9 +214,12 @@ EXPERIMENTS: tuple[Experiment, ...] = (
             "wonder_turn": (
                 "sitting_id", "n", "shown", "reply", "at",
             ),
+            "wonder_rival": (
+                "stand_id", "version", "rival", "holds", "because", "so", "served_model", "prompt_sha256", "material", "created_at",
+            ),
         },
         {},
-        "Wonder test 2 isolation (PR #5926 / PR #5994): positions, meetings, and turn words stay closed to "
+        "Wonder test 2 isolation (PR #5926 / PR #5994): positions, their rivals, meetings, and turn words stay closed to "
         "orion_readonly until test 2 reaches its threshold and config/wonder_test.json sets scores_opened true.",
     ),
     Experiment(
@@ -306,6 +319,7 @@ NOT_EXPERIMENTS: dict[str, tuple[str, ...]] = {
     ),
     "Spreads load or retries in time, or thins a cleanup.": (
         "orion/gpu_pool/shed_backoff.py:ShedBackoff.__init__",
+        "services/orion-hub/scripts/wonder_rivals.py:<module>",
         "services/orion-substrate-runtime/app/store.py:BiometricsSubstrateStore.save_receipt",
     ),
     "A null, a bootstrap or an interval inside a statistic. It treats nothing.": (
@@ -389,6 +403,7 @@ DRAW_USERS: dict[str, tuple[str, ...]] = {
     "holdback_arm": ("services/orion-durable-runs/app/personality_values.py:PersonalityValues.term",),
     "next_loss": ("orion/self_tests/store.py:_draw",),
     "night_seed": ("services/orion-prediction/app/town_hold.py:plan_night",),
+    "position_arm": ("services/orion-durable-runs/app/prime_positions.py:PrimePositionsDesk.for_prime",),
     "plan_night": ("services/orion-prediction/app/town_hold.py:TownHoldRunner._run_night",
                    "services/orion-prediction/app/town_hold.py:TownHoldRunner.preview",
                    "services/orion-prediction/app/town_hold.py:TownHoldRunner.start"),

@@ -1,6 +1,10 @@
 from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from orion.schemas.bus_traffic import BUS_TRAFFIC_ROLLUP_BUCKET_SEC
+
+from app.rate_rollup import DEFAULT_SILENCE_GAP_SEC
+
 
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(
@@ -57,8 +61,8 @@ class Settings(BaseSettings):
     MIRROR_GRAPH_INFLIGHT_LOG_INTERVAL_SEC: float = Field(default=30.0)
     MIRROR_GRAPH_LONG_RUNNING_THRESHOLD_SEC: float = Field(default=30.0)
     # Caps payload.steps[] processing per envelope -- a buggy/adversarial
-    # producer sending a huge steps array would otherwise stall the mirror's
-    # message loop for the full duration of writing that many edges
+    # producer sending a huge steps array would otherwise hold up the mirror's
+    # graph queue for the full duration of writing that many edges
     # sequentially (found in review). Real cognition traces have a handful
     # of steps; 200 is generous headroom, not a tuned real-world ceiling.
     MIRROR_GRAPH_MAX_VERB_STEPS: int = Field(default=200, ge=1)
@@ -68,6 +72,9 @@ class Settings(BaseSettings):
     # BusTrafficRollupV1 per closed bucket on orion:bus:traffic:rollup; orion-sql-writer
     # stores it in bus_traffic_rollup_5m. Independent of MIRROR_GRAPH_ENABLED.
     MIRROR_TRAFFIC_ROLLUP_ENABLED: bool = Field(default=True)
+    # Seconds without any message after which the mirror was not listening: the buckets on
+    # both sides are marked partial. A closed bucket waits this long before it is published.
+    MIRROR_SILENCE_GAP_SEC: float = Field(default=DEFAULT_SILENCE_GAP_SEC, gt=0.0, lt=BUS_TRAFFIC_ROLLUP_BUCKET_SEC)
 
     # Thought paths (mind atlas Patch 1, PR #4942). A segment is kept after one
     # cross-organ hop, closed after this many quiet seconds, and published as a

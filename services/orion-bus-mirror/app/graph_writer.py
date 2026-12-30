@@ -377,7 +377,7 @@ def extract_verb_step_facts(
     and wall-clock timestamps, this reads arbitrary nested payload fields):
     - ``steps`` is truncated to ``max_steps`` (real traces have a handful of
       steps; a buggy or adversarial producer sending thousands would
-      otherwise stall the mirror's message loop for the full duration of
+      otherwise hold up the mirror's graph queue for the full duration of
       writing that many edges sequentially -- the same O(N)-growth failure
       class this repo has hit before, just per-message instead of over time).
     - ``latency_ms`` must be finite (``math.isfinite``), not just numeric --

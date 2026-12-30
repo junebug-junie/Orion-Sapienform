@@ -255,6 +255,23 @@ services:
     - public.vision_scene_inventory
     - public.vision_unresolved
     - public.vision_visit_belief
+    scan_exempt:
+    - table: public.wonder_stand
+      at: orion/curiosity/wonder_mine.py:STANDS_SQL
+      why: closed. Not run while POSITIONS_OPEN is False (orion/curiosity/wonder_mine.py). The change that opens it moves this
+        table to reads, see scripts/sql/when_positions_open/grant_orion_cortex_exec_wonder_positions.sql
+    - table: public.wonder_thread
+      at: orion/curiosity/wonder_mine.py:STANDS_SQL
+      why: closed. Not run while POSITIONS_OPEN is False (orion/curiosity/wonder_mine.py). The change that opens it moves this
+        table to reads, see scripts/sql/when_positions_open/grant_orion_cortex_exec_wonder_positions.sql
+    - table: public.wonder_meeting
+      at: orion/curiosity/wonder_mine.py:MEETINGS_SQL
+      why: closed. Not run while POSITIONS_OPEN is False (orion/curiosity/wonder_mine.py). The change that opens it moves this
+        table to reads, see scripts/sql/when_positions_open/grant_orion_cortex_exec_wonder_positions.sql
+    - table: public.personality_choice
+      at: orion/curiosity/wonder_mine.py:MEETINGS_SQL
+      why: closed. Not run while POSITIONS_OPEN is False (orion/curiosity/wonder_mine.py). The change that opens it moves this
+        table to reads, see scripts/sql/when_positions_open/grant_orion_cortex_exec_wonder_positions.sql
     tables:
     - name: public.attention_salience_trace
       privileges: [INSERT, SELECT]
@@ -431,7 +448,10 @@ services:
     - public.scout_look
     - public.self_concept_history
     - public.self_now_sitting
+    - public.wonder_meeting
     - public.wonder_sitting
+    - public.wonder_stand
+    - public.wonder_thread
     - public.substrate_attention_broadcast_log
     - public.substrate_attention_frames
     - public.substrate_attention_schema
@@ -773,6 +793,9 @@ services:
     - name: public.prime_self_arm
       privileges: [INSERT, SELECT]
       ref: services/orion-durable-runs/app/prime_self.py
+    - name: public.prime_position_arm
+      privileges: [INSERT, SELECT]
+      ref: services/orion-durable-runs/app/prime_positions.py
     - name: public.intent_head_start
       privileges: [INSERT, SELECT]
       ref: services/orion-durable-runs/app/understanding_picture.py
@@ -1647,6 +1670,9 @@ services:
     - name: public.wonder_meeting
       privileges: [INSERT, UPDATE, SELECT]
       ref: orion/curiosity/wonder_sitting.py
+    - name: public.wonder_rival
+      privileges: [INSERT, SELECT]
+      ref: services/orion-hub/scripts/wonder_rivals.py
     - name: public.wonder_line_state
       privileges: [INSERT, UPDATE, SELECT]
       ref: orion/curiosity/wonder_sitting.py

@@ -1,0 +1,82 @@
+"""Who spoke a stored chat row, through which door, and how we know.
+
+Design: docs/superpowers/specs/2026-12-30-someone-else-is-here-design.md, "Said" (first of three pull requests).
+Set by code at the door, never guessed from the text. Columns on ``chat_history_log``: ``speaker``,
+``speaker_basis``, ``door``. A row without them is "not recorded" and reads as it did before they existed.
+
+Until the second pull request, no door has anybody else to say, so every person's row says ``juniper`` with basis
+``assumed``. The game page is the exception: a guest there never said they are Juniper, so that row says ``unknown``.
+
+``assumed`` alone does not take words away from Juniper: Hub has no login, so what she types is assumed as well.
+At the car it does (``words_are_junipers``): anyone may be standing there.
+"""
+
+from __future__ import annotations
+
+from typing import Any, Literal, Mapping, Optional
+
+from pydantic import BaseModel, ConfigDict
+
+SPEAKER_JUNIPER = "juniper"
+SPEAKER_ORION = "orion"
+SPEAKER_UNKNOWN = "unknown"
+
+Door = Literal["hub", "car", "reddit", "game", "town", "other"]
+SpeakerBasis = Literal["login", "said_so", "carrier_said", "orion_asked", "assumed", "none"]
+
+GAME_GUEST_SOURCE = "retro_guest"   # orion/regulation/juniper_turns.py GUEST_SOURCE is this same value
+CAR_VOICE_ORIGIN = "car_voice"      # services/orion-hub/scripts/explore_talk.py TURN_ORIGIN_CAR_VOICE
+CAR_CLOCK_ORIGIN = "car_clock"
+
+
+class SaidV1(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    speaker: str
+    speaker_basis: SpeakerBasis
+    door: Door
+
+
+def said_at_door(
+    *, source: Optional[str], prompt: Optional[str], turn_origin: Optional[str] = None,
+    client_meta: Optional[Mapping[str, Any]] = None,
+) -> SaidV1:
+    """The Said fields of a Hub chat row, from what the door knows. Pure."""
+    origin = str(turn_origin or "").strip()
+    meta = client_meta if isinstance(client_meta, Mapping) else {}
+    door: Door = "car" if origin in (CAR_VOICE_ORIGIN, CAR_CLOCK_ORIGIN) else "hub"
+    unasked = meta.get("unsolicited") is True or str(meta.get("unsolicited")).lower() == "true"
+    if origin == CAR_CLOCK_ORIGIN or unasked or not str(prompt or "").strip():
+        return SaidV1(speaker=SPEAKER_ORION, speaker_basis="none", door=door)     # Orion spoke first
+    if source == GAME_GUEST_SOURCE:
+        return SaidV1(speaker=SPEAKER_UNKNOWN, speaker_basis="none", door="game")
+    return SaidV1(speaker=SPEAKER_JUNIPER, speaker_basis="assumed", door=door)
+
+
+def speaker_is_juniper(speaker: Optional[str]) -> bool:
+    """Not recorded reads as Juniper: every row from before the columns was hers or excluded by another rule."""
+    return speaker is None or speaker == SPEAKER_JUNIPER
+
+
+def words_are_junipers(*, speaker: Optional[str], speaker_basis: Optional[str], door: Optional[str]) -> bool:
+    """May the row's prompt be kept as "Juniper said"? Stricter than who the turn is answered as: a clip from the
+    car whose speaker is only assumed is somebody's words, not known to be hers."""
+    return speaker_is_juniper(speaker) and not (door == "car" and speaker_basis in (None, "assumed", "none"))
+
+
+def speaker_is_juniper_sql(alias: str = "") -> str:
+    """``speaker_is_juniper`` over chat_history_log. ``alias``: the table's alias in the query, without the dot."""
+    p = f"{alias}." if alias else ""
+    return f"COALESCE({p}speaker, '{SPEAKER_JUNIPER}') = '{SPEAKER_JUNIPER}'"
+
+
+def words_are_junipers_sql(alias: str = "") -> str:
+    """``words_are_junipers`` over chat_history_log."""
+    p = f"{alias}." if alias else ""
+    return (f"({speaker_is_juniper_sql(alias)} AND NOT (COALESCE({p}door, '') = 'car' "
+            f"AND COALESCE({p}speaker_basis, 'none') IN ('assumed', 'none')))")
+
+
+__all__ = ["CAR_CLOCK_ORIGIN", "CAR_VOICE_ORIGIN", "Door", "GAME_GUEST_SOURCE", "SPEAKER_JUNIPER", "SPEAKER_ORION",
+           "SPEAKER_UNKNOWN", "SaidV1", "SpeakerBasis", "said_at_door", "speaker_is_juniper", "speaker_is_juniper_sql",
+           "words_are_junipers", "words_are_junipers_sql"]

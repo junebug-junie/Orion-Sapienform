@@ -7,7 +7,8 @@ own outreach, stamped ``client_meta.unsolicited = true``. Before this module the
 gate read ``max(created_at)`` over all rows, so Orion speaking reset Orion's own idle clock.
 
 The rule is structural, not a list of source labels: a turn is Juniper's when it carries a
-prompt and is not marked unsolicited. A new Hub surface needs no edit here.
+prompt, is not marked unsolicited, and its ``speaker`` is Juniper or was never recorded
+(orion/schemas/said.py). A new Hub surface needs no edit here.
 
 Used by orion-dream's idle gate (repair 1, spec R2) and by arousal E1 (spec R3).
 """
@@ -16,17 +17,26 @@ from __future__ import annotations
 
 from typing import Any, Mapping
 
+from orion.schemas.said import GAME_GUEST_SOURCE, speaker_is_juniper, speaker_is_juniper_sql
+
 # A guest's message from the game page's chat box (game company patch 3, services/orion-hub/scripts/
 # retro_commentary.py): it carries a prompt, but the person who typed it did not say they are Juniper. Its history row
 # has this source and its turn this chat_history_source; no reader of "Juniper spoke" may count it.
-GUEST_SOURCE = "retro_guest"
+GUEST_SOURCE = GAME_GUEST_SOURCE
 
-# SQL fragment over chat_history_log (prompt text, client_meta jsonb, source).
-JUNIPER_TURN_PREDICATE = (
-    "NULLIF(btrim(prompt), '') IS NOT NULL "
-    "AND COALESCE(client_meta->>'unsolicited', 'false') <> 'true' "
-    f"AND COALESCE(source, '') <> '{GUEST_SOURCE}'"
-)
+
+def juniper_turn_predicate(alias: str = "") -> str:
+    """SQL over chat_history_log (prompt, client_meta, source, speaker). ``alias``: the table's alias, without the dot."""
+    p = f"{alias}." if alias else ""
+    return (
+        f"NULLIF(btrim({p}prompt), '') IS NOT NULL "
+        f"AND COALESCE({p}client_meta->>'unsolicited', 'false') <> 'true' "
+        f"AND COALESCE({p}source, '') <> '{GUEST_SOURCE}' "
+        f"AND {speaker_is_juniper_sql(alias)}"
+    )
+
+
+JUNIPER_TURN_PREDICATE = juniper_turn_predicate()
 
 # chat_history_log.created_at is `timestamp without time zone` defaulted by the server's now(),
 # so compare against LOCALTIMESTAMP on the same server clock. NULL: no Juniper turn ever.
@@ -80,6 +90,8 @@ def is_juniper_turn(payload: Mapping[str, Any] | None) -> bool:
     """The same rule for a ``chat.history.turn`` bus payload (``ChatHistoryTurnV1`` dict)."""
     if not payload or payload.get("source") == GUEST_SOURCE:
         return False
+    if not speaker_is_juniper(payload.get("speaker")):
+        return False
     prompt = payload.get("prompt")
     if not isinstance(prompt, str) or not prompt.strip():
         return False
@@ -89,4 +101,4 @@ def is_juniper_turn(payload: Mapping[str, Any] | None) -> bool:
 
 
 __all__ = ["GUEST_SOURCE", "JUNIPER_IDLE_MINUTES_SQL", "JUNIPER_INGRESS_PREDICATE", "SMOKE_SURFACE", "JUNIPER_TURN_PREDICATE", "is_browser_surface_turn",
-           "is_juniper_turn"]
+           "is_juniper_turn", "juniper_turn_predicate"]

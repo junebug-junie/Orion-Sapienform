@@ -11,7 +11,7 @@
 -- Writer: orion-durable-runs (POST /prime/choice-value, orion/prime/values.py PrimeChoiceValueV1). Reader: dig values (orion_readonly).
 -- While the table or its grants are missing, orion-durable-runs starts and runs as before, the post answers 503, and no thought is affected.
 --
--- Additive only, so the post-pull step applies it. It needs nothing another file makes.
+-- Additive only, so the post-pull step applies it. It needs nothing another file makes. No index: about 20 rows a day, read by hand.
 -- Then the read grant: scripts/sql/2026-12-30_grant_orion_readonly_prime_choice_value.sql
 -- Safe to run again. Rollback: manual_migration_prime_choice_value_v1_rollback.sql.
 
@@ -33,6 +33,5 @@ CREATE TABLE IF NOT EXISTS prime_choice_value (
     CONSTRAINT prime_choice_value_reason_ck CHECK ((status IN ('unreadable', 'no_answer')) = (reason IS NOT NULL)),
     CONSTRAINT prime_choice_value_version_ck CHECK (status = 'no_answer' OR text_version IS NOT NULL)
 );
-CREATE INDEX IF NOT EXISTS idx_prime_choice_value_thought_at ON prime_choice_value (thought_at);
 
 COMMIT;

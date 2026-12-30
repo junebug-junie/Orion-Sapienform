@@ -133,11 +133,6 @@ DECLARED_WRITERS: dict[str, tuple[Optional[str], str]] = {
         "app/prime_loop.py posts one per Prime thought as plain JSON to POST /prime/thought-attention on "
         "orion-durable-runs, which validates and stores it (app/prime_thought_attention.py)",
     ),
-    "orion.prime.values:PrimeChoiceValueV1": (
-        "orion-mind",
-        "app/prime_values_side.py posts one per Prime thought that made a choice as plain JSON to POST /prime/choice-value on "
-        "orion-durable-runs, which validates and stores it (app/prime_choice_value.py)",
-    ),
     "orion.memory_graph.dto:SuggestDraftV1": (
         "orion-memory-consolidation",
         "validates the LLM draft, insert_pending_draft() stores it; hub routes validate it back",

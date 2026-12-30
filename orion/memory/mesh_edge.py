@@ -131,7 +131,10 @@ THREAD_WORDS_SQL = (
     "UNION SELECT quote FROM chat_thread_move WHERE quote IS NOT NULL "
     "UNION SELECT raw_answer FROM chat_thread_keep WHERE raw_answer IS NOT NULL "
     "UNION SELECT dropped::text FROM chat_thread_keep WHERE dropped IS NOT NULL "
-    "UNION SELECT refused::text FROM chat_thread_night WHERE refused IS NOT NULL"
+    # The reasons on a night that did not run are the clock's own words, not a chat's.
+    "UNION SELECT refused::text FROM chat_thread_night WHERE refused IS NOT NULL AND outcome <> 'not_run' "
+    # The words a cause rests on, copied out of a message into the telling.
+    "UNION SELECT s->'cause'->>'quote' FROM chat_thread_telling t, jsonb_array_elements(t.story) s WHERE s->'cause'->>'quote' IS NOT NULL"
 )
 # A topic counts whole, from three words up. On 1,293 real comments by Orion's two GitHub accounts (2026-12-24), three words
 # up held none; two words held dozens ("curiosity run", "the ledger"), nearly all about the code.
@@ -446,7 +449,9 @@ _JSON_STRING = re.compile(r'"((?:[^"\\]|\\.)*)(?:"|$)', re.S)
 
 # Fields of a saved model answer that hold a name made by code. "models/some-model-9b.gguf" folds to six words, and Orion writes such names on
 # GitHub: 19 of 3,843 of their comments were refused for that alone (orion/memory/evals/thread_words_refusal_eval.py).
-_CODE_FIELD = re.compile(r"^(?:(?:\w+_)?model|route|prompt_version|(?:\w+_)?ids?)$")
+# ``reason``: why code refused something ("a_cause_in_the_gist_after_a_cut"). It is the field that is left out, never a word for its looks: a
+# handle or a message of one word looks the same.
+_CODE_FIELD = re.compile(r"^(?:(?:\w+_)?model|route|prompt_version|reason|(?:\w+_)?ids?)$")
 
 
 def spoken_parts(text: str) -> List[str]:

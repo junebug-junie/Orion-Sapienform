@@ -201,13 +201,14 @@ organs:
     # Stance arc cites (patch 7d): PR field notes and every reminiscence hop. When their stance cites a day arc, the experiences behind it
     # count as memory's use (shown rows reader_organ=memory, run ref thought_decision:<corr>).
     stance_workflows: [pr_field_note, reminiscence]
-    temporal_sources: [memory_episode, consolidation_window_close, body_change_review]
+    # thread_night: one night of looking back over a day of talk (conversation threads). Its workflow does not read the now: its evidence is that day's chat.
+    temporal_sources: [memory_episode, consolidation_window_close, body_change_review, thread_night]
     families: [memory.consolidation, memory.use_reading, memory.threads, orion.memory_hold, durable.reminiscence, actions.journal, durable.journal_compose, compactor.digest,
                topic_foundry.run, concept_induction, durable.pr_field_note]
-    workflows: [memory.episode_distill, journal.compose, reminiscence.episode, compactor.digest, pr.field_note, pr.review_brief]
+    workflows: [memory.episode_distill, memory.thread_night, journal.compose, reminiscence.episode, compactor.digest, pr.field_note, pr.review_brief]
     # Living memory build 1 (2026-12-25): a hold (dig hold / letgo) and a void of a false mark (dig unmark) are Orion's choices, filed as the act orion.memory_hold. A use
     # reading is a measurement of a finished reply, not an experience: it has no temporal source, and never enters the now.
-    # memory.threads (2026-12-29) sorts a chat turn that is already chat's experience (chat_turn). It adds none of its own. Hub shows the open ones to Orion in Juniper's own chat turns.
+    # memory.threads (2026-12-29) sorts a chat turn that is already chat's experience (chat_turn). It adds none of its own. Hub shows the open ones to Orion in Juniper's own chat turns. The night (thread_night) and recall read them.
     channels: ["orion:signals:memory_consolidation", "orion:memory:use_reading", "orion:dig:memory_hold", "orion:dig:memory_mark_void", "orion:dig:recollect"]
     # orion:dig:recollect (2026-12-29): Orion corrects a conversation thread (dig recollect fix). It corrects a record, like dig want:touch;
     # it is no experience of its own, so it has no temporal source.
@@ -606,5 +607,6 @@ chronology:
     reverie_question: {category: point_receipt, why: "single reverie question (multi-step reverie chains retired 2026-11-24); investigated questions make curiosity arcs"}
     rhythm_measure: {category: point_receipt, why: "daily clock-rate census receipt"}
     room_arrival: {category: point_receipt, why: "debounced arrival point event; the room stay itself already makes a company arc"}
+    thread_night: {category: point_receipt, why: "receipt that one night looked back over a day of talk; the threads themselves are in chat_thread"}
     understanding_version: {category: standing_state, why: "standing picture revision in Understanding (Mind design Rule 10: no second list in Temporal Self)"}
     wonder_sitting: {category: deferred_arc, since: 2026-12-27, until: 2027-02-28, as_of: 2026-12-28, why: "0 wonder_sitting rows live so far; deferred until a first sitting row lands (matching unproven_acts.durable.wonder; Orion PR #6015 review)"}

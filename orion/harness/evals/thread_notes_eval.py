@@ -49,7 +49,7 @@ SITUATION = "Situation: Tuesday, 14:10. Walkway rhythm: no person matched yet to
 def _shown(title: str, words: str) -> str:
     """A block with one doubted thread, from the renderer that the Hub uses."""
     moves = [move("opens", title, at(0), "t0", "invented"), move("doubts", title, at(4.5), "t1", words)]
-    return render_block(fold(moves, at(5), [thread(title, title)]).values(), Kept(at(4.6)), at(5)).text
+    return render_block(fold(moves, at(5), [thread(title, title)]).values(), [], Kept(at(4.6)), at(5)).text
 
 
 RIGHT, WRONG = _shown("The dog's limp", "it is his back left leg"), _shown("The dog's limp", "it is his front right leg")

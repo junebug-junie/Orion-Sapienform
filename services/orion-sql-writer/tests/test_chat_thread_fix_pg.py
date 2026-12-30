@@ -32,7 +32,7 @@ from orion.core.bus.bus_schemas import BaseEnvelope, ServiceRef  # noqa: E402
 from orion.dig import recollect as R  # noqa: E402
 from orion.memory.threads.fold import move_id_for  # noqa: E402
 from orion.memory.threads.store import LOCK_SQL, insert_sql, params  # noqa: E402
-from orion.schemas.chat_thread import ChatThreadV1, ThreadFixV1, ThreadMoveV1  # noqa: E402
+from orion.schemas.chat_thread import ChatThreadV1, ThreadFixV1, ThreadMoveV1, ThreadTellingV1  # noqa: E402
 
 PG = os.getenv("ORION_TEST_PG_URI", "")
 pg = pytest.mark.skipif(not PG, reason="ORION_TEST_PG_URI not set (throwaway Postgres only)")
@@ -98,7 +98,8 @@ class World:
 
         kwargs.setdefault("publish", through_the_bus)
         kwargs.setdefault("sleep", lambda s: None)
-        return "\n".join(R.run(["fix", *args, "--because", SECRET], self, now=DAY + timedelta(hours=2), **kwargs)[1].lines)
+        now = DAY + timedelta(hours=kwargs.pop("hours", 2))
+        return "\n".join(R.run(["fix", *args, "--because", SECRET], self, now=now, **kwargs)[1].lines)
 
     def state(self):
         return R.load(self, DAY + timedelta(hours=3)).states
@@ -176,6 +177,66 @@ def test_a_split_and_a_part_of_no_thread_are_saved_and_read_back(world):
     world.fix("none", "stands", "--half", "orion", "--message", "m1")
     assert world.one("SELECT thread_id, right_place, side FROM chat_thread_move WHERE kind = 'stands'") == (None, "none", "orion")
     assert "The dog" in "\n".join(R.run(["list"], world, now=DAY)[1].lines) and CHAIN in "\n".join(R.run(["messages", "d0600000"], world, now=DAY)[1].lines)
+
+
+def a_telling(version, hours, gist, story):
+    return ThreadTellingV1(thread_id=DOG, version=version, title="The dog", gist=gist, why_now="first" if version == 1 else "corrected", created_at=DAY + timedelta(hours=hours),
+                           story=[{"id": "s1", "text": story, "messages": [{"id": "m1", "side": "juniper"}], "basis": "said"}])
+
+
+@pg
+def test_a_cut_cause_again_and_what_changed_go_from_the_command_to_the_tables_and_back(world):
+    from sqlalchemy import text
+
+    def told(t):
+        with world.engine.begin() as c:
+            c.exec_driver_sql(LOCK_SQL)
+            c.execute(text(insert_sql(ThreadTellingV1, named=True)), params(t, text=True))
+            if t.version > 1:       # the note the night leaves
+                ref = f"telling:{t.version}"
+                c.execute(text(insert_sql(ThreadMoveV1, named=True)), params(ThreadMoveV1(
+                    move_id=move_id_for(None, None, "asks", ref, DOG), thread_id=DOG, kind="asks", owed_by="orion", source_ref=ref, made_by="night", said_at=t.created_at,
+                    created_at=t.created_at), text=True))
+
+    def opened():
+        return "\n".join(R.run(["open", "d0600000"], world, now=DAY + timedelta(hours=4))[1].lines)
+
+    told(a_telling(1, 1, "The dog limps because of the bike.", "The dog limps because of the bike chain."))
+    assert "because of the bike" in opened()
+    limp, wrong = str(LIMP.move_id)[:8], str(WRONG.move_id)[:8]
+    assert world.fix("d0600000", "cut-cause", limp, wrong, "--message", "m1").startswith("saved: cut the cause between")
+    assert world.one("SELECT made_by, made_in_turn, because, turn_id, responds_to, other_move, by_model FROM chat_thread_move WHERE kind = 'cut_cause'") == (
+        "orion", TURN, SECRET, "m1", LIMP.move_id, WRONG.move_id, None)
+    assert "because of the bike" not in opened() and "is revised" in opened()
+    with pytest.raises(R.RecollectError, match="cut already"):
+        world.fix("d0600000", "cut-cause", wrong, limp, "--message", "m1")
+
+    assert world.fix("d0600000", "again").startswith("saved: the next night tells")
+    with pytest.raises(R.RecollectError, match="asked for that already"):
+        world.fix("d0600000", "again")
+    with pytest.raises(R.RecollectError, match="not told again"):
+        world.fix("d0600000", "changed")
+
+    told(a_telling(2, 3, "The dog had a limp.", "Juniper said that the dog limps."))
+    assert "what changed: not written yet" in opened() and "The dog had a limp." in opened() and "because of the bike" not in opened()
+    assert world.fix("d0600000", "changed", hours=4).startswith("saved: what is different")
+    assert "what changed, in your words" in opened() and "not written yet" not in opened()
+    assert world.one("SELECT count(*), count(by_model), min(source_ref) FROM chat_thread_move WHERE kind = 'changed'") == (1, 0, "telling:2")
+    assert world.one("SELECT count(*), count(DISTINCT fix_id) FROM chat_thread_move WHERE made_by = 'orion'") == (3, 3) and world.one("SELECT count(*) FROM bus_fallback_log") == (0,)
+
+
+@pg
+@pytest.mark.parametrize("words", [("cut-cause", "LIMP", "WRONG", "--message", "m1"), ("again",)])
+def test_a_fix_about_a_telling_needs_a_turn_and_says_saved_only_when_the_row_is_there(world, monkeypatch, words):
+    ids = {"LIMP": str(LIMP.move_id)[:8], "WRONG": str(WRONG.move_id)[:8]}
+    words = [ids.get(w, w) for w in words]
+    before = world.one(COUNT)
+    with pytest.raises(R.RecollectError, match="could not confirm it: 0 of 1 row"):
+        world.fix("d0600000", *words, publish=lambda fix: None)
+    monkeypatch.setenv("ORION_TURN_CORRELATION_ID", "")
+    with pytest.raises(R.RecollectError, match="only inside one of Orion's turns"):
+        world.fix("d0600000", *words)
+    assert world.one(COUNT) == before
 
 
 @pg

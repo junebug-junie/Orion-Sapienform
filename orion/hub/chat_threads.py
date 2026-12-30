@@ -14,9 +14,10 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Mapping, Optional
 
 from orion.memory.threads.block import READ_BACK, ThreadsBlock, kept_from_rows, render_block, unread_block
+from orion.memory.threads.checks import cut_pairs
 from orion.memory.threads.fold import TELLING_REF, fold
 from orion.memory.threads.source import NOT_HERS, OTHER_SESSIONS
-from orion.memory.threads.store import from_row
+from orion.memory.threads.store import columns, from_row
 from orion.regulation.juniper_turns import is_browser_surface_turn
 from orion.schemas.chat_thread import ChatThreadV1, ThreadMoveV1
 
@@ -79,6 +80,12 @@ SELECT move_id, seq, thread_id, kind, turn_id, side, quote, owed_by, closes, res
        source_ref, because, made_by, made_in_turn, fix_id, right_place, said_at, created_at
 FROM chat_thread_move WHERE thread_id = ANY($1::uuid[]) LIMIT {MOST_MOVES + 1}
 """
+# Every fix of Orion's and the two ends of each cut cause, however old. A cause can be cut in a thread nobody touched since, while another
+# thread that rests on the same two messages still says it in its title.
+FIXES_SQL = f"""
+SELECT {', '.join(columns(ThreadMoveV1))}, seq FROM chat_thread_move
+WHERE made_by = 'orion' OR move_id IN (SELECT unnest(ARRAY[responds_to, other_move]) FROM chat_thread_move WHERE kind = 'cut_cause') ORDER BY seq
+"""
 # Counted from the saved chat, never from keep rows alone: a keeper that was never woken leaves none. A message that nothing answered is
 # counted whatever its path says: the Hub sets that to "live" when it gives the message up.
 HEALTH_SQL = """
@@ -130,6 +137,7 @@ async def _read(pool: Any, now: datetime) -> ThreadsBlock:
         ids = picked["ids"] or []
         threads = await conn.fetch(THREADS_SQL, ids)
         moves = await conn.fetch(MOVES_SQL, ids)
+        fixes = await conn.fetch(FIXES_SQL)
         saved = await conn.fetch(HEALTH_SQL, now - READ_BACK, now - UNSAVED_AFTER)
         missed = (await conn.fetch(MISSED_SQL, now - READ_BACK))[0]["n"]
 
@@ -138,7 +146,8 @@ async def _read(pool: Any, now: datetime) -> ThreadsBlock:
 
     def build() -> ThreadsBlock:
         states = fold([from_row(ThreadMoveV1, r) for r in moves], now, [from_row(ChatThreadV1, r) for r in threads])
-        return render_block(states.values(), replace(kept_from_rows([dict(r) for r in saved], now), never_read=missed), now, not_read=picked["not_read"])
+        return render_block(states.values(), cut_pairs(from_row(ThreadMoveV1, r) for r in fixes), replace(kept_from_rows([dict(r) for r in saved], now), never_read=missed), now,
+                            not_read=picked["not_read"])
 
     return await asyncio.to_thread(build)
 

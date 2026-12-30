@@ -322,6 +322,8 @@ orion.dig recollect fix <thread> <what> --because "..." --message <id>
 
 ### 8. Remembering later
 
+This goes on last: after the first night by hand, a week of tellings read on the private page, and a bar tuned on them (added 2026-12-29).
+
 When a message is about the past, recall searches the current tellings by meaning and by words, beside the search it does now. At most 2 threads come back, in at most 900 characters. Each shows its gist or story, its dates, what is still owed, and any doubt.
 
 One-claim memories stay as they are. Each stores the message it quotes, so code can say which thread it belongs to, with no model. When a memory and its thread both win, the memory is shown under the thread, once.
@@ -458,7 +460,7 @@ chat_thread_night(                    -- one row per day looked back over
 - **Receipt:** three new fields on `HarnessRunV1`: thread ids, block hash and health.
 - **Model call:** the keeper gets its own cortex verb, like the turn judge's `memory_turn_classify.yaml`.
 - **Leak guard:** titles, quotes, reasons and tellings join `GUARD_MEMORY_SQL` in `orion/memory/mesh_edge.py`. The order matters: tables first, then the grant for every role that runs the guard, then the query. If the guard cannot read a table it refuses every outbound post. The guard skips text under 6 words, so a short title alone is not protected.
-- **Integration gate (Patch 3):** the night pass is a new durable workflow, so it needs an entry in `config/integration/organs.yaml`. It writes one experience to `temporal_self_event`, that Orion looked back over the day and how many threads were told, with no chat words in it. It reads `/temporal-self/now` before it starts.
+- **Integration gate (Patch 3):** the night pass is a new durable workflow, so it needs an entry in `config/integration/organs.yaml`. It writes one experience to `temporal_self_event`, that Orion looked back over the day and how many threads were told, with no chat words in it, and only when it read at least one message. **Changed in the build (2026-12-29): it does not read `/temporal-self/now`.** Its evidence is the chat of one day that is over. The now would add how Orion is tonight to a memory of yesterday, and a missed day can be a week old. `config/integration/organs.yaml` says the same at `thread_night`.
 - **Read access for Orion:** a named-column grant, after the blind-list check.
 - **Settings:** `CHAT_THREADS_KEEP_ENABLED`, `CHAT_THREADS_BLOCK_ENABLED` and `CHAT_THREADS_NIGHT_ENABLED`, shipped off (changed after Orion's first review of PR #6036: each goes on in its own step, with Juniper's yes), in `.env_example`, local `.env` and compose together.
 

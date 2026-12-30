@@ -11,8 +11,10 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any, Iterable, Literal, Mapping, Optional, Sequence
 
+from orion.memory.threads.checks import CutPair, Cuts
 from orion.memory.threads.fold import Owed, ThreadState
 from orion.memory.threads.keeper import by_need
+from orion.memory.threads.retell import cuts_of, title_of
 from orion.memory.threads.source import OTHER_SESSIONS, TZ, is_juniper_chat, local_day
 
 BLOCK_THREADS = 6
@@ -106,18 +108,25 @@ def _first_line(kept: Kept, open_threads: int, now: datetime) -> tuple[str, Heal
     return f"{BLOCK_HEAD} ({said})", health
 
 
-def _owed(o: Owed, now: datetime, quote_chars: int = QUOTE_CHARS) -> str:
+CUT_WORDS = "in words that may say a cause you cut"      # stands for a quote. No code can tell which cause a "because" means
+
+
+def _cut_words(quote_chars: int) -> str:
+    return CUT_WORDS + (" (recollect open shows them)" if quote_chars >= 50 else "")
+
+
+def _owed(o: Owed, cuts: Cuts, now: datetime, quote_chars: int = QUOTE_CHARS) -> str:
     if o.kind == "stands":
         return "You kept your memory of it after a doubt. You have not told Juniper that yet."
     if o.about_a_telling:
-        return "You have not said yet what is different in its last telling."
+        return "You have not said yet what is different in its last telling (recollect fix ... changed)."
     who = {"juniper": "Juniper owes you", "orion": "You owe Juniper"}.get(o.by, "Somebody else owes")
     what = "an answer" if o.kind == "asks" else "a yes or no"
     again = f", asked again {_some(o.asked_again, 'time')}" if o.asked_again else ""
-    return f'{who} {what} since {_at(o.since, now)}{again}: "{_cut(o.quote, quote_chars)}"'
+    return f"{who} {what} since {_at(o.since, now)}{again}" + (f", asked {_cut_words(quote_chars)}." if cuts.in_words(str(o.quote)) else f': "{_cut(o.quote, quote_chars)}"')
 
 
-def _doubt(state: ThreadState, now: datetime, quote_chars: int = QUOTE_CHARS) -> str:
+def _doubt(state: ThreadState, cuts: Cuts, now: datetime, quote_chars: int = QUOTE_CHARS) -> str:
     open_ones = {d for d, _ in state.doubts}
     last = next((m for m in reversed(state.moves) if m.move_id in open_ones), None)
     if last is None:
@@ -125,23 +134,24 @@ def _doubt(state: ThreadState, now: datetime, quote_chars: int = QUOTE_CHARS) ->
     who = {"juniper": "Juniper said", "orion": "you said"}.get(last.side or "", "")
     if last.made_by == "night" or not who:
         return "IN DOUBT: your look back at night found a part that may not belong here."
-    return f'IN DOUBT: {who} "{_cut(last.quote, quote_chars)}"'
+    return f"IN DOUBT: {who} so, {_cut_words(quote_chars)}." if cuts.in_words(str(last.quote)) else f'IN DOUBT: {who} "{_cut(last.quote, quote_chars)}"'
 
 
-def _line(state: ThreadState, owed: Sequence[Owed], now: datetime, limit: int = LINE_CHARS, must: Optional[Owed] = None) -> str:
+def _line(state: ThreadState, owed: Sequence[Owed], cuts: Sequence[CutPair], now: datetime, limit: int = LINE_CHARS, must: Optional[Owed] = None) -> str:
     """``must`` is the question this thread has its place for, so it is said whatever else has to go."""
     line = ""
     for size in SIZES:
-        line = _line_of(state, owed, now, limit, must, *size)
+        line = _line_of(state, owed, cuts, now, limit, must, *size)
         if len(line) <= limit:
             break
     return line
 
 
-def _line_of(state: ThreadState, owed: Sequence[Owed], now: datetime, limit: int, must: Optional[Owed], title_chars: int, quote_chars: int, counted: bool) -> str:
-    parts = [f"- {_cut(state.title, title_chars)} [{str(state.thread_id)[:8]}]."]
+def _line_of(state: ThreadState, owed: Sequence[Owed], cuts: Sequence[CutPair], now: datetime, limit: int, must: Optional[Owed], title_chars: int, quote_chars: int,
+             counted: bool) -> str:
+    parts, mine = [f"- {_cut(title_of(state, cuts), title_chars)} [{str(state.thread_id)[:8]}]."], cuts_of(state, cuts)
     if state.in_doubt:
-        parts.append(_doubt(state, now, quote_chars))
+        parts.append(_doubt(state, mine, now, quote_chars))
     # That question first, then what Orion owes, then the oldest. A line that would run long says how many more there are.
     ordered = sorted(owed, key=lambda o: (o is not must, o.by != "orion", o.since))
     tail = f"Open since {_at(state.opened_at, now)}, last touched {_at(state.last_touched, now)}."
@@ -152,7 +162,7 @@ def _line_of(state: ThreadState, owed: Sequence[Owed], now: datetime, limit: int
         tail += f" {said[0].upper()}{said[1:]}."
     left = len(ordered)
     for o in ordered:
-        said = _owed(o, now, quote_chars)
+        said = _owed(o, mine, now, quote_chars)
         if o is not must and len(" ".join([*parts, said, tail])) > limit - 20:
             break
         parts.append(said)
@@ -182,10 +192,11 @@ def _places(ranked: Sequence[ThreadState]) -> list[int]:
     return list(dict.fromkeys([*first, *range(min(1, len(ranked))), *last, *range(len(ranked))]))
 
 
-def render_block(states: Iterable[ThreadState], kept: Kept, now: datetime, *, not_read: int = 0) -> ThreadsBlock:
+def render_block(states: Iterable[ThreadState], cuts: Sequence[CutPair], kept: Kept, now: datetime, *, not_read: int = 0) -> ThreadsBlock:
     """At most 6 threads and 1,200 characters: a doubt first, then what Orion owes, then what is owed to them, then the newest.
     That is the order on the page. Who gets a place is another matter (``_places``): old doubts must not push out what she talks about now.
-    What does not fit is counted on the last line, and so is ``not_read``: older threads that were not looked at for this turn."""
+    What does not fit is counted on the last line, and so is ``not_read``: older threads that were not looked at for this turn.
+    ``cuts`` is every cause Orion has cut, in any thread: no title may still say one, and a quote that does is shown without its words."""
     states = list(states)
     # One question about a telling at a time, the newest. It may sit on a thread that rests.
     asked = sorted(((o.since, str(s.thread_id)) for s in states for o in s.owed if o.about_a_telling and s.standing != "not_kept"), reverse=True)
@@ -212,7 +223,7 @@ def render_block(states: Iterable[ThreadState], kept: Kept, now: datetime, *, no
     question = _newest_question(shown_first)
     chosen: dict[int, str] = {}      # place on the page -> its line
     for n in _places(shown_first):
-        more = {**chosen, n: _line(shown_first[n], owed(shown_first[n]), now, limit, question[1] if question and question[0] == n else None)}
+        more = {**chosen, n: _line(shown_first[n], owed(shown_first[n]), cuts, now, limit, question[1] if question and question[0] == n else None)}
         if len(more) > BLOCK_THREADS or len("\n".join([first, *more.values(), *last_line(len(shown_first) - len(more))])) > BLOCK_CHARS:
             break
         chosen = more

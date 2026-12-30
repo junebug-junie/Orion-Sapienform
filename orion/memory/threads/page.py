@@ -13,9 +13,10 @@ from datetime import date
 from html import escape
 from typing import Sequence
 
-from orion.memory.threads.checks import Turn
+from orion.memory.threads.checks import Turn, cut_pairs
 from orion.memory.threads.fold import ThreadState
 from orion.memory.threads.replay import World
+from orion.memory.threads.retell import current, title_of
 from orion.memory.threads.source import TZ
 
 COLOURS = 8
@@ -67,8 +68,9 @@ def _states(world: World) -> list[ThreadState]:
 
 def _way(world: World, name: str, hidden: bool) -> str:
     states = _states(world)
-    told = {s.thread_id: next((world.tellings[i][-1] for i in (s.thread_id, *s.joined) if world.tellings.get(i)), None) for s in states}
-    title = {s.thread_id: (told[s.thread_id].title if told[s.thread_id] else s.title) for s in states}
+    cuts = cut_pairs(world.moves)
+    now_told = {s.thread_id: current(s, world.tellings, world.moves, cuts=cuts) for s in states}
+    title = {s.thread_id: (t.title if (t := now_told[s.thread_id].telling) else title_of(s, cuts)) for s in states}
     colour = {s.thread_id: f"--c:var(--c{n % COLOURS})" for n, s in enumerate(states)}
     on = {t: [s for s in states if any(m.turn_id == t for m in s.moves)] for t in world.turns}
     number = {s.thread_id: str(n) for n, s in enumerate(states)}
@@ -82,9 +84,10 @@ def _way(world: World, name: str, hidden: bool) -> str:
                         f'<div class="text"><div class="time">{t.said_at.astimezone(TZ):%H:%M}</div>{tags}{halves}</div></div>')
     stories = []
     for s in states:
-        telling = told[s.thread_id]
+        telling = now_told[s.thread_id].telling
         n = sum(1 for t in world.turns if s in on[t])
-        body = "<p class='soft'>No story was kept for this one.</p>"
+        body = ("<p class='soft'>Orion put something right since this was told, so the story is not shown until it is told again.</p>" if now_told[s.thread_id].revised
+                else "<p class='soft'>No story was kept for this one.</p>")
         if telling:
             lines = "".join(f'<li{" class=mine" if x.basis == "orion_reading" else ""}>{escape(x.text)}{" (Orion&#39;s own reading)" if x.basis == "orion_reading" else ""}</li>'
                             for x in telling.story)

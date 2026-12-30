@@ -135,3 +135,14 @@ def test_commission_state_is_accepted_by_real_writer_route():
     })
     values = event.model_dump(exclude={"schema_version"})
     assert model(**values).workflow == "exploration.commission"
+
+
+def test_thread_night_state_is_accepted_by_real_writer_route():
+    # Consumer side of the conversation threads' night: sql-writer must accept the new workflow value before orion-durable-runs starts one.
+    model, schema = MODEL_MAP["DurableRunStateSQL"]
+    event = schema.model_validate({
+        "run_id": "thread-night-2026-12-28", "workflow": "memory.thread_night", "thread_id": "thread-night-2026-12-28", "node": "finish",
+        "status": "completed", "correlation_id": "trace-tn", "detail": {"told": 2, "waiting": 0},
+    })
+    values = event.model_dump(exclude={"schema_version"})
+    assert model(**values).workflow == "memory.thread_night"

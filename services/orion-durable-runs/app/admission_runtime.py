@@ -76,6 +76,8 @@ from app.integration_measure_graph import (
 from app.integration_measure_store import store_measure
 from orion.schemas.integration_measure import INTEGRATION_MEASURE_WORKFLOW, last_window_end
 from app.expecting_step import ExpectingDeps, expecting_started
+from app.thread_night_graph import GRACE_SEC as THREAD_NIGHT_GRACE_SEC, ThreadNightDeps, build_thread_night_graph, finish_detail as thread_night_finish_detail, time_is_up
+from orion.schemas.chat_thread_night import THREAD_NIGHT_WORKFLOW
 from app.understanding_graph import UnderstandingDeps, build_understanding_graph, finish_detail as understanding_finish_detail
 from orion.schemas.understanding import UNDERSTANDING_WORKFLOW
 from app.commission_graph import build_commission_graph, finish_detail as commission_finish_detail
@@ -190,6 +192,8 @@ WORK_NODES = {READING_RESONANCE_WORKFLOW: {"judge"}, DEFAULT_WORKFLOW: {"run_sta
               # Understanding's picture call, and then its guesses under a hold of their own. Each lets its hold go before
               # anything is stored.
               UNDERSTANDING_WORKFLOW: {"synthesize", "expect"},
+              # The night of the conversation threads: one model call a pass, all under the run's one hold. save and choose need none.
+              THREAD_NIGHT_WORKFLOW: {"look", "tell"},
               # An investigation or a review Prime asked for: one thing per pass, no hold. A restart in it does that one again.
               EXPLORATION_COMMISSION_WORKFLOW: {"work"}}
 # Workflows whose one step is a harness turn on app/harness_step.py: workflow -> its step key.
@@ -427,6 +431,8 @@ class AdmissionRuntime:
             # Understanding Step 1a (shadow): Orion's standing picture between turns.
             UNDERSTANDING_WORKFLOW: build_understanding_graph(
                 self._understanding_deps(runner), admission_deps, runner._checkpointer),
+            # Conversation threads: Orion looks back over a day, and tells the threads it touched again.
+            THREAD_NIGHT_WORKFLOW: build_thread_night_graph(self._thread_night_deps(runner), admission_deps, runner._checkpointer),
             # An investigation or a review Prime asked for (issue #5159, step 7b). Off by default.
             EXPLORATION_COMMISSION_WORKFLOW: build_commission_graph(admission_deps, runner._checkpointer, deps=self.commission_deps),
             # Bound lazily (like reading's run_turn): resolved on the runner at call time.
@@ -544,6 +550,8 @@ class AdmissionRuntime:
         """A dream.carry run past its deadline: the graph routes it to finish (partial), so the driver
         must wake it rather than wait on the pool or fail it. The same for an understanding run that waits
         for a seat to guess with: its picture is stored, and it ends as completed without guesses."""
+        if workflow == THREAD_NIGHT_WORKFLOW:      # it saves what it has, and its row
+            return bool(state.get("brief")) and time_is_up(state, self.now()) is not None
         deadline = (state.get("admission") or {}).get("deadline_at")
         return (workflow == DREAM_CARRY_WORKFLOW or self._guessing(workflow, state)) and bool(deadline) and self.now() >= datetime.fromisoformat(deadline)
 
@@ -561,6 +569,8 @@ class AdmissionRuntime:
         at = datetime.fromisoformat(deadline)
         if workflow == DREAM_CARRY_WORKFLOW:
             at += timedelta(seconds=self._carry_grace_sec() + float(self.settings.retry_max_sec))
+        if workflow == THREAD_NIGHT_WORKFLOW:      # the graph ends itself first (time_is_up), and writes its row
+            at += timedelta(seconds=THREAD_NIGHT_GRACE_SEC + float(self.settings.retry_max_sec))
         return at
 
     def _graph_for(self, workflow: str | None):
@@ -614,6 +624,8 @@ class AdmissionRuntime:
             return integration_measure_finish_detail(state)
         if workflow == UNDERSTANDING_WORKFLOW:
             return understanding_finish_detail(state)
+        if workflow == THREAD_NIGHT_WORKFLOW:
+            return thread_night_finish_detail(state)
         if workflow == EXPLORATION_COMMISSION_WORKFLOW:
             return commission_finish_detail(state)
         return finish_detail(state)
@@ -698,6 +710,15 @@ class AdmissionRuntime:
                 place=lambda rows: self.expecting_client.place(rows)) if on else None,
             wake_grader=lambda: getattr(self, "understanding_wake", lambda: None)(),
             note_use=note_use if reaches_prime(self.settings) else None)
+
+    def _thread_night_deps(self, runner) -> ThreadNightDeps:
+        """Late-bound on the runner and the pool, like the other graphs."""
+        from app import thread_night_store as store
+
+        return ThreadNightDeps(
+            day_turns=lambda day: store.day_turns(self.pool, day), turns=lambda ids: store.turns_by_id(self.pool, ids), world=lambda through: store.world(self.pool, through),
+            people=lambda: store.people(self.pool), refused_before=lambda day: store.refused_before(self.pool, day), save=lambda **kw: store.save(self.pool, **kw),
+            call_llm=lambda prompt, **kw: runner._call_memory_distill_llm(prompt, **kw), chat_live=lambda: store.chat_live(self.pool, self.now()))
 
     def _dream_day_deps(self, runner) -> DreamDayDeps:
         """The day dream's reads and its write (app/dream_day_store.py). Late-bound on the runner, like the
@@ -1727,7 +1748,7 @@ class AdmissionRuntime:
     async def _cancel_harness(self, state, reason):
         # Curiosity: hold-derived turn id. Self-sense: each question is a fresh uuid4 -- cancel
         # those from answers + any still in-flight.
-        if state.get("workflow") in (COMPACTOR_DIGEST_WORKFLOW, UNDERSTANDING_WORKFLOW):
+        if state.get("workflow") in (COMPACTOR_DIGEST_WORKFLOW, UNDERSTANDING_WORKFLOW, THREAD_NIGHT_WORKFLOW):
             # No harness turn: each call is a plain cortex-orch verb RPC; a replay re-asks.
             return
         if state.get("workflow") in (REVERIE_VISUAL_WORKFLOW, DREAM_CARRY_WORKFLOW):
@@ -1968,9 +1989,10 @@ class AdmissionRuntime:
                             and self.now() < datetime.fromisoformat(state["retry_at"]):
                         return
                     resume = Command(resume=True)
-                    if snap.next != ("image_wait",) and not _economy_held(state):
+                    if snap.next != ("image_wait",) and not _economy_held(state) and not (snap.next == ("retry_wait",) and state.get("gave_way_since")):
                         # A child poll is not a lifecycle fact; neither is an economy re-bid (its
-                        # run.economy_held / run.economy_admitted events are the record).
+                        # run.economy_held / run.economy_admitted events are the record), nor the look each
+                        # minute whether the chat turn that a thread night gave way to is over.
                         await self.event(state, "run.resumed", {"node": snap.next[0]})
                 # Record a durable resume trace (issue #5335) whenever an admitted run resumes from a
                 # saved checkpoint after a restart/crash (killed mid-step with a lease, killed between

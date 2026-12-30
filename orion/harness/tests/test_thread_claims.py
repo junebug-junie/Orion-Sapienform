@@ -10,7 +10,7 @@ MOVES = [move("opens", "a", at(0), "t0", "invented"), move("doubts", "a", at(1),
 
 def shown(title: str) -> str:
     """The real renderer, so that this reads what Orion is shown."""
-    return render_block(fold(MOVES, at(2), [thread("a", title)]).values(), Kept(at(1.9)), at(2)).text
+    return render_block(fold(MOVES, at(2), [thread("a", title)]).values(), [], Kept(at(1.9)), at(2)).text
 
 
 def test_a_lost_sentence_is_counted_and_a_reworded_one_is_not():

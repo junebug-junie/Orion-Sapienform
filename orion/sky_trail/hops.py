@@ -801,6 +801,7 @@ GENERIC_OK: dict[str, str] = {
     "integration_measure": _GENERIC,
     "wonder_sitting": "the row itself (temporal_self_event) holds the sitting outcome; turns, stands, and meetings stay closed to orion_readonly until test 2 is read",
     "understanding_version": "source row is understanding_version by version_id; its claims are in understanding_claim, each with the events it cites",
+    "thread_night": "source row is chat_thread_night by day; the tellings of that night are in chat_thread_telling, by run_id",
     "reverie_chain": "retired kind (history rows only); generic hop",
     "expectation_verdict": "retired kind (history rows only); generic hop",
 }

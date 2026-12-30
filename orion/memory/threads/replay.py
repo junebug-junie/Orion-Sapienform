@@ -16,11 +16,12 @@ from datetime import date, datetime, timedelta, timezone
 from typing import Any, Callable, Iterable, Optional, Sequence
 from uuid import UUID, uuid5
 
-from orion.memory.threads.checks import Person, Turn, Unreadable
+from orion.memory.threads.checks import Person, Turn, Unreadable, cut_pairs
 from orion.memory.threads.embed import HostEmbed
 from orion.memory.threads.fold import RETURNS, ThreadState, fold, move_id_for
 from orion.memory.threads.keeper import Ask, CallFailed, Embed, Kept, NotAsked, Reply, find_older, keep_turn, prompt_again, prompt_version, sha
 from orion.memory.threads.night import LOOK_PROMPT, MAX_TOLD, Told, corrections_of, second_look, tell
+from orion.memory.threads.retell import with_titles
 from orion.memory.threads.source import day_bounds, local_day
 from orion.schemas.chat_thread import ChatThreadV1, ThreadKeepV1, ThreadMoveV1, ThreadNightV1, ThreadTellingV1
 
@@ -57,7 +58,7 @@ class World:
         return len(self.moves) - before
 
     def states(self, now: datetime) -> dict[UUID, ThreadState]:
-        return fold(self.moves, now, self.threads)
+        return with_titles(fold(self.moves, now, self.threads), self.moves)
 
     def rows(self) -> dict[str, ThreadKeepV1]:
         return {k.turn_id: k for k in self.keeps}
@@ -136,7 +137,7 @@ def night(world: World, day: date, today: Sequence[Turn], ask: Ask, people: Sequ
     for state in touched[:MAX_TOLD]:
         earlier = [t for i in (state.thread_id, *state.joined) for t in world.tellings.get(i, [])]
         got: Told = tell(state, list(world.turns.values()), corrections_of(state, world.moves), sorted(earlier, key=lambda t: t.created_at), ask, people=people,
-                         run_id=run_id, now=lambda: at)
+                         run_id=run_id, cuts=cut_pairs(world.moves), now=lambda: at)
         world.relabelled.update(got.relabelled)
         world.tell_ms.append(got.latency_ms)
         ms += got.latency_ms

@@ -7,6 +7,7 @@ from datetime import timedelta
 import pytest
 
 from orion.memory.threads.block import BLOCK_CHARS, Kept, kept_from_rows, render_block, unread_block
+from orion.memory.threads.checks import cut_pairs
 from orion.memory.threads.fold import fold
 from orion.memory.threads.tests.helpers import at, fix, move, thread, tid
 
@@ -14,7 +15,7 @@ NOW = at(3)          # 12:00 in Denver
 
 
 def _block(moves, threads=(), kept=Kept(at(2.9)), now=NOW):
-    return render_block(fold(moves, now, threads).values(), kept, now)
+    return render_block(fold(moves, now, threads).values(), cut_pairs(moves), kept, now)
 
 
 def _row(hours, outcome=None, attempts=1, asked_at=None, **kw):
@@ -153,7 +154,7 @@ def test_three_threads_fit_when_everything_that_can_be_long_is_long():
         moves += [move("opens", f"r{i}", at(days=-20), f"r{i}", WORDS), move("asks", f"r{i}", at(days=-20), f"s{i}", "Will you check?", owed_by="orion")]
     names += ["now", "last", *(f"r{i}" for i in range(11))]
     kept = Kept(at(days=-9), not_read=123, waiting=12, failed_today=45, never_read=67)
-    block = render_block(fold(moves, NOW, [thread(n, f"{n}{WORDS}") for n in names]).values(), kept, NOW, not_read=1234)
+    block = render_block(fold(moves, NOW, [thread(n, f"{n}{WORDS}") for n in names]).values(), [], kept, NOW, not_read=1234)
     assert len(block.text) <= BLOCK_CHARS and len(block.thread_ids) >= 3 and {str(tid("now")), str(tid("last"))} < set(block.thread_ids)
     assert "Which leg?" in block.text      # and not only "3 more owed" on the thread that has its place for it
 
@@ -170,8 +171,30 @@ def test_a_thread_with_nothing_owed_from_yesterday_names_the_day():
     assert "Open since 02 Mar" in _block([move("opens", "x", at(0), "d"), move("adds", "x", at(days=9), "e")], now=NOW + timedelta(days=9)).text
 
 
+def test_a_title_does_not_say_a_cause_that_was_cut():
+    heat, late = move("opens", "bread", at(0), "a", "The oven ran hot"), move("adds", "bread", at(1), "b", "The bread was late")
+    title = [thread("bread", "Late bread because of the hot oven")]
+    cut = fix("cut_cause", "bread", at(2), "b", responds_to=heat.move_id, other_move=late.move_id)
+    assert "because of the hot oven" in _block([heat, late], title).text
+    assert "because" not in _block([heat, late, cut], title).text and "- The oven ran hot [" in _block([heat, late, cut], title).text
+    # Cut in another thread that rests on the same two messages: the title of this one says it no more.
+    there = [move("opens", "other", at(0), "a", "The oven ran hot"), move("adds", "other", at(1), "b", "The bread was late")]
+    cut = fix("cut_cause", "other", at(2), "b", responds_to=there[0].move_id, other_move=there[1].move_id)
+    assert "because" not in _block([heat, late, *there, cut], [*title, thread("other")]).text
+
+
 def test_a_message_that_nobody_ever_read_is_a_loss_and_not_a_quiet_day():
     lost = _block([], kept=Kept(at(2.9), never_read=2))
     assert lost.health == "behind" and "2 older messages were never read, or only half of it" in lost.text
     assert _block(LIMP, kept=Kept(at(2.9), never_read=1)).health == "behind"
     assert _block([], kept=kept_from_rows([_row(2, "missed", 0)], NOW)).health != "behind"      # its own rows do not count it a second time as "not read yet"
+
+
+def test_a_question_or_a_doubt_that_says_a_cut_cause_is_shown_without_its_words():
+    hot, late = move("opens", "bread", at(0), "a", "The oven ran hot.", seq=1), move("adds", "bread", at(0.1), "b", "The bread was late.", seq=2)
+    asks = move("asks", "bread", at(0.2), "c", "Was the bread late because the oven ran hot?", owed_by="orion", seq=3)
+    doubt = move("doubts", "bread", at(0.3), "d", "I doubt the bread was late because the oven ran hot.", responds_to=hot.move_id, seq=5)
+    before = _block([hot, late, asks, doubt]).text
+    assert before.count("because the oven") == 2
+    after = _block([hot, late, asks, fix("cut_cause", "bread", at(0.25), "c", responds_to=hot.move_id, other_move=late.move_id, seq=4), doubt]).text
+    assert "because the oven" not in after and "You owe Juniper an answer" in after and after.count("in words that may say a cause you cut") == 2

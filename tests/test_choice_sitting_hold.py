@@ -79,6 +79,16 @@ def test_every_other_reader_is_shown_them():
     assert KIND not in SHADOW_NOW_EXCLUDED_KINDS
 
 
+def test_a_thread_night_is_held_from_the_curiosity_trial_only():
+    """Conversation threads: it holds counts and no words, so every reader may see it. The trial must see the same kinds each day."""
+    from scripts.post_self_now_gate_changes import held_from_curiosity, lift_the_hold
+
+    kind = "thread_night"
+    assert kind in catchup.EPISODE_KINDS and kind in explorer_skips()
+    assert {o for o, kinds in HELD_FROM_READERS.items() if kind in kinds} == {"curiosity"}
+    assert f"`{kind}`" in lift_the_hold(held_from_curiosity())
+
+
 def test_wonder_sitting_is_held_from_curiosity_trial_and_open_to_prime():
     """Wonder W1 (section 10): held from curiosity while the 14-day self.now trial runs, open to Prime,
     excluded from explorers, and included in EPISODE_KINDS and the trial lift reminder."""

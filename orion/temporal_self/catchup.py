@@ -64,6 +64,8 @@ EPISODE_KINDS: frozenset[str] = frozenset({
     "feeling_transition",
     # A finished wonder sitting. Rare, and something Orion lived.
     "wonder_sitting",
+    # One night of looking back over a day of talk with Juniper. One a day.
+    "thread_night",
 })
 SENSING_KINDS: frozenset[str] = frozenset({
     "vision_percept", "attention_row", "attention_loop_raised", "attention_loop_verdict", "body_binding",

@@ -37,6 +37,27 @@ def test_field_names_would_have_hidden_the_quote():
     assert not MeshEdgeGuard.from_texts([("chat_thread", ANSWER)]).find(POST)
 
 
+def test_a_reason_that_code_wrote_is_not_a_chats_words():
+    refused = json.dumps([{"reason": "a_cause_in_the_gist_after_a_cut", "offered": {"gist": "They never did find the old boat"}}])
+    g = MeshEdgeGuard(chat=chat_guard([], [], [refused]))
+    assert not g.public_hits("Tested: a cause in the gist after a cut is refused.")
+    assert g.public_hits("they never did find the old boat")
+
+
+@pytest.mark.parametrize("said", ["quill_of_the_old_mill_pond", "mill_pond:the_old_quill:at_night", "yes"])
+@pytest.mark.parametrize("field", ["quote", "text", "gist", "title"])
+def test_a_handle_or_a_message_of_one_small_word_is_still_somebodys_words(said, field):
+    kept = json.dumps([{"reason": "quote_not_in_message", "offered": {field: said}}])
+    assert said in mesh_edge.spoken_parts(kept) and "quote_not_in_message" not in mesh_edge.spoken_parts(kept)
+    if len(mesh_edge.normalize(said).split()) >= mesh_edge.MIN_WORDS:
+        assert MeshEdgeGuard(chat=chat_guard([], [], [kept])).public_hits(f"I met {said} there")
+
+
+def test_a_reason_with_words_in_it_is_read():
+    """A parser's message can quote the answer. Only a reason in one piece is left out."""
+    assert "bad: he won't put weight" in mesh_edge.spoken_parts(json.dumps([{"reason": "bad: he won't put weight"}]))
+
+
 def test_a_refusal_names_the_kind_of_source_and_no_log_holds_the_words(caplog, tmp_path):
     g = MeshEdgeGuard(chat=chat_guard([MESSAGE], TOPICS, [ANSWER]))
     (tmp_path / "b.md").write_text(POST)

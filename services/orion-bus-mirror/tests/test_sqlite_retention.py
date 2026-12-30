@@ -105,6 +105,33 @@ class TestPruneOldBusEvents:
             assert (await cursor.fetchone())[0] == 1
 
 
+class TestPruneLog:
+    """The numbers that say whether the prune keeps up (README, "Is the prune keeping up?")."""
+
+    async def _prune(self, monkeypatch, **kw) -> list[str]:
+        lines: list[str] = []
+        monkeypatch.setattr(main_module.logger, "info", lambda msg, *a: lines.append(msg.format(*a)))
+        async with aiosqlite.connect(":memory:") as conn:
+            await _ensure_schema(conn)
+            now = datetime.now(timezone.utc)
+            for hours_ago in (30, 29, 28, 2):
+                await _insert_row(conn, timestamp_iso=(now - timedelta(hours=hours_ago)).isoformat())
+            await _prune_old_bus_events(conn, retention_hours=24.0, batch_size=1, **kw)
+        return lines
+
+    @pytest.mark.asyncio
+    async def test_the_end_line_has_the_rows_the_longest_delete_the_oldest_row_and_the_size(self, monkeypatch) -> None:
+        [line] = await self._prune(monkeypatch)
+        assert "pruned 3 rows in " in line and "3 DELETEs, longest " in line
+        assert "oldest row 2.0 h, file " in line and " GB free" in line
+
+    @pytest.mark.asyncio
+    async def test_a_prune_that_has_not_ended_says_how_far_it_is(self, monkeypatch) -> None:
+        monkeypatch.setattr(main_module, "PRUNE_LOG_INTERVAL_SEC", 0.0)
+        lines = await self._prune(monkeypatch)
+        assert "still pruning, 1 rows" in lines[0] and "oldest row 30.0 h" in lines[0]
+
+
 class TestRetentionLoop:
     @pytest.mark.asyncio
     async def test_prunes_immediately_on_start_not_after_first_interval(self, monkeypatch) -> None:
@@ -151,6 +178,25 @@ class TestPruneStopsEarly:
             assert not any("WHERE timestamp <" in s for s in statements)
             cursor = await conn.execute("SELECT count(*) FROM bus_events")
             assert (await cursor.fetchone())[0] == 50
+
+
+class TestPruneTakesTheLock:
+    @pytest.mark.asyncio
+    async def test_does_not_commit_another_task_s_open_insert(self) -> None:
+        # The connection is shared: a commit here would save half of a failing insert,
+        # and the retry would then save those rows twice.
+        async with aiosqlite.connect(":memory:") as conn:
+            await _ensure_schema(conn)
+            await _insert_row(conn, timestamp_iso="2026-01-01T00:00:00+00:00")
+            lock = asyncio.Lock()
+            async with lock:
+                await conn.execute("INSERT INTO bus_events VALUES ('2099', 'orion:open', '{}')")
+                task = asyncio.create_task(_prune_old_bus_events(conn, retention_hours=24.0, lock=lock))
+                await asyncio.sleep(0.05)
+                await conn.rollback()
+            assert await task == 1
+            cursor = await conn.execute("SELECT count(*) FROM bus_events")
+            assert (await cursor.fetchone())[0] == 0
 
 
 class TestPruneYieldsToTheMessageLoop:

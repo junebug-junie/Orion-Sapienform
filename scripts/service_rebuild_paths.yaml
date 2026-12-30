@@ -171,6 +171,7 @@ start_before:
     - orion-harness-governor  # dig want hold and its kin send fields an old writer refuses (PR #5908)
     - orion-hub
     - orion-durable-runs
+    - orion-bus-mirror  # bus_traffic_rollup_5m rows with writes_dropped (PR #6075)
     - orion-vision-window   # crop rows with a new vector field (VisionCropV1 refuses unknown fields)
     - orion-body-roam
   # The car's planner starts last (2026-12-29-body-house-map-design.md). An old vision host, substrate runtime or bus

@@ -3,7 +3,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Annotated, Any, Literal, Union, get_args
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_serializer
 
 from orion.schemas.attention_frame import AttentionBroadcastProjectionV1
 from orion.schemas.pre_turn_appraisal import TurnAppraisalBundleV1
@@ -251,6 +251,17 @@ class GroundingCapsuleV1(BaseModel):
     # orion/self_state/operational.py). Beside identity_summary, never part of it. ADDITIVE as above.
     # provenance["operational_self"] says which snapshot it was.
     operational_self: list[str] = Field(default_factory=list)
+    # The positions Orion holds as theirs: printed lines, heading first (orion/curiosity/wonder_shown.py). Empty until
+    # orion/curiosity/wonder_mine.py POSITIONS_OPEN. ADDITIVE as above. provenance["lived"]["positions"] says what was read.
+    positions: list[str] = Field(default_factory=list)
+
+    @model_serializer(mode="wrap")
+    def _no_empty_positions(self, handler: Any) -> dict[str, Any]:
+        """While nothing may be shown, the stored and sent capsule is what it was before the field existed."""
+        out = handler(self)
+        if not self.positions:
+            out.pop("positions", None)
+        return out
 
 
 class AutonomySliceV1(BaseModel):

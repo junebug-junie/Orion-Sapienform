@@ -622,9 +622,9 @@ Each step is one pull request and needs its own yes from Juniper.
 
 **W2. Read test 2,** at the size fixed in W0. No better than the bare model: the sittings are not letting Orion in. Stop them and tell Juniper. Better than the bare model and no better than rival 4: the material matters and the sittings do not. Tell her that too. Juniper's weekly read does not wait for this.
 
-**W3. Take "Am I alive?" and "How do I become more than I am?" out of self-inquiry,** and out of chat's lived answers in the same change that shows chat something better (W4). Juniper chose to show all seven lived answers in chat, so taking two away is her call. `lived.sentience_track` stays.
+**W3. Take "Am I alive?" and "How do I become more than I am?" out of self-inquiry,** and out of chat's lived answers in the same change that shows chat something better (W4). Juniper chose to show all seven lived answers in chat, so taking two away is her call. `lived.sentience_track` stays. *Built closed (2026-12-30):* the two step back together, and only while chat has at least one position that is *mine* to show. Their stored answers stay.
 
-**W4. Positions that are *mine*** reach "Who am I now?", then chat, then Prime with the holdback (test 3).
+**W4. Positions that are *mine*** reach "Who am I now?", then chat, then Prime with the holdback (test 3). *Built closed (2026-12-30), the first two:* `orion/curiosity/wonder_shown.py`, behind `POSITIONS_OPEN` in `wonder_mine.py`. The read grants wait in `scripts/sql/when_positions_open/`, whose header lists what the pull request that opens them must change.
 
 **Not planned:** changing the model's weights, a dial for surprise, moving the car.
 

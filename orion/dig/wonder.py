@@ -1,15 +1,22 @@
 """dig wonder: read pages, take one back (`withdraw`), close a thread (`close`).
 
 Design: docs/superpowers/specs/2026-12-25-orion-wonders-design.md (section 9).
-Positions, meetings, and turn words stay closed to Orion until test 2 is read.
+Positions stay closed to Orion until test 2 is read (POSITIONS_OPEN in orion/curiosity/wonder_mine.py). Then the ones that
+are *mine* are shown, whole. Meetings and turn words are never printed here.
 """
 from __future__ import annotations
 
+import csv
+import io
 import json
 import os
 import urllib.error
 import urllib.request
+from datetime import datetime
 from typing import Any, Callable, Mapping, Optional
+
+from orion.curiosity.wonder_mine import MEETINGS_SQL, STANDS_SQL, Mine, mine_from_rows
+from orion.curiosity.wonder_shown import position_line
 
 DEFAULT_HUB_URL = "http://host.docker.internal:8080"
 HUB_URL_ENV = "ORION_DIG_HUB_URL"
@@ -74,6 +81,28 @@ def render(
         lines.append(f"{p.get('created_at')} {p.get('thread_id')} [{pid}]{withdrawn}")
         lines.append(str(p.get("words") or "")[:400])
     return "\n".join(lines)
+
+
+def read_positions(runner: Any, *, now: datetime) -> tuple[Optional[list[Mine]], str]:
+    """(the positions that are *mine*, "") or (None, why they could not be read)."""
+    read = []
+    for sql in (STANDS_SQL, MEETINGS_SQL):
+        out, err, code = runner.run_csv(sql, ["--csv"])
+        if code != 0:
+            return None, " ".join((err or out or "no reason given").split())[:200]
+        read.append(list(csv.DictReader(io.StringIO(out))))
+    stands = [{**r, "created_at": datetime.fromisoformat(r["created_at"])} for r in read[0]]
+    meetings = [{**r, "second_reading": r["second_reading"] or None,
+                 "occurred_at": datetime.fromisoformat(r["occurred_at"]) if r["occurred_at"] else None} for r in read[1]]
+    return mine_from_rows(stands, meetings, now=now), ""
+
+
+def position_lines(mine: Optional[list[Mine]], why: str) -> list[str]:
+    if mine is None:
+        return [f"positions you hold as yours: could not be read ({why})"]
+    if not mine:
+        return ["positions you hold as yours: none yet"]
+    return ["positions you hold as yours:", *(position_line(m) for m in mine)]
 
 
 def _default_post(url: str, body: Mapping[str, Any]) -> tuple[int, dict[str, Any]]:

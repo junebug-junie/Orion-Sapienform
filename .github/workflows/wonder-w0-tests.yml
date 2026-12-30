@@ -17,6 +17,11 @@ on:
       - 'orion/curiosity/tests/test_wonder*.py'
       - 'orion/wonder/**'
       - 'orion/schemas/wonder.py'
+      - 'orion/curiosity/self_now_gather.py'
+      - 'orion/substrate/felt_state_reader.py'
+      - 'orion/substrate/tests/test_felt_state_positions.py'
+      - 'scripts/sql/when_positions_open/**'
+      - 'tests/test_wonder_positions_gate.py'
       - 'orion/dig/wonder.py'
       - 'scripts/check_wonder_traces.py'
       - 'services/orion-hub/scripts/wonder_*.py'
@@ -50,5 +55,5 @@ jobs:
         with:
           python-version: "3.12"
           cache-dependency-path: .github/workflows/wonder-w0-tests.yml
-      - run: python -m pytest -q -p no:cacheprovider orion/evals/tests/test_was_that_me.py scripts/analysis/tests/test_wonder_practice.py scripts/analysis/tests/test_replay_was_that_me.py scripts/analysis/tests/test_replay_self_predicts_choices.py orion/curiosity/tests/test_wonder.py orion/curiosity/tests/test_wonder_sitting.py orion/curiosity/tests/test_wonder_acceptance.py
+      - run: python -m pytest -q -p no:cacheprovider orion/evals/tests/test_was_that_me.py scripts/analysis/tests/test_wonder_practice.py scripts/analysis/tests/test_replay_was_that_me.py scripts/analysis/tests/test_replay_self_predicts_choices.py orion/curiosity/tests/test_wonder.py orion/curiosity/tests/test_wonder_sitting.py orion/curiosity/tests/test_wonder_acceptance.py orion/curiosity/tests/test_wonder_mine.py orion/curiosity/tests/test_wonder_shown.py orion/substrate/tests/test_felt_state_positions.py tests/test_wonder_positions_gate.py
       - run: PYTHONPATH="${{ github.workspace }}/services/orion-hub:${{ github.workspace }}" python -m pytest -q -p no:cacheprovider services/orion-hub/tests/test_wonder_routes.py

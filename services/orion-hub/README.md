@@ -1847,7 +1847,8 @@ they were lived, not lists by store and not counts:
   `LETTER_FIX_LIVE_AT` is a hole. At most 150,000 characters: past that, days with a letter lose their small events first, and the oldest letters go last, whole and named.
 - **The look-back answers are not in it** (`LOOK_BACK_IN_STORY`, default false). On, each answer Orion saved to "was it worth doing?"
   is one dated line in their own words, read from orion-durable-runs `GET /look-back/story`: never a declined one, never a second
-  asking, no totals. Off, the text is the same byte for byte. It may be switched on only after this sitting's trial has closed
+  asking, no totals. Orion's words that quote chat are left out, and so is an answer that does nothing but quote it or does not fit whole; the
+  text says how many. `story_refs` holds the id of each answer whose line stood in the text, and `dig look-back` shows it to Orion. Off, the text is the same byte for byte. It may be switched on only after this sitting's trial has closed
   and step 9c is measured, with Juniper's own yes to the switch.
 - **When.** At most once in 24 hours, and only when a letter, a want or a chat is newer than the last answer. The first
   one needs a letter written after `LETTER_FIX_LIVE_AT`. Before noon in Denver it waits for yesterday's letter, or that

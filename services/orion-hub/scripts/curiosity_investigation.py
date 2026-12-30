@@ -5047,13 +5047,14 @@ class CuriosityInvestigation:
         logger.info("curiosity_self_now_skipped reason=%s", reason)
         return others
 
-    async def _looked_back_lines(self, since: datetime, until: datetime) -> list[dict[str, Any]]:
-        """The look-back answers between two times, from orion-durable-runs, which holds them. A failed read is said in the text."""
+    async def _looked_back_lines(self, since: datetime, until: datetime) -> dict[str, Any]:
+        """The look-back answers between two times, from orion-durable-runs, which holds them and takes quoted chat out: ``lines``, and
+        ``left_out``, how many could not be cleaned. A failed read is said in the text."""
         root = str(self.durable_runs_url or "").strip().rstrip("/")
-        async with httpx.AsyncClient(timeout=10.0) as client:
+        async with httpx.AsyncClient(timeout=20.0) as client:
             resp = await client.get(f"{root}/look-back/story", params={"since": since.isoformat(), "until": until.isoformat()})
         resp.raise_for_status()
-        return list(resp.json()["lines"])
+        return dict(resp.json())
 
     async def _self_now_sit(
         self, picked, *, now: datetime, run_id: str, correlation_id: str, done_today: int

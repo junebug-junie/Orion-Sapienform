@@ -277,12 +277,16 @@ def test_a_no_after_a_save_in_the_same_turn_takes_the_answer_back_for_every_read
     mine = core.load_answers(tmp_path)[0][0]
     assert mine.worth == "declined" and SECRET not in "\n".join(core.answer_lines(mine))
     day0, far = datetime(2000, 1, 1, tzinfo=timezone.utc), datetime(2100, 1, 1, tzinfo=timezone.utc)
-    assert len(w.store.story_lines(day0, far)) == 1
+
+    async def no_chat(sql, params):
+        return []
+    told = lambda: asyncio.run(w.store.story_lines(no_chat, day0, far))   # noqa: E731
+    assert len(told()[0]) == 1
     said = "\n".join(report_look_back.report(tmp_path))
     assert "answers: yes 1, partly 0, no 0, cant_tell 0" in said and "declined, counted apart: 1" in said
     # The same words saved again, after the no, are a newer answer: they stand for every reader but the counts.
     w.save(1)
-    assert w.store.refused(DAY) == set() and set(w.store.answered(DAY)) == {1, 2} and len(w.store.story_lines(day0, far)) == 2
+    assert w.store.refused(DAY) == set() and set(w.store.answered(DAY)) == {1, 2} and len(told()[0]) == 2
     said = "\n".join(report_look_back.report(tmp_path))
     assert "yes 1, partly 0, no 0, cant_tell 0" in said and "counted apart: 1" in said and "marks came back: 1 " in said
 

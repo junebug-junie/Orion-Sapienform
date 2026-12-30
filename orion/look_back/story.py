@@ -1,0 +1,95 @@
+"""One look-back answer as a dated line of the "Who am I now?" text: which may enter, and in which words.
+
+Orion's two conditions for the switch (review of PR #6062) that are code's to keep:
+
+* no chat words come in this way. That text gives each day's chat a shared allowance (orion/curiosity/self_now.py CHAT_CHARS_PER_DAY), and an
+  answer does not count against it. So whatever quotes chat is left out: the act's first words, or Orion's words on one question, whole.
+  Orion's words are never cut in the middle. When nothing they said is left, the line is left out and counted.
+* each line has the id of its answer, so the sitting's own record says which ones it held (``self_now_sitting.story_refs``), and
+  ``dig look-back`` can show it (``TOLD_SQL``).
+
+A quote is found by comparing with every stored chat message, never by a word list. Chat told in other words is not a quote, and a run of
+fewer than ``RUN`` words outside quotation marks is not seen."""
+from __future__ import annotations
+
+import re
+from datetime import datetime
+from pathlib import Path
+from typing import Any, Iterable, Mapping, Optional
+
+from orion.look_back import core
+from orion.look_back.lookups import _plain
+
+REF = "looked_back:"
+#: Every message, whoever's: an answer can quote one of any day, because Orion may look it up.
+CHAT_SQL = "SELECT prompt, response FROM chat_history_log"
+#: The answers that stood in the text of a sitting. A sitting whose first turn never came back showed Orion nothing that is on record.
+TOLD_SQL = f"""
+SELECT substr(r ->> 'ref', {len(REF) + 1}) AS answer_id, s.run_id,
+       to_char(s.started_at AT TIME ZONE 'America/Denver', 'YYYY-MM-DD') AS day
+  FROM self_now_sitting s, jsonb_array_elements(s.story_refs) r
+ WHERE s.written_text IS NOT NULL AND starts_with(r ->> 'ref', '{REF}')
+ ORDER BY s.started_at, s.run_id
+"""
+RUN = 6           # so many words in a row that also stand in a message are a quote
+RUN_IN_MARKS = 3  # and so many between quotation marks
+_IN_MARKS = re.compile(r'["“”]([^"“”]+)["“”]')
+_LEFT_OUT = {"why": "why", "changed": "what changed", "differently": "what you would do differently"}
+
+
+def _runs(plain: str) -> set[str]:
+    words = plain.split()
+    return {" ".join(words[i:i + RUN]) for i in range(len(words) - RUN + 1)}
+
+
+class Chat:
+    """Every message, as words only. Kept apart from each other, so that no quote is found across two of them."""
+
+    def __init__(self, rows: Iterable[Mapping[str, Any]]):
+        messages = [_plain(text) for r in rows for text in (r["prompt"], r["response"]) if text]
+        self.runs = {run for m in messages for run in _runs(m)}
+        self.text = "\n".join(f" {m} " for m in messages)
+
+    def quoted_in(self, text: str) -> bool:
+        marked = (_plain(q) for q in _IN_MARKS.findall(text))
+        return not self.runs.isdisjoint(_runs(_plain(text))) or any(
+            f" {said} " in self.text for said in marked if len(said.split()) >= RUN_IN_MARKS)
+
+
+def may_enter(a: core.LookedBackV1) -> bool:
+    """Never a declined answer, nor one Orion took back (``core.load_answers`` shows it as declined), nor a second asking."""
+    return a.recheck_of is None and a.worth != "declined"
+
+
+def story_line(a: core.LookedBackV1, chat: Chat) -> Optional[tuple[str, str]]:
+    """(the act in words, the line), or None when everything Orion said quotes chat. The saved answer, never the first one."""
+    said = {k: v for k in _LEFT_OUT if (v := getattr(a, k))}
+    kept = {k: v for k, v in said.items() if not chat.quoted_in(v)}
+    if said and not kept:
+        return None
+    # A message is chat from its first word on, however short. "kind, time" is what stands before the first ": " of an act's name.
+    name = a.act_name.partition(": ")[0] if a.family == "message" or chat.quoted_in(a.act_name) else a.act_name
+    words = {"yes": "it was worth doing", "partly": "it was partly worth doing", "no": "it was not worth doing",
+             "cant_tell": "you could not tell whether it was worth doing"}[a.worth]
+    text = f"You looked back at {name}. You said {words}" + (f': "{kept["why"]}"' if "why" in kept else ".")
+    if "changed" in kept:
+        text += f' What changed, you said: "{kept["changed"]}"'
+    if "differently" in kept:
+        text += f' What you would do differently: "{kept["differently"]}"'
+    if out := [_LEFT_OUT[k] for k in said if k not in kept]:
+        text += f" (Your words on {' and on '.join(out)} quote chat and are left out here.)"
+    return name, " ".join(text.split())
+
+
+def story_lines(self_dir: str | Path, since: datetime, until: datetime, chat: Chat) -> tuple[list[dict[str, str]], int]:
+    """(the lines of the answers saved in that time, how many were left out because they could not be cleaned)."""
+    lines, left_out = [], 0
+    for a in core.load_answers(self_dir)[0]:
+        if not (may_enter(a) and since <= datetime.fromisoformat(a.written_at) < until):
+            continue
+        told = story_line(a, chat)
+        if told is None:
+            left_out += 1
+        else:
+            lines.append({"at": a.written_at, "ref": REF + a.answer_id, "label": f"looked back at {told[0]}", "text": told[1]})
+    return lines, left_out

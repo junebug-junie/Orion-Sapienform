@@ -32,7 +32,8 @@ happen, not *whether* it could.
 **Fixed**: `MIRROR_SQLITE_RETENTION_HOURS` (default 24) + `MIRROR_SQLITE_PRUNE_INTERVAL_SEC`
 (default 3600) -- rows older than the retention window are deleted by a loop that waits
 that interval *after* each prune. A prune took about 45 minutes on 2026-12-25 and 2 h 46 min on 2026-12-30 (537,900 rows). A row lives 24 h plus
-at most one pause and one prune, so up to about 28 h at that speed. Nothing is pruned while the
+at most one pause and one prune, so up to about 28 h at that speed. That prune deleted 54 rows a second while up to 48 new
+ones a second came in. If deletes ever fall behind, prunes get longer each time and rows live longer than this says. Nothing is pruned while the
 service is stopped. That is how long a query finds a row. Its bytes can stay longer, see "How long a message really stays" below
 (`app/main.py::_prune_old_bus_events`/`_run_sqlite_retention_loop`). This bounds
 row *growth* going forward. It does **not** shrink the already-bloated file on
@@ -253,8 +254,8 @@ design doc, scoped but not implemented (same doc as above, Idea 2.2).
 trusted envelope metadata and wall-clock timestamps), `extract_verb_step_facts` reads
 arbitrary nested payload content, so it guards against two things Phase 1 never had
 to: `steps[]` is capped at `MIRROR_GRAPH_MAX_VERB_STEPS` (default 200, truncated not
-errored) so a buggy/adversarial producer sending a huge array can't stall the mirror's
-message loop, and non-finite `latency_ms` (`NaN`/`Infinity`) is rejected rather than
+errored) so a buggy/adversarial producer sending a huge array can't hold up the mirror's
+graph queue, and non-finite `latency_ms` (`NaN`/`Infinity`) is rejected rather than
 silently accepted — a single NaN observation would otherwise permanently poison that
 edge's EWMA baseline with no self-healing (verified live in review).
 
@@ -316,9 +317,9 @@ Honest edges:
   zero traffic.
 
 - The listener never waits for a store. SQLite rows and graph writes each wait in their own
-  queue of 10,000 (about 4 minutes of traffic). A full queue drops the new write, never a
-  count, and logs `bus_mirror <store> queue full: dropped N writes`. On stop, waiting writes
-  get 5 s, and what is left is logged. Load test: `evals/run_stalled_store_eval.py`.
+  queue of 10,000 (about 3.5 minutes at 48 messages a second). A full queue drops the new write, never a
+  count, and logs `bus_mirror <store> queue full: dropped N writes`. On stop, open thought
+  paths are published first, then waiting writes get 5 s, and what is left is logged. Load test: `evals/run_stalled_store_eval.py`.
 
 Config: `MIRROR_TRAFFIC_ROLLUP_ENABLED` (default `true`). Table:
 `services/orion-sql-db/manual_migration_bus_traffic_rollup_5m_v1.sql` (also created by

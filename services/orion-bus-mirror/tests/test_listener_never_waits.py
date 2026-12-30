@@ -6,6 +6,7 @@ listener waited behind it, and every message of that time was counted late, all 
 from __future__ import annotations
 
 import asyncio
+import inspect
 import sqlite3
 import threading
 from contextlib import asynccontextmanager
@@ -112,8 +113,8 @@ async def test_a_stalled_graph_store_loses_no_count_no_row_and_no_graph_write(mi
         release.set()
 
 
-@pytest.mark.asyncio
-async def test_a_prune_that_holds_the_sqlite_connection_loses_no_count_and_no_row(mirror, monkeypatch) -> None:
+def _hold_sqlite(monkeypatch) -> tuple[threading.Event, threading.Event]:
+    """One prune statement holds the shared connection until released, the live cause."""
     held, release = threading.Event(), threading.Event()
 
     async def _slow_prune(conn, **_) -> int:
@@ -122,6 +123,12 @@ async def test_a_prune_that_holds_the_sqlite_connection_loses_no_count_and_no_ro
         return 0
 
     monkeypatch.setattr(main_mod, "_prune_old_bus_events", _slow_prune)
+    return held, release
+
+
+@pytest.mark.asyncio
+async def test_a_prune_that_holds_the_sqlite_connection_loses_no_count_and_no_row(mirror, monkeypatch) -> None:
+    held, release = _hold_sqlite(monkeypatch)
     try:
         async with mirror(_Bus(_messages(STALL_MESSAGES))):
             await _until(lambda: mirror.counted() == STALL_MESSAGES)
@@ -150,6 +157,32 @@ async def test_waiting_rows_are_saved_on_stop(mirror) -> None:
 
 
 @pytest.mark.asyncio
+async def test_a_stop_during_a_prune_publishes_the_open_paths_first(mirror, monkeypatch) -> None:
+    held, release = _hold_sqlite(monkeypatch)
+    monkeypatch.setattr(main_mod, "WRITE_QUEUE_DRAIN_SEC", 0.1)
+    drained_while_held: list[bool] = []
+
+    async def _drain(*_) -> None:
+        drained_while_held.append(not release.is_set())
+        release.set()  # the close can only finish after this
+
+    monkeypatch.setattr(main_mod, "_drain_tracts", _drain)
+    try:
+        async with mirror(_Bus(_messages(5))):
+            await _until(lambda: held.is_set() and mirror.counted() == 5)
+            before = asyncio.all_tasks()
+    finally:
+        release.set()
+    assert drained_while_held == [True]
+    assert all(t.done() for t in before if t is not asyncio.current_task())  # no writer left running
+
+
+def test_a_prune_batch_is_small() -> None:
+    # 5000 rows held the connection for up to 98 s on the live disk.
+    assert inspect.signature(main_mod._prune_old_bus_events).parameters["batch_size"].default <= 500
+
+
+@pytest.mark.asyncio
 async def test_a_full_queue_drops_counts_and_says_so(monkeypatch) -> None:
     monkeypatch.setattr(main_mod, "WRITE_QUEUE_MAX", 2)
     warnings: list[str] = []
@@ -159,17 +192,17 @@ async def test_a_full_queue_drops_counts_and_says_so(monkeypatch) -> None:
         queue.put(i)
     assert queue.dropped == 3
     monkeypatch.setattr(main_mod, "WRITE_DROP_LOG_INTERVAL_SEC", 0.0)
-    written: list[int] = []
+    written: list[list[int]] = []
 
-    async def write(item: int) -> None:
-        written.append(item)
+    async def write(items: list[int]) -> None:
+        written.append(items)
 
-    task = asyncio.create_task(queue.run(write))
+    task = asyncio.create_task(queue.run(write, batch_max=2))
     await queue.drain()
     queue.put(9)  # the next message that fits still reports the rest of the drop
     await queue.drain()
     task.cancel()
-    assert written == [0, 1, 9]
+    assert written == [[0, 1], [9]]
     assert warnings == [
         "bus_mirror graph queue full: dropped 1 writes, 1 since start",
         "bus_mirror graph queue full: dropped 2 writes, 3 since start",

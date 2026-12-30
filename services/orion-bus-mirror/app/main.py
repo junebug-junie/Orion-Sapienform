@@ -43,12 +43,13 @@ from app.settings import settings
 from app.tract_recorder import TractRecorder, enqueue_segments, restore_batch, take_batch
 
 
-# Consecutive failed sqlite writes before the mirror exits for a restart.
+# Consecutive failed sqlite commits before the mirror exits for a restart.
 MIRROR_MAX_CONSECUTIVE_WRITE_FAILURES = 50
 LISTENER_NAME = "bus-mirror-pattern"
-# Messages that may wait for a slow store, per store: about 4 minutes at the 40 messages
+# Messages that may wait for a slow store, per store: about 3.5 minutes at the 48 messages
 # a second measured on 2026-12-30.
 WRITE_QUEUE_MAX = 10_000
+SQLITE_BATCH_MAX = 500  # rows per commit
 WRITE_DROP_LOG_INTERVAL_SEC = 30.0
 # On stop, how long the waiting writes get before what is left is given up and logged.
 WRITE_QUEUE_DRAIN_SEC = 5.0
@@ -56,8 +57,8 @@ WRITE_QUEUE_DRAIN_SEC = 5.0
 # Traffic rollup: how often the flush loop checks for closed 5-minute buckets, and
 # how many closed buckets it holds for retry while the bus refuses publishes (1 h).
 TRAFFIC_ROLLUP_FLUSH_CHECK_SEC = 10.0
-# A bucket is published this long after it ends, so a message stamped just before the
-# boundary (its SQLite commit still in flight) is counted in its own bucket.
+# A bucket is published this long after it ends, so a silence that began in it is known
+# (longer than the rollup's silence gap) before its `partial` flag is fixed.
 TRAFFIC_ROLLUP_FLUSH_GRACE_SEC = 5.0
 TRAFFIC_ROLLUP_MAX_PENDING = 12
 # Segments per orion:bus:tract message. Not an env key.
@@ -87,13 +88,17 @@ class WriteQueue:
             )
             self._logged, self._logged_at = self.dropped, time.monotonic()
 
-    async def run(self, write: Callable[[Any], Awaitable[None]]) -> None:
+    async def run(self, write: Callable[[list], Awaitable[None]], *, batch_max: int) -> None:
+        """Pass everything that waits to ``write``, at most ``batch_max`` items at a time."""
         while True:
-            item = await self._queue.get()
+            items = [await self._queue.get()]
+            while len(items) < batch_max and not self._queue.empty():
+                items.append(self._queue.get_nowait())
             try:
-                await write(item)
+                await write(items)
             finally:
-                self._queue.task_done()
+                for _ in items:
+                    self._queue.task_done()
 
     async def drain(self) -> None:
         try:
@@ -334,7 +339,7 @@ async def _run_inflight_chain_summary_loop(chain_tracker: ChainTracker) -> None:
                         "bus synaptic graph top in-progress chain shapes: {}",
                         [f"{'->'.join(shape)} x{count}" for shape, count in top_shapes],
                     )
-        except Exception as exc:  # fail-open, matching _record_graph_event's discipline:
+        except Exception as exc:  # fail-open, matching the graph writes:
             # an unhandled exception here would otherwise die silently (nothing
             # awaits this task directly) instead of just skipping one tick.
             logger.warning("bus synaptic graph in-flight chain summary failed: {}", exc)
@@ -746,29 +751,33 @@ async def mirror_bus() -> None:
 
             write_failures = 0
 
-            async def write_row(row: tuple[str, str, str]) -> None:
+            async def write_rows(batch: list[tuple[str, str, str]]) -> None:
                 nonlocal write_failures
                 try:
-                    await conn.execute(
-                        "INSERT INTO bus_events(timestamp, channel, envelope_json) VALUES (?, ?, ?)", row
+                    await conn.executemany(
+                        "INSERT INTO bus_events(timestamp, channel, envelope_json) VALUES (?, ?, ?)", batch
                     )
                     await conn.commit()
                 except Exception as exc:
                     write_failures += 1
-                    logger.warning("bus_mirror sqlite write failed consecutive={} err={}", write_failures, exc)
+                    logger.warning(
+                        "bus_mirror sqlite write failed rows={} consecutive={} err={}",
+                        len(batch), write_failures, exc,
+                    )
                 else:
                     write_failures = 0
 
             rows = WriteQueue("sqlite")
-            writer_tasks = [asyncio.create_task(rows.run(write_row))]
+            writer_tasks = [asyncio.create_task(rows.run(write_rows, batch_max=SQLITE_BATCH_MAX))]
             graph_writes: Optional[WriteQueue] = None
             if graph_writer is not None:
 
-                async def write_graph(item: GraphWrite) -> None:
-                    await asyncio.to_thread(_write_graph_event, graph_writer, item)
+                async def write_graph(items: list[GraphWrite]) -> None:
+                    for item in items:
+                        await asyncio.to_thread(_write_graph_event, graph_writer, item)
 
                 graph_writes = WriteQueue("graph")
-                writer_tasks.append(asyncio.create_task(graph_writes.run(write_graph)))
+                writer_tasks.append(asyncio.create_task(graph_writes.run(write_graph, batch_max=1)))
 
             seen_failures = 0
 
@@ -830,6 +839,9 @@ async def mirror_bus() -> None:
                     name=LISTENER_NAME, patterns=True,
                 )
             finally:
+                # First, because it does not need sqlite: a running prune batch can hold the
+                # connection, and with it the drain below and the close, past the stop grace.
+                await _stop_mirror()
                 await asyncio.gather(*(q.drain() for q in (rows, graph_writes) if q is not None))
                 for task in writer_tasks:
                     task.cancel()

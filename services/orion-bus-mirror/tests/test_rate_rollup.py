@@ -167,6 +167,13 @@ def test_a_gap_across_the_boundary_flags_the_bucket_published_during_it() -> Non
     assert (first.partial, second.partial, third.partial) == (True, True, False)
 
 
+def test_a_silence_that_begins_after_the_bucket_ended_does_not_flag_it() -> None:
+    acc = _acc(started_at_epoch=T0)
+    _steady(acc, T0, T0 + 303)  # heard until 302 s
+    [event] = acc.flush_closed(T0 + 308, grace_sec=5.0)
+    assert event.partial is False
+
+
 def test_mark_gap_flags_a_loss_too_short_to_hear_as_silence() -> None:
     acc = _acc(started_at_epoch=T0)
     _steady(acc, T0, T0 + 300)
@@ -184,8 +191,8 @@ def test_grace_holds_a_just_closed_bucket() -> None:
 
 
 def test_late_message_after_flush_goes_to_the_next_open_bucket() -> None:
-    # The mirror stamps `now` before its SQLite commit await; if the flush ran in
-    # between, the message must not recreate the published bucket (duplicate rollup_id
+    # If the clock steps back over a flush, the message must not recreate the published
+    # bucket (duplicate rollup_id
     # -> dropped by the sql-writer -> message lost).
     acc = _acc()
     acc.observe_message("orion:a", T0 + 10)

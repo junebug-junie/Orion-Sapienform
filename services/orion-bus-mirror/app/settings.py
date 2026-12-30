@@ -57,8 +57,8 @@ class Settings(BaseSettings):
     MIRROR_GRAPH_INFLIGHT_LOG_INTERVAL_SEC: float = Field(default=30.0)
     MIRROR_GRAPH_LONG_RUNNING_THRESHOLD_SEC: float = Field(default=30.0)
     # Caps payload.steps[] processing per envelope -- a buggy/adversarial
-    # producer sending a huge steps array would otherwise stall the mirror's
-    # message loop for the full duration of writing that many edges
+    # producer sending a huge steps array would otherwise hold up the mirror's
+    # graph queue for the full duration of writing that many edges
     # sequentially (found in review). Real cognition traces have a handful
     # of steps; 200 is generous headroom, not a tuned real-world ceiling.
     MIRROR_GRAPH_MAX_VERB_STEPS: int = Field(default=200, ge=1)

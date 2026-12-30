@@ -82,10 +82,9 @@ class TrafficRollupAccumulator:
         self._buckets: dict[int, _Bucket] = {}
         # Bucket starts the mirror was not listening for in full (see DEFAULT_SILENCE_GAP_SEC).
         self._partial_starts: set[int] = set()
-        # Everything before this epoch has been flushed. A message observed late (its
-        # timestamp was taken before an await, and the flush ran in between) is counted in
-        # the oldest still-open bucket instead of recreating an already-published one,
-        # which the sql-writer would drop as a duplicate rollup_id.
+        # Everything before this epoch has been flushed. A message observed late (the clock
+        # stepped back) is counted in the oldest still-open bucket instead of recreating
+        # an already-published one, which the sql-writer would drop as a duplicate rollup_id.
         self._flushed_through: int | None = None
         # The process started part-way through a bucket: that bucket is partial.
         self._last_message_epoch: float | None = started_at_epoch

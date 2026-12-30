@@ -2166,7 +2166,7 @@ offer made before is on nobody's list.
    that only stands behind the one offer of a pass is listed as `behind_another`. `refused_rises` in the story lists the
    newest five for the needs the want is named for.
 
-`GET /wants/to-take-up` (`app/want_menu.py`, rules in `orion/prime/wants_menu.py`): up to 8 open wants that nothing offered, for Prime's frame. It only reads.
+`GET /wants/to-take-up` (`app/want_menu.py`, rules in `orion/prime/wants_menu.py`): up to 8 open wants that nothing offered, for Prime's frame, each with the workflow of the turn it was said in (`harness_turn_trace`). It only reads.
 A failed read is a 503, never an empty list. orion-mind asks for it with `PRIME_WANTS_MENU_ENABLED`; there is no switch here.
 
 With the switch on or off, each offer in the story says in how many of Prime's thoughts it was shown (`orion/wants/shown.py`, from

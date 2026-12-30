@@ -67,6 +67,14 @@ def test_a_long_or_odd_want_stays_one_quoted_line_and_the_rest_are_counted():
     assert wm.frame_lines([], 0, T) is None
 
 
+def test_a_line_says_where_the_want_was_said_and_marks_a_graded_prompt():
+    [want] = wm.draw([event(1)], busy=(), day=DAY).wants
+    line = lambda said_in: wm.frame_lines([want.model_copy(update={"said_in": said_in})], 0, T)[0]  # noqa: E731
+    assert "(not held, said 9 days ago in a turn of kind chat): >" in line("chat")
+    assert "said 9 days ago into a graded prompt (curiosity self sense eval)" in line("curiosity_self_sense_eval")
+    assert "in a turn of kind session roundup)" in line("session_roundup:session-roundup-20261223T0200") and "in a turn with no record" in line(None)
+
+
 def test_its_concern_has_the_form_every_offer_of_a_want_has():
     ref = wm.offer_ref(wid(1), "thought-1")
     assert want_id_of(ref) == wid(1) and goal_ref_of(ref) == f"want:{wid(1)}" and ref != wm.offer_ref(wid(1), "thought-2")

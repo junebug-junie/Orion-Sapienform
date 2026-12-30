@@ -23,6 +23,8 @@ DENVER = ZoneInfo("America/Denver")
 STATEMENT_TIMEOUT_MS = 5000
 EVENTS_SQL = "SELECT * FROM orion_want_event"
 THERE_SQL = "SELECT to_regclass(%(t)s) IS NOT NULL AS y"
+# The turn each shown want was said in. By the primary key.
+SAID_IN_SQL = "SELECT correlation_id, workflow FROM harness_turn_trace WHERE correlation_id = ANY(%(turns)s::text[])"
 LIVE_SQL = "SELECT want_id FROM orion_pursuit WHERE want_id IS NOT NULL AND state = ANY(%(live)s::text[])"
 # When each want was last offered. One offered in the last day reaches Prime by that, and one whose plan came due no longer waits.
 OFFERED = (
@@ -45,7 +47,12 @@ async def read_menu(pool: Any, now: datetime) -> WantsToTakeUpV1:
         offers = [r for table, sql in OFFERED for r in await _if_there(conn, table, sql)]
         busy = {str(r["want_id"]) for r in await _if_there(conn, "orion_pursuit", LIVE_SQL, live=list(LIVE_STATES))}
         busy |= {str(r["want_id"]) for r in offers if r["offered_at"] > now - OFFER_LIFE}
-        return draw(await _rows(conn, EVENTS_SQL), busy=busy, day=now.astimezone(DENVER).date(), offers=offers)
+        events = await _rows(conn, EVENTS_SQL)
+        menu = draw(events, busy=busy, day=now.astimezone(DENVER).date(), offers=offers)
+        shown = {w.want_id for w in menu.wants}
+        turns = {str(e["want_id"]): str(e["turn_corr"] or "") for e in events if e["action"] == "spoke" and str(e["want_id"]) in shown}
+        said = {r["correlation_id"]: r["workflow"] for r in await _if_there(conn, "harness_turn_trace", SAID_IN_SQL, turns=sorted(set(turns.values()) - {""}))}
+        return menu.model_copy(update={"wants": [w.model_copy(update={"said_in": said.get(turns.get(w.want_id, ""))}) for w in menu.wants]})
 
 
 def build_want_menu_router(pool: Callable[[], Optional[Any]]) -> APIRouter:

@@ -54,6 +54,7 @@ class WantToTakeUpV1(BaseModel):
     words: str = Field(min_length=1)
     held: bool
     said_at: Optional[AwareDatetime] = None
+    said_in: Optional[str] = None     # the workflow of the turn it was said in, as harness_turn_trace has it. None: no record of that turn
 
 
 class WantsToTakeUpV1(BaseModel):
@@ -107,13 +108,21 @@ def without_held(listed: WantsToTakeUpV1, refs: Iterable[Optional[str]], goals: 
     return [w for w in listed.wants if w.want_id not in mine]
 
 
+def where_said(workflow: Optional[str]) -> str:
+    """Orion asked for this on 2026-12-30: a want said into a graded prompt is different speech, so its line says so. It is not left out."""
+    kind = _one_line((workflow or "").split(":")[0].replace("_", " "))[:60]
+    if not kind:
+        return " in a turn with no record"
+    return f" into a graded prompt ({kind})" if kind.endswith(" eval") else f" in a turn of kind {kind}"
+
+
 def frame_lines(wants: Sequence[WantToTakeUpV1], more: int, now: datetime) -> Optional[list[str]]:
     """``more``: open wants the draw left for another day. None: there is none to show, and the section is left out."""
     if not wants:
         return None
     out = []
     for w in wants:
-        said = f", said {max(0, (now - w.said_at).days)} days ago" if w.said_at else ""
+        said = (f", said {max(0, (now - w.said_at).days)} days ago" if w.said_at else ", said") + where_said(w.said_in)
         words = w.words if len(w.words) <= WORDS_SHOWN else w.words[:WORDS_SHOWN - 3] + "..."
         out.append(f"- {w.want_id} ({'held' if w.held else 'not held'}{said}): > {words}")
     if more > 0:
@@ -151,4 +160,4 @@ This is not a list of things to work through. Leaving all of them alone is the n
 
 
 __all__ = ["CONCERN_WORDS", "HEADER", "LIST_PATH", "MOVE_KIND", "PROMPT", "SHOWN", "TakeUpWantMoveV1", "WantToTakeUpV1", "WantsToTakeUpV1", "draw",
-           "frame_lines", "offer_ref", "problem", "summary", "without_held"]
+           "frame_lines", "offer_ref", "problem", "summary", "where_said", "without_held"]

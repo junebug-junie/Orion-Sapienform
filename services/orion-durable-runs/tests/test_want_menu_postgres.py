@@ -45,6 +45,17 @@ def test_open_wants_are_listed_held_first_and_nothing_is_written():
     run(go)
 
 
+def test_each_line_knows_the_turn_the_want_was_said_in():
+    async def go(w):
+        await w.want("spoke", T, want_id=WALL, words="learn how the wall was built", turn="corr-graded")
+        await w.want("spoke", T, want_id=TOWN, words="a town", turn="corr-lost")
+        assert [x.said_in for x in (await read_menu(w.pool, w.now)).wants] == [None, None]         # no such table yet
+        await w.sql("CREATE TABLE IF NOT EXISTS harness_turn_trace (correlation_id text PRIMARY KEY, workflow text)")
+        await w.sql("INSERT INTO harness_turn_trace (correlation_id, workflow) VALUES ('corr-graded', 'curiosity_self_sense_eval')")
+        assert {x.want_id: x.said_in for x in (await read_menu(w.pool, w.now)).wants} == {WALL: "curiosity_self_sense_eval", TOWN: None}
+    run(go)
+
+
 def test_a_want_that_was_offered_today_or_has_a_live_pursuit_is_left_to_that():
     async def go(w):
         await three(w)

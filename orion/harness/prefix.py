@@ -159,7 +159,7 @@ def _who_you_are_lines(capsule: GroundingCapsuleV1) -> list[str]:
     pointer, and page:origin right after the leading self-definition lines ("In my own words ..."),
     or first when there are none. Then Orion's voice note, then the lived block (Orion's short
     versions of the pinned lived answers, plus at most one full answer; `lived_gist_lines`), then
-    the authored bullets. Without any of them the bullets render as before."""
+    the positions they hold as theirs (orion/curiosity/wonder_shown.py), then the authored bullets. Without any of them the bullets render as before."""
     from orion.self_state.formatting import format_body_pointer_line, format_showing_lines
 
     identity = [f"- {item}" for item in capsule.identity_summary]
@@ -168,7 +168,7 @@ def _who_you_are_lines(capsule: GroundingCapsuleV1) -> list[str]:
     body = [f"- {body_line}"] if body_line else []
     origin = _core_page(capsule, CORE_PAGE_ORIGIN)
     voice = _voice_note_lines(capsule)
-    lived = lived_gist_lines(capsule.lived_gists, capsule.lived_full)
+    lived = lived_gist_lines(capsule.lived_gists, capsule.lived_full) + list(getattr(capsule, "positions", None) or [])
     if not showing and not body and origin is None and not voice and not lived:
         return identity
     at = 0
@@ -480,6 +480,7 @@ def compile_harness_prefix(
         or getattr(capsule, "showing_note", None)
         or getattr(capsule, "self_body", None)
         or getattr(capsule, "operational_self", None)
+        or getattr(capsule, "positions", None)
     ):
         parts.extend(_format_grounding_self_block(thought.grounding_capsule))
 

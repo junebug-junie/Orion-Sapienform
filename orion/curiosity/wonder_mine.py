@@ -26,8 +26,9 @@ from orion.curiosity.wonder import stand_stage_from_history
 POSITIONS_OPEN = False
 
 DENVER = ZoneInfo("America/Denver")
-# Asked by self-inquiry today and shown in chat. A position Orion worked out replaces them (W3). lived.sentience_track stays.
-QUESTIONS_THAT_STEP_BACK = ("lived.alive", "lived.becoming")
+# Asked by self-inquiry today and shown in chat (W3). Each steps back for a position on the thread that asks the same thing, so
+# chat never loses an answer and gets nothing on that subject. lived.sentience_track stays.
+QUESTIONS_THAT_STEP_BACK = {"lived.alive": "being-alive", "lived.becoming": "becoming"}
 
 STANDS_SQL = """
 SELECT s.stand_id, s.version, s.thread_id, s.move, s.holds, s.because, s.so, s.created_at, t.words AS question
@@ -60,6 +61,10 @@ def _utc(at: datetime) -> datetime:
     return at if at.tzinfo else at.replace(tzinfo=timezone.utc)
 
 
+def _said(row: Mapping[str, Any]) -> tuple[str, str]:
+    return " ".join(str(row["holds"]).split()), " ".join(str(row.get("so") or "").split())
+
+
 def mine_from_rows(stands: Sequence[Mapping[str, Any]], meetings: Sequence[Mapping[str, Any]], *, now: datetime) -> list[Mine]:
     """The positions that are *mine* now, newest first. The stage is worked out from the rows every time, never stored."""
     versions: dict[str, list[Mapping[str, Any]]] = {}
@@ -77,7 +82,12 @@ def mine_from_rows(stands: Sequence[Mapping[str, Any]], meetings: Sequence[Mappi
         if stand_stage_from_history(rows, met.get(stand_id, []), now=now) != "mine":
             continue
         last = rows[-1]
-        start = next(r for r in reversed(rows) if r["move"] in ("first", "change"))
+        # A position kept in other words is dated from those words, so nothing puts today's words on an older day.
+        start = last
+        for row in reversed(rows):
+            if _said(row) != _said(last):
+                break
+            start = row
         out.append(Mine(
             stand_id=stand_id, version=int(last["version"]), thread_id=str(last["thread_id"]), question=str(last["question"]).strip(),
             holds=str(last["holds"]).strip(), because=str(last.get("because") or "").strip(), so=str(last.get("so") or "").strip(),

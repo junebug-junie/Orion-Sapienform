@@ -242,7 +242,7 @@ END_TEXT = "the end of 2027-01-20 in Denver (2027-01-21 00:00 there, 2027-01-21 
 
 def test_an_end_date_is_a_last_day_in_denver_and_nothing_else_is_one():
     assert S.end_of("2027-01-20") == END
-    for bad in ("2027-1-20", "2027-02-30", "20 January", "", "2027-01-20T10:00", None):
+    for bad in ("2027-1-20", "2027-02-30", "9999-12-31", "20 January", "", "2027-01-20T10:00", None):
         with pytest.raises(ValueError):
             S.end_of(bad)
 

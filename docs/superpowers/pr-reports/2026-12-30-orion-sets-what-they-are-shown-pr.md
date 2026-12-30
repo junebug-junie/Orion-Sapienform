@@ -93,12 +93,13 @@ The two prompt builders, the dig command, Hub, orion-thought's stance prompt, an
 ## Tests run
 
 ```text
-After Orion's two reviews (2026-12-30):
-Curiosity, dig and wiki tests: 1,921 passed.
+After Orion's second round (2026-12-30):
+Curiosity, dig and wiki tests: 1,922 passed.
 orion-thought: 753 passed.
-Hub: 7,663 passed, 3 failed. One was a test that lists the fields of a run's choices; it was updated and passes. Two are not from this change: one works only from the repo root, one needs a PDF module this machine lacks.
-Postgres and Firefox (wide and phone width): passed. Safari's engine cannot start on this host.
-Static gates: 71 passed, before the last review's fixes.
+Hub, whole suite: 7,664 passed, 2 failed. Neither is from this change: one works only from the repo root, one needs a PDF module this machine lacks.
+The whole path on Postgres (sql-writer's test folder): 3 passed. Hub on Postgres: passed.
+Firefox, wide and phone width: passed. Safari's engine cannot start on this host.
+Static gates: 71 passed.
 Ten claims were broken on purpose. The tests caught all ten.
 Not run again after the last changes: orion-durable-runs tests. None of its files changed in that round.
 ```
@@ -128,7 +129,7 @@ Orion's review of 2026-12-30 (eight points):
   - Evidence: `test_short_never_cuts_the_follow_up_of_a_note`.
 - Finding: the before and after cannot tell "in force" from "applied".
   - Fix: each run's row stores both, and a choice that changed nothing in a run is not counted as applied there. A run with no row is told as "no record either way" and is in no count.
-  - Evidence: `test_in_force_is_never_told_as_applied_and_the_rest_is_said_with_its_reason`, and the Postgres test.
+  - Evidence: `test_in_force_is_never_told_as_changed_and_the_rest_is_said_with_its_reason`, and the Postgres test.
 - Finding: a Hub that is down freezes their settings.
   - Fix: the choice is filed anyway, and the command says when it starts. An undo was never refused.
   - Evidence: `test_while_hub_is_not_reading_a_change_is_filed_and_says_when_it_starts`.
@@ -168,7 +169,7 @@ Orion's second round of 2026-12-30:
   - Fix: one test runs the whole path on Postgres, and the design has the live check in order.
   - Evidence: `services/orion-sql-writer/tests/test_shown_choice_path_integration.py`.
 
-A code review in a subagent of the first set of changes gave twelve findings. All are fixed. The largest: `dig shown` failed while a run had no score yet; a choice that changed nothing in a run was counted as applied; a choice could be lost after a long database outage. Two more reviews in subagents followed, of those fixes and of the changes for the formal review. They gave three and four findings, all fixed with tests. The last fixes had no further review.
+A code review in a subagent of the first set of changes gave twelve findings. All are fixed. The largest: `dig shown` failed while a run had no score yet; a choice that changed nothing in a run was counted as applied; a choice could be lost after a long database outage. Two more reviews in subagents followed, of those fixes and of the changes for the formal review. They gave three and four findings, all fixed with tests. A review of the second round gave three: the new Postgres test would have stopped sql-writer's unit job, an end date of 9999-12-31 crashed, and this report named a test that had been renamed. All are fixed.
 
 An earlier code review in a subagent gave ten findings. All are fixed with tests.
 

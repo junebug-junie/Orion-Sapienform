@@ -13,7 +13,6 @@ import uuid
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-import asyncpg
 import pytest
 from sqlalchemy import create_engine, text
 from sqlalchemy.orm import sessionmaker
@@ -31,6 +30,7 @@ from orion.grammar.publish import publish_grammar_event
 from orion.schemas.grammar import GrammarEventV1
 from test_output_used_acts_integration import L10_DDL
 
+asyncpg = pytest.importorskip("asyncpg")      # orion-hub's driver; the integration job installs it and allows no skip
 pytestmark = pytest.mark.integration
 
 REPO = Path(__file__).resolve().parents[3]

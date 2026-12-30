@@ -208,7 +208,10 @@ def end_of(day: str) -> datetime:
     as the letter's (orion_day_window). ValueError on anything else."""
     if not _DAY.match(str(day or "")):
         raise ValueError(f"not a date: {day!r}")
-    return orion_day_window(date.fromisoformat(day)).window_end
+    try:
+        return orion_day_window(date.fromisoformat(day)).window_end
+    except OverflowError:                              # 9999-12-31: no day comes after it
+        raise ValueError(f"not a date this can use: {day!r}") from None
 
 
 def _last_day(until: datetime) -> date:

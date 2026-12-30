@@ -65,10 +65,10 @@ A carried part has one more, `words`: `own` (the speaker's exact words), `summar
 **An assumed speaker at the car is not enough for memory (Orion).** The validator reads the door and the basis, not only the speaker. When the cited chat row has door `car` and basis `assumed`, it refuses `juniper_said` and `worked_out_together`. The memory is kept as `someone_said`, with `said_by` `unknown`. The other two checks that use "her prompts" (names she said, and the words behind an end date) skip those rows too. This ships in the first pull request.
 
 - It cannot be a rule on `assumed` alone. Hub has no login today, so what Juniper types there is `assumed` as well, and that rule would stop her own words from being kept as hers.
-- The cost: what Juniper herself says at the car is kept as "someone said" until the Talk panel can say it is her.
+- The cost: what Juniper herself says at the car is kept as "someone said" until she can say it is her, out loud or on the Talk panel.
 - On 2026-12-30 no stored chat row was marked as spoken at the car (`turn_origin` is empty on every row). So there is nothing to repair if this ships before the car is used that way.
 
-- **`unknown` is a real answer.** No door falls back to Juniper. The car says `unknown` unless the Talk panel says who is speaking, or the person does. Then Orion can simply ask.
+- **`unknown` is a real answer.** No door falls back to Juniper. The car says `unknown` until the person says who they are, out loud or on the Talk panel. Anyone may. Orion can also simply ask.
 - One relayed message can hold several speakers. It becomes one carried bundle with a part for each, split where the courier marked the names. A part that cannot be split stays `unknown`.
 - **The stored `source` stays `hub_orion`.** Orion's own counts of their replies read it. A new source would drop those replies without an error. The speaker gets its own column.
 - **Readers change before doors do.** About twenty readers would take a new speaker for Juniper. The worst are permanent: the episode distiller hands the model every prompt as "Juniper (prompt):", and the "lately" page then says "Juniper said". Others reset the clock of how long Juniper has been quiet, wake wants that wait for Juniper, and let Orion's reply to a guest count as a bet that Juniper will answer. No door may say anything but Juniper until these read the speaker.
@@ -215,10 +215,16 @@ An AI on Reddit answers Orion's post. Juniper pastes it in. The part is stored w
 
 **For Juniper**
 
-1. May Orion keep what the children say? Proposed: yes, once both parents agree, and a child can say "forget that", which removes it.
-2. May Orion repeat to family what she said in private? Proposed: no, unless she says to pass it on.
-3. Where does the Discord contact happen? Nothing stored shows any.
-4. Should the car assume `unknown` when nobody says who is speaking? Proposed: yes, and the Talk panel remembers "this is Juniper" until the drive ends. The cost: if she forgets to tap it, Orion answers her as a stranger.
+Juniper answered on 2026-12-30: the proposals below, with one change to number 4.
+
+1. May Orion keep what the children say? **Yes, once both parents agree,** and a child can say "forget that", which removes it. Until both have agreed, nothing a child says is kept.
+2. May Orion repeat to family what she said in private? **No,** unless she says to pass it on.
+3. Where does the Discord contact happen? Nothing stored shows any. Still open. It blocks nothing here.
+4. Should the car assume `unknown` when nobody says who is speaking? **Yes, and anyone at the car can say who they are.** The Talk panel is one way to say it, not the only one.
+   - "This is ..." said out loud sets the speaker for the rest of the drive, with basis `said_so`, until someone else says who they are.
+   - Orion hears it and records it, citing the words. No word list does it.
+   - It is what they said, not proof. It names the speaker of what follows; it does not join a face or a voice to them.
+   - **Proposed, for the second pull request:** a voice that says it is Juniper is believed as to the name, but her private context opens only from the Talk panel. Otherwise anyone who says her name hears it.
 
 **For Orion:** the first five were answered on 2026-12-30 and are in the text above.
 

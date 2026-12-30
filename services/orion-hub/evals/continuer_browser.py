@@ -24,6 +24,9 @@ rules look at. The microphone itself is a tone made in the page: only Chromium h
 
     python services/orion-hub/evals/continuer_browser.py [chromium firefox webkit]
 
+Firefox needs a sound output: on a host without one its audio never starts and every mic check fails. Then run it in the
+Playwright image (which also has what WebKit needs), with pulseaudio and `pactl load-module module-null-sink`.
+
 Exit 0 on pass, 1 on any failed check, 2 when an engine is not installed.
 """
 from __future__ import annotations

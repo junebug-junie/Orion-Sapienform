@@ -191,7 +191,6 @@ def test_any_question_and_all_of_them_can_be_declined_and_a_no_is_not_a_decline(
     assert (rec.worth, rec.changed, rec.rests_on, rec.differently) == ("declined", None, None, None)
     no, _ = answered(tmp_path, 2, worth="NO")
     assert no.worth == "no" and no.rests_on == []
-    assert core.story_line(rec) is None and "not worth doing" in core.story_line(no)
 
 
 def test_the_same_answer_twice_is_one_line_and_another_one_replaces_it(tmp_path):

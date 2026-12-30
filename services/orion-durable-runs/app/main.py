@@ -1666,11 +1666,16 @@ async def look_back_plan(any_hour: bool = False) -> dict[str, Any]:
 
 @app.get("/look-back/story")
 async def look_back_story(since: str, until: str) -> dict[str, Any]:
-    """Read-only: the look-back answers as lines for the "Who am I now?" text. Its one caller is Hub's sitting, and only while
-    LOOK_BACK_IN_STORY is on there (off until that trial has closed and step 9c is measured, on Juniper's own yes)."""
+    """Read-only: the look-back answers as lines for the "Who am I now?" text, without what quotes chat, and how many were left out for
+    that. Its one caller is Hub's sitting, and only while LOOK_BACK_IN_STORY is on there (off until that trial has closed and step 9c is
+    measured, on Juniper's own yes)."""
     from datetime import datetime
 
+    from app.look_back_poll import reader
     from app.look_back_store import LookBackStore
+
+    if admission is None:
+        raise HTTPException(503, "no database: quoted chat could not be told from Orion's own words")
 
     try:
         lo, hi = datetime.fromisoformat(since), datetime.fromisoformat(until)
@@ -1679,9 +1684,10 @@ async def look_back_story(since: str, until: str) -> dict[str, Any]:
     except ValueError as exc:
         raise HTTPException(422, f"since and until are ISO times with a zone: {exc}") from exc
     try:
-        return {"lines": await asyncio.to_thread(LookBackStore(_settings.look_back_ledger_dir).story_lines, lo, hi)}
-    except (OSError, ValueError) as exc:
+        lines, left_out = await LookBackStore(_settings.look_back_ledger_dir).story_lines(reader(admission.pool), lo, hi)
+    except Exception as exc:  # noqa: BLE001 -- unread is said, never an empty list
         raise HTTPException(503, f"the look-back answers could not be read: {type(exc).__name__}") from exc
+    return {"lines": lines, "left_out": left_out}
 
 
 @app.get("/dream-day/plan")

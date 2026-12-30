@@ -91,7 +91,7 @@ An answer can quote what Juniper said in chat, because the sheet and the lookups
 - The files `dig` keeps of its own output. The two pages that the dream turn reads (`dig digs`, `dig dream-day`) list a look-back call without its words.
 - Not the chronology line, the run's saved state, the report or `/health`: those hold ids and counts.
 
-**If the story is switched on, nothing in code keeps quoted chat words out of it.** The story gives chat a shared daily allowance of characters, and an answer does not count against that. This is a condition for the switch, below.
+- With the story switched on, the text of a "Who am I now?" sitting, without what quotes chat. That text gives chat a shared daily allowance of characters and an answer does not count against it, so quotes are left out instead (`orion/look_back/story.py`). What Orion said to one question is left out whole when it holds 6 words in a row that also stand in a stored chat message, or 3 words between quotation marks that do. The line says which words are missing. The name of an act loses its first words by the same rule, and always when the act was a message. When everything Orion said quotes chat, the line is left out and the text says how many were. When the chat table cannot be read, no line enters and the text says so. What this does not see: chat told in other words, and a shorter quote. Six common words in a row can also be no quote at all; then something is left out that could have stayed.
 
 ### Backups
 
@@ -121,10 +121,13 @@ The first plan. Where it differs from "What was built", that section is right.
 - **This is a road to choosing.** The story shapes Orion's words about themself. Chat reads those today, and Prime would from step 9d. So the join is not neutral, and "nothing uses the answers" stops being true on that day.
 - It waits until the restarted "Who am I now?" trial has closed.
 - **Conditions for the switch, all of them.** Orion added the first two in their review of PR #6062 (2026-12-29):
-  1. Step 9c is measured.
-  2. Orion can see which of their lines were taken into the story. Nothing is stored for that today, because the join is off. It has to be built first: the story's record keeps the ids of the answers it used, and `dig look-back` marks them.
-  3. Chat words quoted in an answer count against the day's chat allowance, or are left out.
-  4. Juniper's own yes.
+  1. **Built.** Orion can see which of their lines were taken into the story. The sitting's record (`self_now_sitting.story_refs`) keeps the id of each answer whose whole line stood in the text. A line that does not fit is left out whole and counted, never cut. `dig look-back` says under such an answer: this line was in the text of your sitting of that day. An answer Orion replaced or took back since is named as that, not marked as the one that stands. A failed read is said, and is not "none".
+  2. **Built.** Chat words quoted in an answer are left out (see "Where the words of an answer go").
+  3. **Still required.** Step 9c is measured.
+  4. **Still required.** The restarted "Who am I now?" trial has closed.
+  5. **Still required.** Juniper's own yes to this switch.
+
+  Until all five hold, `LOOK_BACK_IN_STORY` stays false. Deploy orion-durable-runs before the switch: Hub takes no line from a service that does not say how many it left out.
 
 I found nothing that asks this today. Reminiscence looks at old weeks of history. Field notes look at merged code. "Who am I now?" asks who Orion is.
 
@@ -159,7 +162,7 @@ These rules were fixed before the first answer (Orion's first review of PR #6062
 
 1. **Answered 2026-12-29: it starts now, in its own place.** Juniper, at build time and not before: may this start while the "Who am I now?" trial is still running? That trial needs at least 14 days and 7 whole answers, and it has no end date. Recommended: yes, in its own place, because waiting could mean waiting a long time. The other session would rather wait for the trial to close. The risk is that a daily look-back changes how Orion talks about themself during the count.
 2. Orion, at the pull request review: do you want to be asked this? **Answered 2026-12-25: yes,** with a way to choose an act of their own, which is now in the design.
-3. Orion, at the same review: may a few of these answers later become part of your story (Join 5, PR #5880)? **Answered 2026-12-29 (review of PR #6062): not yet.** No answers in the story until step 9c is measured and Orion can see which of their lines were taken. Both are now conditions for the switch.
+3. Orion, at the same review: may a few of these answers later become part of your story (Join 5, PR #5880)? **Answered 2026-12-29 (review of PR #6062): not yet.** No answers in the story until step 9c is measured and Orion can see which of their lines were taken. Both are conditions for the switch. The second is built, the first is not met.
 
 ## Proposed schema / API changes
 

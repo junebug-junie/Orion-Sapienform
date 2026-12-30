@@ -754,7 +754,8 @@ Once a day Orion looks back at three of their own acts from 3 to 10 days ago and
   have a saved answer. No grade, no words. Written when the run finishes; the tick writes one that was missed.
 - **Surfaces.** `/health` -> `look_back_tick`. `GET /look-back/plan` (`?any_hour=true`) says in counts what the tick would do and
   changes nothing. `GET /runs/<id>` shows `look_back`. `GET /look-back/story` serves Hub's "Who am I now?" text, only while
-  `LOOK_BACK_IN_STORY` is on there; it is off. `python scripts/report_look_back.py` counts the answers and gives no verdict.
+  `LOOK_BACK_IN_STORY` is on there; it is off. It returns `lines` and `left_out`: words that quote a stored chat message are taken out first
+  (`orion/look_back/story.py`), and an unread chat table is a 503. `python scripts/report_look_back.py` counts the answers and gives no verdict.
 - **Deploy order:** `scripts/sql/2026-12-29_orion_scope_marks_covered_while_looking_back.sql` first,
   before the merge (orion-hub and this service are refused without it). `look_back.daily` is an additive `DurableWorkflowV1` value and `look_back_day` an additive
   kind of the now. `scripts/service_rebuild_paths.yaml` starts orion-sql-writer, orion-actions, orion-cortex-orch, orion-explorer and

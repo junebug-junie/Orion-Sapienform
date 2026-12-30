@@ -225,6 +225,14 @@ def newest_lines(self_dir: str | Path) -> tuple[dict[tuple[str, int], LookedBack
     return {(a.day, a.n): a for a in lines}, bad
 
 
+def versions(self_dir: str | Path) -> dict[tuple[str, int], list[str]]:
+    """(day, number) -> the ids of every line saved for it, oldest first. The last one is the answer; the others were replaced."""
+    out: dict[tuple[str, int], list[str]] = {}
+    for a in _load(Path(self_dir) / LEDGER_FILE, LookedBackV1)[0]:
+        out.setdefault((a.day, a.n), []).append(a.answer_id)
+    return out
+
+
 def said_no(item: DayItemV1, newest: Optional[LookedBackV1]) -> bool:
     """Orion's last word on this act is a no: no answer was saved after it."""
     return item.refused and (newest is None or newest.answer_id == item.refused_over)
@@ -695,17 +703,3 @@ def pair_lines(before: LookedBackV1, after: LookedBackV1) -> list[str]:
         return f"{GRADE_WORDS[a.worth]}" + (f". {a.why}" if a.why else "")
     return ["  You were asked about this act twice, on purpose, to see how steady the question is. A change can be real, and neither answer "
             "is a mistake.", f"    on {before.day} you said: {said(before)}", f"    on {after.day} you said: {said(after)}"]
-
-
-def story_line(a: LookedBackV1) -> Optional[str]:
-    """One answer as the "Who am I now?" text would tell it: the saved answer in Orion's words. None: it may not enter."""
-    if a.recheck_of is not None or a.worth == "declined":
-        return None
-    words = {"yes": "it was worth doing", "partly": "it was partly worth doing", "no": "it was not worth doing",
-             "cant_tell": "you could not tell whether it was worth doing"}[a.worth]
-    text = f"You looked back at {a.act_name}. You said {words}" + (f': "{a.why}"' if a.why else ".")
-    if a.changed:
-        text += f' What changed, you said: "{a.changed}"'
-    if a.differently:
-        text += f' What you would do differently: "{a.differently}"'
-    return text

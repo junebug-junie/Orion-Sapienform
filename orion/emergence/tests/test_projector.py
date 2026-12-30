@@ -161,7 +161,7 @@ def test_scratch_wiki_projection_writes_versions_links_and_opens(tmp_path: Path)
         encoding="utf-8",
     )
     (tmp_path / ".opens.jsonl").write_text(
-        json.dumps({"slug": "page-one", "turn_id": "corr-3", "at": "2026-12-28T05:00:00Z"}) + "\n",
+        json.dumps({"slug": "page-one", "version": 2, "turn_id": "corr-3", "opened_at": "2026-12-28T05:00:00Z"}) + "\n",
         encoding="utf-8",
     )
     g = EmergenceGraph()

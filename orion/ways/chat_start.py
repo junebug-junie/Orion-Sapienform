@@ -77,9 +77,13 @@ def build_chat_start_reminder(
     pages_by_slug: Mapping[str, dict[str, Any]] | None = None,
     clean_slugs: set[str] | None = None,
     record_offers: bool = True,
+    pending_offers: list[dict[str, Any]] | None = None,
     environ: dict[str, str] | None = None,
 ) -> str | None:
-    """Return at most 2 title-only 'On your map:' lines (<=1 way, <=1 page) for a chat turn start, or None."""
+    """Return at most 2 title-only 'On your map:' lines (<=1 way, <=1 page) for a chat turn start, or None.
+
+    With ``pending_offers`` the offers go into that list instead of the record. The caller passes them to
+    ``record_pending_offers`` once the prompt goes to a model, so a turn that dies first offered nothing."""
     if not map_reminder_enabled(environ):
         return None
     ref_list = [r for r in refs if r]
@@ -110,17 +114,22 @@ def build_chat_start_reminder(
     save_shown_this_turn(turn_id, shown)
     lines = format_reminder_lines(ways[:1], pages[:1])[:2]
     if record_offers:
-        for w in ways[:1]:
-            append_way_event(
-                root,
-                "offered",
-                w["slug"],
-                turn_id=turn_id,
-                spot=w.get("matched_spot"),
-                seat=w.get("seat"),
-                can_answer=True,
-            )
+        offers = [
+            {"root": root, "event": "offered", "slug": w["slug"], "turn_id": turn_id,
+             "spot": w.get("matched_spot"), "seat": w.get("seat"), "can_answer": True}
+            for w in ways[:1]
+        ]
+        if pending_offers is None:
+            record_pending_offers(offers)
+        else:
+            pending_offers.extend(offers)
     return "\n".join(lines) if lines else None
+
+
+def record_pending_offers(offers: Iterable[Mapping[str, Any]]) -> None:
+    """Write the offers ``build_chat_start_reminder`` held back."""
+    for offer in offers:
+        append_way_event(**offer)
 
 
 def build_pursuit_start_reminder(

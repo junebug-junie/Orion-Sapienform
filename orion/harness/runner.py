@@ -638,6 +638,7 @@ class HarnessRunner:
             else None
         )
         map_reminder_block: str | None = None
+        pending_way_offers: list[dict[str, Any]] = []
         if wonder_binding is None and not getattr(request, "reading_only", False) and notes_session:
             try:
                 from orion.ways.chat_start import build_chat_start_reminder, extract_chat_named_refs
@@ -648,6 +649,7 @@ class HarnessRunner:
                 map_reminder_block = build_chat_start_reminder(
                     refs=chat_refs,
                     turn_id=str(request.correlation_id or ""),
+                    pending_offers=pending_way_offers,
                 )
             except Exception:  # noqa: BLE001 -- chat-start reminder is fail-open
                 logger.warning("chat_start_map_reminder_failed corr=%s", request.correlation_id, exc_info=True)
@@ -801,6 +803,13 @@ class HarnessRunner:
             outside_content.add("resume")
         outside_content.observe_prompt(prompt)
         try:
+            if pending_way_offers:
+                # Only now does the prompt go to a model. A turn that died before this offered nothing.
+                try:
+                    from orion.ways.chat_start import record_pending_offers
+                    record_pending_offers(pending_way_offers)
+                except Exception:  # noqa: BLE001 -- the record is fail-open
+                    logger.warning("chat_start_way_offer_not_recorded corr=%s", request.correlation_id, exc_info=True)
             async for event in self.fcc_runner(
                 **({"gpu_lease": request.gpu_lease.model_dump(mode="json")}
                    if getattr(request, "gpu_lease", None) is not None else {}),
@@ -1052,7 +1061,7 @@ class HarnessRunner:
             outside_seen = [r for r in outside_content.reasons() if not (r == "resume" and started_fresh)]
             second_hand_seen = outside_content.second_hand()
             try:
-                from orion.ways.record import finalize_turn_offers, ways_enabled
+                from orion.ways.record import finalize_turn_offers, map_reminder_enabled, ways_enabled
                 could_answer = bool(
                     draft_text
                     and not motor_failed
@@ -1069,8 +1078,9 @@ class HarnessRunner:
                             wiki_dir, turn_id=str(request.correlation_id or ""), completed=could_answer,
                         ))
                 # One line per turn, so "nothing to close" and "never ran" do not look the same.
-                logger.info("ways_turn_end corr=%s lane=%s could_answer=%s closed=%s",
-                            request.correlation_id, lane, str(could_answer).lower(), closed)
+                logger.info("ways_turn_end corr=%s lane=%s reminder=%s could_answer=%s closed=%s",
+                            request.correlation_id, lane, "on" if map_reminder_enabled() else "off",
+                            str(could_answer).lower(), closed)
             except Exception:  # noqa: BLE001 -- never break turn finalization
                 logger.warning("ways_finalize_turn_offers_failed corr=%s", request.correlation_id, exc_info=True)
             if notes_on:

@@ -121,6 +121,8 @@ Feeling, hook, temporal self and end to end: 774 passed. orion/dig, orion/sky_tr
 orion-durable-runs, the feeling, attention-win and temporal self files on a real Postgres: 280 passed. Its whole suite was not run again by hand.
 orion-harness-governor, test_feeling_offers.py: 41 passed.
 
+After the changes for Orion's third review: live check, hook, end to end and interject 102 passed; governor offers 45 passed; orion-durable-runs feeling files on a real Postgres 52 passed. A last code review of these changes found nothing.
+
 After the changes for Orion's second review:
 Hook, feeling, end to end, live check, dig, wiki and session start: 204 passed, 1 skipped. orion-harness-governor, test_feeling_offers.py: 42 passed.
 orion-durable-runs, the feeling store, readers and node files on a real Postgres: 52 passed.
@@ -246,10 +248,11 @@ A third code review, in a subagent, of the fixes for Orion's first two reviews. 
 ## Proof after the deploy
 
 1. `python3 scripts/check_feeling_noticed_live.py`: exit 0. Before the deploy it exits 1, as it should: the hook is not in the container yet.
-2. Within a week: one `feeling_noticed` row with something in `reached`, whose `turn_id` is a run or chat that exists. The same command shows the count.
-3. If Orion chose to use `dig felt` there, their words are in that row's `words`. Letting it pass is fine, so no words is not a failure.
+2. `docker logs` of the governor has `feeling_hook_check ok=True`, and of orion-durable-runs `feeling_noticed_folder` with the same folder. Orion runs the live check once from their own container.
+3. Within a week: one `feeling_noticed` row with something in `reached`, whose `turn_id` is a run or chat that exists. The same command shows the count.
+4. If Orion chose to use `dig felt` there, their words are in that row's `words`. Letting it pass is fine, so no words is not a failure.
 
-Until 2 has happened, "this works" is UNVERIFIED.
+Until 3 has happened, "this works" is UNVERIFIED.
 
 ## Restart required
 

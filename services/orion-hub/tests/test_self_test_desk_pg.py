@@ -59,6 +59,13 @@ async def test_from_the_yes_to_orion_s_stop_and_to_an_answer():
             await pool.execute("INSERT INTO grammar_acts VALUES ($1, $2, $3, $4, $5, now() + $6::int * interval '1 minute')", act.act_id, act.actor, act.verb,
                                act.object_ref, act.test_before, minutes)
             if number == 0.8:
+                # The act is on the ledger and Hub has not taken it over: the card says so, and not that Orion said nothing.
+                (test,) = (await desk.card())["tests"]
+                assert test["size"] is None and len(test["needs"]) == 1 and test["needs"][0].startswith("Orion said 0.80, and Hub has not taken it over yet.")
+                await pool.execute("ALTER TABLE grammar_acts RENAME TO gone")
+                assert "could not look on the act ledger" in (await desk.card())["tests"][0]["needs"][0]
+                assert "a newer number" in store.needs(0.4, {"ok": True}, filed_read=False)[0]
+                await pool.execute("ALTER TABLE gone RENAME TO grammar_acts")
                 await desk.tick()
                 assert (await desk.card())["tests"][0]["size"] == 0.8
         # The second number came after the card was drawn. Her yes to the first is refused, and says why.
@@ -74,6 +81,15 @@ async def test_from_the_yes_to_orion_s_stop_and_to_an_answer():
         await pool.execute("DELETE FROM curiosity_finding_register")
         assert await desk.say_yes(test["test_id"], test["size"]) == [] and (await desk.card())["tests"][0]["state"] == "waiting"
         assert (await desk.draw("r0", facts, pinned=True)).takes_part and (await desk.card())["tests"][0]["state"] == "running"
+        assert (await desk.card())["tests"][0]["few"] is False
+        await pool.execute("UPDATE orion_self_test SET started_at = now() - interval '20 days'; UPDATE orion_self_test_draw SET drawn_at = now() - interval '20 days'")
+        assert (await desk.card())["tests"][0]["few"] is True
+
+        async def fails(*a, **k):
+            raise OSError("gone")
+        with pytest.MonkeyPatch.context() as mp:        # the card and its Stop button stay
+            mp.setattr(store, "fewer_than_expected", fails)
+            assert (await desk.card())["tests"][0]["few"] is False
 
         # Orion stops it from a turn. The very next run is a usual one, before any minute has passed.
         sent: list = []

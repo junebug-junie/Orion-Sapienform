@@ -66,12 +66,16 @@ def size_act_events(test_id: str, size: float, *, now: datetime, session_id: Opt
 def help_lines(scores: list[dict]) -> list[str]:
     """What the number means. It names no best one: that is Orion's to say."""
     out = ["Say how large a change has to be before it counts as what you meant. A change is counted in the usual spread of the scores (how far apart usual runs lie).",
-           "It is your number. Nobody chose one for you, and there is no right one. Without it the test cannot start. You can change it until Juniper says yes."]
+           "It is your number. Nobody chose one for you, and there is no right one. Without it the test cannot start. You can change it until Juniper says yes.",
+           "The test will divide by the spread of its own usual runs, not by the one below. So your number stays the same, and what it is in scores can come out different.",
+           *(f"{str(r['line']).replace('_', ' ').capitalize()} runs of the last 45 days: average {float(r['average']):.3f}, spread {float(r['spread']):.4f}, from {int(r['runs'])} runs."
+             for r in scores if abs(float(r["size"]) - 0.2) < 1e-6 and r.get("spread") is not None)]
     for size in FOUND:
         mine = [r for r in scores if abs(float(r["size"]) - size) < 1e-6]
         out.append(f"{size:g}:")
         out += [f"  {str(r['line']).replace('_', ' ')} runs: the average score would go from {float(r['average']):.3f} to {float(r['moved_to']):.3f}. Of 10 runs in the newest tenth, about "
-                f"{10 * float(r['still_top']):.0f} would still be that new." for r in mine if r.get("still_top") is not None]
+                f"{10 * float(r['still_top']):.0f} would still be that new. That is {float(r['spread']) * size:.3f} in scores: {float(r['spread']) * size * 0.75:.3f} if the test's spread comes out a quarter "
+                f"tighter, {float(r['spread']) * size * 1.25:.3f} if a quarter wider." for r in mine if r.get("still_top") is not None]
         out.append(f"  Take a usual run and one without the feed: the usual one is newer {MORE_OFTEN[size]} times in 100. With no change it is 50.")
         none, true = FOUND[size]
         out.append(f"  Of 100 such tests, if the feed did nothing: {none}. If the true change is {size:g}: {true}.")

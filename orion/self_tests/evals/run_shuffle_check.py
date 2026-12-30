@@ -3,7 +3,11 @@
     python -m orion.self_tests.evals.run_shuffle_check <test_id> --dsn <a login that may read experience_shown_shuffle>
 
 One feed in ten is shuffled by orion-durable-runs. Hub runs the tests and may not read that mark, so the answer does not hold it. A person
-with a login that may read both runs this. It refuses a test that has not ended, and prints counts and means only.
+with a login that may read both runs this: the session that closes the test, and it posts the output on the pull request of the test. It refuses a
+test that has not ended, and prints counts and means only. The last line says for how many runs with a feed no mark was found: a failed join shows there.
+The draw goes on with no end (checked live 2026-12-30: 872 marks since 2026-12-16, and all 168 curiosity runs with a stored read had one).
+A run whose feed was empty, or could not be read or stored, has no mark: 7 of the 175 runs from 2026-12-17 to 2026-12-30. 100 usable
+shuffled reads only open the marks to Orion (``SHUFFLE_READS_WANTED``); they do not stop it.
 """
 from __future__ import annotations
 
@@ -26,8 +30,10 @@ async def check(conn: Any, test_id: str) -> list[str]:
     rows = await conn.fetch(SQL, test_id)
     if not rows:
         return [f"{test_id}: no such test, or it has not ended."]
-    return [f"{r['kind']}, {r['grp']}: {r['runs']} runs, {r['scored']} scored, mean novelty "
+    fed = [r for r in rows if r["grp"] != "without the feed"]
+    lines = [f"{r['kind']}, {r['grp']}: {r['runs']} runs, {r['scored']} scored, mean novelty "
             + ("none" if r["novelty"] is None else f"{r['novelty']:.3f}") for r in rows]
+    return [*lines, f"no mark: {sum(r['runs'] for r in fed if r['grp'] == 'no mark')} of {sum(r['runs'] for r in fed)} runs that drew the usual feed. About 1 in 25 is usual."]
 
 
 async def _main(test_id: str, dsn: str) -> None:

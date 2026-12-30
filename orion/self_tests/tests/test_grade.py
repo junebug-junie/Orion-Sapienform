@@ -1,7 +1,9 @@
 """The grading, on made-up sets whose right answer is known (acceptance check 6)."""
 from __future__ import annotations
 
+import dataclasses
 import itertools
+import math
 import random
 from dataclasses import replace
 
@@ -201,6 +203,38 @@ def test_unlike_groups_with_too_few_scores_do_not_speak_of_a_size():
     rows = [g.Start(s.nth, s.kind, s.block, s.place, s.lost, None if s.lost else s.score) for s in made(1)]
     text = " ".join(g.grade(rows, "up", SIZE, losses=2, redraws=500).words())
     assert "too few scores" in text and "are not alike." in text and "size above" not in text
+
+
+def test_too_many_runs_that_noticed_cannot_be_told_and_the_level_is_far_from_the_base_rate():
+    rows = made(1, effect=0.8)
+    def said(*n):
+        got = g.grade(rows, "up", SIZE, losses=2, redraws=1000, noticed=g.Noticed(*n))
+        return got.verdict, " ".join(got.words())
+    verdict, text = said(6, 130, 0, 290)
+    assert verdict == "held_up" and "6 of 130 without the feed, 0 of 290 usual" in text and "It is below that." in text
+    verdict, text = said(7, 130, 7, 290)
+    assert verdict == "could_not_tell" and "may come from noticing" in text and "It is past that." in text
+    assert said(1, 5, 0, 9)[0] == "held_up"       # one match in a small test does not decide
+    # Nothing read, or too little of it: never "held up".
+    for read, all_ in ((0, 130), (3, 130), (103, 130)):
+        verdict, text = said(0, read, 0, 290, all_)
+        assert verdict == "could_not_tell" and "nobody checked whether you noticed" in text and "that is too few to say" in text
+    assert said(0, 104, 0, 290, 130)[0] == "held_up"
+    # By chance, at the 2 of 802 seen before any test: practically never, in the number of runs a test should have.
+    n, p = g.EXPECTED_SCORED[2][0], 2 / 802
+    assert 1 - sum(math.comb(n, k) * p ** k * (1 - p) ** (n - k) for k in range(math.ceil(g.NOTICED_MOST * n))) < 1e-6
+
+
+def test_the_answer_says_how_many_took_part_and_when_that_is_thin():
+    def said(blocks):
+        got = g.grade(made(1, blocks=blocks), "up", SIZE, losses=2, redraws=500)
+        return got, " ".join(got.words())
+    got, text = said(32)        # 512 starts
+    assert f"512 runs, of about 519 expected. Compared: {got.lost_scored} without the feed (about 127 expected)" in text and "test is thin" not in text
+    assert "This test is thin" in said(20)[1]
+    rows = [dataclasses.replace(r, score=None) if i % 5 < 2 else r for i, r in enumerate(made(1, blocks=32))]     # enough starts, and too few scores
+    assert "This test is thin" in " ".join(g.grade(rows, "up", SIZE, losses=2, redraws=500).words())
+    assert g.few_starts(97, 14) and not g.few_starts(98, 14)
 
 
 def test_nothing_to_compare_is_could_not_tell():

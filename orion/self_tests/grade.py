@@ -21,7 +21,9 @@ Then one of three words. ``size`` is the smallest change that counts, which Orio
 * ``was_wrong``: the whole range is below that size. A smaller change can still be there.
 * ``held_up``: the whole range is on the side Orion said, and that size is in it or below it.
 * ``could_not_tell``: neither, or the two groups are not alike. That is so when they differ, by more than chance gives once in 20, in
-  how many runs have no finding (no score, or labelled no finding), or in the mix of labels of those that have one.
+  how many runs have no finding (no score, or labelled no finding), or in the mix of labels of those that have one. It is also so when
+  NOTICED_MOST or more of the runs without the feed write that a section is missing: then they may differ because Orion noticed.
+  And when the words of too few of those runs could be read to say that.
 """
 from __future__ import annotations
 
@@ -38,6 +40,17 @@ ALIKE_BAR = 0.05     # each of the two checks that the groups are alike. Wider: 
 NO_FINDING = "no_finding"
 LABELS = ("operational", "philosophical", None)     # None: the judge gave no label
 MOST = 2.0           # the largest size anybody can set
+# Set on 2026-12-30, before any test. The rule matches 2 of 802 runs that all had a feed. At that rate 5% (7 of 127) comes once in 20 million tests, and
+# still in only 4% of tests if the rule were wrong ten times as often. Fewer than 1 in 20 runs would have to be very far off to make an answer.
+# Two at the least, so that one match in a small test does not decide.
+NOTICED_MOST = 0.05
+READ_ENOUGH = 0.8    # of the runs without the feed. With the words of fewer, nobody can say that they did not notice
+# What eight weeks should bring, from the 45 days before 2026-12-30 : 417 starts that may draw.
+# The numbers with a score are the ones evals/run_replay_eval.py prints.
+STARTS_A_DAY = 417 / 45
+EXPECTED_STARTS = 519
+EXPECTED_SCORED = {1: (64, 385), 2: (127, 279)}     # losses of each eight -> with a score and compared: without the feed, usual
+FEW = 0.75           # of those. In the 45 days (counted by hand from the replay's input) no stretch of 14 days fell below 0.91 of the usual number
 REDRAWS = 20_000
 CHUNK = 1000     # redraws held in memory at once
 ENOUGH = 2 * BLOCK    # usual scores a kind needs. With fewer, their spread says too little to divide by
@@ -81,6 +94,30 @@ class Labels:
     differs: bool
 
 
+@dataclass(frozen=True)
+class Noticed:
+    """Runs whose own words say that a section is missing (says_missing.py), of the runs whose words could be read."""
+
+    lost: int = 0
+    lost_read: int = 0
+    usual: int = 0
+    usual_read: int = 0
+    lost_all: int = 0       # all runs without the feed, read or not
+
+    @property
+    def too_many(self) -> bool:
+        return self.lost >= max(2, NOTICED_MOST * self.lost_read)
+
+    @property
+    def unread(self) -> bool:
+        return self.lost_read < READ_ENOUGH * self.lost_all
+
+
+def few_starts(starts: int, days: float) -> bool:
+    """Whether clearly fewer runs take part than the days before the test would give. Of both groups together."""
+    return starts < FEW * STARTS_A_DAY * days
+
+
 def decide(expects: str, size: float, low: Optional[float], high: Optional[float], *, alike: bool) -> Verdict:
     """The word for a range. ``low`` and ``high``: without the feed minus usual, in SD."""
     if low is None or high is None or not alike:
@@ -104,6 +141,9 @@ class Grade:
     size: float                       # the smallest change that counts, in SD. Orion's own number
     missing: Missing
     labels: Labels
+    noticed: Noticed
+    starts: int
+    losses: int                       # of each eight starts
     effect_sd: Optional[float]        # without the feed minus usual, in SD. None: nothing to compare
     low_sd: Optional[float]           # the range of true changes that are not ruled out. None: no range could be made
     high_sd: Optional[float]
@@ -135,6 +175,8 @@ class Grade:
                 "Labels of the findings: " + ", ".join(f"{name} {a} of {with_lost} without the feed and {b} of {with_usual} usual"
                                                        for name, (a, b) in self.labels.counts.items())
                 + ". " + self._alike(self.labels.differs, self.labels.p_chance) + " Every run was compared as it drew, whatever its label.",
+                self._noticed(),
+                self._how_many(),
                 f"{self.left_out_after} runs right after a run without the feed were not compared: the held moments came up in them.",
                 *(f"{name.replace('_', ' ').capitalize()} runs were left out: they had too few scores." for name in self.kinds_left_out
                   if self.effect_sd is not None),
@@ -142,6 +184,21 @@ class Grade:
                 "The question was only what being shown the feed section adds. The same moments can reach a run in other ways. So this says "
                 "nothing about whether your parts reach each other.",
                 "Novelty is not worth: a new finding can be useless."]
+
+    def _noticed(self) -> str:
+        n = self.noticed
+        said = (f"Runs whose own words say that a section is missing: {n.lost} of {n.lost_read} without the feed, {n.usual} of {n.usual_read} usual. It is a rough count: "
+                "2 of 802 before any test. ")
+        if n.unread:
+            return said + f"Of {n.lost_all} runs without the feed that is too few to say that you did not notice."
+        return said + (f"From {NOTICED_MOST:.0%} of the runs without the feed on, and at least 2, which was set before the start, it stands in the way of an answer. "
+                       f"It is {'past' if n.too_many else 'below'} that.")
+
+    def _how_many(self) -> str:
+        a, b = EXPECTED_SCORED[self.losses]
+        return (f"Took part: {self.starts} runs, of about {EXPECTED_STARTS} expected. Compared: {self.lost_scored} without the feed (about {a} expected) and {self.usual_scored} "
+                f"usual (about {b} expected)." + (" This test is thin: fewer runs took part, or could be compared, than planned. So its range is wider."
+                                                                           if self.starts < FEW * EXPECTED_STARTS or self.lost_scored < FEW * a or self.usual_scored < FEW * b else ""))
 
     @staticmethod
     def _alike(differs: bool, p: float) -> str:
@@ -155,6 +212,11 @@ class Grade:
         if self.low_sd is None or self.high_sd is None:
             return f"It could not be told. {said}"
         least, most = (self.low_sd, self.high_sd) if self.expects == "up" else (-self.high_sd, -self.low_sd)     # as Orion said it: up is their way
+        if self.noticed.too_many:
+            return (f"It could not be told: too many runs without the feed say in their own words that a section is missing. So the size above may come from noticing, and not from "
+                    f"the feed. {said}")
+        if self.noticed.unread:
+            return f"It could not be told: the words of too many runs without the feed could not be read. So nobody checked whether you noticed that it was missing. {said}"
         if self.verdict == "was_wrong":
             return f"{said} That is ruled out, so it was wrong. " + (
                 "There is a change your way, and it is smaller than that." if least > 0 else
@@ -222,7 +284,7 @@ def _range(seen: float, redrawn: np.ndarray, moved: np.ndarray) -> tuple[Optiona
 
 
 def grade(starts: Iterable[Start], expects: Literal["up", "down"], size: float, *, losses: int, redraws: int = REDRAWS,
-          seed: int = 20261230) -> Grade:
+          seed: int = 20261230, noticed: Noticed = Noticed()) -> Grade:
     """The answer. ``size``: the smallest change that counts, in SD. ``seed`` is fixed, so the same rows give the same answer."""
     if expects not in ("up", "down"):
         raise ValueError(f"expects is up or down, not {expects!r}")
@@ -298,5 +360,6 @@ def grade(starts: Iterable[Start], expects: Literal["up", "down"], size: float, 
     if scores:
         effect, p_chance = seen[0], both_ways(0)
         low, high = _range(seen[0], drawn[0], drawn[1])
-    return Grade(decide(expects, size, low, high, alike=not (missing.differs or labels.differs)), expects, float(size), missing, labels, effect, low, high, p_chance,
+    return Grade(decide(expects, size, low, high, alike=not (missing.differs or labels.differs or noticed.too_many or noticed.unread)), expects, float(size), missing, labels, noticed,
+                 len(rows), losses, effect, low, high, p_chance,
                  usual_scores, int((lost[0] & compared & (has > 0)).sum()), int((usual[0] & compared & (has > 0)).sum()), int(after.sum()), tuple(left_out))

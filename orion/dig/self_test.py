@@ -67,7 +67,7 @@ def _lines(r: dict) -> list[str]:
         out += [f"    - {w}" for w in json.loads(r["words"])]
     elif not r.get("yes_at"):
         if r.get("size_sd") is None:
-            out.append(f"  It cannot start yet: you have not said how large a change counts. To see what sizes look like: self-test size. To say it: self-test size <number> {r['test_id']}")
+            out.append(f"  It cannot start yet: Hub has no number from you for how large a change counts. One you filed a moment ago takes about a minute. To see what sizes look like: self-test size. To say it: self-test size <number> {r['test_id']}")
         out.append("  It waits for Juniper's yes. No run is changed.")
     elif not r.get("started_at"):
         out.append("  Juniper said yes. It starts with the next run that may take part, if tests are switched on in Hub.")

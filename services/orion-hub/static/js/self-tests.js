@@ -62,6 +62,7 @@
       card.appendChild(el(doc, "div", "text-xs text-gray-300", t.losses + " of every " + t.of + " curiosity and self-inquiry runs that take part start without the feed of what their other organs lived, for eight weeks. " +
         "Expected: new ideas go " + t.expects + "." + (t.size ? " Orion says a change of " + Number(t.size).toFixed(2) + " of the usual spread, or more, counts." : "")));
       card.appendChild(el(doc, "div", "text-xs text-gray-200", whenLine(t)));
+      if (t.few) card.appendChild(el(doc, "div", "text-xs text-amber-300", "Fewer runs than expected are taking part."));
       (t.words || []).forEach(function (w) { card.appendChild(el(doc, "div", "text-xs text-gray-200", w)); });
       if (t.state === "asked") card.appendChild(el(doc, "div", "text-xs text-gray-200", HELD_BACK));
       (t.needs || []).forEach(function (w) { card.appendChild(el(doc, "div", "text-xs text-amber-300", "It cannot start yet. " + w)); });

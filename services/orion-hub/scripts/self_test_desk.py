@@ -141,7 +141,24 @@ class SelfTestDesk:
         rows = [dict(r) for r in await asyncio.wait_for(self._pool().fetch(CARD_SQL), self.timeout_sec)]
         asked = [r for r in rows if not r["yes_at"] and not r["ended_at"]]
         blind = await asyncio.wait_for(store.blind_check(self._pool()), self.timeout_sec) if asked else None
-        return card_body([{**r, "needs": store.needs(r["size_sd"], blind) if r in asked else []} for r in rows])
+        filed, filed_read = await self._filed() if asked else ({}, True)
+        return card_body([{**r, "needs": store.needs(r["size_sd"], blind, filed=filed.get(r["test_id"]), filed_read=filed_read) if r in asked else [],
+                           "few": bool(r["started_at"] and not r["ended_at"]) and await self._few(r["test_id"])} for r in rows])
+
+    async def _few(self, test_id: str) -> bool:
+        try:
+            return await asyncio.wait_for(store.fewer_than_expected(self._pool(), test_id), self.timeout_sec)
+        except Exception as exc:  # noqa: BLE001 -- the card and its Stop button matter more than this sentence
+            logger.warning("self_test_starts_unread err=%s: %s", type(exc).__name__, str(exc)[:200])
+            return False
+
+    async def _filed(self) -> tuple[dict[str, float], bool]:
+        """Orion's newest number for each test on the act ledger, and whether the ledger could be read. The copy may have failed where this read does not."""
+        try:
+            return {r["test_id"]: r["size"] for r in await asyncio.wait_for(self._pool().fetch(SIZES_SQL), self.timeout_sec)}, True
+        except Exception as exc:  # noqa: BLE001 -- the card says so
+            logger.warning("self_test_size_unread err=%s: %s", type(exc).__name__, str(exc)[:200])
+            return {}, False
 
     async def say_yes(self, test_id: str, size: Optional[float]) -> list[str]:
         """[]: stored. Else what the test still lacks. ``size``: Orion's number as the card showed it, so her yes is never to another one."""

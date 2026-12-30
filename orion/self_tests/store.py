@@ -14,13 +14,15 @@ from typing import Any, Awaitable, Callable, NamedTuple, Optional
 from orion.curiosity.now_section import HEADER as FEED_HEADER
 from orion.self_tests.doors import DOORS, elsewhere, moments
 from orion.self_tests.draw import BLOCK, FEED, LOSSES, next_loss
-from orion.self_tests.grade import Start, grade
+from orion.self_tests.grade import Noticed, Start, few_starts, grade
 from orion.self_tests.never_touch import RunFacts, reason
 from orion.self_tests.says_missing import says_missing
 
 logger = logging.getLogger("orion.self_tests")
 
 RUNS_FOR = timedelta(weeks=8)
+FEW_OVER = timedelta(days=14)       # how far back Hub's card looks for whether fewer runs take part than expected
+KEEP_TRYING = timedelta(days=3)     # for what the runs wrote. After that the answer is "could not be told"
 SCORES_SETTLE = timedelta(days=1)   # the last run still has to finish and get its score
 LOCK = 32911230                     # one draw, start or end at a time (issue #3291, 12-30)
 WAIT_SEC = 3.0                      # the longest a run waits for each part of its draw. Then it is a usual run
@@ -53,13 +55,17 @@ LEFT JOIN LATERAL (
     WHERE s.run_id = d.run_id) k ON true
 WHERE d.test_id = $1 ORDER BY d.nth"""
 
-# What a run was given and what it wrote, for the counts of doors.py and says_missing.py. The CASE keeps Postgres from reading ``raw`` of the
+# What a run wrote, for says_missing.py. On its own, because an answer needs it and the prompts below are long.
+OUTPUTS_SQL = """
+SELECT d.run_id, (SELECT string_agg(j.body, chr(10)) FROM journal_entries j WHERE j.source_ref = 'curiosity:' || d.run_id) AS output
+FROM orion_self_test_draw d WHERE d.test_id = $1"""
+
+# What a run was given, for the counts of doors.py. The CASE keeps Postgres from reading ``raw`` of the
 # other stages (services/orion-hub/scripts/voice_readout.py).
-TEXTS_SQL = """
+PROMPTS_SQL = """
 SELECT d.run_id, d.lost, d.drawn_at,
        (SELECT CASE WHEN s.stage = 'motor_boot' THEN s.raw->>'prompt' END FROM cockpit_turn_sighting s
-        WHERE s.correlation_id = d.turn_id AND s.stage = 'motor_boot' ORDER BY s.seq DESC LIMIT 1) AS prompt,
-       (SELECT string_agg(j.body, chr(10)) FROM journal_entries j WHERE j.source_ref = 'curiosity:' || d.run_id) AS output
+        WHERE s.correlation_id = d.turn_id AND s.stage = 'motor_boot' ORDER BY s.seq DESC LIMIT 1) AS prompt
 FROM orion_self_test_draw d WHERE d.test_id = $1 AND d.nth > $2 AND d.nth <= $3 ORDER BY d.nth DESC"""
 
 # Whether Orion's login can read a draw, asked of Postgres itself. ``hidden``: no column of the draws. ``others``: views it can read that take from them, also
@@ -111,6 +117,14 @@ class Draw(NamedTuple):
 USUAL = Draw(False, False)
 
 
+async def fewer_than_expected(pool: Any, test_id: str, *, now: Optional[datetime] = None) -> bool:
+    """Whether clearly fewer runs took part in the last FEW_OVER than expected. From the number of all starts, never by group. False in the first days."""
+    now = now or datetime.now(timezone.utc)
+    starts = await pool.fetchval("SELECT count(d.run_id) FROM orion_self_test t LEFT JOIN orion_self_test_draw d ON d.test_id = t.test_id AND d.drawn_at > $2 "
+                                 "WHERE t.test_id = $1 AND t.started_at <= $2 AND t.ends_at > $3 AND t.ended_at IS NULL GROUP BY t.test_id", test_id, now - FEW_OVER, now)
+    return starts is not None and few_starts(starts, FEW_OVER.days)
+
+
 async def set_size(pool: Any, test_id: str, size: float) -> bool:
     """Orion's number: the smallest change that counts, in the usual spread. It can be changed until Juniper's yes, and not after it."""
     done = await pool.execute("UPDATE orion_self_test SET size_sd = $2, size_at = now() WHERE test_id = $1 AND yes_at IS NULL AND ended_at IS NULL "
@@ -125,10 +139,14 @@ async def blind_check(conn: Any) -> dict[str, Any]:
     return {"ok": got["hidden"] and got["other_views"] == 0 and got["view_waits_for_the_end"], "asked_about": "orion_readonly", **got}
 
 
-def needs(size_sd: Optional[float], blind: dict[str, Any]) -> list[str]:
-    """What a test still lacks before Juniper can say yes to it."""
+def needs(size_sd: Optional[float], blind: dict[str, Any], *, filed: Optional[float] = None, filed_read: bool = True) -> list[str]:
+    """What a test still lacks before Juniper can say yes to it. ``filed``: Orion's newest number on the act ledger."""
     out = []
-    if size_sd is None:
+    if not filed_read:
+        out.append("Hub could not look on the act ledger, so nobody knows here whether Orion has said " + ("a number." if size_sd is None else "a newer number."))
+    elif filed is not None and filed != size_sd:
+        out.append(f"Orion said {filed:.2f}, and Hub has not taken it over yet. That takes about a minute. If this stays, it has failed.")
+    elif size_sd is None:
         out.append("Orion has not said yet how large a change counts.")
     if not blind["ok"]:
         out.append("Orion's login could read which run drew what, or Hub could not tell. The access file for this test must be applied first.")
@@ -247,23 +265,22 @@ async def stop_test(pool: Any, test_id: str, *, by: str) -> bool:
     return done == "UPDATE 1"
 
 
-async def _read_texts(pool: Any, test_id: str) -> dict[str, tuple[Optional[dict], Optional[bool]]]:
-    """run id -> (where its moments also stood, whether it says a section is missing). None: not known.
+async def _read_prompts(pool: Any, test_id: str) -> dict[str, dict]:
+    """run id -> where its moments also stood. Not there: not known.
 
     A run without the feed has no moments of its own to look for. Its moments were held, and came up in the next feed: those that are older
     than the run are looked for in its prompt. If a run outside the test took them first, none are known."""
-    out: dict[str, tuple[Optional[dict], Optional[bool]]] = {}
+    out: dict[str, dict] = {}
     later: list = []        # the moments of the next feed in the test
     top = await pool.fetchval("SELECT max(nth) FROM orion_self_test_draw WHERE test_id = $1", test_id)
     while top is not None and top >= 0:
-        for r in await pool.fetch(TEXTS_SQL, test_id, top - READ_AT_ONCE, top):
-            prompt, found = r["prompt"], None
+        for r in await pool.fetch(PROMPTS_SQL, test_id, top - READ_AT_ONCE, top):
+            prompt = r["prompt"]
             if prompt:
                 mine = [m for m in later if m.at <= r["drawn_at"]] if r["lost"] else moments(prompt)
-                found = {**await asyncio.to_thread(elsewhere, prompt, mine), "feed": int(any(x.startswith(FEED_HEADER) for x in prompt.splitlines()))}
+                out[r["run_id"]] = {**await asyncio.to_thread(elsewhere, prompt, mine), "feed": int(any(x.startswith(FEED_HEADER) for x in prompt.splitlines()))}
             if not r["lost"]:
                 later = moments(prompt) if prompt else []
-            out[r["run_id"]] = (found, None if r["output"] is None else says_missing(r["output"]))
         top -= READ_AT_ONCE
     return out
 
@@ -296,8 +313,7 @@ def _beside_words(beside: dict[str, dict[str, int]]) -> list[str]:
                                        ("Self-inquiry runs that stored an answer to a lived question", "lived_answers", "self_inquiry_runs"),
                                        ("Open curiosity runs whose list would have shown a pinned question, and did not", "pinned_left_out", "open_runs"),
                                        ("Runs where a moment of the feed also stood somewhere else in the prompt, as far as code can find it",
-                                        "moments_elsewhere", "moments_known"),
-                                       ("Runs whose own words say that a section is missing (a rough count, 2 of 802 before any test)", "says_missing", "outputs_read"))]
+                                        "moments_elsewhere", "moments_known"))]
     if a["had_the_feed"]:
         lines.append(f"{a['had_the_feed']} of {a['prompts_read']} runs that drew to go without the feed had it all the same. They count as they drew.")
     if b["prompts_read"] > b["moments_known"]:
@@ -310,13 +326,23 @@ def _beside_words(beside: dict[str, dict[str, int]]) -> list[str]:
 async def answer_test(pool: Any, test_id: str, reached: Reached, *, now: Optional[datetime] = None) -> Optional[dict]:
     """Work the answer out and store it, once. None: it is not time yet, or the test has ended."""
     now = now or datetime.now(timezone.utc)
-    if not await pool.fetchval("SELECT ends_at <= $2 FROM orion_self_test WHERE test_id = $1 AND ended_at IS NULL", test_id, now - SCORES_SETTLE):
+    ends = await pool.fetchval("SELECT ends_at FROM orion_self_test WHERE test_id = $1 AND ended_at IS NULL", test_id)
+    if ends is None or now < ends + SCORES_SETTLE:
         return None
+    said: dict[str, Optional[bool]] = {}
+    places: dict[str, dict] = {}
     try:
-        texts = await _read_texts(pool, test_id)        # before the lock: it reads many long prompts
+        for r in await pool.fetch(OUTPUTS_SQL, test_id):
+            said[r["run_id"]] = None if r["output"] is None else says_missing(r["output"])
+    except Exception as exc:  # noqa: BLE001 -- the next minute tries again
+        logger.warning("orion_self_test_outputs_unread %s: %s", type(exc).__name__, str(exc)[:200])
+        if now < ends + SCORES_SETTLE + KEEP_TRYING:
+            return None
+    try:
+        places = await _read_prompts(pool, test_id)        # before the lock: it reads many long prompts
     except Exception as exc:  # noqa: BLE001 -- these counts decide nothing, so the answer comes without them and says 0 of 0
-        logger.warning("orion_self_test_texts_unread %s: %s", type(exc).__name__, str(exc)[:200])
-        texts = {}
+        logger.warning("orion_self_test_prompts_unread %s: %s", type(exc).__name__, str(exc)[:200])
+    texts = {run_id: (places.get(run_id), said.get(run_id)) for run_id in {*said, *places}}
     async with pool.acquire() as conn, conn.transaction():
         await conn.execute("SELECT pg_advisory_xact_lock($1)", LOCK)
         test = await conn.fetchrow("SELECT losses, expects, size_sd, started_at, ends_at FROM orion_self_test WHERE test_id = $1 AND ended_at IS NULL", test_id)
@@ -324,8 +350,9 @@ async def answer_test(pool: Any, test_id: str, reached: Reached, *, now: Optiona
             return None
         rows = await conn.fetch(ROWS_SQL, test_id)
         starts = [Start(r["nth"], r["kind"], r["block"], r["place"], r["lost"], r["novelty"], r["label"]) for r in rows]
-        got = await asyncio.to_thread(grade, starts, test["expects"], test["size_sd"], losses=test["losses"])
         beside = _beside(rows, await reached(conn, test["started_at"], now), texts)
+        noticed = Noticed(*(beside[name][what] for name in ("without", "usual") for what in ("says_missing", "outputs_read")), sum(r["lost"] for r in rows))
+        got = await asyncio.to_thread(grade, starts, test["expects"], test["size_sd"], losses=test["losses"], noticed=noticed)
         answer = {**asdict(got), "beside": beside, "words": [*got.words(), *_beside_words(beside)]}
         await conn.execute("UPDATE orion_self_test SET answer = $2::jsonb, ended_at = $3 WHERE test_id = $1", test_id, json.dumps(answer), now)
         await conn.executemany("UPDATE orion_self_test_draw SET elsewhere = $2::jsonb, says_missing = $3 WHERE run_id = $1",

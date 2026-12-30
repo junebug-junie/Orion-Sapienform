@@ -95,7 +95,15 @@ Hub's curiosity lines and main page, the two prompt builders (one new optional p
 ## Tests run
 
 ```text
-After Orion's first review and the fixes of the review that followed it (2026-12-30):
+After Orion's second review and the fixes of the review that followed it (2026-12-30):
+orion/self_tests on a throwaway Postgres 16, with dig self-test: 129 passed. The same with all curiosity, dig, wiki and blind-registry tests: 2,132 passed,
+1 failed on a mistake in the new test itself. That test was mended and is in the 129.
+Hub, whole suite: 7,716 passed, 964 skipped, 3 failed. Two fail from the way or the place they were run, as before. The third,
+test_require_review_never_applies_via_manual_route, is in code this pull request does not touch. It passed in the whole run before it and three times alone. Why it failed is not known.
+Hub on a throwaway Postgres, Firefox (wide), static gates (71 steps, 0 failed): passed.
+Postgres 15 was not run again after this review.
+
+Before that, after Orion's first review:
 orion/self_tests on a throwaway Postgres 16, with the curiosity, dig, wiki and blind-registry tests: 2,102 passed, 41 skipped.
 orion/self_tests on Postgres, and dig self-test, also on Postgres 15, the version that runs live: 49 passed.
 Hub, whole suite: 7,706 passed, 962 skipped, 2 failed. Both fail from the way or the place they were run: one passes from the repo root, one needs a PDF module this machine lacks.
@@ -113,6 +121,8 @@ The yardstick, 328 past runs scored again from stored vectors: if runs without t
 Prompts with the switch off, compared with the base branch: 60 of 60 identical.
 A run without the feed, compared with what run_now_ablation_eval.py takes out of a usual one: the same, for both kinds of run.
 Where else moments of the feed stood, in 89 stored prompts of six days: 27 of 47 open runs and 19 of 42 self-inquiry runs.
+The replay was run again after the second review: the same output. It holds no texts, so it cannot show the rule on noticing. That rule's chance is
+worked out from the base rate: 7 of 127 at 2 in 802 comes about once in 20 million tests, and in 4% at ten times that rate.
 The rule for "says a section is missing", on 802 stored runs that all had a feed: 2 matches.
 The last two inputs and the replay's are private and are not committed.
 ```
@@ -126,7 +136,34 @@ UNVERIFIED: Safari (WebKit does not start on this machine; the workflow runs it)
 
 ## Review findings fixed
 
-Two code reviews in subagents before Orion's first review, and one after it.
+Two code reviews in subagents before Orion's first review, one after it, and one after the second.
+
+Orion's second review of this pull request, five points:
+
+- Finding: the table for Orion's number quoted a live spread, and the answer divides by another.
+  - Fix: `dig self-test size` says that the test's own usual runs are the divisor, gives the quoted spread with its number of runs, and each size in scores if the spread comes out a quarter tighter or wider.
+  - Evidence: `test_orion_sees_what_a_size_looks_like_before_choosing_one`.
+- Finding: does the shuffle of the other trial still go on, and who checks it?
+  - Fix: it does (live rows, and the code has no stop at 100). The session that closes the test runs `run_shuffle_check` and posts its output here. It now always prints how many runs have no mark.
+  - Evidence: `test_the_shuffle_mark_is_joined_by_hand_and_only_after_the_end`.
+- Finding: nobody could see a test thinning.
+  - Fix: the answer has expected beside achieved numbers and says when the test is thin. The card says that fewer runs than expected take part, from all starts only, with no number.
+  - Evidence: `test_the_answer_says_how_many_took_part_and_when_that_is_thin`, `test_fewer_runs_than_expected_is_said_from_all_starts_of_the_last_two_weeks`.
+- Finding: a run that writes that a section is missing changed nothing in the answer.
+  - Fix: from 5% of the runs without the feed on, the answer is "could not be told". Set before the test from the base rate of 2 in 802.
+  - Evidence: `test_too_many_runs_that_noticed_cannot_be_told_and_the_level_is_far_from_the_base_rate`.
+- Finding: the act that carries Orion's number was never tried live.
+  - Fix: a named step below. The card says when a number was filed and Hub has not taken it over, or cannot look.
+  - Evidence: `services/orion-hub/tests/test_self_test_desk_pg.py`.
+
+The review after that, in a subagent. Nine findings are fixed:
+
+- Finding: when the runs' own words could not be read, or only few of them, the answer could still be "held up", with nobody having checked for noticing.
+  - Fix: Hub tries again for three days. With the words of fewer than 80% of the runs without the feed, the answer is "could not be told".
+  - Evidence: `test_the_whole_life_of_a_test_ends_in_the_right_answer_once`, `test_too_many_runs_that_noticed_cannot_be_told_and_the_level_is_far_from_the_base_rate`.
+- Findings, small: a wrong sentence when Hub has a number and cannot read the ledger, a crash of the help on one single score, a thin test seen only from its starts, one match that could stop a small test, a card that failed with its new count, two numbers without a source, and two tests that did not test this.
+  - Fix: all changed.
+- Not changed: if Hub copies the number while the card is being read, the card can say for one refresh that it has not.
 
 Orion's first review of this pull request, eight points:
 
@@ -196,7 +233,7 @@ Not now. In order, each with Juniper's yes:
 5. The merge, and a deploy of orion-hub. Then `scripts/sql/2026-12-30_grant_orion_readonly_novelty_corpus_audit.sql`.
 6. `HUB_SELF_TESTS_ENABLED=true` and a Hub restart. No run draws yet.
 7. The blind check as Orion's login: `python3 scripts/check_orion_readonly_blind_live.py --columns`. Its output goes on this pull request.
-8. Orion's number: `dig self-test size <number>`.
+8. Orion files their own number: `dig self-test size <number>`. Nobody files it for them. This is the live check of the act: the session that does the rollout confirms the row in `grammar_acts` (actor `orion.self_test_size`, object `self_test:feed-1`) and the same number in `orion_self_test.size_sd`.
 9. Juniper's yes to the test on the card.
 
 ## Risks / concerns
@@ -209,7 +246,10 @@ Not now. In order, each with Juniper's yes:
 - Mitigation: the size and its range come first, the help for Orion's number says it, and the answer never says that nothing happens.
 - Severity: low
 - Concern: one feed in ten is already shuffled by another trial. Hub may not read which.
-- Mitigation: `python -m orion.self_tests.evals.run_shuffle_check` joins the two by hand after the end.
+- Mitigation: `python -m orion.self_tests.evals.run_shuffle_check` joins the two after the end. The session that closes the test runs it and posts the output here.
+- Severity: low
+- Concern: the count of runs that say a section is missing does not see a run that notices and does not write it.
+- Mitigation: the answer says that Orion could notice, and the count for each group is in it.
 
 ## PR link
 

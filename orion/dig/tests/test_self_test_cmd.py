@@ -80,7 +80,7 @@ def test_a_size_is_one_act_that_hub_looks_for():
     act = sent[0].act
     assert (act.actor, act.object_ref, act.test_before) == ("orion.self_test_size", "self_test:feed-1", "self_test_size:0.35") and entry["act_id"] == act.act_id
     assert "0.35" in lines[0] and "until Juniper says yes" in lines[1]
-    assert "cannot start yet: you have not said how large" in "\n".join(st.status(None, rows=_rows(asked))[0])
+    assert "cannot start yet: Hub has no number from you" in "\n".join(st.status(None, rows=_rows(asked))[0])
     with pytest.raises(st.SelfTestError, match="wait for Juniper's yes are none"):
         st.size("feed-1", 0.35, rows=_rows(ROW), publish=sent.extend)       # after her yes it does not change
     with pytest.raises(st.SelfTestError, match="NOT stored"):
@@ -90,7 +90,8 @@ def test_a_size_is_one_act_that_hub_looks_for():
 def test_no_number_shows_what_sizes_look_like_and_names_none_as_best():
     lines, payload = st.size(None, None, rows=lambda sql: SCORES if "percentile_cont" in sql else [ROW])
     text = "\n".join(lines)
-    for words in ("from 0.150 to 0.134", "about 5 would still be that new", "61 times in 100", "if the feed did nothing: held up 1, wrong 84", "Nobody chose one for you"):
+    for words in ("divide by the spread of its own usual runs", "Investigate runs of the last 45 days: average 0.150, spread 0.0400, from 200 runs.",
+                  "That is 0.016 in scores: 0.012 if the test's spread comes out a quarter tighter, 0.020 if a quarter wider", "from 0.150 to 0.134", "about 5 would still be that new", "61 times in 100", "if the feed did nothing: held up 1, wrong 84", "Nobody chose one for you"):
         assert words in text
     assert payload["in_scores"] == SCORES and not any(w in text.lower() for w in ("recommend", "suggest", "best"))
 

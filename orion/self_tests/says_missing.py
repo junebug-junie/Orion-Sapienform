@@ -2,7 +2,8 @@
 
 One sentence of the run's own output names the feed, or a section of the prompt, and says it is not there. It is a rough
 count. Orion can notice a missing feed and not write it, and a sentence about a section of a paper counts too: 2 of 802 runs that all had a
-feed match. The count is reported beside the answer and decides nothing. Do not change the rule while a test is open.
+feed match. The answer gives the count for each group. When too many of the runs without the feed match
+(``NOTICED_MOST`` in grade.py, set before any test), the answer is "could not be told". Do not change the rule while a test is open.
 """
 from __future__ import annotations
 

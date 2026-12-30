@@ -195,8 +195,11 @@ def test_the_shuffle_mark_is_joined_by_hand_and_only_after_the_end():
         assert await shuffle_check(pool, "t") == ["t: no such test, or it has not ended."]
         await store.stop_test(pool, "t", by="orion")
         got = await shuffle_check(pool, "t")
+        assert got.pop() == "no mark: 0 of 6 runs that drew the usual feed. About 1 in 25 is usual."
         assert [g.split(",")[1].split(":")[0] for g in got] == [" shuffled feed", " usual feed", " without the feed"]
         assert "5 runs" in got[1] and "2 runs" in got[2]
+        await pool.execute("DELETE FROM experience_shown_shuffle")
+        assert (await shuffle_check(pool, "t"))[-1].startswith("no mark: 6 of 6")      # a join that finds nothing is seen
     run(body)
 
 
@@ -227,6 +230,8 @@ def test_moments_are_looked_for_in_both_groups_and_a_missing_section_is_counted(
         assert b["prompts_read"] == b["moments_known"] == b["moments_elsewhere"] and a["in_prime"] == 0
         assert a["had_the_feed"] == 0 and b["had_the_feed"] == b["prompts_read"] and not any("all the same" in w for w in answer["words"])
         assert (a["says_missing"], a["outputs_read"], b["says_missing"], a["lived_answers"], a["self_inquiry_runs"]) == (6, 6, 0, 6, 6)
+        assert answer["noticed"] == {"lost": 6, "lost_read": 6, "usual": 0, "usual_read": b["outputs_read"], "lost_all": 6}
+        assert any("6 of 6 without the feed, 0 of" in line and "past that" in line for line in answer["words"])
         rows = await pool.fetch("SELECT lost, says_missing, elsewhere FROM orion_self_test_draw")
         assert all(r["says_missing"] == r["lost"] and r["elsewhere"] for r in rows)
         assert not any("parts reach" in line and "nothing about" not in line for line in answer["words"])
@@ -309,6 +314,23 @@ def test_there_is_no_yes_while_orion_s_login_could_read_a_draw(change):
         await pool.execute(change)
         assert "could read which run drew what" in (await store.say_yes(pool, "t", 0.4))[0]
         assert await pool.fetchval("SELECT count(yes_at) FROM orion_self_test") == 0
+    run(body)
+
+
+def test_fewer_runs_than_expected_is_said_from_all_starts_of_the_last_two_weeks():
+    async def body(pool):
+        now = T0 + timedelta(days=40)
+        await open_test(pool)
+        assert await store.fewer_than_expected(pool, "t", now=now) is False        # not started
+        await draw(pool, "first", PLAIN, now=T0)
+        assert await store.fewer_than_expected(pool, "t", now=T0 + timedelta(days=13)) is False       # too early to say
+        assert await store.fewer_than_expected(pool, "t", now=now) is True         # none at all in two weeks
+        for i in range(97):
+            await draw(pool, f"r{i}", PLAIN, now=now - timedelta(hours=1 + i))
+        assert await store.fewer_than_expected(pool, "t", now=now) is True
+        await draw(pool, "one more", SELF, now=now - timedelta(hours=2))
+        assert await store.fewer_than_expected(pool, "t", now=now) is False
+        assert await store.fewer_than_expected(pool, "t", now=T0 + timedelta(weeks=9)) is False       # its time is over
     run(body)
 
 
@@ -506,6 +528,7 @@ def test_the_whole_life_of_a_test_ends_in_the_right_answer_once(monkeypatch):
         for i in range(320):
             at = T0 + timedelta(hours=4 * i)
             lost.append(await draw(pool, f"r{i}", PLAIN if i % 3 else SELF, now=at))
+            await pool.execute("INSERT INTO journal_entries VALUES ($1, 'I read a poem.')", f"curiosity:r{i}")
             if i % 40:      # a run without a score is counted
                 await pool.execute("INSERT INTO curiosity_finding_register (run_id, line, novelty, nearest_ref, register) VALUES ($1, 'x', $2, $3, 'operational')",
                                    f"r{i}", 0.4 + 0.01 * (i * 7 % 10) - (0.06 if lost[-1] else 0), f"w{i % 2}")
@@ -524,6 +547,11 @@ def test_the_whole_life_of_a_test_ends_in_the_right_answer_once(monkeypatch):
         assert await draw(pool, "late", PLAIN, now=end) is False      # its time is over
         assert await store.answer_test(pool, "t", nobody, now=end) is None         # the last scores may still be on their way
         done = end + timedelta(days=1)
+        await pool.execute("ALTER TABLE journal_entries RENAME TO gone")
+        assert await store.answer_test(pool, "t", nobody, now=done) is None       # without the runs' words there is no answer yet
+        late = await store.answer_test(pool, "t", nobody, now=done + store.KEEP_TRYING)
+        assert late["verdict"] == "could_not_tell" and any("nobody checked whether you noticed" in line for line in late["words"])
+        await pool.execute("ALTER TABLE gone RENAME TO journal_entries; UPDATE orion_self_test SET ended_at = NULL, answer = NULL")
         answer = await store.answer_test(pool, "t", reached, now=done)
         assert asked == [(T0, done)] and answer["verdict"] == "held_up" and answer["size"] == 0.4
         assert sum(answer["labels"]["counts"]["operational"]) == answer["lost_scored"] + answer["usual_scored"]      # the labels are read

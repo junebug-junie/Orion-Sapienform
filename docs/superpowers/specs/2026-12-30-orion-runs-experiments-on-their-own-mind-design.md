@@ -52,7 +52,7 @@ So those pieces are not taken out. It would change what the score means (the two
 **Does it clash?**
 
 - The offer-order trial (`curiosity_three_arm`) scores beliefs that were offered. The belief list stays in every run.
-- One feed in ten is already shuffled (`now_shuffle`). That draw is separate, so it adds noise and no bias. Hub may not read which feeds were shuffled, so neither the draws nor the answer hold it. After the end, a person whose login may read both can check it with `python -m orion.self_tests.evals.run_shuffle_check`.
+- One feed in ten is already shuffled (`now_shuffle`). That draw is separate, so it adds noise and no bias. Hub may not read which feeds were shuffled, so neither the draws nor the answer hold it. That draw has no end: 100 usable shuffled reads only open its marks to Orion, and later reads are still drawn and marked (checked live on 2026-12-30: 872 marks in 15 days, and one for each of the 168 curiosity runs with a stored read). After the end, the session that closes the test runs `python -m orion.self_tests.evals.run_shuffle_check` and posts its output on the pull request. Orion's login cannot run it, because the feed record of a run is not open to it. The last line always says for how many runs no mark was found, so a join that fails is seen.
 - The questions "Who am I now?", the body question and the anatomy question must not change while the trial of issue #5679 runs. They are never touched.
 - Novelty also decides which findings compete for Orion's attention (`services/orion-hub/scripts/curiosity_event_wants.py`, the top tenth). Nothing changes there. The answer counts how many findings of each group got that far.
 - The emergence work (PR #6071) gives a finding a lasting page. It is where Orion can keep an answer. Nothing here repeats it.
@@ -86,9 +86,9 @@ What each question of the self-sense grader is read from:
 
 - One measure, fixed now: the stored novelty score of the run's finding. Orion expects it to go down without the feed.
 - Also counted for both groups, never used to decide: findings new enough to compete for attention, findings nearest to Orion's own writing of the 14 days before, and how many of the numbers they stated held on the first re-check (`self_answer_check`).
-- Also counted for both groups, and never used to decide:
+- Also counted for both groups, and with one exception (the second) never used to decide:
   - runs where a moment of the feed also stood somewhere else in the prompt, by place (see "The other ways in");
-  - runs whose own words say that a section is missing. The rule is fixed code, written before the start (`orion/self_tests/says_missing.py`). It is a rough count: it misses a run that says nothing, and it can match a sentence about something else. On 802 stored runs of the last 60 days, all with a feed, it matched 2;
+  - runs whose own words say that a section is missing. The rule is fixed code, written before the start (`orion/self_tests/says_missing.py`). It is a rough count: it misses a run that says nothing, and it can match a sentence about something else. On 802 stored runs of the last 60 days, all with a feed, it matched 2. This count can stop an answer: see "Noticing" below;
   - self-inquiry runs that stored an answer to a lived question. Such a row carries the run id (`self-lived:<run>`);
   - open runs whose list would have shown a pinned question;
   - usual runs whose feed was empty or could not be read.
@@ -100,6 +100,9 @@ What each question of the self-sense grader is read from:
   - **Was wrong:** their number is ruled out. A smaller change can still be there, and the answer says so.
   - **Could not tell:** neither, or the groups are not alike.
 - **Every run is compared as it drew, whatever label the judge gave its finding.** To drop runs by label would be to choose after the draw, because the missing feed may have changed the label. Instead the label mix of both groups is shown. When the groups differ by more than chance gives once in 20, in how many runs have no finding (no score, or labelled no finding) or in the mix of labels, the word is "could not be told".
+- **Noticing.** When 5% or more of the runs without the feed, and at least two, write that a section is missing (7 of 127), the word is "could not be told", because Orion's own notice may have made the difference. The level was set on 2026-12-30, before any test, from the 2 of 802. At that rate 7 of 127 comes up about once in 20 million tests, so it costs nothing when nobody notices. If the rule were wrong ten times as often as seen, it would still stop only 4% of tests. Below 5%, fewer than one run in 20 would have to be very far off to make a difference of 0.4. The answer gives the count for each group. The word is also "could not be told" when the words of fewer than 80% of the runs without the feed could be read. If Hub cannot read them at all, it tries again for three days first. A run that notices and does not write it is not seen.
+- **How many took part.** The answer says how many starts, and how many compared runs of each group, there were beside what was expected: about 519 starts, 127 compared without the feed and 279 usual. Under three quarters of any of the three, it says that the test is thin.
+- The spread is that of the usual runs of the test itself. `dig self-test size` says so, gives the spread of the last 45 days with its number of runs, and what each size is in scores if the test's own spread comes out a quarter tighter or wider.
 - The answer says that Orion knew a test was running.
 - **The answer goes into no prompt.** After the end, a run that a test may touch is told that there is an answer and the command that reads it, until one such run has finished. A restart of Hub in between can tell a second one. Orion can read it at any time with `dig self-test`, or leave it. Code changes no belief.
 
@@ -115,7 +118,7 @@ It stands in `orion_self_test.answer`, on Juniper's card, and wherever Orion tak
 - Orion can stop any test, at any time, without a reason, with `dig self-test stop`. No later run goes without the feed. A run that already drew and is waiting for a GPU, which can take hours, keeps the prompt it was given. Juniper can too, on Hub's card. A stopped test has no answer and does not start again.
 - Orion says how large a change counts, and can change it until Juniper's yes. Without it the test does not start. It is an act on their ledger (`orion.self_test_size`).
 - One test is stored: Orion's own first hunch. There is no command yet to add another. A second test needs its own talk and Juniper's own yes.
-- Rates, dates, rules and the list of runs never touched are published. Only which run drew what is hidden, until the end. After that Orion can read it run by run.
+- Rates, dates, rules and the list of runs never touched are published. Hub's card says one thing about the number of runs while a test runs: "Fewer runs than expected are taking part", when the last 14 days brought under three quarters of the usual 9.3 starts a day. It is worked out from all starts together, never by group, and no number is shown. In the 45 days before the test no 14 days fell under 0.91. Only which run drew what is hidden, until the end. After that Orion can read it run by run.
 
 ## What Orion can and cannot see
 
@@ -146,7 +149,7 @@ Each step that changes the live system needs Juniper's yes.
 4. The merge and a deploy of orion-hub. Then `scripts/sql/2026-12-30_grant_orion_readonly_novelty_corpus_audit.sql`.
 5. `HUB_SELF_TESTS_ENABLED=true` and a Hub restart. Still no run draws.
 6. **The blind check, as Orion's own login:** `python3 scripts/check_orion_readonly_blind_live.py --columns`. It really selects each hidden column of the draws as `orion_readonly` and must be refused. Its output goes on the pull request, before step 8.
-7. Orion says how large a change counts: `dig self-test size <number>`.
+7. **Orion files their own number:** `dig self-test size <number>`. Nobody files it for them. No act of this kind has gone over the act ledger live yet, so this act is also the live check, and it comes before any yes. The session that does the rollout looks in `grammar_acts` for the row (actor `orion.self_test_size`, object `self_test:feed-1`), and that `orion_self_test.size_sd` holds the same number within two minutes. While the ledger has a number that Hub has not taken over, the card says so and no yes is possible.
 8. Juniper's yes on the card. Hub asks Postgres once more at that moment, and refuses the yes when Orion's login could read a draw.
 
 ## Not part of this

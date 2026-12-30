@@ -311,7 +311,7 @@ def test_a_run_whose_stop_or_table_cannot_be_read_is_a_usual_run(caplog):
 
 
 def _row(**kw):
-    return {"test_id": "feed-1", "left_out": "feed", "losses": 2, "expects": "down", "because": "made up", "added_by": "orion", "size_sd": 0.4, "needs": [], "created_at": T, "yes_at": None,
+    return {"test_id": "feed-1", "left_out": "feed", "losses": 2, "expects": "down", "because": "made up", "added_by": "orion", "size_sd": 0.4, "needs": [], "few": False, "created_at": T, "yes_at": None,
             "started_at": None, "ends_at": None, "ended_at": None, "stopped_by": None, "words": None, **kw}
 
 

@@ -24,7 +24,7 @@ BAD = 'made-up hunch <img src=x onerror="window.hacked=1"> ' + "and a long word 
 
 
 def _body(**kw) -> dict:
-    row = {"test_id": "feed-1", "losses": 2, "expects": "down", "because": BAD, "added_by": "orion", "size_sd": 0.35, "needs": [], "yes_at": None, "started_at": None, "ends_at": None,
+    row = {"test_id": "feed-1", "losses": 2, "expects": "down", "because": BAD, "added_by": "orion", "size_sd": 0.35, "needs": [], "few": False, "yes_at": None, "started_at": None, "ends_at": None,
            "ended_at": None, "stopped_by": None, "words": None}
     return card_body([{**row, **kw}])
 
@@ -137,6 +137,10 @@ def test_running_ended_switched_off_and_unreadable(opened):
     api.answer = _body(yes_at=T, started_at=T, ends_at=T)
     go()
     expect(card).to_contain_text("hidden until the end, from you too")
+    expect(card).not_to_contain_text("Fewer runs")
+    api.answer = _body(yes_at=T, started_at=T, ends_at=T, few=True)
+    go()
+    expect(card).to_contain_text("Fewer runs than expected are taking part.")
     api.answer = _body(ended_at=T, words=json.dumps(["MADE-UP ANSWER"]))
     go()
     expect(card).to_contain_text("MADE-UP ANSWER")

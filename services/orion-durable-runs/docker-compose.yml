@@ -323,6 +323,7 @@ services:
       # The off switch. No colon: an empty value stays empty, and then the projector reads no wiki. The mount above keeps its colon, because
       # a mount with an empty target would stop compose.
       - ORION_EMERGENCE_WIKI_DIR=${ORION_EMERGENCE_WIKI_DIR-/mnt/orion-fcc/wiki}
+      - ORION_WAYS_ENABLED=${ORION_WAYS_ENABLED:-true}
 
 networks:
   app-net:

@@ -5,68 +5,30 @@ Spec: docs/superpowers/specs/2026-12-28-orion-map-and-ways-design.md (section 4)
 Rules enforced here:
 - Titles only, never bodies.
 - Chat start: at most ONE page and ONE way (<= 2 lines total), from exact named refs only
-  (attachments, open pursuit, refs from the last turn of this chat).
+  (attachments, and what the last turn of this chat touched with its own tool calls).
 - Pre-resolved outside prefix.py so prefix.py still never touches ORION_DIG_HOME or /wiki.
 - Returns None whenever ORION_WAYS_ENABLED=0, ORION_MAP_REMINDER_ENABLED=0, or `wiki map quiet`.
 """
 from __future__ import annotations
 
 import os
-import re
 from pathlib import Path
 from typing import Any, Iterable, Mapping
 
 from orion.ways.record import append_way_event, map_reminder_enabled
 from orion.ways.spot import format_reminder_lines, select_reminders
 
-_PR_REF_RE = re.compile(r"\b(?:PR\s*#|pr:)(\d+)\b", re.I)
-_ISSUE_REF_RE = re.compile(r"\b(?:issue\s*#|issue:)(\d+)\b", re.I)
-_PURSUIT_REF_RE = re.compile(r"\b(pursuit_[0-9a-f]{12})\b")
-_FILE_REF_RE = re.compile(r"\bfile:([A-Za-z0-9_./-]{2,180})")
 
-
-def extract_chat_named_refs(
-    *,
-    attachments: Iterable[Any] | None = None,
-    recent_turns: Iterable[Any] | None = None,
-    open_pursuit_id: str | None = None,
-) -> list[str]:
-    """Extract exact named refs from attachments, open pursuit, and the last turn of this chat."""
+def chat_start_refs(*, attachments: Iterable[Any] | None = None, last_turn_refs: Iterable[str] = ()) -> list[str]:
+    """Exact refs for a chat's start: the files attached now, then what the last turn touched with its own tool calls
+    (orion/harness/last_turn_refs.py). Message text is never read: it can quote a page or a stranger."""
     refs: list[str] = []
-
-    def _add(ref: str) -> None:
-        if ref and ref not in refs:
-            refs.append(ref)
-
-    if open_pursuit_id and _PURSUIT_REF_RE.fullmatch(open_pursuit_id.strip()):
-        _add(f"pursuit:{open_pursuit_id.strip()}")
-
     for att in attachments or ():
         for field in ("path", "file_path", "filename", "name"):
             val = getattr(att, field, None) if not isinstance(att, Mapping) else att.get(field)
             if isinstance(val, str) and val.strip():
-                _add(f"file:{val.strip()}")
-
-    turns_list = list(recent_turns or ())
-    if turns_list:
-        last = turns_list[-1]
-        text = ""
-        for field in ("content", "text", "message", "body"):
-            val = getattr(last, field, None) if not isinstance(last, Mapping) else last.get(field)
-            if isinstance(val, str) and val.strip():
-                text = val
-                break
-        if text:
-            for n in _PR_REF_RE.findall(text):
-                _add(f"pr:{n}")
-            for n in _ISSUE_REF_RE.findall(text):
-                _add(f"issue:{n}")
-            for pid in _PURSUIT_REF_RE.findall(text):
-                _add(f"pursuit:{pid}")
-            for fp in _FILE_REF_RE.findall(text):
-                _add(f"file:{fp}")
-
-    return refs
+                refs.append(f"file:{val.strip()}")
+    return list(dict.fromkeys([*refs, *last_turn_refs]))
 
 
 def build_chat_start_reminder(

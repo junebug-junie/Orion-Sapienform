@@ -207,6 +207,38 @@ def save_shown_this_turn(turn_id: str, shown: set[str], *, state_dir: Path | Non
     _save_shown(_state_file(turn_id, state_dir), shown)
 
 
+def _checks_file(turn_id: str, state_dir: Path | None = None) -> Path:
+    return _state_file(turn_id, state_dir).with_suffix(".checks")
+
+
+def _count_check(turn_id: str, state_dir: Path | None = None) -> None:
+    """One byte per run. Hooks of parallel tool calls run at the same time, and an append never loses one."""
+    try:
+        path = _checks_file(turn_id, state_dir)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.open("ab") as fh:
+            fh.write(b".")
+    except OSError:
+        pass
+
+
+def take_turn_checks(turn_id: str, *, state_dir: Path | None = None) -> int:
+    """How many tool calls this hook looked at in the turn. Deletes the turn's state files, so call it once, at the turn's end."""
+    if not turn_id:
+        return 0
+    checks = _checks_file(turn_id, state_dir)
+    try:
+        n = checks.stat().st_size
+    except OSError:
+        n = 0
+    for path in (checks, _state_file(turn_id, state_dir)):
+        try:
+            path.unlink(missing_ok=True)
+        except OSError:
+            pass
+    return n
+
+
 def is_helper_context(payload: Mapping[str, Any] | None = None, env: Mapping[str, str] | None = None) -> bool:
     """True when running inside a helper/subagent (never show reminders to a helper)."""
     e = os.environ if env is None else env
@@ -236,6 +268,7 @@ def handle_post_tool_use(
     workflow = str(env.get("ORION_TURN_WORKFLOW") or "").strip()
     if not turn_id or not is_hook_turn_allowed(workflow):
         return None
+    _count_check(turn_id, state_dir)
 
     tool_name = str(payload.get("tool_name") or "")
     tool_input = payload.get("tool_input") if isinstance(payload.get("tool_input"), Mapping) else {}

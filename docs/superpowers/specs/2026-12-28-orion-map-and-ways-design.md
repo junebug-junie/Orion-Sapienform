@@ -148,7 +148,7 @@ A way that was skipped, or left unanswered twice, in one kind of spot sits out t
 |---|---|---|
 | **After a dig, a `gh` read or a file read** | one or two lines: *On your map: [[slug]] title* | the ref in that call, or the shape of the dig's result. This is the moment Orion is at the spot. Most reminders should come here |
 | **A pursuit turn's start** | ways and pages on the pursuit, and on what its open steps name | the pursuit's id, which the turn carries. The harness governor adds the line, because the service that starts the turn cannot see the wiki |
-| **A chat turn's start** | at most one page and one way | named refs only: what Juniper attached or clicked, an open pursuit, and refs that the last turn of this chat touched. Juniper's yes of 2026-12-28. It comes in the third patch: Orion asked that the line after a tool call comes first, so that the first version cannot steer a turn with Juniper |
+| **A chat turn's start** | at most one page and one way | named refs only: what Juniper attached or clicked, and refs that the last turn of this chat touched with its own tool calls (a pull request looked at, a file read, a pursuit named in a command). Never message text, which can quote a page or a stranger. Juniper's yes of 2026-12-28. It comes in the third patch: Orion asked that the line after a tool call comes first, so that the first version cannot steer a turn with Juniper |
 
 The chat line stands next to the working notes, after the long fixed parts of the prompt, so that the cached start of the prompt stays the same.
 

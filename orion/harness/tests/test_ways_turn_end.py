@@ -32,6 +32,8 @@ def wiki(tmp_path, monkeypatch):
     monkeypatch.setenv("HARNESS_FCC_WORKING_NOTES_DIR", str(tmp_path / "notes"))
     monkeypatch.setenv("ORION_WAYS_ENABLED", "true")
     monkeypatch.setenv("ORION_MAP_REMINDER_ENABLED", "true")
+    # The real default is one folder in /tmp that every turn on the machine shares.
+    monkeypatch.setattr("orion.fcc.map_reminder_hook.DEFAULT_STATE_DIR", tmp_path / "shown")
     append_way_event(root, "offered", "a-way", turn_id="turn-1", spot="s")
     return root
 
@@ -176,17 +178,21 @@ async def test_closed_counts_each_open_offer_of_this_turn_only(wiki, caplog):
 
 @pytest.fixture
 def chat_start_way(wiki, tmp_path, monkeypatch):
-    """A way tied to PR 6014, for a chat whose last message names that pull request."""
+    """A way tied to PR 6014, for a chat whose last turn looked at that pull request."""
     from orion.harness import runner as runner_module
 
     page = {"slug": "pr-way", "kind": "way", "title": "A way", "links": [], "at": ["pr:6014"], "shapes": [],
             "topic": "thing"}
     monkeypatch.setattr("orion.dig.wiki.load_map_index", lambda *_a, **_k: ({"pr-way": page}, {"pr-way"}))
-    monkeypatch.setattr("orion.fcc.map_reminder_hook.DEFAULT_STATE_DIR", tmp_path / "shown")
     monkeypatch.setattr(runner_module, "is_chat_reply_request", lambda _request: True)
+
+    async def last_turn_refs(_bus, *, session_id):
+        assert session_id
+        return ["pr:6014"]
+
+    monkeypatch.setattr(runner_module, "read_last_turn_refs", last_turn_refs)
     thought = make_thought()
-    return {"thought_event": thought.model_copy(update={"session_id": thought.session_id or "sess-1"}),
-            "recent_turns": [{"role": "user", "content": "Look at PR #6014"}]}
+    return {"thought_event": thought.model_copy(update={"session_id": thought.session_id or "sess-1"})}
 
 
 def _pr_way_events(wiki) -> list[str]:
@@ -266,3 +272,78 @@ def test_each_kind_of_turn_carries_its_own_label_into_the_shell(monkeypatch, wor
     assert env.get("ORION_TURN_WORKFLOW") == label
     assert is_hook_turn_allowed(label) is reminded
     assert is_review_turn(label) is (label == "session_roundup")
+
+
+@pytest.mark.asyncio
+async def test_the_turn_end_line_counts_what_the_hook_looked_at_and_clears_its_files(wiki, tmp_path, monkeypatch, caplog):
+    """"Nothing to show" and "never ran" must not look the same (Risk 5 of PR #6040)."""
+    from orion.fcc.map_reminder_hook import handle_post_tool_use
+
+    monkeypatch.setattr("orion.dig.wiki.load_map_index", lambda *_a, **_k: ({}, set()))
+    env = {"ORION_DIG_HOME": str(tmp_path), "ORION_WAYS_ENABLED": "true", "ORION_MAP_REMINDER_ENABLED": "true",
+           "ORION_TURN_CORRELATION_ID": "turn-1", "ORION_TURN_WORKFLOW": "chat"}
+
+    async def motor(**_kwargs):
+        look = {"tool_name": "Bash", "tool_input": {"command": "gh pr view 1"}}
+        for _ in range(3):
+            assert handle_post_tool_use(look, environ=env) is None
+        handle_post_tool_use({**look, "parent_tool_use_id": "helper"}, environ=env)
+        yield {"type": "final", "llm_response": "A finished answer."}
+
+    with caplog.at_level(logging.INFO):
+        await _run(motor)
+
+    assert "closed=1 kind=chat checked=3" in caplog.text
+    assert list((tmp_path / "shown").iterdir()) == []
+
+
+def _call(name: str, tool_input: dict, parent: str | None = None) -> dict:
+    return {"type": "step", "step": {"raw": {"type": "assistant", "parent_tool_use_id": parent, "message": {
+        "role": "assistant", "content": [{"type": "tool_use", "id": "u", "name": name, "input": tool_input}]}}}}
+
+
+class _Redis:
+    def __init__(self) -> None:
+        self.rows: dict[str, str] = {}
+
+    async def get(self, key):
+        return self.rows.get(key)
+
+    async def setex(self, key, _ttl, value):
+        self.rows[key] = value
+
+    async def delete(self, key):
+        self.rows.pop(key, None)
+
+
+@pytest.mark.asyncio
+async def test_a_chat_start_knows_what_the_last_turn_touched_and_never_what_a_message_said(wiki, monkeypatch):
+    from orion.harness import runner as runner_module
+
+    seen: list[list[str]] = []
+    monkeypatch.setattr("orion.ways.chat_start.build_chat_start_reminder",
+                        lambda *, refs, **_k: seen.append(list(refs)))
+    monkeypatch.setattr(runner_module, "is_chat_reply_request", lambda _request: True)
+    redis = _Redis()
+    bus = AsyncMock()
+    bus.redis = redis
+    monkeypatch.setattr(f"{__name__}.AsyncMock", lambda: bus)
+    thought = make_thought()
+    fields = {"thought_event": thought.model_copy(update={"session_id": "sess-1"}),
+              "recent_turns": [{"role": "user", "content": "Look at PR #9999"}]}
+
+    async def looked(**_kwargs):
+        yield _call("Bash", {"command": "gh pr view 6014"})
+        yield _call("Bash", {"command": "gh pr view 7777"}, parent="helper")
+        yield _call("Read", {"file_path": "/x/notes.md"})
+        yield {"type": "final", "llm_response": "I looked."}
+
+    async def only_talked(**_kwargs):
+        yield {"type": "final", "llm_response": "PR #8888 says so."}
+
+    await _run(looked, "turn-1", **fields)
+    await _run(only_talked, "turn-2", **fields)
+    await _run(only_talked, "turn-3", **fields)
+
+    assert seen == [[], ["pr:6014", "file:/x/notes.md"], []]
+    assert [k for k in redis.rows if "last_turn_refs" in k] == []

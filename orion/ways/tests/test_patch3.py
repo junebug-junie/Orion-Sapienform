@@ -14,10 +14,13 @@ from orion.harness.prefix import compile_harness_prefix
 from orion.orion_day.ways_day import WAYS_HEADING, gather_ways_day, strip_ways_section_for_self_now, ways_section
 from orion.temporal_self.now import HELD_FROM_READERS, now_label
 from orion.temporal_self.sources import adapt
-from orion.ways.chat_start import build_chat_start_reminder, extract_chat_named_refs
+from orion.ways.chat_start import build_chat_start_reminder, chat_start_refs
 from orion.ways.moments import read_way_moments
 from orion.ways.record import add_about, append_way_event, finalize_turn_offers, way_stats
 from orion.ways.sitting import ask_sitting, build_weekly_sitting, decline_sitting, load_sitting_state
+
+
+ON = {"ORION_WAYS_ENABLED": "true", "ORION_DIG_NOW_ROOT": str(Path(__file__).resolve().parents[3])}
 
 
 def _seed_clean_way(root: Path, slug: str, title: str, *, ref: str | None = None, shape: str | None = None, written: str = "2026-12-29T06:00:00Z") -> None:
@@ -99,7 +102,7 @@ def test_chat_start_reminder_max_two_lines_titles_only_and_switches_off(tmp_path
     clean = {"w1", "w2", "p1", "p2"}
 
     block = build_chat_start_reminder(
-        refs=extract_chat_named_refs(recent_turns=[{"content": "Looking at PR #6014 now"}]),
+        refs=chat_start_refs(last_turn_refs=["pr:6014"]),
         turn_id="t-chat-1",
         wiki_root=root,
         pages_by_slug=pages_by_slug,
@@ -135,11 +138,11 @@ def test_way_moment_temporal_self_and_curiosity_hold(tmp_path: Path) -> None:
 
     lo = datetime(2026, 12, 29, 0, 0, tzinfo=timezone.utc)
     hi = datetime.now(timezone.utc) + timedelta(days=1)  # "rested" above is stamped with the real clock
-    # Marked way (not in clean_slugs) has title redacted to None.
-    redacted_rows = read_way_moments(root, lo, hi, clean_slugs=set(), environ={"ORION_WAYS_ENABLED": "true"})
+    # A way from a marked turn has no title.
+    redacted_rows = read_way_moments(root, lo, hi, marks=lambda ts: {t: True for t in ts}, environ=ON)
     assert redacted_rows[0]["title"] is None
     # Clean way keeps its title.
-    rows = read_way_moments(root, lo, hi, clean_slugs={"check-pr"}, environ={"ORION_WAYS_ENABLED": "true"})
+    rows = read_way_moments(root, lo, hi, marks=lambda ts: {t: False for t in ts}, environ=ON)
     assert [r["verdict"] for r in rows] == ["born", "rested"]
     assert rows[0]["title"] == "Always check the live diff"
 
@@ -157,10 +160,10 @@ def test_daily_letter_ways_section_and_self_now_strip(tmp_path: Path) -> None:
     lo = datetime(2026, 12, 29, 0, 0, tzinfo=timezone.utc)
     hi = datetime(2026, 12, 30, 0, 0, tzinfo=timezone.utc)
 
-    day = gather_ways_day(root, lo, hi, environ={"ORION_WAYS_ENABLED": "true"})
+    day = gather_ways_day(root, lo, hi, marks=lambda ts: {t: False for t in ts}, environ=ON)
     sec = ways_section(day)
     assert sec.startswith(WAYS_HEADING)
-    assert "[[check-pr]]" in sec
+    assert "- Wrote a new way [[check-pr]] (v1): Always check the live diff" in sec
 
     # Stripped for "Who am I now?" while issue #5679 is open.
     combined = f"# Day\n\n{sec}\n\n## Later\nHello\n"

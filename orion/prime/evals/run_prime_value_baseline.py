@@ -12,10 +12,11 @@ Past thoughts that took up or let go of something are asked the live question (o
 
 If a value is at work in a choice, it should be named less often when the reading belongs to something else.
 
-THE RULE (``verdict``) was committed before the first answer was asked for:
+THE RULE (``verdict``) was committed before the first answer came:
   dead      the swapped pairs get a value as often as the real ones or more often, or a gap of GAP is ruled out (95%), or more than UNREADABLE of the
-            real answers can not be read, or one id has more than half of the values named for real pairs
-  works     the real pairs get a value at least GAP more often, and the exact paired test gives p < ALPHA
+            real answers can not be read, or one id has more than half of the values named for real pairs (HABIT_LEAST or more of them)
+  works     the real pairs get a value at least GAP more often, and the exact paired test gives p < ALPHA; and the value itself holds: asked again, at
+            least STEADY of the choices that got a value get the same one, and more often than chance would give (p < ALPHA)
   unclear   anything else, or fewer than LEAST whole triples
 Only "works" lets PRIME_VALUES_ENABLED go on.
 
@@ -45,6 +46,7 @@ from orion.prime.readings import PrimeReadingV1, parse_readings  # noqa: E402
 HOLDER = "operator:prime-value-baseline"
 ARMS = ("real", "again", "swapped")
 GAP, ALPHA, UNREADABLE, LEAST = 0.20, 0.05, 0.20, 20
+HABIT_LEAST, STEADY = 10, 0.50
 TEMPERATURE, MAX_TOKENS = 0.4, 400      # as Prime's own call (services/orion-mind/app/prime_loop.py)
 Z_95 = 1.959964
 
@@ -79,6 +81,32 @@ def exact_paired(b: int, c: int) -> float:
     return 1.0 if n == 0 else min(1.0, 2 * sum(math.comb(n, k) for k in range(min(b, c) + 1)) / 2 ** n)
 
 
+def gap_interval(b: int, c: int, n: int) -> tuple[float, float]:
+    """The 95% score interval (Tango 1998) for a difference of paired shares. Unlike Wald's it holds for a few pairs in twenty."""
+    def z(d: float) -> float:
+        k = -b - c + (2 * n - b + c) * d
+        q = (math.sqrt(max(k * k + 8 * n * c * d * (1 - d), 0.0)) - k) / (4 * n)
+        return (b - c - n * d) / math.sqrt(max(n * (2 * q + d * (1 - d)), 1e-12))
+
+    def where(target: float) -> float:
+        lo, hi = -1 + 1e-9, 1 - 1e-9
+        for _ in range(80):
+            mid = (lo + hi) / 2
+            lo, hi = (mid, hi) if z(mid) > target else (lo, mid)
+        return (lo + hi) / 2
+    return where(Z_95), where(-Z_95)
+
+
+def by_chance(pairs: Sequence[tuple[str, str]]) -> float:
+    """How likely this many same ids are if the second id had nothing to do with the first, given how often each one is named."""
+    n = len(pairs)
+    if not n:
+        return 1.0
+    first, second = Counter(a for a, _ in pairs), Counter(b for _, b in pairs)
+    p, same = sum(first[i] * second[i] for i in first) / n ** 2, sum(a == b for a, b in pairs)
+    return min(1.0, sum(math.comb(n, k) * p ** k * (1 - p) ** (n - k) for k in range(same, n + 1)))
+
+
 def verdict(rows: Sequence[Mapping[str, Mapping[str, Any]]]) -> dict[str, Any]:
     """``rows``: {arm: {"status", "value_id"}} for each choice."""
     count = {a: Counter(r[a]["status"] for r in rows if a in r) for a in ARMS}
@@ -94,20 +122,26 @@ def verdict(rows: Sequence[Mapping[str, Mapping[str, Any]]]) -> dict[str, Any]:
     share = {a: sum(named(r, a) for r in whole) / n for a in ARMS}
     b, c = (sum(named(r, x) and not named(r, y) for r in whole) for x, y in (("real", "swapped"), ("swapped", "real")))
     gap = (b - c) / n
-    half = Z_95 * math.sqrt(max(b + c - (b - c) ** 2 / n, 0.0)) / n       # Wald, for paired shares
+    low, high = gap_interval(b, c, n)
     both = lambda y: [r for r in whole if named(r, "real") and named(r, y)]  # noqa: E731
-    got.update(named_share=share, gap=gap, gap_95=(gap - half, gap + half), p=exact_paired(b, c), differ=(b, c),
+    got.update(named_share=share, gap=gap, gap_95=(low, high), p=exact_paired(b, c), differ=(b, c),
                same_id={y: (sum(r["real"]["value_id"] == r[y]["value_id"] for r in both(y)), len(both(y))) for y in ("again", "swapped")})
-    top = max(got["ids"]["real"].values(), default=0)
+    top, named_real = max(got["ids"]["real"].values(), default=0), sum(got["ids"]["real"].values())
+    first = sum(named(r, "real") for r in whole)
+    steady = got["same_id"]["again"][0] / first if first else 0.0
+    chance = by_chance([(r["real"]["value_id"], r["again"]["value_id"]) for r in both("again")])
+    got.update(steady=steady, steady_p=chance)
     dead = [why for is_so, why in (
         (gap <= 0, "the swapped pairs get a value as often as the real ones, or more often"),
-        (gap + half < GAP, f"a gap of {GAP:.0%} is ruled out"),
+        (high < GAP, f"a gap of {GAP:.0%} is ruled out"),
         (bad > UNREADABLE, f"{bad:.0%} of the real answers can not be read"),
-        (2 * top > sum(got["ids"]["real"].values()) > 0, "one id has more than half of the values named for real pairs")) if is_so]
+        (named_real >= HABIT_LEAST and 2 * top > named_real, "one id has more than half of the values named for real pairs")) if is_so]
     if dead:
         return {**got, "verdict": "dead", "why": "; ".join(dead)}
     if gap >= GAP and got["p"] < ALPHA:
-        return {**got, "verdict": "works", "why": "the real pairs get a value clearly more often"}
+        if steady < STEADY or chance >= ALPHA:
+            return {**got, "verdict": "unclear", "why": f"the real pairs get a value more often, but asked again only {steady:.0%} get the same one"}
+        return {**got, "verdict": "works", "why": "the real pairs get a value clearly more often, and the same one when asked again"}
     return {**got, "verdict": "unclear", "why": "a gap was neither shown nor ruled out"}
 
 

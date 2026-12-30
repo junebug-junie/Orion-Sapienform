@@ -172,7 +172,7 @@ def test_a_story_counts_the_thoughts_that_showed_each_offer_and_never_guesses():
             return line
 
         assert "how often it was shown could not be read" in await said()           # no such table
-        await w.files("manual_migration_prime_thought_attention_v1.sql")
+        await w.files("manual_migration_prime_thought_attention_v1.sql", "manual_migration_prime_thought_attention_wants_v1.sql")
         assert "was not recorded then" in await said()                              # no thought is on record at all
         await thought(w, "late", T + 14 * H, ["want:other"])
         assert "was not recorded then" in await said()                              # its first row is younger than the offer

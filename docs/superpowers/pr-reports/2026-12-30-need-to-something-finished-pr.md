@@ -134,6 +134,9 @@ Two reviews by separate agents: 19 findings, all handled. Findings from Orion's 
 - Finding (from Orion's question): only a comment said that Prime is never shown the stored values.
   - Fix: only Orion's login has the right to read the table, and orion-durable-runs may add rows and not read them. That service also holds Orion's login for the body atlas, so a repo-wide test refuses a new reader as well.
   - Evidence: `tests/test_prime_values_stay_records.py`, `test_the_writer_adds_and_can_not_read_or_change_and_orion_only_reads`
+- Finding (from the second code review): the baseline's rule could say "works" when the named value changed at every asking, and "dead" from three answers.
+  - Fix: "works" now also needs the same value when asked again, more often than chance. "dead" needs at least 10 named values, and the interval holds for small numbers. Changed before the first answer came.
+  - Evidence: `test_a_value_that_is_not_the_same_when_asked_again_is_not_works`, `test_a_handful_of_answers_is_not_dead`
 - Finding (from Orion's review): recall's index would empty a shared collection if its setting named one.
   - Fix: it refuses to run on a collection that is not its own.
   - Evidence: `test_the_index_never_runs_on_a_collection_that_is_not_its_own`

@@ -147,6 +147,6 @@ Hub and the harness governor must run the new code before Orion keeps a first fi
 
 ## PR link
 
-Not opened. Juniper is asked first.
+https://github.com/junebug-junie/Orion-Sapienform/pull/6071 (draft)
 
 🤖 Generated with [Claude Code](https://claude.com/claude-code)

@@ -20,7 +20,7 @@ While `/health`'s `graph` line is not `ok`, nothing of this runs: a look would o
 `owing`, `free_now`, `ruled_out` (by the agenda), `to_write_off`, `written_off` (receipts since the beginning), and what the repair takes from the other rules:
 `debt_looks_24h` (with the looks they asked for) of `all_looks_24h`. `other_graph_failures_24h` counts graph looks that failed for a reason the debt does not know: when it
 rises while `owing` stays 0, a lost login may read differently now (`OUTAGE_REASONS` in `orion/exploration/rules.py`). The ledger part is read once an hour. `graph_debt_error` says why nothing runs. The digs command `mind-now` counts the starts that were
-written off and are unlooked still, and names the newest 3. The switch is `EXPLORER_GRAPH_DEBT_ENABLED` (ships `true`).
+written off and are unlooked still, and names the newest 3. The switch is `EXPLORER_GRAPH_DEBT_ENABLED` in `app/settings.py` (`true`). Compose does not pass it to the container yet, so a value in `.env` does nothing.
 
 Design: `docs/superpowers/specs/2026-12-15-prime-presence-mesh-design.md`, sections 3 to 9. Issue #5157, tasks C6 to C12, and issue #5158, tasks D2 and D7.
 

@@ -14,6 +14,17 @@ usual rate. All positions are shown under the same words, so the model is never 
 A choice is left out when its words are hidden, when no position with both rivals stood before it, when a want or concern a sitting
 made was on offer, and after the day the test was read. Not seen: a project of Prime's that grew out of such a want.
 
+WHAT IT CAN MISS (simulated 2026-12-30 with the scorer's own day test: 150 choices over 50 days, one rival): it
+depends on how much an arm's gain differs from choice to choice, which nobody knows before the scores are open. Differing by 0.2 nats, a true
+gain of 0.03 is found 4 times in 10 and one of 0.06 9 in 10. By 0.3: 2 in 10 and 6 in 10. A full yes must beat all four rivals, so it is rarer
+still. With no gain at all, "no better" is reached 1 time in 5 at 0.2, and it says "unclear" nearly always else. So "unclear" is the likely
+answer to a small true gain. It is not a no and not a yes: whether positions leave the sittings then is Juniper's decision.
+
+BESIDE THE VERDICT: "notes" had less than the sittings did. A camera picture and what Prime was holding were never kept as words. So "better than
+notes" can be partly missing material. ``rivals`` counts, for each kind of source, what gave the rival words and what gave none, and
+names the models on both sides. A position whose rival came from another model is not dropped: the two roads name one model
+differently, so a name that differs proves nothing. It is there to be read with the verdict.
+
 Reads only. The result goes to the person who runs it, and ``--out`` is private (mode 600). No result per arm belongs in a PR.
 
   .venv/bin/python scripts/analysis/replay_was_that_me.py --progress
@@ -25,7 +36,7 @@ import hashlib
 import json
 import os
 import sys
-from collections import defaultdict
+from collections import Counter, defaultdict
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
@@ -53,8 +64,9 @@ MEANS = {
     "notes": "the thinking added nothing that the notes did not have",
 }
 WONDER_SQL = {
-    "stands": "SELECT stand_id, version, move, holds, because, so, created_at FROM wonder_stand",
-    "rivals": "SELECT stand_id, version, rival, holds, because, so, created_at FROM wonder_rival",
+    "stands": "SELECT p.stand_id, p.version, p.move, p.holds, p.because, p.so, p.created_at, s.served_model FROM wonder_stand p "
+              "LEFT JOIN wonder_sitting s ON s.sitting_id = p.sitting_id",
+    "rivals": "SELECT stand_id, version, rival, holds, because, so, created_at, served_model, material FROM wonder_rival",
     "made": "SELECT made_want_id, made_concern_id FROM wonder_sitting WHERE made_want_id IS NOT NULL OR made_concern_id IS NOT NULL",
     "offers": "SELECT DISTINCT concern_id, event_ref FROM prime_gate_event WHERE concern_id IS NOT NULL AND event_ref LIKE 'want:%'",
 }
@@ -152,7 +164,26 @@ def progress(live: Mapping[str, Sequence[Mapping[str, Any]]], choices: Sequence[
         (passed < int(cfg["window_days"][0]), f"{cfg['window_days'][0]} days from the first position with both rivals are needed"),
     ) if wait]
     return {"positions": len(began), "positions_with_both_rivals": len(ready), "countable_choices": countable, "days": len(days),
-            "days_since_the_first_position_with_both_rivals": passed, "can_be_read_yet": not waits, "waits_for": waits}
+            "days_since_the_first_position_with_both_rivals": passed, "can_be_read_yet": not waits, "waits_for": waits,
+            "rivals": rivals_beside(live)}
+
+
+def rivals_beside(live: Mapping[str, Sequence[Mapping[str, Any]]]) -> dict[str, Any]:
+    """What the rivals had and who wrote them. Kinds of source and counts, never a word: it says nothing about who is ahead."""
+    began = {(r["stand_id"], r["version"]) for r in live["stands"] if r["move"] in ("first", "change")}
+    models: dict[str, Counter[str]] = {"orion": Counter(str(r.get("served_model") or "unknown") for r in live["stands"]
+                                                        if (r["stand_id"], r["version"]) in began)}
+    had, lacked, short = Counter(), Counter(), set()
+    for r in live["rivals"]:
+        models.setdefault(r["rival"], Counter())[str(r.get("served_model") or "unknown")] += 1
+        if r["rival"] == "notes":
+            refs = r.get("material") or {}
+            had.update(ref.partition(":")[0] for ref in refs.get("used") or ())
+            lacked.update(ref.partition(":")[0] for ref in refs.get("left_out") or ())
+            if refs.get("left_out"):
+                short.add((r["stand_id"], r["version"]))
+    return {"written_by": {who: dict(n) for who, n in models.items()}, "notes_had": dict(had), "notes_lacked": dict(lacked),
+            "positions_where_notes_lacked_something": len(short)}
 
 
 def prompt_for(c: Asked, arm: str) -> str:
@@ -280,7 +311,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                             headers={"X-Orion-Caller": CALLER, "X-Orion-Correlation-Id": corr})
 
     nine.ask_all(asked, ask, notes, args.route, save, lambda line: print(line, flush=True), arms=ARMS, prompt=prompt_for, caller=CALLER)
-    result["score"] = score(asked, cfg)
+    result["score"] = {**score(asked, cfg), "rivals": rivals_beside(live)}
     print(json.dumps(result["score"], indent=2))
     save()
     return 0

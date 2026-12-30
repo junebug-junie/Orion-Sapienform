@@ -182,7 +182,7 @@ def test_progress_says_when_and_never_who(monkeypatch, tmp_path, capsys):
     got = json.loads(capsys.readouterr().out)
     assert got["positions"] == 2 and got["positions_with_both_rivals"] == 1 and got["can_be_read_yet"] is False and got["scores_opened"] is False
     assert set(got) == {"positions", "positions_with_both_rivals", "countable_choices", "days", "can_be_read_yet", "waits_for", "scores_opened",
-                        "days_since_the_first_position_with_both_rivals"}
+                        "days_since_the_first_position_with_both_rivals", "rivals"}
     # Opened and too early: refused before a model is asked.
     cfg.write_text(json.dumps(CFG))
     monkeypatch.setattr(m.nine, "ask_all", lambda *_a, **_k: pytest.fail("a model was asked"))
@@ -225,3 +225,15 @@ def test_a_whole_run_asks_four_times_a_choice_keeps_its_answers_private_and_scor
     assert out.stat().st_mode & 0o777 == 0o600 and json.loads(out.read_text())["score"]["counted"] == 62 * 5
     asked.clear()
     assert m.main(["--config", str(cfg), "--resume", str(out)]) == 0 and asked == []
+
+
+def test_what_the_rivals_lacked_and_who_wrote_them_is_told_beside_the_verdict_and_never_a_word():
+    stands = [{**stand(1), "served_model": "big"}, {**stand(2, "keep", 1), "served_model": "other"}]
+    bare, notes = pair(1)
+    rivals = [{**bare, "served_model": "big", "material": {}},
+              {**notes, "material": {"used": ["offered:s1", "journal:9"], "left_out": ["camera:door", "offered:s2"]}}]
+    got = m.rivals_beside(live([], stands, rivals))
+    assert got == {"written_by": {"orion": {"big": 1}, "bare": {"big": 1}, "notes": {"unknown": 1}},
+                   "notes_had": {"offered": 1, "journal": 1}, "notes_lacked": {"camera": 1, "offered": 1},
+                   "positions_where_notes_lacked_something": 1}
+    assert m.progress(live([], stands, rivals), [], CFG, now=T0)["rivals"] == got

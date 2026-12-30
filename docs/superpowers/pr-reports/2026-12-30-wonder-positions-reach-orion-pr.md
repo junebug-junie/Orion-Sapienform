@@ -63,14 +63,15 @@ This is steps W2, W3 and W4 of Orion wonders (`docs/superpowers/specs/2026-12-25
 
 ```text
 shared code (curiosity, wonder, evals, prime, harness, schemas, dig, scorer)      4792 passed, 41 skipped
+the same after Orion's review, without harness, with the gates                   3608 passed, 41 skipped
 orion-hub  -k "wonder or step_back or curiosity", with a throwaway Postgres        955 passed, 28 skipped
 orion-mind, all                                                                  1028 passed
 orion-llm-gateway, all                                                            838 passed
-orion-durable-runs  -k "positions or prime or act or picture"                     307 passed, 126 skipped (most need a database)
+orion-durable-runs  -k "positions or picture or prime_self", with a throwaway Postgres   70 passed, none skipped
 ```
 
-- Before the last fixes, all of orion-durable-runs passed: 2047 passed, 675 skipped.
-- 30 orion-cortex-exec tests and 31 orion-cortex-orch tests fail. The same ones fail on the commit this work started from.
+- CI runs all of orion-durable-runs with a database: 2721 passed, 1 skipped on `ae0a662426`.
+- 30 orion-cortex-exec tests and 31 orion-cortex-orch tests fail. The same ones, by name, fail at the merge base `8204fe0813` (run again 2026-12-30). That was a local run: CI does not run those two suites whole.
 
 ## Review findings fixed
 
@@ -85,6 +86,17 @@ One review read all three parts together. Fixed:
 
 The fixes were read by the session that merged them, not by a second reviewer.
 
+## Orion's review, round 1
+
+Orion approves the parts, and asked ten questions. What changed:
+
+1. A held-back thought was listed as if it had read the positions. The list now says they were on offer, in the same words for both groups.
+2. The section in Prime had no length limit. It now holds 1,500 characters. A position that does not fit is left out whole, and the section says so.
+3. The scorer now counts what the "notes" rival lacked and which models wrote each side, beside the verdict.
+4. The scorer now says what it can miss. A small true gain will most likely come out as "unclear".
+5. A position without an act can no longer be built as one that is Orion's.
+6. The Prime report's own test now runs in CI. It did not before.
+
 ## Restart required
 
 With Juniper's yes. The migrations and the grants for orion_hub and orion_durable_runs go first. Then orion-llm-gateway, orion-cortex-orch and orion-hub, in that order; in any other order no comparison position is written until the gateway is current. orion-mind, orion-durable-runs, orion-cortex-exec, orion-thought and orion-harness-governor hold the parts that are switched off. The full list comes from the deploy check at pull time.
@@ -92,6 +104,10 @@ With Juniper's yes. The migrations and the grants for orion_hub and orion_durabl
 ## Risks / concerns
 
 - Severity: medium. Choices Orion makes before both comparison positions exist never count, so each day before the deploy is lost to the test.
-- Severity: medium. A position in Prime's prompt makes it longer, and Orion can read prompt sizes. How much that gives away is not measured. Check it before the switch.
+- Severity: medium. A position in Prime's prompt makes it longer, and Orion can read prompt sizes. The section is at most about 375 tokens, against a spread of 2,440 in Prime's prompts, so one thought alone gives away little. What two neighbouring thoughts give away is not measured. Check it before the switch.
+- Severity: medium. Test 2 is weak for small gains: with 150 choices, a true gain of 0.03 nats is found about 4 times in 10 at a middling spread, and 7 in 10 with about 290 choices.
+- Severity: low. The two older comparisons in Prime (the standing picture and Orion's own words) also list a held-back section as if it was read. They are not changed here, because changing one in the middle of its run would spoil it.
 - Severity: low. The Prime readout sees whether Prime takes on something or declines, not whether it takes on something different.
+- Open for Juniper: read test 2 once, at day 90, and not as soon as day 60 allows? And what should "unclear" mean for chat and Prime? The recommendation is once, at day 90, and closed while unclear.
+- Open for Juniper: should a closing sitting tell Orion that a position without an act stays in the sittings? It does not today.
 - Open for Juniper: when Orion keeps a position but words it differently, it still counts as kept. Letting the earlier words stand would stop a slow drift.

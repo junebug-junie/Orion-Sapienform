@@ -22,7 +22,7 @@ from app import prime_positions as mod
 from app.prime_positions import PrimePositionsDesk, build_prime_positions_router, position_arm
 from orion import blind_registry
 from orion.curiosity import wonder_mine
-from orion.schemas.prime_positions import POSITIONS_HEADER, PRIME_POSITIONS_PATH
+from orion.schemas.prime_positions import POSITIONS_CHARS, POSITIONS_OFFERED, PRIME_POSITIONS_PATH, positions_that_fit
 from orion.sql_migration_drift import auto_apply_refusals, parse_required_by
 
 SQL = ROOT / "services/orion-sql-db"
@@ -112,6 +112,21 @@ def test_nothing_that_is_orions_yet_draws_no_group(opened):
         assert ask(pool).reason == "none_mine" and pool.arms == {}
 
 
+def test_the_section_is_bounded_and_a_position_is_whole_or_not_there():
+    def mine(n, holds):
+        return wonder_mine.Mine(stand_id=f"s{n}", version=1, thread_id="t", question="q", holds=holds, because="", so=SO, since=T0)
+
+    text, kept = positions_that_fit([mine(1, "a" * 700), mine(2, "b" * 900), mine(3, "c" * 600)])
+    assert [m.stand_id for m in kept] == ["s1", "s3"] and "b" * 9 not in text and text.endswith("- (1 more left out for length)")
+    assert len(text) < POSITIONS_CHARS + 50
+    assert positions_that_fit([mine(1, "a" * 2000)]) == ("", [])
+
+
+def test_one_too_long_to_show_draws_no_group(opened):
+    pool = Pool(stands=[{**s, "holds": "a" * 2000} for s in stands()])
+    assert ask(pool).reason == "too_long" and pool.arms == {}
+
+
 @pytest.mark.parametrize("broken, why", [
     ({"read_error": RuntimeError(HOLDS)}, "read_failed"), ({"insert_error": RuntimeError("row (a, held_back)")}, "group_not_stored")])
 def test_a_failure_is_said_as_one_and_the_log_holds_no_words_and_no_group(opened, caplog, broken, why):
@@ -181,8 +196,8 @@ def test_from_the_real_tables_to_the_report(opened):
                 await conn.execute("INSERT INTO wonder_meeting (stand_id, version, sitting_id, choice_id, orion_says, second_reading) VALUES "
                                    "(%(stand_id)s, %(version)s, %(sitting_id)s, %(choice_id)s, 'fits', 'fits')", m)
         two, one = '[{"key": "x"}, {"key": "y"}]', '[{"key": "x"}]'
-        for thought, arm, header, options in (("a", "shown", POSITIONS_HEADER, two), ("b", "held_back", POSITIONS_HEADER, two),
-                                              ("c-one", "shown", POSITIONS_HEADER, one), ("late", "shown", "YOUR CONCERNS", two)):
+        for thought, arm, header, options in (("a", "shown", POSITIONS_OFFERED, two), ("b", "held_back", POSITIONS_OFFERED, two),
+                                              ("c-one", "shown", POSITIONS_OFFERED, one), ("late", "shown", "YOUR CONCERNS", two)):
             desk = PrimePositionsDesk(pool, test_open=lambda: False, salt=lambda: salt_for(thought, arm), now=lambda: NOW)
             got = await desk.for_prime(thought)
             assert got.offered and (got.text is not None and HOLDS in got.text) == (arm == "shown")
@@ -190,7 +205,7 @@ def test_from_the_real_tables_to_the_report(opened):
                              "RETURNING thought_id", (thought, [header]))
             await rows(pool, "INSERT INTO personality_choice (choice_id, occurred_at, lane, written_by, alternatives, declined_all) "
                              "VALUES (%s, now(), 'prime', 'bus', %s, true) RETURNING choice_id", (f"prime:{thought}", options))
-        found = await rows(pool, report.SQL, {"header": POSITIONS_HEADER})
+        found = await rows(pool, report.SQL, {"header": POSITIONS_OFFERED})
         # With one concern on the table a pick is never stored, so its "none" is not compared.
         assert [(r["thought_id"], r["arm"], r["declined_all"]) for r in found] == [
             ("a", "shown", True), ("b", "held_back", True), ("c-one", "shown", None)]

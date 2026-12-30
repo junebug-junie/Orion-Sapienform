@@ -1,7 +1,7 @@
 """The readout of wonders test 3 (scripts/analysis/prime_position_holdback.py)."""
 from datetime import datetime, timedelta, timezone
 
-from orion.schemas.prime_positions import POSITIONS_HEADER, POSITIONS_UNREAD_HEADER
+from orion.schemas.prime_positions import POSITIONS_OFFERED, POSITIONS_UNREAD_HEADER
 from scripts.analysis import prime_position_holdback as m
 
 T0 = datetime(2027, 3, 1, tzinfo=timezone.utc)
@@ -60,7 +60,7 @@ def test_progress_never_reads_the_groups_and_counts_no_failed_read(monkeypatch, 
     monkeypatch.setattr(m.sibling.check_self_now_gate, "_read", lambda sql: asked.append(sql) or "[]")
     assert m.main(["--progress"]) == 0
     [sql] = asked
-    assert "_arm" not in sql and f"'{POSITIONS_HEADER}' = ANY" in sql and POSITIONS_UNREAD_HEADER != POSITIONS_HEADER
+    assert "_arm" not in sql and f"'{POSITIONS_OFFERED}' = ANY" in sql and POSITIONS_UNREAD_HEADER != POSITIONS_OFFERED
     said = m.progress([{"thought_at": T0.isoformat(), "declined_all": False}], now=T0)
     assert said["expected_combined"] == 750 and said["thoughts_with_choice"] == 1 and not {"shown", "held_back"} & set(said)
 

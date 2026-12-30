@@ -53,3 +53,12 @@ def test_a_position_kept_in_other_words_is_dated_from_those_words():
     assert m.holds.startswith("A promise ends") and m.since == T0 + timedelta(days=25)
     (m,) = mine_from_rows(KEPT[:2] + [stand(3, "keep", 25, so="I do another thing.")], LIVED, now=NOW)
     assert m.since == T0 + timedelta(days=25)
+
+
+def test_a_position_without_an_act_can_not_be_shown_as_orions():
+    import pytest
+
+    from orion.curiosity.wonder_mine import Mine
+
+    with pytest.raises(ValueError, match="has words and an act"):
+        Mine(stand_id="s", version=1, thread_id="t", question="q", holds="I stay.", because="", so="", since=datetime(2027, 1, 1, tzinfo=timezone.utc))

@@ -300,7 +300,7 @@ from orion.schemas.grammar import ActV1
 from orion.schemas.personality import PERSONALITY_CHOICE_CHANNEL, PERSONALITY_CHOICE_KIND
 from orion.schemas.physiology_want import FundedEventWantsV1
 from orion.schemas.prime_gate import PrimeGateWordsV1
-from orion.schemas.prime_positions import POSITIONS_FAILED, POSITIONS_HEADER, PRIME_POSITIONS_PATH, PrimePositionsReadV1
+from orion.schemas.prime_positions import POSITIONS_FAILED, POSITIONS_HEADER, POSITIONS_OFFERED, PRIME_POSITIONS_PATH, PrimePositionsReadV1
 from orion.schemas.prime_self import PRIME_SELF_PATH, PrimeSelfReadV1, SELF_HEADER
 from orion.schemas.temporal_self import TemporalCatchupV1, TemporalHungerInputsV1
 from orion.temporal_self.catchup import ASKED_FOR_KINDS
@@ -2723,8 +2723,8 @@ class PrimeRuntime(DecideSide, GateSide, RunNowSide, LookSide, PursuitSide, Agen
                 got = sorted({*got, PICTURE_HEADER, LAST_READING_HEADER})
             if inputs.self_offered:  # both groups alike: which one it was shown is blind (table prime_self_arm)
                 got = sorted({*got, SELF_HEADER})
-            if inputs.positions_offered:  # the same rule (table prime_position_arm)
-                got = sorted({*got, POSITIONS_HEADER})
+            if inputs.positions_offered:  # the same rule (table prime_position_arm), under a name that does not say it was read
+                got = sorted({*got, POSITIONS_OFFERED} - {POSITIONS_HEADER})  # the header is in a shown frame only
             if len(got) > READS_CAP:  # too long would be refused with the whole record, and with it what woke this thought
                 logger.warning("prime_reads_too_many n=%d cap=%d", len(got), READS_CAP)
                 return None

@@ -139,7 +139,8 @@ EXPERIMENTS: tuple[Experiment, ...] = (
         {},
         "Whether Prime read the positions Orion has lived by in this thought (wonders test 3, built closed). The arm is a hash of the "
         "thought's id and the row's own salt, and Orion's login has no right to the table at all. A hint is left: shown "
-        "words make the prompt longer, and llm_call_usage and bus_tract show sizes. Its strength is not measured; that is owed before it opens.",
+        "words make the prompt longer, and llm_call_usage and bus_tract show sizes. At most 1,500 characters, about 375 tokens, against a mind_prime spread of 2,440 (2026-12-30): near a coin flip for "
+        "one thought alone. Neighbouring thoughts are alike in size, so what two in a row give away is not measured; owed before it opens.",
     ),
     Experiment(
         "now_shuffle",

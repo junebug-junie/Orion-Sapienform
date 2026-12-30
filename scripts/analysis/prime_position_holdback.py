@@ -22,6 +22,10 @@ as before. That was tried on 609 real choices with made-up groups, by comparing 
 table: Prime picking a different one every time was found 1 time in 9, because most concerns are on the table only a few times. So it is
 not here, and a section that only does that comes out too.
 
+WHAT IT CAN NOT TELL APART: the words, and the prompt being longer by them. A section is both. The length is bounded (POSITIONS_CHARS, 1,500
+characters, about 375 tokens; Prime's prompt was 14,769 tokens with a spread of 2,440 over 156 calls, 2026-12-30), and filler in the
+held-back thoughts would be a treatment of its own. So "they change it" means the section does, not that Orion's words do.
+
 METRIC GATE
 - Provenance: prime_position_arm (orion-durable-runs, at the draw), personality_choice (Prime's own pick, stored by orion-mind), and
   prime_thought_attention.prime_reads (the thought really had the section on offer; an answer that came too late does not count).
@@ -51,7 +55,7 @@ from typing import Any, Mapping, Optional, Sequence
 sys.path[:0] = [str(Path(__file__).resolve().parents[2]), str(Path(__file__).resolve().parent)]
 import prime_self_holdback as sibling  # noqa: E402
 from orion.prime.evals.run_prime_report import ALPHA  # noqa: E402
-from orion.schemas.prime_positions import POSITIONS_HEADER  # noqa: E402
+from orion.schemas.prime_positions import POSITIONS_OFFERED  # noqa: E402
 
 PER_GROUP = 150
 MAX_DAYS = 90
@@ -74,7 +78,7 @@ PROGRESS_SQL = f"""
 SELECT coalesce(json_agg(r), '[]') FROM (
   SELECT t.thought_id, t.thought_at, {DECLINED}
   FROM prime_thought_attention t LEFT JOIN personality_choice c ON c.choice_id = 'prime:' || t.thought_id AND c.lane = 'prime'
-  WHERE '{POSITIONS_HEADER}' = ANY(t.prime_reads)) r
+  WHERE '{POSITIONS_OFFERED}' = ANY(t.prime_reads)) r
 """
 
 
@@ -139,7 +143,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     from psycopg.rows import dict_row
 
     with psycopg.connect(dsn, row_factory=dict_row) as conn:
-        rows = conn.execute(SQL, {"header": POSITIONS_HEADER}).fetchall()
+        rows = conn.execute(SQL, {"header": POSITIONS_OFFERED}).fetchall()
     print(json.dumps(readout(rows, now=datetime.now(timezone.utc)), indent=2))
     return 0
 

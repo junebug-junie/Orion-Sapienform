@@ -21,7 +21,7 @@ from app.understanding_picture import attention_test_open
 from app.understanding_store import _all
 from orion.curiosity import wonder_mine
 from orion.schemas.prime_positions import (
-    PRIME_POSITIONS_PATH, PrimePositionsAskV1, PrimePositionsReadV1, positions_text,
+    PRIME_POSITIONS_PATH, PrimePositionsAskV1, PrimePositionsReadV1, positions_that_fit,
 )
 
 logger = logging.getLogger("orion-durable-runs.prime_positions")
@@ -65,18 +65,21 @@ class PrimePositionsDesk:
             return none("read_failed")
         if not mine:
             return none("none_mine")
+        text, given = positions_that_fit(mine)
+        if not given:
+            return none("too_long")
         salt = self.salt()
         try:
             async with self.pool.connection() as conn:
                 drawn = await _all(conn, DRAW_SQL, {
                     "thought_id": thought_id, "at": self.now(), "arm": position_arm(thought_id, salt), "salt": salt,
-                    "stand_refs": [f"{m.stand_id}:{m.version}" for m in mine]})
+                    "stand_refs": [f"{m.stand_id}:{m.version}" for m in given]})
         except Exception as exc:  # noqa: BLE001 -- the type only: the text can hold the row, and so the group
             logger.warning("prime_positions_not_offered err=%s: is %s applied, and its rights", type(exc).__name__, MIGRATION)
             return none("group_not_stored")
         if not drawn:
             return none("already_asked")
-        return PrimePositionsReadV1(offered=True, text=positions_text(mine) if drawn[0]["arm"] == "shown" else None)
+        return PrimePositionsReadV1(offered=True, text=text if drawn[0]["arm"] == "shown" else None)
 
 
 def build_prime_positions_router(desk_of: Callable[[], Optional[PrimePositionsDesk]]) -> APIRouter:

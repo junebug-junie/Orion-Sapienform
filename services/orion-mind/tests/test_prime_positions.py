@@ -9,7 +9,7 @@ import pytest
 from orion.curiosity import wonder_mine
 from orion.prime.reads import expected_reads
 from orion.schemas.prime_positions import (
-    POSITIONS_FRAME_HEAD, POSITIONS_HEADER, POSITIONS_UNREAD, POSITIONS_UNREAD_HEADER, PRIME_POSITIONS_PATH,
+    POSITIONS_FRAME_HEAD, POSITIONS_HEADER, POSITIONS_OFFERED, POSITIONS_UNREAD, POSITIONS_UNREAD_HEADER, PRIME_POSITIONS_PATH,
 )
 from test_prime_loop import MOVE, runtime
 
@@ -73,7 +73,8 @@ def test_open_they_are_one_section_and_nothing_else_changes(before, opened):
     section = f"{POSITIONS_FRAME_HEAD}:\n{TEXT}\n\n"
     assert frame.count(section) == 1 and frame.replace(section, "") == before[0]
     assert call["system_prompt"] == before[1]["system_prompt"]
-    assert set(record["prime_reads"]) - set(before[2]["prime_reads"]) == {POSITIONS_HEADER}
+    # Its header in the list would tell a shown thought from a held-back one, and "read" would be untrue of the second.
+    assert set(record["prime_reads"]) - set(before[2]["prime_reads"]) == {POSITIONS_OFFERED}
 
 
 def test_a_held_back_thought_is_as_before_and_no_stored_field_or_log_says_so(before, opened, caplog):
@@ -101,5 +102,5 @@ def test_a_failed_read_says_so_and_the_thought_goes_on(before, opened, caplog, a
         frame, _, record, _ = think(answer)
     section = f"{POSITIONS_UNREAD_HEADER}:\n{POSITIONS_UNREAD}\n\n"
     assert frame.replace(section, "") == before[0] and section in frame
-    assert POSITIONS_UNREAD_HEADER in record["prime_reads"] and POSITIONS_HEADER not in record["prime_reads"]
+    assert POSITIONS_UNREAD_HEADER in record["prime_reads"] and not {POSITIONS_HEADER, POSITIONS_OFFERED} & set(record["prime_reads"])
     assert "prime_positions_not_offered" in caplog.text and "planted detail" not in caplog.text

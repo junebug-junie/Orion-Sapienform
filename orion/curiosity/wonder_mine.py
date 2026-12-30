@@ -52,6 +52,10 @@ class Mine:
     so: str
     since: datetime  # when Orion first said it in these words
 
+    def __post_init__(self) -> None:
+        if not (self.holds and self.so):  # stand_stage keeps one without an act at "trying": an empty line would be a broken rule
+            raise ValueError("a position that is mine has words and an act")
+
 
 def positions_open() -> bool:
     return POSITIONS_OPEN

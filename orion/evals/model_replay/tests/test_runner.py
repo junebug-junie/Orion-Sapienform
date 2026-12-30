@@ -10,7 +10,9 @@ import pytest
 
 from orion.evals.model_replay import runner, scoring
 from orion.evals.model_replay.agent_loop import run_loop
-from orion.evals.model_replay.fixture import FetchPlan, ReadingSeed, ReplayTaskV1
+from orion.evals.model_replay.fixture import (
+    FetchPlan, FixtureError, ReadingSeed, ReplayTaskV1, fixture_sha256, load_tasks, read_fixture,
+)
 from orion.evals.model_replay.sandbox import FetchCache, ToolLog, Toolbox
 from orion.evals.model_replay.tests.test_no_write import FakeGraph, Recorder
 from orion.evals.model_replay.tests.test_pool_hold import FakePool
@@ -357,3 +359,100 @@ def test_mark_recalled_sets_the_transports_recall_from_another_thread():
         return t.recall_reason
 
     assert asyncio.run(go()).startswith("hold_gone:")
+
+
+def _fixture_run(tmp_path, text="first"):
+    fixture = tmp_path / "tasks.jsonl"
+    fixture.write_text(text, encoding="utf-8")
+    calls = []
+
+    def factory(task, model, grant):
+        calls.append(task.task_id)
+        return _rig(ScriptedClient([_text("answer")]))
+
+    cfg = runner.ReplayConfig(out_dir=tmp_path / "out", tasks=[_task(task_id="a", write_claim_check=False)],
+                              repo=tmp_path, fixture_path=fixture)
+    return cfg, factory, calls
+
+
+def test_a_missing_fixture_stops_the_run_before_any_hold(tmp_path):
+    cfg, factory, calls = _fixture_run(tmp_path)
+    cfg.fixture_path.unlink()
+    pool = FakePool()
+    with pytest.raises(FixtureError, match="not found.*tasks.jsonl"):
+        asyncio.run(runner.run_replay(cfg, pool, factory, log=lambda *_: None))
+    with pytest.raises(FixtureError):
+        load_tasks(cfg.fixture_path)
+    assert pool.verbs == [] and calls == [] and not cfg.out_dir.exists()
+
+
+def test_a_directory_made_with_another_fixture_is_not_resumed_or_rescored(tmp_path):
+    cfg, factory, calls = _fixture_run(tmp_path)
+    asyncio.run(runner.run_replay(cfg, FakePool(), factory, log=lambda *_: None))
+    runner.finalize(cfg)                                            # same task file: fine
+    before = {p: p.read_bytes() for p in cfg.out_dir.rglob("*") if p.is_file()}
+    cfg.fixture_path.write_text("second", encoding="utf-8")
+    pool = FakePool()
+    with pytest.raises(FixtureError, match="another task file"):
+        asyncio.run(runner.run_replay(cfg, pool, factory, log=lambda *_: None))
+    with pytest.raises(FixtureError, match="another task file"):
+        runner.finalize(cfg)
+    assert pool.verbs == []
+    assert before == {p: p.read_bytes() for p in cfg.out_dir.rglob("*") if p.is_file()}
+    cfg.fixture_path.write_text("first", encoding="utf-8")
+    (cfg.out_dir / "plan.json").write_text('{"fixture_sha256": null}', encoding="utf-8")
+    with pytest.raises(FixtureError, match="not recorded"):
+        runner.finalize(cfg)
+
+
+def test_a_directory_with_no_answers_yet_can_start_on_another_fixture(tmp_path):
+    cfg, factory, calls = _fixture_run(tmp_path)
+    cfg.out_dir.mkdir()
+    (cfg.out_dir / "plan.json").write_text('{"fixture_sha256": "old"}', encoding="utf-8")
+    asyncio.run(runner.run_replay(cfg, FakePool(), factory, log=lambda *_: None))
+    assert calls and runner.done_task_ids(cfg.out_dir) == {"a"}
+
+
+def test_a_fixture_edited_during_a_run_keeps_the_report_and_the_starting_hash(tmp_path):
+    cfg, factory, _ = _fixture_run(tmp_path)
+    start = fixture_sha256(cfg.fixture_path)
+
+    def editing(task, model, grant):
+        cfg.fixture_path.write_text("second", encoding="utf-8")
+        return factory(task, model, grant)
+
+    summary = asyncio.run(runner.run_replay(cfg, FakePool(), editing, log=lambda *_: None))
+    assert summary["plan"]["fixture_sha256"] == start
+    assert (cfg.out_dir / "report.md").exists()
+
+
+def test_the_recorded_hash_is_the_one_of_the_tasks_that_were_read(tmp_path):
+    source = tmp_path / "tasks.jsonl"
+    source.write_text(_task().model_dump_json() + "\n", encoding="utf-8")
+    tasks, sha = read_fixture(source)
+    assert sha == fixture_sha256(source) and [t.task_id for t in tasks] == ["curiosity-x"]
+    source.write_text("edited after the read", encoding="utf-8")
+    cfg = runner.ReplayConfig(out_dir=tmp_path / "o", tasks=tasks, repo=tmp_path, fixture_path=source, fixture_sha=sha)
+    assert runner.plan(cfg)["fixture_sha256"] == sha != fixture_sha256(source)
+
+
+def test_the_cli_says_why_it_stopped(monkeypatch, tmp_path, capsys):
+    import scripts.run_bonsai_replay_eval as cli
+
+    async def never(*_):
+        raise AssertionError("went live")
+
+    monkeypatch.setattr(cli, "live", never)
+    monkeypatch.setattr(cli, "FIXTURE_PATH", tmp_path / "gone.jsonl")
+    monkeypatch.setattr("sys.argv", ["x", "--dry-run", "--out", str(tmp_path / "out")])
+    assert cli.main() == 2
+    assert "gone.jsonl" in capsys.readouterr().out
+    monkeypatch.setattr(cli, "FIXTURE_PATH", runner.FIXTURE_PATH)
+    old = tmp_path / "old"
+    old.mkdir()
+    (old / "results.jsonl").write_text("", encoding="utf-8")
+    (old / "plan.json").write_text('{"fixture_sha256": "old"}', encoding="utf-8")
+    for argv in (["--out", str(old)], ["--finalize", str(old)]):
+        monkeypatch.setattr("sys.argv", ["x", *argv])
+        assert cli.main() == 2
+        assert "another task file" in capsys.readouterr().out

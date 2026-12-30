@@ -31,15 +31,15 @@ This report said live behavior is unchanged apart from the shadow. That was wron
 
 ## Two findings Juniper should see before Rule 3 goes live
 
-**1. With honest scores, Rule 3 splits the Austin morning into three episodes, not one.** The spec's "one episode, 06:26-09:56" replay used the saved scores. Fix 2 shows those are the self-comparison artifact. The judge's real scores for the two "resumed thread" turns that morning were 0.970 (08:45) and 0.999 (09:44). Both are above the 0.92 threshold, so Rule 3 splits at each of them. Across 30 days, the judge's real score clears 0.92 on **19 of 29** resumed-thread turns, against 2 of 29 with the artifact scores.
+**1. With honest scores, Rule 3 splits the worked-example morning into three episodes, not one.** The spec's "one episode, 06:26-09:56" replay used the saved scores. Fix 2 shows those are the self-comparison artifact. The judge's real scores for the two "resumed thread" turns that morning were 0.970 (08:45) and 0.999 (09:44). Both are above the 0.92 threshold, so Rule 3 splits at each of them. Across 30 days, the judge's real score clears 0.92 on **19 of 29** resumed-thread turns, against 2 of 29 with the artifact scores.
 - The root cause is the classify prompt: it asks for `BOUNDARY: YES or NO` but never says what a boundary is (`orion/memory/turn_change_classify.py:139`). The judge says YES whenever the turn differs from the one before it.
 - I did not change the threshold (it is a knob, not a fix), and I did not change the prompt (that would change live turn classification). Recommended next step: give the prompt a one-line definition of a conversation boundary, then re-run this replay. That is a decision for Juniper.
-- Times are UTC. The Austin morning is 2026-09-28 06:26-09:54 UTC, which is 00:26-03:54 MDT. It has 11 turns that reach the memory service, not 12: the 09:56 "Run your dream cycle." row has an empty response and never reaches it.
+- Times are UTC. The worked-example morning is 2026-09-28 06:26-09:54 UTC, which is 00:26-03:54 MDT. It has 11 turns that reach the memory service, not 12: the 09:56 "Run your dream cycle." row has an empty response and never reaches it.
 
 **2. If the live window rule read the new clock stamp, live windows would change.** Over 30 days the legacy rule would make about 33-35 windows instead of 98. The classify prompt would also start seeing a real phase instead of `phase=unknown`. You said live window closing must not change. So `MEMORY_LEGACY_BOUNDARY_USE_PHASE=false` (the default) hides the stamp from the legacy rule and from the classify prompt. Rule 3 in shadow always reads it. Flipping it on is a separate decision.
 
 Smaller findings:
-- **Orion's unprompted messages never reach the memory service.** They have an empty prompt, and sql-writer only forwards rows that have both a prompt and a response. So the spec's "first boundary is the 15:19 outreach long_gap" cannot happen. The Austin episode closes at the next real turn (09-29 04:01 UTC), with an 18.1 h lag. Outreach rows are stamped anyway (on `client_meta`, since that message envelope has no `spark_meta`).
+- **Orion's unprompted messages never reach the memory service.** They have an empty prompt, and sql-writer only forwards rows that have both a prompt and a response. So the spec's "first boundary is the 15:19 outreach long_gap" cannot happen. That episode closes at the next real turn (09-29 04:01 UTC), with an 18.1 h lag. Outreach rows are stamped anyway (on `client_meta`, since that message envelope has no `spark_meta`).
 - **The wall clock has a gap between 12 h and 48 h on the same local day.** It reads `unknown` there (`classify_conversation_phase`; unchanged behavior). Rule 3 then falls back to the 90-minute gap rule. 22 of 56 Rule 3 closes go that way.
 - **The situation cache would have produced wrong stamps.** It keeps a brief for 300 s, and on a cache hit the brief's phase belongs to the earlier turn. Juniper's second message 4 minutes after a `next_day` first message would have been stamped `next_day`. That reads as a new conversation under Rule 3. The stamp is now recomputed on a cache hit (`_phase_stamp_from_cached_brief`), with a regression test.
 
@@ -111,6 +111,8 @@ check_env_template_parity.py: PASS. git diff --check: clean.
 
 ## Evals run
 
+> Reconstructed: the episode names are neutral ones given later and cannot be looked up in the stored run. The counts and scores are as measured.
+
 ```text
 python services/orion-memory-consolidation/evals/run_episode_boundary_replay_eval.py --refresh   (read-only)
 105 direct turns, 30 days, captured 2026-10-02 04:45 UTC
@@ -121,7 +123,7 @@ python services/orion-memory-consolidation/evals/run_episode_boundary_replay_eva
 | Rule 3, real judge scores (what will run) | 57       | 2.38        | 1.84, 1               | 6.2 h / 44.8 h      |
 | Rule 3, artifact scores (spec's method)   | 40       | 1.67        | 2.62, 2               | 13.5 h / 46.0 h     |
 
-Austin morning: live windows 10.
+Worked-example morning: live windows 10.
   Rule 3 real scores: 3 episodes (06:26-06:59, 08:45-09:06, 09:44-09:54 UTC).
   Rule 3 artifact scores: 1 episode, 06:26-09:54 UTC, closed by 09-29 04:01, lag 18.1 h.
 Over-split rate (consecutive episodes sharing an event: referent): needs PR 2's memories. NOT MEASURED.

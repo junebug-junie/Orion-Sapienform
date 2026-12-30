@@ -301,6 +301,7 @@ from orion.schemas.physiology_want import FundedEventWantsV1
 from orion.schemas.prime_gate import PrimeGateWordsV1
 from orion.schemas.prime_self import PRIME_SELF_PATH, PrimeSelfReadV1, SELF_HEADER
 from orion.schemas.temporal_self import TemporalCatchupV1, TemporalHungerInputsV1
+from orion.temporal_self.catchup import ASKED_FOR_KINDS
 from orion.schemas.understanding import PrimePictureReadV1
 from orion.understanding.picture import LAST_READING_HEADER, PICTURE_HEADER
 from orion.schemas.introspect import (
@@ -1599,9 +1600,9 @@ class PrimeRuntime(DecideSide, GateSide, RunNowSide, LookSide, PursuitSide, Agen
 
     async def _get_stretch(self, run_ref: Optional[str] = None) -> tuple[Optional[TemporalCatchupV1], Optional[str]]:
         """GET /temporal-self/catch-up. (page, None) or (None, why); a failed read is never an empty stretch."""
-        url = f"{self.s.PRIME_DURABLE_RUNS_URL.rstrip('/')}{CATCHUP_PATH}"
-        if run_ref:
-            url += "?" + urllib.parse.urlencode({"run_ref": run_ref})
+        # ``knows``: the newer kinds this build can read; the server holds the others back instead of breaking the page.
+        ask = {"knows": ",".join(sorted(ASKED_FOR_KINDS)), **({"run_ref": run_ref} if run_ref else {})}
+        url = f"{self.s.PRIME_DURABLE_RUNS_URL.rstrip('/')}{CATCHUP_PATH}?{urllib.parse.urlencode(ask)}"
         try:
             page = TemporalCatchupV1.model_validate(await asyncio.to_thread(self.get_json, url))
         except Exception as exc:  # noqa: BLE001 -- the stretch never fails a tick or a thought

@@ -541,6 +541,13 @@ class Settings(BaseSettings):
     physiology_report_gpu_pool_path: str = Field(
         "/app/config/gpu_pool.yaml", alias="ORION_PHYSIOLOGY_REPORT_GPU_POOL_PATH")
 
+    @field_validator("look_back_end_hour_local")
+    @classmethod
+    def _look_back_window_has_room(cls, v: int, info):
+        if v <= info.data.get("look_back_hour_local", 9):
+            raise ValueError("LOOK_BACK_END_HOUR_LOCAL must be after LOOK_BACK_HOUR_LOCAL (same Denver day)")
+        return v
+
     @field_validator("reminiscence_end_hour_local")
     @classmethod
     def _window_has_room(cls, v: int, info):
@@ -649,6 +656,9 @@ class Settings(BaseSettings):
     # copies them into the process environment when they are missing, so a .env load is enough.
     falkordb_uri: str = Field("redis://orion-athena-falkordb:6379", alias="FALKORDB_URI")
     falkordb_bus_graph: str = Field("orion_bus_synapse", alias="FALKORDB_BUS_GRAPH")
+    # Read-only Postgres DSN (role orion_readonly) so BodyLensCacheTicker reads live Postgres atlas sources
+    # over TCP instead of falling back to `docker exec` (which does not exist in this container).
+    orion_mesh_edge_pg_dsn: str = Field("", alias="ORION_MESH_EDGE_PG_DSN")
     # Daily reminiscence, Patch 2 (docs/superpowers/specs/2026-11-07-daily-reminiscence-design.md, section 6):
     # every REMINISCENCE_POLL_SEC, inside the Denver window [REMINISCENCE_HOUR_LOCAL, REMINISCENCE_END_HOUR_LOCAL),
     # submit one reminiscence.episode run for today (five hop turns and one cross-read turn on the agent
@@ -669,6 +679,10 @@ class Settings(BaseSettings):
     body_lens_cache_enabled: bool = Field(True, alias="BODY_LENS_CACHE_ENABLED")
     body_lens_cache_dir: str = Field("/mnt/orion-fcc/body_lens", alias="BODY_LENS_CACHE_DIR")
     body_lens_cache_refresh_sec: float = Field(21600.0, ge=300.0, alias="BODY_LENS_CACHE_REFRESH_SEC")
+    # Patch 4 (PR #5952): include Orion's already-checked organ names, capacity sentences, portrait lines,
+    # and STALE checks in the cache file (which is guarded by the self-ledger partition gate).
+    # false -> structure-only cache (Patch 2 behavior).
+    body_lens_include_words: bool = Field(True, alias="BODY_LENS_INCLUDE_WORDS")
     # The full-history clone `dig reminisce` reads (orion/dig ORION_DIG_REPO), mounted read-only. The tick
     # counts main's commits per week in it, so a run of weeks with no commit is joined onto the next week
     # that has one (the dig's rule, orion/body_atlas/reminiscence.py pick_period). Unreadable -> no run that
@@ -681,6 +695,17 @@ class Settings(BaseSettings):
     # on this service, shows the items in its prompt, and posts the reply's [experience:<id>] tags to
     # POST /temporal-self/now/use. The memory organ's read-back. false -> the hop as before (no read, no post).
     reminiscence_now_enabled: bool = Field(True, alias="REMINISCENCE_NOW_ENABLED")
+    # The daily look-back (docs/superpowers/specs/2026-12-24-ask-orion-was-it-worth-doing-design.md): every LOOK_BACK_POLL_SEC,
+    # inside the Denver window [LOOK_BACK_HOUR_LOCAL, LOOK_BACK_END_HOUR_LOCAL), start one look_back.daily run for today.
+    # After the reminiscence window and outside the shared 7 self-inquiry runs a day. false -> no tick, no run; the answers
+    # stay, they are Orion's.
+    look_back_enabled: bool = Field(True, alias="LOOK_BACK_ENABLED")
+    look_back_poll_sec: float = Field(600.0, ge=60.0, alias="LOOK_BACK_POLL_SEC")
+    look_back_hour_local: int = Field(9, ge=0, le=22, alias="LOOK_BACK_HOUR_LOCAL")
+    look_back_end_hour_local: int = Field(20, ge=1, le=23, alias="LOOK_BACK_END_HOUR_LOCAL")
+    # Orion's self directory: the same bind mount the reminiscence reads. The day's sheets are written here (app/look_back_store.py).
+    look_back_ledger_dir: str = Field("/mnt/orion-fcc/self", alias="LOOK_BACK_LEDGER_DIR")
+    look_back_turn_timeout_sec: float = Field(900.0, ge=60.0, le=3600.0, alias="LOOK_BACK_TURN_TIMEOUT_SEC")
     # The day dream, Patch 2 (docs/superpowers/specs/2026-11-17-nightly-day-dream-design.md): inside the Denver
     # window [DREAM_DAY_START_HOUR_LOCAL, DREAM_DAY_END_HOUR_LOCAL), submit one dream.day run for the Denver day that
     # just closed (one turn on DREAM_DAY_ROUTE that reads the day and writes up to 5 memories, channel 'dream').

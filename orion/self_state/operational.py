@@ -33,6 +33,8 @@ logger = logging.getLogger("orion.self_state.operational")
 
 OPERATIONAL_SELF_REDIS_KEY = "orion:self:operational:latest"
 OPERATIONAL_SELF_CTX_KEY = "orion_operational_self"
+#: Put under that key by a caller whose prompt must not carry it: nothing is read or printed, and the receipt says so.
+LEFT_OUT = {"state": None, "reason": "left_out"}
 # A snapshot older than this is not shown as current: three missed hourly self-monitor evaluations.
 MAX_AGE_SEC = DEFAULT_MAX_AGE_SEC
 # The key outlives MAX_AGE_SEC on purpose. With the same limit, an old record would already be gone and
@@ -468,7 +470,7 @@ def operational_lines(payload: Any, *, now: Optional[datetime] = None, track_rec
     ``track_record=False``: say nothing about how the faculties stand, for a prompt whose MY TRACK RECORD does
     (it reads the same evaluation from Redis). One prompt, one voice: two copies of one record, read at
     different moments, could otherwise say "failing" and "not known" side by side."""
-    if not isinstance(payload, Mapping):
+    if not isinstance(payload, Mapping) or payload.get("reason") == LEFT_OUT["reason"]:
         return []
     now = _utc(now) or datetime.now(timezone.utc)
     record = "my live self-state record"
@@ -560,7 +562,7 @@ def operational_provenance(ctx: Mapping[str, Any], *, now: Optional[datetime] = 
 
 
 __all__ = [
-    "CAR_LINK_KINDS", "HOST_WINDOW", "KEY_TTL_SEC", "LIVE_MAX_AGE_SEC", "MAX_AGE_SEC", "MAX_TRANSITIONS", "OPERATIONAL_SELF_CTX_KEY",
+    "CAR_LINK_KINDS", "HOST_WINDOW", "KEY_TTL_SEC", "LEFT_OUT", "LIVE_MAX_AGE_SEC", "MAX_AGE_SEC", "MAX_TRANSITIONS", "OPERATIONAL_SELF_CTX_KEY",
     "OPERATIONAL_SELF_REDIS_KEY", "TRANSITION_KINDS", "TRANSITION_WINDOW", "build_state", "disabled_state", "model_name",
     "operational_coverage_lines", "operational_faculty_lines", "operational_lines", "operational_provenance", "read_operational_payload", "reset_operational_cache_for_tests",
 ]

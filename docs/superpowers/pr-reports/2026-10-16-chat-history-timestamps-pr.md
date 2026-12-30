@@ -12,9 +12,11 @@ Live 2026-10-16: Orion saw three events as one moment. The events were a cut-off
 
 Before (live prompt):
 
+> Redacted: one message is described in brackets. The times, counts and shape are as rendered.
+
 ```text
 RECENT CONVERSATION (this session so far, 8 prior message(s) -- you are mid-conversation, not opening a new one)
-- User: It's your choice on what you want to focus on. Decide then queue it up in your Curiosity run.
+- User: [tells Orion the focus is theirs to pick, and to queue it for the next curiosity run]
 - Orion (you, prior turn): [Cut short - not a finished answer.] ...
 - User: night night
 - Orion (you, prior turn): Night night, Juniper. Sleep well.
@@ -24,11 +26,13 @@ User message: what's the latest?
 
 After (rendered by the new code from the real chat_history_log times):
 
+> Redacted: one message is described in brackets. The times, counts and shape are as rendered.
+
 ```text
 RECENT CONVERSATION (this session so far, 6 prior message(s) -- you are mid-conversation, not opening a new one)
 - User (Thu Oct 15, 5:38 pm): so, who do you see outside?
 - Orion (you, prior turn, Thu Oct 15, 5:38 pm): I see you, Juniper...
-- User (Thu Oct 15, 6:22 pm): It's your choice on what you want to focus on. Decide then queue it up in your Curiosity run.
+- User (Thu Oct 15, 6:22 pm): [tells Orion the focus is theirs to pick, and to queue it for the next curiosity run]
 - Orion (you, prior turn, Thu Oct 15, 6:22 pm): [Cut short - not a finished answer.] ...
 (— about 7 hours pass —)
 - User (Fri Oct 16, 1:47 am): night night

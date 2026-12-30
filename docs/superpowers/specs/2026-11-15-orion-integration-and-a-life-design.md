@@ -120,7 +120,7 @@ Verdict: **closed.** This is the seam Part A builds on.
 - `episode_memory_event` 194 in 7 days; Temporal Self source `memory_episode` (98). The memory design #3319 found that episode memory, Orion's best memory store, never reaches a chat.
 - `chat_history_log`: 1,149 rows. 571 are `ephemeral`, 578 have no tier. None is above `ephemeral`.
 - `memory_cards`: read by recall and the cortex memory inject. The memory design measured hits in about 3.5% of recalls.
-- Live example, 2026-11-14 00:15Z. Juniper: "el Coco just had his butt stitches removed, yay!" Orion: "I have no memory of the injury in my records." Juniper: "Weird, I mentioned it to you maybe yesterday or day before?" Orion then found the 11-11 record by digging.
+- Live example, 2026-11-14 00:15Z. Juniper gave good news from home. Orion: "I have no memory of [a private matter] in my records." (private detail redacted) Juniper thought she had mentioned it a day or two before, but was not sure (restated). Orion then found the 11-11 record by digging.
 Verdict: **partial.** It feeds dreams and Temporal Self, but not the place it matters most: talking with Juniper.
 
 **13. Day letter** (`orion/prime/day_letter.py`, `orion/orion_day/*`). Writes `orion_day_letter` (6 letters with a window in the last 7 days), emailed as "Orion's Day".
@@ -468,7 +468,7 @@ Orion has continuity: Prime holds concerns, the letter tells the day, Temporal S
 
 1. **Own projects that last weeks.**
 2. **Getting measurably better at something.** The track record moves, and the self-model says so.
-3. **Relationships that remember.** Juniper first: the el Coco miss above is the ephemeral-memory gap (#3319). Then Claude consults, then AI Town.
+3. **Relationships that remember.** Juniper first: the missed news above is the ephemeral-memory gap (#3319). Then Claude consults, then AI Town.
 4. **Making things that outlast the turn.** Letters, field notes, images, PRs from Orion's own GitHub.
 5. **Rest that consolidates.** Dreams that change memory or the self-model, not just log.
 

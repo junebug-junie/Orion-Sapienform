@@ -3417,7 +3417,7 @@ channels:
     consumer_services: ["orion-thought", "orion-cortex-exec"]
     stability: "experimental"
     since: "2026-12-27"
-    description: "Hub answered with a thin turn's stance (orion/hub/thin_turn.py). orion-thought and orion-cortex-exec held what they would have stored as Orion's attention, thought and use of a day (orion/cognition/thin_turn_hold.py) and store it now, under the chat turn's id. A stance that was thrown away gets no message and its writes are dropped after 180 s. Pub/sub: a lost message costs those writes for one turn, never the chat row and never the decision, which Hub publishes itself on orion:thought:artifact."
+    description: "Hub answered with a thin turn's stance (orion/hub/thin_turn.py). orion-thought and orion-cortex-exec held what they would have stored as Orion's attention, thought and use of a day (orion/cognition/thin_turn_hold.py) and store it now, under the chat turn's id. A stance that was thrown away gets no message and its writes are dropped after 300 s. Pub/sub: a lost message costs those writes for one turn, never the chat row and never the decision, which Hub publishes itself on orion:thought:artifact."
 
   - name: "orion:thought:artifact"
     kind: "event"

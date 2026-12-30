@@ -11,7 +11,7 @@ from pydantic import ValidationError
 
 from orion.cognition.plan_loader import build_plan_for_verb
 from orion.cognition.recall_query import cap_retrieval_query
-from orion.cognition.thin_turn_hold import THIN_TURN_KEPT_CHANNEL, THIN_TURN_KEPT_KIND, hold, keep
+from orion.cognition.thin_turn_hold import THIN_STANCE_WAIT_SEC, THIN_TURN_KEPT_CHANNEL, THIN_TURN_KEPT_KIND, hold, keep
 from orion.core.bus.async_service import OrionBusAsync, PubSubSilentError, PubSubWatchdog
 
 from .rpc_health import fold_bus
@@ -26,6 +26,7 @@ from orion.schemas.reverie_visual_run import (
     ReverieVisualStepResultV1,
 )
 from orion.schemas.cortex.schemas import PlanExecutionArgs, PlanExecutionRequest
+from orion.schemas.look_back_run import is_look_back_turn
 from orion.schemas.stance_context_prepare import (
     STANCE_CONTEXT_PREPARE_REQUEST_KIND,
     STANCE_CONTEXT_PREPARE_RESULT_PREFIX,
@@ -41,6 +42,7 @@ from orion.schemas.thought import (
     StanceReactRequestV1,
     ThoughtEventV1,
 )
+from orion.self_state.operational import LEFT_OUT, OPERATIONAL_SELF_CTX_KEY
 from orion.thought.coalition import prompt_turn_refs
 from orion.thought.stance_react import (
     apply_stance_react_pipeline,
@@ -253,6 +255,9 @@ def build_stance_react_context(
     if personality_cue:
         # Personality graph read-back: what Orion keeps coming back to (rendered, no LLM; a record).
         context["personality_cue"] = personality_cue
+    if is_look_back_turn(request.turn_workflow):
+        # "Was it worth doing?": no rate of a kind of act, here or in the capsule cortex-exec builds from this context.
+        self_track_record, context[OPERATIONAL_SELF_CTX_KEY] = None, dict(LEFT_OUT)
     if self_track_record:
         # Self-monitor step 3: what Orion is failing at or misjudging, from settled bets (no LLM).
         context["self_track_record"] = self_track_record
@@ -290,6 +295,10 @@ def build_stance_react_context(
         # _default_llm_route_for_step's hardcoded "chat" default for this
         # verb.
         context["llm_route"] = request.llm_route
+        if is_thin_turn_route(request.llm_route):
+            # Hub stops waiting and asks for the full turn's stance on the same one-slot card. Without a limit of its own the
+            # thin call would still be in the queue then, older and so first (cortex-exec: _gateway_read_timeout_sec).
+            context["gateway_read_timeout_sec"] = THIN_STANCE_WAIT_SEC
     return context
 
 

@@ -73,11 +73,11 @@ def _in_cooldown(events: list[dict[str, Any]], spot: str, now: datetime) -> bool
     """14-day cooldown in one spot after a skip, or two unanswered offers (where can_answer=True)."""
     cutoff = now - timedelta(days=COOLDOWN_DAYS)
     spot_events = [e for e in events if (e.get("spot") or "") == spot]
-    # Any use/skip in the same turn answers that turn's offer, even if --spot defaulted to 'general'.
+    # Any use/skip/could_not_answer in the same turn answers/excuses that turn's offer.
     answered_turns = {
         str(e.get("turn_id") or "")
         for e in events
-        if e.get("event") in ("used", "skipped")
+        if e.get("event") in ("used", "skipped", "could_not_answer")
     }
     recent_unanswered = 0
     for e in spot_events:

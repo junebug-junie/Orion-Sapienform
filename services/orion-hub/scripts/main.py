@@ -23,6 +23,7 @@ from scripts.memory_routes import router as memory_router
 from scripts.crystallization_routes import router as crystallization_router
 from scripts.mind_routes import router as mind_router
 from scripts.ask_routes import router as ask_router
+from scripts.emergence_routes import router as emergence_router
 from scripts.consult_routes import router as consult_router
 from scripts.session_thread_routes import router as session_thread_router
 from scripts.review_keepup_routes import router as review_keepup_router
@@ -30,6 +31,9 @@ from scripts.claude_tools_routes import router as claude_tools_router
 from scripts.motion_story_routes import router as motion_story_router
 from scripts.people_routes import router as people_router
 from scripts.sitting_routes import router as sitting_router
+from scripts.juniper_guess_routes import router as juniper_guess_router
+from scripts import taken_back, taken_back_routes
+from orion.memory.mesh_edge import marks_are_here
 from scripts.saved_pictures_routes import router as saved_pictures_router
 from scripts.memory_page_routes import router as memory_page_router
 from scripts.wiki_routes import router as wiki_router
@@ -865,6 +869,7 @@ async def startup_event():
                 self_pinned_floor_days=settings.HUB_CURIOSITY_SELF_PINNED_FLOOR_DAYS,
                 voice_mirror_enabled=settings.HUB_CURIOSITY_VOICE_MIRROR_ENABLED,
                 self_now_enabled=settings.HUB_CURIOSITY_SELF_NOW_ENABLED,
+                look_back_in_story=settings.LOOK_BACK_IN_STORY,
                 wonder_enabled=settings.HUB_CURIOSITY_WONDER_ENABLED,
                 wonder_daily_cap=settings.HUB_CURIOSITY_WONDER_DAILY_CAP,
                 wonder_min_cooldown_sec=settings.HUB_CURIOSITY_WONDER_MIN_COOLDOWN_SEC,
@@ -2554,6 +2559,7 @@ app.include_router(memory_router)
 app.include_router(crystallization_router)
 app.include_router(mind_router)
 app.include_router(ask_router)
+app.include_router(emergence_router)
 app.include_router(consult_router)
 app.include_router(session_thread_router)
 app.include_router(review_keepup_router)
@@ -2616,6 +2622,9 @@ app.include_router(build_intention_router(lambda: intention_desk))
 app.include_router(motion_story_router)
 app.include_router(people_router)
 app.include_router(sitting_router)
+app.include_router(juniper_guess_router)
+app.include_router(taken_back_routes.router)
+marks_are_here(taken_back.HERE)   # Hub's own privacy filter asks in place, not over HTTP
 app.include_router(saved_pictures_router)
 app.include_router(memory_page_router)
 app.include_router(wiki_router)

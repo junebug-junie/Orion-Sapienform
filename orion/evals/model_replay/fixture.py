@@ -8,6 +8,7 @@ historical outcome for orientation, and nothing else from the source rows.
 
 from __future__ import annotations
 
+import hashlib
 import json
 from pathlib import Path
 from typing import Literal, Optional
@@ -58,7 +59,8 @@ class HistoricalOutcome(BaseModel):
 
 
 class ReplayTaskV1(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+    # A validation error names the field, not its value: a fresh extract can hold private chat.
+    model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
 
     schema_version: Literal["model_replay.task.v1"] = "model_replay.task.v1"
     task_id: str
@@ -85,13 +87,34 @@ class ReplayTaskV1(BaseModel):
     historical: HistoricalOutcome = Field(default_factory=HistoricalOutcome)
 
 
+class FixtureError(RuntimeError):
+    """The task file is missing, or is not the one an earlier run used."""
+
+
+def _read(path: Path) -> bytes:
+    try:
+        return path.read_bytes()
+    except FileNotFoundError:
+        raise FixtureError(f"replay task file not found: {path}. Nothing was run.") from None
+
+
+def fixture_sha256(path: Path = FIXTURE_PATH) -> str:
+    return hashlib.sha256(_read(path)).hexdigest()
+
+
 def load_tasks(path: Path = FIXTURE_PATH) -> list[ReplayTaskV1]:
-    tasks = [ReplayTaskV1.model_validate_json(line) for line in path.read_text(encoding="utf-8").splitlines()
+    return read_fixture(path)[0]
+
+
+def read_fixture(path: Path = FIXTURE_PATH) -> tuple[list[ReplayTaskV1], str]:
+    """The tasks and the hash of the same bytes, so a recorded hash always belongs to the tasks that ran."""
+    raw = _read(path)
+    tasks = [ReplayTaskV1.model_validate_json(line) for line in raw.decode("utf-8").splitlines()
              if line.strip()]
     ids = [t.task_id for t in tasks]
     if len(ids) != len(set(ids)):
         raise ValueError("duplicate task_id in fixture")
-    return tasks
+    return tasks, hashlib.sha256(raw).hexdigest()
 
 
 def dump_tasks(tasks: list[ReplayTaskV1], path: Path = FIXTURE_PATH) -> None:

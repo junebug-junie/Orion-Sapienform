@@ -5,7 +5,7 @@ on save, and the turn-time parser fed it straight into strict
 ``PresenceContextV1``. One stray value -- live 2026-10-14 (correlation
 21c8a610): a companion saved with relationship="Pip", age_band="Pip" --
 raised a ValidationError that threw away the WHOLE situation brief, so Orion
-told a bedtime story to a 7-year-old without knowing a child was listening.
+told a bedtime story to a child without knowing a child was listening.
 
 Every reader goes through ``normalize_presence_context``: Hub's
 ``POST /api/presence`` (so the stored copy is clean), ``_presence_from_ctx``

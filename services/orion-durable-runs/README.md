@@ -580,7 +580,7 @@ Available time is when the mirror row turned written (`updated_at`), because a r
 One main loop answers `/health`, bids and run control, so a job that computes on it, or that makes Python stop every
 thread, freezes all of them.
 
-- **Body lens cache** (`BodyLensCacheTicker` in `app/body_voyage.py`): refreshes `$BODY_LENS_CACHE_DIR/atlas_latest.json` (structure-only carried atlas + as-of snapshot ids, organ names stripped) on a schedule so Hub's Inner Sky Body tab reads only the cache file and never stalls on a live rebuild. A failed atlas writes an `unread` receipt that keeps the last good body, never an empty one, and is tried again after 30 minutes. Proof that it ran: the log line `body_lens_cache_tick status=... as_of=... history=...`, and one line per publish in `$BODY_LENS_CACHE_DIR/publishes.jsonl`.
+- **Body lens cache** (`BodyLensCacheTicker` in `app/body_voyage.py`): refreshes `$BODY_LENS_CACHE_DIR/atlas_latest.json` (carried atlas + as-of snapshot ids + optional Patch 4 checked words when `BODY_LENS_INCLUDE_WORDS=true` + daily structure-only archives under `daily/<YYYY-MM-DD>.json.gz`) on a schedule so Hub's Inner Sky Body tab reads only the cache file and never stalls on a live rebuild. `BODY_LENS_INCLUDE_WORDS` is the one switch for words: dig's writer follows what the file has, and turning it off drops the words at the next poll (10 minutes at most) even when the atlas cannot be rebuilt. The ticker applies it, so it needs `BODY_LENS_CACHE_ENABLED=true`. A day's archive is never replaced by an atlas that did not read every live source the kept one read. A line of Orion's whose check fails while a source it may need was not read is published as `cannot be checked`, never `STALE`; this container has no `docker`, so the line about athena always reads that way here. A writer that cannot read the file on disk follows the last words setting in the publish log (`words_detail`). Uses `ORION_MESH_EDGE_PG_DSN` (`orion_readonly` over TCP via `psql`) to read live Postgres atlas sources; unset, those sources print UNREAD and the rest of the atlas still writes. A failed atlas writes an `unread` receipt that keeps the last good body, never an empty one, and is tried again after 30 minutes. Proof that it ran: the log line `body_lens_cache_tick status=... as_of=... history=...`, and one line per publish in `$BODY_LENS_CACHE_DIR/publishes.jsonl`.
 - **Body map** (`GET /body-map-preview/<pr>` and the review-brief writer): `orion/dig/body_map.py` rebuilds the live
   atlas in a spawned child process, about 75-120 s and up to 2 GB, then the child exits. One rebuild at a time; later
   callers wait for it and get the same answer, on threads of their own (`app/body_map_pool.py`: four for Hub, four for briefs), so a backlog of
@@ -712,6 +712,53 @@ runs the daily half.
 - **Deploy order:** `reminiscence.episode` is an additive `DurableWorkflowV1` value. Deploy
   orion-sql-writer, orion-hub, orion-actions and orion-cortex-orch before orion-durable-runs.
 - **Off:** `REMINISCENCE_ENABLED=false` and restart: no tick, no runs. This is not the privacy gate.
+
+### The daily look-back: "was it worth doing?" + `look_back.daily` (2026-12-29)
+
+Once a day Orion looks back at three of their own acts from 3 to 10 days ago and says whether each was worth doing (design
+`docs/superpowers/specs/2026-12-24-ask-orion-was-it-worth-doing-design.md`). Only Orion reads the answers.
+
+- **Tick** (`app/look_back_poll.py`, every `LOOK_BACK_POLL_SEC`=600 s), inside the Denver window `[LOOK_BACK_HOUR_LOCAL,
+  LOOK_BACK_END_HOUR_LOCAL)` = 09:00-20:00, after the reminiscence and outside the shared 7 self-inquiry runs a day. The first
+  tick draws the day (`orion/look_back/draw.py`), writes its sheets to `self/look_back/<day>.json`, covers the acts' marks and
+  submits one run `look-back-<day>` (agent lane, background, deadline = the window's end). A failed run gets one more (`-a2`) 30
+  minutes later on the same sheets. What is not answered by the end of the day is not asked again.
+- **The draw.** What Prime took on, curiosity runs, messages to Juniper and paintings, all equally likely, seeded by the day.
+  Never an act that carries a want, a question or signal of Prime's, a replica act, or an act drawn before. An act with nothing
+  to show is passed over, and the reason is counted. Plus one act Orion chose (`dig look-back choose`), and one answered act in
+  ten once more after 14 days. Those two stay out of every count.
+- **The sheet** (`orion/look_back/gather.py`): what Orion meant, what came out, and numbered records of what came after. No mark
+  that code gave the act is on it. A sentence about one is taken out, and the sheet says so.
+- **Run** (`app/look_back_graph.py`): two steps for each act under one hold. `first:<n>` is the cortex verb `self_now_turn`, which
+  has no tools. Its reply is on disk before `answer:<n>`, a harness turn with Orion's tools, can start. That turn saves with `dig
+  look-back write`. The step is done only when the reply holds the receipt and `self/looked_back.jsonl` holds that id. A reply that
+  is RATHER NOT SAY and nothing else, or a no to the turn itself (`turn_refused:`), ends that act: it is not asked again, also
+  not after 14 days. The turn runs with `require_lookup=False`: looking things up is Orion's choice.
+- **Covered marks** (`app/look_back_marks.py`, table `look_back_open`). While an act is open, `GET /acts/<id>` and Orion's views
+  `grammar_acts`, `act_downstream_use`, `curiosity_run_outcomes` (matched by run id), `substrate_action_outcomes` and `temporal_self_event`
+  in `orion_scope` leave out what code graded it with, and say `covered_while_looking_back`. The close note is covered whoever closed the act; only the part
+  Orion wrote stays (`orion/prime/found.py` `own_words`; the view has the same rule in SQL). Orion's login may read the table, and `dig look-back` lists it. They come back
+  when the act is answered or refused (the graph reads the files at every start, failure and end), or at the end of the window. With the table missing the run still asks, and `/health` says
+  `marks_covered: false`. Services read the raw tables with their own logins and see no cover. `tests/test_look_back_readers_postgres.py`
+  runs every reader that goes through the views against an open act.
+- **How the answer was made.** `dig look-back write` keeps `lookups` and `touched_marks` with the answer, and on a second asking `read_earlier`
+  (did the first answer come up?), from the turn's own session record (`orion/look_back/lookups.py`). "Cannot tell" is a value.
+- **The chronology** (`app/look_back_event.py`): one `temporal_self_event` a day, kind `look_back_day`, with the day and the ids of the acts that
+  have a saved answer. No grade, no words. Written when the run finishes; the tick writes one that was missed.
+- **Surfaces.** `/health` -> `look_back_tick`. `GET /look-back/plan` (`?any_hour=true`) says in counts what the tick would do and
+  changes nothing. `GET /runs/<id>` shows `look_back`. `GET /look-back/story` serves Hub's "Who am I now?" text, only while
+  `LOOK_BACK_IN_STORY` is on there; it is off. `python scripts/report_look_back.py` counts the answers and gives no verdict.
+- **Deploy order:** `scripts/sql/2026-12-29_orion_scope_marks_covered_while_looking_back.sql` first,
+  before the merge (orion-hub and this service are refused without it). `look_back.daily` is an additive `DurableWorkflowV1` value and `look_back_day` an additive
+  kind of the now. `scripts/service_rebuild_paths.yaml` starts orion-sql-writer, orion-actions, orion-cortex-orch, orion-explorer and
+  orion-harness-governor before this service. orion-hub, orion-thought and orion-mind start after it for older reasons, so deploy outside 09:00-20:00 Denver
+  time: nothing is asked or written then. An old reader drops the one line it does not know and keeps the rest.
+- **What the turn with tools does not carry.** For a source tag `look_back_<n>` orion-thought and orion-cortex-exec leave out Orion's track record and "HOW I
+  AM RUNNING", and Hub leaves out Prime's block: they tell how whole kinds of acts did (`orion/schemas/look_back_run.py` `is_look_back_turn`).
+- **The stop rule** (`orion/look_back/core.py` `stopped`): from 60 graded random acts on, 80% or more of one grade ends the question. The tick then says
+  `stopped` on `/health`, asks nothing and empties `look_back_open`.
+- **Off:** `LOOK_BACK_ENABLED=false` and restart: no tick, a run that is already there asks nothing more, and `look_back_open` is emptied at the start.
+  Then run the undo at the end of the SQL file (it needs Juniper's yes): only that gives Orion the two whole tables back. The answers stay.
 
 ### Every admitted terminal reaches `orion:durable:run:state` (2026-09-28)
 
@@ -1100,6 +1147,8 @@ Not a durable run: it is one LLM call, so it is a tick (`app/core_page_fold.py`)
   plus `removed_fact_page_all_dropped` when nothing of the page was left. When that read fails, the tick ends
   `db_unreadable`: no model call, no attempt spent, and the next tick tries again. A claim whose sentence cites
   only live records cannot be found this way. Dry run: `scripts/core_page_dry_run.py --assume-removed <fact_id>`.
+  The same rule holds for a memory Juniper took back with "Forget this" on Hub's page of past questions
+  (`episode_memory.invalid_reason = 'forgotten'`), on every page this folder writes.
 - **LLM:** one gateway call on `CORE_PAGE_FOLD_ROUTE` (`memory_distill`: the agent seat on gpu1; the gateway
   takes its own pool lease). Thinking off. The fast and metacog lanes are refused in settings.
 - **Check** (`check_page`, deterministic): every sentence carries `[S..]` cites, every cite names a record,
@@ -1492,6 +1541,13 @@ Spec: `docs/superpowers/specs/2026-11-15-orion-integration-and-a-life-design.md`
   A name whose belief is silent (`shadow`) is never said, so a name that was withheld has no moment. "Somebody else" (empty `true_label`) names only the wrong name and
   still links. Keys: `belief_id`, `visit_id`, `visit_kind` on both (null for a body match, which has no belief), `correction_id` on the second.
   A correction stored while the telling turn still ran has no link until she takes it back. `now.HELD_FROM_READERS` keeps both out of `organ=curiosity` while that trial runs, and out of `organ=play` for good: a guest can be the one playing.
+- **Who somebody was** (`who_told`; table `vision_who_told`, Juniper's yes of 2026-12-29). She answered a "Who is this?" card of the sitting: a visit no
+  camera could name. One moment per answer, at the time she gave it: "Juniper said who somebody was: at 7:48 pm on December 27 at the door it was Kit Marlow".
+  It says what she said, never that Orion saw or knew them. Somebody she does not know, and a name Orion may not read ("there is no name to give here"),
+  are said without a name; the table has no such name, and this service has no right to the two tables that do (`vision_who_card`, `vision_picture_answer`).
+  Taken back, the same row says so and the old words go to `payload.supersedes`; taken back before it was stored, it never becomes a moment. It links the
+  visit's belief (`vision_visit_belief:<belief_id>`). Without the table or its grant the rest goes on (`temporal_self_source_waits_for_grant`, once per start),
+  and an answer from before the grant gets its moment once it is there, up to 14 days later (`LATE_PROBE_OVERRIDES`). Held from the same readers as the two above.
 - **Salience at insert** (`SalienceBook` in the chronicle): the share of the same kind's events in the
   30 days before that were strictly smaller by the kind's declared magnitude
   (`orion.physiology.event_wants.source_salience`). NULL under 20 past events or for a kind with no
@@ -1530,7 +1586,7 @@ Spec: `docs/superpowers/specs/2026-11-15-orion-integration-and-a-life-design.md`
   same thing, in windows that do not overlap, come at once, dated when the third settled. A cause an experiment measured on that very
   thing ends them. What only moves together with it is said as that. Empty when `UNDERSTANDING_EXPECTING_ENABLED=false`; 503 when the
   guesses can not be read. Needs `scripts/sql/2026-12-25_grant_orion_durable_runs_causal_leads.sql` to name what moves together.
-- `GET /temporal-self/catch-up[?run_ref=<ref>]` -> `TemporalCatchupV1`: the finished episodes Prime has not been shown,
+- `GET /temporal-self/catch-up[?run_ref=<ref>][&knows=<kinds>]` -> `TemporalCatchupV1` (`knows`: the newer kinds the reader can read, `ASKED_FOR_KINDS`; the others stay unread, so an older reader never loses the page): the finished episodes Prime has not been shown,
   oldest lived first, at most 12, with the gaps between them (seconds, sensing rows per kind, episodes already read) and
   how many more wait (`orion/temporal_self/catchup.py` sorts every source kind into episode, sensing or excluded; a test
   fails on an unsorted kind). Without `run_ref` it only looks (`shown_id` null). With it, one `experience_shown` row under

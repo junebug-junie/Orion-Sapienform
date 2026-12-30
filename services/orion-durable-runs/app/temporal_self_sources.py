@@ -388,6 +388,12 @@ SELECT event_id, occurred_at, payload_json FROM temporal_self_event
 WHERE source_kind = 'camera_answer' AND source_table = 'prime_look'
   AND occurred_at >= %(lo)s AND occurred_at < %(hi)s
 """),
+    # A day of looking back: the rows app/look_back_event.py wrote itself.
+    SourceQuery("look_back_day", """
+SELECT event_id, occurred_at, payload_json FROM temporal_self_event
+WHERE source_kind = 'look_back_day' AND source_table = 'look_back'
+  AND occurred_at >= %(lo)s AND occurred_at < %(hi)s
+"""),
     # Rest mode: the rows app/rest_transitions.py wrote itself.
     SourceQuery("rest_transition", """
 SELECT event_id, occurred_at, payload_json FROM temporal_self_event
@@ -885,6 +891,14 @@ WHERE n.was_told
   AND NOT EXISTS (SELECT 1 FROM vision_visit_belief b WHERE b.stream_id = n.stream_id AND b.person_label = n.said_label
                   AND b.started_at = n.seen_at AND b.shadow)
 """, optional_table="vision_name_correction", also_requires=("vision_visit_belief",), waits_for_grant=True),
+    # Juniper said who somebody was that no camera could name. Taken back: as for name_correction, only when the moment was stored.
+    SourceQuery("who_told", """
+SELECT t.told_id, t.belief_id, t.stream_id, t.seen_at, t.answer, t.names, t.other_people, t.told_at, t.withdrawn_at
+FROM vision_who_told t
+WHERE (t.withdrawn_at IS NULL AND t.told_at >= %(lo)s AND t.told_at < %(hi)s)
+   OR (t.withdrawn_at >= %(lo)s AND t.withdrawn_at < %(hi)s
+       AND EXISTS (SELECT 1 FROM temporal_self_event e WHERE e.event_id = 'who_told:' || t.told_id))
+""", optional_table="vision_who_told", waits_for_grant=True),
     # Understanding Step 1b: one experience per new version of the standing picture, as counts and never a claim. Kept out while
     # its switch is off or the attention winner test is open (main._build_chronicle). A version from before
     # manual_migration_understanding_reaches_prime_v1.sql has no stored_at and is not read: the picture did not reach Orion's now then.
@@ -1165,6 +1179,18 @@ class SourceReader:
                     events.extend(ADAPTERS[q.kind](r, self._tz) for r in rows)
             if name_told_read and ticks:      # the main read only: its windows do not overlap
                 await self._log_named_briefs(conn, lo, hi)
+        if (want is None or "way_moment" in want) and "way_moment" not in self._exclude:
+            try:
+                import os
+                from pathlib import Path
+                from orion.ways.moments import read_way_moments
+                wiki_dir = Path(os.environ.get("ORION_DIG_HOME") or "/mnt/orion-fcc") / "wiki"
+                for row in read_way_moments(wiki_dir, lo, hi):
+                    ev = ADAPTERS["way_moment"](row, self._tz)
+                    if ev is not None:
+                        events.append(ev)
+            except Exception:  # noqa: BLE001 -- fail open if wiki mount absent or unreadable
+                logger.warning("temporal_self_way_moment_read_failed", exc_info=True)
         kept = [e for e in events if e is not None and lo <= available_at(e) < hi]
         return out_ticks, kept
 

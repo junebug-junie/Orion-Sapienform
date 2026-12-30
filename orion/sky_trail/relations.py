@@ -36,12 +36,16 @@ SCOPED_VIEWS = frozenset({
     "vision_belief_check",  # issue #5788: a sitting's cards; name and time only once answered (same file)
     "vision_naming_answer",  # issue #5374: camera-naming answers (scripts/sql/2026-12-18_grant_orion_readonly_vision_naming.sql)
     "curiosity_question_ask",  # PR #5929: Orion's questions for Juniper and her answers (scripts/sql/2026-12-25_grant_orion_readonly_curiosity_question.sql)
+    "juniper_guess",  # Orion's guesses of Juniper's answers; the stranger's guess hidden until her tap (scripts/sql/2026-12-29_grant_orion_readonly_juniper_guess.sql)
+    "juniper_card_words",  # her answers and corrections, for the privacy filter; one empty row says there are marks of what she took back (same file)
     "orion_day_correction",  # issue #5519: letter corrections, named columns only (scripts/sql/2026-12-19_grant_orion_readonly_orion_day_correction.sql)
     "act_links",  # Layer A4: 90-day act-to-act links view for orion_readonly
     "model_call_budget_event",  # Step 7a: shared model-call counter events view for orion_readonly
     "model_call_budget_refusal",  # issue #5620: which model calls were refused, and why
     "reading_comparison",  # issue #5711: how readings were compared with beliefs; times and counts, no words
     "model_call_budget_status",  # Step 7a: shared model-call counter status view for orion_readonly
+    "act_downstream_use",  # was an act used later: covered while Orion looks back at it (scripts/sql/2026-12-29_orion_scope_marks_covered_while_looking_back.sql)
+    "curiosity_run_outcomes",  # a run's score: covered while Orion looks back at it (same file)
     "want_act_reach",  # consult f020d6796ee3: which want reached which act, and by which key (scripts/sql/2026-12-25_orion_scope_want_act_reach.sql)
 })
 _IDENT_RE = re.compile(r"[a-z_][a-z0-9_]{0,62}")

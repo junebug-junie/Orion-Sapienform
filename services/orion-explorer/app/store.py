@@ -13,7 +13,7 @@ from typing import Any, Iterable, Optional, Sequence
 from psycopg.types.json import Jsonb
 from pydantic import BaseModel
 
-from orion.exploration.rules import ASKED_FOR, DIRECTION_REF
+from orion.exploration.rules import ASKED_FOR, DIRECTION_REF, OPENED_ITS_START
 from orion.schemas.agenda import REQUEST_REF
 from orion.schemas.exploration import ExplorationFindingV1, ExplorationWorkV1, LinkCandidateV1, WorkChainV1
 from orion.schemas.scout import MODE_TEST_WINDOW
@@ -114,6 +114,36 @@ SELECT ref, max(at) AS at FROM (
   -- A look that broke before it stored a step tried its start.
   UNION ALL SELECT start_ref, started_at FROM exploration_work WHERE mode <> 'check' AND started_at > %(lo)s AND finished_at IS NOT NULL) x
  WHERE ref = ANY(%(refs)s) AND at > %(lo)s GROUP BY ref
+"""
+# The starts that still owe the graph look which failed while the graph login was gone (issue #6025). ``last_fail`` is a start's newest login
+# failure, and only what came after it counts: a graph look that opened the start pays the debt, a row that wrote it off ends it, and a
+# look of this repair that failed is a try. So a second outage makes a new debt, and no try can be a login failure. A memory look is
+# not a graph look, a refused row says nothing about the graph, and a look stopped before it opened its start (an answer, a limit, too
+# long in line) looked at nothing: it neither pays nor counts as a try.
+GRAPH_DEBT = f"""
+WITH fails AS (SELECT start_ref, max(requested_at) AS last_fail FROM exploration_work
+                WHERE kind = 'explorer' AND mode <> 'check' AND domain = 'graph' AND state = 'failed' AND reason LIKE ANY(%(why)s) GROUP BY start_ref)
+SELECT f.start_ref, f.last_fail, a.tries, a.last_ask, a.last_reason
+  FROM fails f CROSS JOIN LATERAL (
+       SELECT count(*) FILTER (WHERE x.state = 'failed' AND x.requested_at > f.last_fail) AS tries, max(x.requested_at) AS last_ask,
+              (array_agg(x.reason ORDER BY x.requested_at DESC) FILTER (WHERE x.state = 'failed' AND x.requested_at > f.last_fail))[1] AS last_reason
+         FROM exploration_work x WHERE x.kind = 'explorer' AND x.asked_by = %(by)s || f.start_ref) a
+ WHERE NOT EXISTS (SELECT 1 FROM exploration_work o WHERE o.start_ref = f.start_ref AND o.requested_at > f.last_fail
+                     AND ((o.mode <> 'check' AND {OPENED_ITS_START}) OR starts_with(o.reason, %(off)s)))
+ ORDER BY f.last_fail, f.start_ref
+"""
+# The share of the looks this repair took, with the looks its own looks asked for, when it last started one, and how many receipts it wrote and when.
+# ``other_graph_failures_24h``: graph looks that failed for a reason the debt does not know. A login failure in new words would show up there.
+GRAPH_DEBT_SHARE = """
+SELECT count(*) FILTER (WHERE requested_at > %(lo)s AND state <> 'refused' AND chain_id IN (
+         SELECT r.chain_id FROM exploration_work r WHERE starts_with(r.asked_by, %(by)s))) AS debt_looks_24h,
+       count(*) FILTER (WHERE requested_at > %(lo)s AND state <> 'refused') AS all_looks_24h,
+       count(*) FILTER (WHERE starts_with(reason, %(off)s)) AS written_off,
+       max(requested_at) FILTER (WHERE state <> 'refused' AND starts_with(asked_by, %(by)s)) AS last_look,
+       max(requested_at) FILTER (WHERE starts_with(reason, %(off)s)) AS last_write_off,
+       count(*) FILTER (WHERE requested_at > %(lo)s AND domain = 'graph' AND state = 'failed' AND mode <> 'check'
+                          AND coalesce(reason, '') NOT LIKE ALL(%(why)s)) AS other_graph_failures_24h
+  FROM exploration_work WHERE kind = 'explorer'
 """
 NOT_MADE_YET = {"UndefinedTable", "InsufficientPrivilege"}   # scout_look before its migration or its grant
 
@@ -270,6 +300,15 @@ class Store:
         """Where the looks start that wait or run now, however long ago they were asked for."""
         rows = await self._do("SELECT DISTINCT start_ref FROM exploration_work WHERE state = ANY(%(line)s) AND kind = 'explorer' AND mode <> 'check'", {"line": list(IN_LINE)})
         return {r["start_ref"] for r in rows}
+
+    async def graph_debt(self, reasons: Iterable[str], asked_by: str, written_off: str) -> list[dict[str, Any]]:
+        """Starts that still owe the graph look which failed while the graph login was gone (issue #6025), oldest failure first.
+        ``reasons``: what those failures say; ``asked_by``: the prefix of the looks this repair asks for; ``written_off``: how a start
+        recorded untested on purpose says so. No window: a start owes until a row says otherwise."""
+        return await self._do(GRAPH_DEBT, {"why": [f"%{r}%" for r in reasons], "by": asked_by, "off": written_off})
+
+    async def graph_debt_share(self, since: datetime, reasons: Iterable[str], asked_by: str, written_off: str) -> dict[str, Any]:
+        return (await self._do(GRAPH_DEBT_SHARE, {"lo": since, "why": [f"%{r}%" for r in reasons], "by": asked_by, "off": written_off}))[0]
 
     async def last_looks(self, since: datetime) -> dict[str, datetime]:
         """When each domain was last looked at from a start the coordinator chose. A request or a check is not that. None since: due."""

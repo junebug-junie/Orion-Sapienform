@@ -80,6 +80,9 @@ INTENTION_LANE_TABLES = frozenset({
     "orion_project", "orion_project_step", "orion_project_session",
     # Prime's intentions and concerns are acts on the act ledger (intention_close reads grammar_acts)
     "grammar_acts", "substrate_action_outcomes",
+    # was an act used later: worked out from the act ledger and experience_use, both on these lists. Its rows are also covered while Orion
+    # looks back at an act (orion_scope.act_downstream_use), and a covered act must not decide a bet
+    "act_downstream_use",
 })
 # The bet's own record and the rows it becomes, and Orion's own turn records: a bet on them is self-reference.
 # Known gap: chat_history_log holds Juniper's messages (the world) AND Orion's replies in the same rows, so it is

@@ -105,7 +105,7 @@ def surface_for_actor(actor: str | None) -> str:
         return "aitown"
     if "retro" in a:
         return "retro"
-    if "self_" in a or "reminiscence" in a:
+    if "self_" in a or "reminiscence" in a or "look_back" in a:
         return "self_inquiry"
     if "world_pulse" in a:
         return "world_pulse"

@@ -69,6 +69,6 @@ steps:
 physiology:
   tier: 0
   family: turn
-  # fast: only for the thin turn (orion/hub/thin_turn.py), which names llm_route=quick_turn. Same verb, prompt and gate.
-  lanes: [chat, fast]
+  # The thin turn (orion/hub/thin_turn.py) names llm_route=thin_turn: the same class, verb, prompt and gate.
+  lanes: [chat]
   deferrable_window_s: 0

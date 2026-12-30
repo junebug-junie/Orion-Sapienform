@@ -13,4 +13,4 @@ def test_score_runs_on_a_real_validation_result():
     result = _run(_mem(), _mem(purpose="about_juniper", statement="Juniper told me she will be busy with travel."))
     s = ev.score(result, TURNS, {"usage": {"prompt_tokens": 1, "completion_tokens": 2}, "latency_ms": 3}, 2)
     assert s["kept"] == len(result.memories) and s["about_juniper"] == 1
-    assert ev.austin_checks(result, TURNS)["no_kept_memory_rests_only_on_command_turns"] is True
+    assert ev.example_checks(result, TURNS)["no_kept_memory_rests_only_on_command_turns"] is True

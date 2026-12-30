@@ -188,3 +188,21 @@ def test_warm_claims_the_refresh_so_a_racing_turn_does_not_read_twice(monkeypatc
     monkeypatch.setattr(cue_mod, "_refreshing", False)
     cue_mod.warm()
     assert calls == [1] and cue_mod._refreshing is False and cue_mod._cache[1] is not None
+
+
+def test_a_look_back_turn_gets_no_rate_of_any_kind_of_act() -> None:
+    """"Was it worth doing?" (orion/look_back): neither MY TRACK RECORD nor the live self-state, in the stance prompt or in the prepared context."""
+    import json
+
+    from app.bus_listener import build_stance_react_plan_request
+    from orion.schemas.look_back_run import LOOK_BACK_TAG_PREFIX
+    from orion.self_state.operational import LEFT_OUT, OPERATIONAL_SELF_CTX_KEY
+
+    look_back = _request().model_copy(update={"turn_workflow": f"{LOOK_BACK_TAG_PREFIX}2"})
+    ctx = build_stance_react_context(look_back, self_track_record=_LINE)
+    assert ctx[OPERATIONAL_SELF_CTX_KEY] == LEFT_OUT and "self_track_record" not in ctx
+    assert "MY TRACK RECORD" not in _render(_STANCE, **{**_STANCE_BASE, **ctx}) and _LINE not in json.dumps(ctx, default=str)
+    assert '"left_out"' in build_stance_react_plan_request(look_back).model_dump_json()          # the way ahead of the turn too
+    for other in (None, "chat", "self_inquiry", "curiosity_look_back_2"):
+        ctx = build_stance_react_context(_request().model_copy(update={"turn_workflow": other}), self_track_record=_LINE)
+        assert ctx["self_track_record"] == _LINE and OPERATIONAL_SELF_CTX_KEY not in ctx

@@ -115,7 +115,9 @@ Pre-existing failure, also on main: tests/test_cortex_route_resolution.py::test_
 
 ## Evals run
 
-Offline, on the live 27B lane through the gateway (route `agent`, the same class as `memory_distill`; the new route only exists once this deploys). Episodes: the Austin morning plus the five most recent other Rule 3 episodes with at least 3 content turns. Two 27B runs per episode, one 8B run (`quick_background`) for comparison. Turn text was read read-only from Postgres. Private output stayed under `/tmp`. The committed summary is counts only: `services/orion-memory-consolidation/evals/results/2026-10-02-episode-distill-eval-summary.json`.
+Offline, on the live 27B lane through the gateway (route `agent`, the same class as `memory_distill`; the new route only exists once this deploys). Episodes: the worked-example morning plus the five most recent other Rule 3 episodes with at least 3 content turns. Two 27B runs per episode, one 8B run (`quick_background`) for comparison. Turn text was read read-only from Postgres. Private output stayed under `/tmp`. The committed summary is counts only: `services/orion-memory-consolidation/evals/results/2026-10-02-episode-distill-eval-summary.json`.
+
+> Reconstructed: the check names are neutral ones given later and cannot be looked up in the stored run. The counts and scores are as measured.
 
 ```text
 python services/orion-memory-consolidation/evals/run_episode_distill_eval.py --out /tmp/...   (shipped prompt v2)
@@ -130,9 +132,9 @@ python services/orion-memory-consolidation/evals/run_episode_distill_eval.py --o
   about_juniper with a word found in none of its quotes: 11/11 -> all forced high   (acceptance 5) see finding 2
   referent-set Jaccard between two runs: 0.875, 0.5, 0.625, 0.8, 0.25, n/a   (acceptance 8, target >= 0.8) NOT MET
   tokens per episode: 2.2k-3.4k in, 1.7k-3.1k out; model latency p50 107 s, max 267 s
-Austin property checks (two runs):
-  event referent with alias "austin"          yes, yes
-  juniper_said with verified "introvert" quote yes, no
+Worked-example property checks (two runs):
+  event referent that names the place         yes, yes
+  juniper_said with verified trait quote       yes, no
   follow_up due on/after 2026-09-30            yes, yes
   no memory resting only on command turns      yes, yes
 8B (quick_background): 5 of 6 runs returned invalid JSON; the one valid run kept 3 memories, coverage 0.33.
@@ -235,10 +237,10 @@ Rollback:
 
 ## Risks / concerns
 
-- **Severity:** (resolved) **Was:** the spec's novel-word backstop pushed every `about_juniper` memory to high stakes; removed in review. The old text follows for the record: 11 of 11 had a paraphrase word not in their quote ("told", "draining" vs "drains"). At Stage 3 that would ask Juniper to confirm every self-description. **Mitigation:** shadow only; it is reported here. Proposed fix for Juniper to decide: compare against the full text of the cited turns, not only the quote, or drop the backstop and rely on the model's stakes plus the stakes floor.
+- **Severity:** (resolved) **Was:** the spec's novel-word backstop pushed every `about_juniper` memory to high stakes; removed in review. The old text follows for the record: 11 of 11 had a paraphrase word not in their quote (such as "told", or another form of the same verb). At Stage 3 that would ask Juniper to confirm every self-description. **Mitigation:** shadow only; it is reported here. Proposed fix for Juniper to decide: compare against the full text of the cited turns, not only the quote, or drop the backstop and rely on the model's stakes plus the stakes floor.
 - **Severity:** medium. **Concern:** run-to-run agreement on what a memory is about is low (referent Jaccard 0.25-0.875, target ≥ 0.8) at temperature 0.2. **Mitigation:** shadow only. Options: temperature 0, or the candidate referent list (empty in this eval because the shadow tables were empty).
 - **Severity:** medium. **Concern:** a run takes ~1.5-4.5 min of agent-lane time, about twice the spec's ~45 s estimate. At 1-2 episodes a day, that is ~3-9 min a day at system priority. **Mitigation:** one system driver at a time; the kill switch is `MEMORY_EPISODE_WRITER_ENABLED=false`.
-- **Severity:** low. **Concern:** the self-description ("introvert") was kept as its own memory in 1 of 2 Austin runs. **Mitigation:** reported. The daily report will show the live rate.
+- **Severity:** low. **Concern:** the self-description was kept as its own memory in 1 of 2 worked-example runs. **Mitigation:** reported. The daily report will show the live rate.
 - **Severity:** low. **Concern:** `system` is a new value on `ResourceRequirementV1.priority`. An older build that parses stored requests rejects that row. **Mitigation:** only durable-runs submits it; follow the deploy order.
 - **Severity:** low. **Concern:** the daily report contains Juniper's words. **Mitigation:** it lives on a named Docker volume, is never committed or published, and the code says so.
 - **Deviations from the spec:**

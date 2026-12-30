@@ -12,7 +12,7 @@ from orion.dig import know
 from orion.dig.brief import DIG_BRIEF_LINE
 
 HIT = {"strength": "strong", "kind": "episode_memory", "purpose": "about_juniper", "id": "episode_memory:abc",
-       "date": "2026-11-10", "text": "Juniper said the dog came home with stitches.", "fit": 0.91}
+       "date": "2026-11-10", "text": "Juniper said the dog came home with a ribbon.", "fit": 0.91}
 WEAK = {"strength": "weak", "kind": "person_fact", "purpose": "person_fact", "id": "person_fact:7",
         "date": "undated", "text": "Biscuit, a dog, " + "x" * 400, "fit": 0.002}
 
@@ -36,8 +36,8 @@ def _poster(answer, seen=None):
 def test_lookup_posts_the_words_and_the_turn_id():
     seen: list = []
     env = {"ORION_TURN_CORRELATION_ID": "turn-1", "RECALL_SERVICE_URL": "http://127.0.0.1:8260/"}
-    know.lookup("  pet   stitches ", post=_poster({"status": "ok", "hits": []}, seen), environ=env)
-    assert seen == [("http://127.0.0.1:8260/lived/know", {"words": "pet stitches", "turn_id": "turn-1"})]
+    know.lookup("  pet   ribbon ", post=_poster({"status": "ok", "hits": []}, seen), environ=env)
+    assert seen == [("http://127.0.0.1:8260/lived/know", {"words": "pet ribbon", "turn_id": "turn-1"})]
 
 
 def test_recall_url_order():
@@ -48,7 +48,7 @@ def test_recall_url_order():
 
 def test_no_turn_id_outside_a_turn():
     seen: list = []
-    know.lookup("pet stitches", post=_poster({"status": "ok"}, seen), environ={})
+    know.lookup("pet ribbon", post=_poster({"status": "ok"}, seen), environ={})
     assert "turn_id" not in seen[0][1]
 
 
@@ -56,13 +56,13 @@ def test_no_turn_id_outside_a_turn():
                                  urllib.error.HTTPError("u", 503, "off", {}, None)])
 def test_unreachable_recall_is_never_no_memory(exc):
     with pytest.raises(know.KnowError, match="NOT the same as having no memory"):
-        know.lookup("pet stitches", post=_poster(exc), environ={})
+        know.lookup("pet ribbon", post=_poster(exc), environ={})
 
 
 def test_render_strong_and_weak_are_labelled():
-    lines = know.render("pet stitches", {"status": "ok", "backend": "hybrid", "hits": [HIT, WEAK]})
+    lines = know.render("pet ribbon", {"status": "ok", "backend": "hybrid", "hits": [HIT, WEAK]})
     text = "\n".join(lines)
-    assert lines[0] == 'know "pet stitches": 1 strong, 1 weak'
+    assert lines[0] == 'know "pet ribbon": 1 strong, 1 weak'
     assert "(episode_memory/about_juniper · episode_memory:abc · 2026-11-10) Juniper said" in text
     assert "Weak (" in text and "below the bar" in text
     assert "(person_fact · person_fact:7 · undated)" in text
@@ -95,15 +95,15 @@ def test_render_degraded_is_labelled():
 def test_cmd_know_writes_the_full_record_and_prints_a_short_one(home, monkeypatch):
     monkeypatch.setattr(know, "_post_json", lambda url, payload: {"status": "ok", "backend": "hybrid",
                                                                    "hits": [HIT, WEAK], "corr_id": "c"})
-    out = dig.cmd_know(["pet", "stitches"], dig.Out("d1"))
+    out = dig.cmd_know(["pet", "ribbon"], dig.Out("d1"))
     assert "1 strong, 1 weak" in out and "full record" in out
     record = json.loads((home / "dig" / "d1" / "know-1.json").read_text())
-    assert record["words"] == "pet stitches" and record["hits"][1]["text"].endswith("x" * 50)
+    assert record["words"] == "pet ribbon" and record["hits"][1]["text"].endswith("x" * 50)
 
 
 def test_main_dispatches_know_and_reports_failure(home, monkeypatch, capsys):
     monkeypatch.setattr(know, "_post_json", lambda url, payload: {"status": "ok", "backend": "hybrid", "hits": [HIT]})
-    assert dig.main(["know", "pet", "stitches"]) == 0
+    assert dig.main(["know", "pet", "ribbon"]) == 0
     assert "episode_memory:abc" in capsys.readouterr().out
 
     def down(url, payload):

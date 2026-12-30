@@ -1,23 +1,25 @@
-# Arturo class close-out: one referent, one current name (issue #4428, Epic 2 close-out + Epic 1b)
+# [old name] class close-out: one referent, one current name (issue #4428, Epic 2 close-out + Epic 1b)
+
+Private details in this file are in brackets.
 
 ## Summary
 
-- The page fold now refuses a page that names one dog as two. It reads which names are one from the memory records: a rename successor row says `el Coco (formerly Arturo Sol)` where the row it retired said `Arturo Sol`. Nothing is keyed to "Arturo".
+- The page fold now refuses a page that names one dog as two. It reads which names are one from the memory records: a rename successor row says `[dog] (formerly [old name])` where the row it retired said `[old name]`. Nothing is keyed to "[old name]".
 - A refused page lands in `memory_page_fold_attempt.error_kinds` as `one_referent_as_two` or `former_name_as_living`.
 - The stored page is no longer a carrier. Before the fold sees "my current page", any sentence on it that names one referent as two is removed. The prompt also says which names are one.
 - In chat, the harness governor changes a former name that Orion says as a living name into the current name. It does this in the memory the motor reads and in the reply. `run_artifact.lived_name_check` records it.
-- The rewrite leaves alone: past tense ("was named Arturo Sol"), quotes, code, links, a turn where Juniper's own message says the old name, and a sentence that says both names. That last case is counted (`two_name_sentences`), not fixed (issue #4670).
+- The rewrite leaves alone: past tense ("was named [old name]"), quotes, code, links, a turn where Juniper's own message says the old name, and a sentence that says both names. That last case is counted (`two_name_sentences`), not fixed (issue #4670).
 
 ## Outcome moved
 
 - Live dry-run with the deployed (old) code, 2026-12-08 04:03 UTC: the model copied the v17 two-dog sentence again. The old check refused the page only for an unrelated number. The new check refuses that sentence as `one_referent_as_two`.
-- New-code dry-run (`scripts/core_page_dry_run.py`, same live records, read-only, nothing written): the stale sentence was not in the prompt. The passing draft (attempt 2) said "They have a white dog named el Coco (formerly Arturo Sol)". That is one dog.
-- Replay of the 2026-12-03 window (22 hub replies): 4 replies say a former name. 2 are rewritten to "el Coco". 1 is left because Juniper's own message said "Arturo Sol is no more". 1 is a two-name sentence ("Arturo Sol and el Coco are real dogs"), counted, not fixed.
+- New-code dry-run (`scripts/core_page_dry_run.py`, same live records, read-only, nothing written): the stale sentence was not in the prompt. The passing draft (attempt 2) said "They have a dog named [dog] (formerly [old name])". That is one dog.
+- Replay of the 2026-12-03 window (22 hub replies): 4 replies say a former name. 2 are rewritten to "[dog]". 1 is left because Juniper's own message said "[old name] is no more". 1 is a two-name sentence ("[old name] and [dog] are real dogs"), counted, not fixed.
 
 ## Current architecture
 
-- `orion/memory/pages/juniper.py` `build_fold_prompt` hands the stored page back to the model ("Rewrite it; keep what the records still support"). `check_page` checks cites, quotes and numbers only. Live v16 and v17 both carried "though they also have a dog named el Coco".
-- Epic 2 (PR #4429) retired the four Arturo event rows with successors in the "(formerly ...)" form. `fold_inputs_two_dogs` only reports.
+- `orion/memory/pages/juniper.py` `build_fold_prompt` hands the stored page back to the model ("Rewrite it; keep what the records still support"). `check_page` checks cites, quotes and numbers only. Live v16 and v17 both carried "though they also have a dog named [dog]".
+- Epic 2 (PR #4429) retired the four [old name] event rows with successors in the "(formerly ...)" form. `fold_inputs_two_dogs` only reports.
 - The governor's `_gate_claims` (`services/orion-harness-governor/app/bus_listener.py`) is the gate a harness turn's draft, preview, final and degraded texts pass. It had no name check. Texts that do not go through a harness turn do not pass it (see Coverage below).
 
 ## Architecture touched
@@ -80,9 +82,9 @@ Live fold dry-run, deployed code: POST :8124/core-pages/juniper/fold?dry_run=tru
   page copied the v17 two-dog sentence; new check on that text: one_referent_as_two
 New-code dry-run: scripts/core_page_dry_run.py --page juniper --attempts 3 --no-page (read-only, no write)
   name_aliases=2 alias_sentences_dropped=1; attempt 1 rejected (unbacked_number), attempt 2 ok,
-  dog sentence: "They have a white dog named el Coco (formerly Arturo Sol)"
-Audit, 7 active episode_memory rows mentioning Arturo: 0 speak Arturo as a living separate dog
-  (rename row bf26841e, rename restatement 49a3fd94, follow-up fff43ea0 "the name Arturo",
+  dog sentence: "They have a dog named [dog] (formerly [old name])"
+Audit, 7 active episode_memory rows mentioning [old name]: 0 speak [old name] as a living separate dog
+  (rename row bf26841e, rename restatement 49a3fd94, follow-up fff43ea0 "the name [old name]",
    successors daaa8510 93b48ee0 eaf45233 feb2c363 all "(formerly ...)")
 ```
 
@@ -95,13 +97,13 @@ Not run. No Dockerfile, requirements or compose change. New imports are stdlib p
 
 ## Review findings fixed
 
-- Finding: the record diff could make a junk name ("el Coco and Bob", "the dog").
+- Finding: the record diff could make a junk name ("[dog] and Bob", "the dog").
   - Fix: the diff must end at the "(formerly" paren, and the name must hold a capitalized word.
   - Evidence: `test_diff_must_end_at_the_formerly_paren`.
-- Finding: "Juniper renamed Arturo Sol to el Coco" was always refused.
+- Finding: "Juniper renamed [old name] to [dog]" was always refused.
   - Fix: "renamed (from)" is a former marker; a rename sentence passes when it cites a record that itself relates the two names.
   - Evidence: `test_rename_sentence_with_renamed_marker_passes_with_the_rename_record`, `test_rename_sentence_citing_the_rename_record_passes`.
-- Finding: the reply rewrite skipped "el Coco and Arturo are both hungry" silently, and turned "Coco and Arturo" into "Coco and el Coco".
+- Finding: the reply rewrite skipped "[dog] and [old name] are both hungry" silently, and turned "[short name] and [old name]" into "[short name] and [dog]".
   - Fix: a capitalized word of the current name counts as the current name; both-name sentences are counted in `two_name_sentences`.
   - Evidence: `test_short_form_of_the_current_name_counts_as_the_current_name`, `test_a_two_dog_sentence_is_left_as_written_and_counted`.
 - Finding: URLs, code and single quotes were rewritten.
@@ -116,12 +118,12 @@ Not run. No Dockerfile, requirements or compose change. New imports are stdlib p
 - Finding: chained renames depended on sort order; marker lookbehind was quadratic; CI missed governor tests.
   - Fix: chains resolve to the last name; lookbehind capped at 40 chars; workflow runs governor turn tests, `orion/harness/tests` and the eval.
   - Evidence: `test_chained_renames_resolve_to_the_last_name`, `test_long_reply_stays_linear`.
-- Found by my own replay (not the reviewer): the live rename turn would have been rewritten ("did he ever turn around for el Coco?", "*el Coco is no more.*").
+- Found by my own replay (not the reviewer): the live rename turn would have been rewritten ("did he ever turn around for [dog]?", "*[dog] is no more.*").
   - Fix: no reply rewrite when Juniper's message says a former name; italics are protected.
   - Evidence: `test_a_turn_where_juniper_says_the_old_name_is_not_rewritten`, eval fixture.
 - Not changed, on purpose:
-  - A sentence that says the current name twice is still refused. Live v17 has exactly that shape. A true "el Coco ... el Coco's toy" sentence costs one retry, and the retry note asks for one mention per sentence.
-  - The motor still sees "el Coco (formerly Arturo Sol)" on the page. Issue #4428's acceptance asks for that form.
+  - A sentence that says the current name twice is still refused. Live v17 has exactly that shape. A true "[dog] ... [dog]'s toy" sentence costs one retry, and the retry note asks for one mention per sentence.
+  - The motor still sees "[dog] (formerly [old name])" on the page. Issue #4428's acceptance asks for that form.
   - The trace names the pair. The records already hold both names.
   - `run_artifact.memory_digest` keeps what cortex-exec sent. `digest_rewrites` says what changed.
 
@@ -135,7 +137,7 @@ scripts/safe_docker_build.sh orion-harness-governor up -d --build
 
 ## Orion round 1 (PR #4671) changes
 
-- q1: a pair whose former name shares a word with an active `person` name is never loaded. A one-word former name ("Arturo") is never replaced: it keeps its word and gains "(now el Coco)".
+- q1: a pair whose former name shares a word with an active `person` name is never loaded. A one-word former name ("[old name]") is never replaced: it keeps its word and gains "(now [dog])".
 - q2: pairs come only from rows the reviewed rename pass wrote (`prompt_version LIKE 'rename_alias.%'`). A "(formerly X)" that Orion or the distiller writes is not a rule. Revoking a pair is retiring that row.
 - q3: superseded by round 2 (below).
 - q4: `skipped_user_named` counts what the exemption held back.
@@ -143,16 +145,16 @@ scripts/safe_docker_build.sh orion-harness-governor up -d --build
 - q8: status `empty` (read worked, no pairs) is distinct from `ran`, with a warning log. `scripts/check_lived_name_check.py` fails when rename rows exist but no pairs load, or when most turns read `unavailable`.
 - q9: `scripts/check_lived_name_check.py` reads as orion_readonly through `scripts/orion_sql_read.py`.
 - q10: the prompt drop reads stored cites like the output check, so a rename sentence citing the rename record stays. Notes `alias_sentences_dropped` and `alias_page_all_dropped` land in `memory_page_fold_attempt.error_kinds`.
-- q11: a head word alone ("Coco") is case-sensitive; lowercase "coco" is not the dog.
+- q11: a head word alone ("[short name]") is case-sensitive; the lowercase word is not the dog.
 - q12: `Refs #4428` instead of `Fixes`.
 
 ## Orion round 2 (PR #4671) changes
 
-Replacing is now the narrow case. Evidence: of the 4 replies on 2026-12-03 that said a former name, the real slips were 3 mentions; 2 were possessives ("Arturo Sol's prescription", "Arturo Sol's jurisdiction") and 1 was an object ("fall on Arturo Sol").
+Replacing is now the narrow case. Evidence: of the 4 replies on 2026-12-03 that said a former name, the real slips were 3 mentions; 2 were possessives ("[old name]'s [a private matter]", "[old name]'s jurisdiction") and 1 was an object ("fall on [old name]").
 
-- Replaced: only a full former name used as a possessive. "Arturo Sol's prescription" -> "el Coco's prescription".
-- Left as written and counted (`kept_name_subject` on the trace): a former name that is the subject of an auxiliary or being verb. "Arturo Sol is no more" stays exactly as written.
-- Annotated, "<former> (now <current>)": every other use, including objects ("I miss Arturo Sol (now el Coco)") and any one-word former name. The old name always stays.
+- Replaced: only a full former name used as a possessive. "[old name]'s [a private matter]" -> "[dog]'s [a private matter]".
+- Left as written and counted (`kept_name_subject` on the trace): a former name that is the subject of an auxiliary or being verb. "[old name] is no more" stays exactly as written.
+- Annotated, "<former> (now <current>)": every other use, including objects ("I miss [old name] (now [dog])") and any one-word former name. The old name always stays.
 - The replay eval now checks shapes, not pinned strings: untouched means output == input; annotate means every former-name mention is still there and "(now ...)" was added; replace means no former name is left and putting it back gives the input again.
 
 ## Coverage
@@ -166,9 +168,9 @@ Not covered: any text that does not run through a harness turn or the page fold.
 - Issue opened in round 3: issue #4738 (nothing runs the live floor check on a schedule).
 - Issues opened in round 1: issue #4704 (former names outside harness turns and the page fold), issue #4705 (who may mint a rename rule, needs Juniper).
 
-- Severity: medium. Concern: a page sentence that cites no rename record and says "el Coco was Arturo Sol" is refused. Mitigation: the retry note names the exact form; 3 tries a night.
+- Severity: medium. Concern: a page sentence that cites no rename record and says "[dog] was [old name]" is refused. Mitigation: the retry note names the exact form; 3 tries a night.
 - Severity: medium. Concern: replies that name both as living dogs are counted, not fixed. Mitigation: issue #4670 tracks the count after deploy.
-- Severity: low. Concern: a past-tense mention with no marker right before it ("Arturo Sol was such a sweet boy") is rewritten to the current name. That is still true, since the records say it is the same dog.
+- Severity: low. Concern: a past-tense mention with no marker right before it ("[old name] was such a sweet boy") is rewritten to the current name. That is still true, since the records say it is the same dog.
 - UNVERIFIED: live effect. Nothing is deployed. The acceptance for issue #4428 (a stored page:juniper newer than v17 that names one dog) needs the next nightly fold after deploy. This PR says `Refs #4428`, not `Fixes`: the issue closes only with that fold's evidence and a clean `python3 scripts/check_lived_name_check.py --days 1` (Orion r1 q12).
 - UNVERIFIED: the governor rewrite on a live turn. Proof is a `harness_turn_trace` row with `lived_name_check.status = 'ran'`, read by `python3 scripts/check_lived_name_check.py`.
 - Issues opened: issue #4670 (two-name sentences in replies). Issues closed: issue #4428 (on merge).

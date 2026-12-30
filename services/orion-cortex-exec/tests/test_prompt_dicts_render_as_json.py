@@ -36,25 +36,25 @@ def test_dicts_and_lists_print_as_json_and_strings_unchanged():
     ex = _executor()
     out = ex._render_prompt(
         "a={{ a }} b={{ b }} c={{ c }} d={{ d | tojson }} n={{ n }}",
-        {"a": {"mood": "Juniper's relieved", "n": 1}, "b": ["el Coco", "stitches"], "c": "plain 'text'",
+        {"a": {"mood": "Juniper's relieved", "n": 1}, "b": ["Biscuit", "collar"], "c": "plain 'text'",
          "d": {"x": 1}, "n": None},
     )
     assert "a={\"mood\": \"Juniper's relieved\", \"n\": 1}" in out
-    assert 'b=["el Coco", "stitches"]' in out
+    assert 'b=["Biscuit", "collar"]' in out
     assert "c=plain 'text'" in out and 'd={"x": 1}' in out and "n=None" in out
 
 
 def test_stance_prompt_shows_no_python_literal_dicts():
     ex = _executor()
     ctx = {
-        "association": {"topics": ["el Coco", "stitches"], "juniper_mood": "relieved"},
+        "association": {"topics": ["Biscuit", "collar"], "juniper_mood": "relieved"},
         "repair_bundle": {"repair_pressure_level": 0.2, "notes": ["none"]},
         "coalition_projection": {"attended_node_ids": ["node:substrate.execution"], "dwell_ticks": 0},
         "mind_coloring": {"attention_frontier": ["walkway"], "reflective_themes": ["care"],
                           "curiosity_threads": ["vehicle records"], "self_relevance": "low",
                           "juniper_relevance": "high", "identity_salience": "low"},
-        "stance_inputs": {"recent_conversation": ["Juniper: el Coco had his stitches out"]},
-        "user_message": "el Coco just had his butt stitches removed, yay!",
+        "stance_inputs": {"recent_conversation": ["Juniper: Biscuit has a new collar"]},
+        "user_message": "Biscuit just got his new red collar today, yay!",
     }
     out = ex._render_prompt(STANCE.read_text(encoding="utf-8"), ctx)
     assert "{'" not in out and "['" not in out, [l for l in out.splitlines() if "{'" in l or "['" in l][:3]

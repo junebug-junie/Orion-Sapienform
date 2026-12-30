@@ -270,7 +270,7 @@ Nine of the 121 links have another role: 4 `event`, 3 `context`, 2 `subject`. Th
 | `orion/memory/referents/resolve.py` (`JUNIPER_ANSWERS_KINDS`) | asks Juniper when two events share a name | drops the kind |
 | `services/orion-recall/app/lived_entities.py` (`ENTITY_TYPES`) | lets an event's name wake recall on a short message | uses the titles of `memory_event` |
 | `services/orion-recall/app/lived_links.py` | walks them | deleted |
-| `services/orion-memory-consolidation/evals/run_episode_distill_eval.py` (`event_referent_with_alias_austin`) | **passes only when the writer makes one** | replaced by a check that the event builder makes that event |
+| `services/orion-memory-consolidation/evals/run_episode_distill_eval.py` (`event_referent_with_place_alias`) | **passes only when the writer makes one** | replaced by a check that the event builder makes that event |
 | `services/orion-durable-runs/app/situation_store.py`, `experience_graph.py`; `orion/memory/episode/supersede.py`; `services/orion-memory-consolidation/app/referent_projector.py`; `orion/memory/referents/store.py` and `backfill.py` | treat them like any topic key | no change; they read old rows only |
 | `orion/prime/agenda_view.py`, `orion/exploration/labels.py`, `services/orion-explorer/app/readers.py` | print the label | no change |
 

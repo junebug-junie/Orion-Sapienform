@@ -351,6 +351,8 @@ _TEMPLATES: dict[str, Callable[[Mapping[str, Any]], str]] = {
     # Used only when a stored version has an empty label, which the adapter never writes. Counts, never a claim.
     "understanding_version": lambda p: (f"the standing picture changed: {p['claims']} claims" if p.get("claims") is not None
                                         else "the standing picture changed"),
+    # Used only when a stored row has an empty label, which the adapter never writes.
+    "look_back_day": lambda p: f"looked back at {len(p.get('act_ids') or [])} earlier acts",
     "wonder_sitting": lambda p: f"a wonder sitting ended as {p.get('outcome') or 'unknown'}",
     # Swing B slice 2: used only when a stored project step carries no label of its own.
     "project_step": lambda p: f"project {p['project_id']} step" if p.get("project_id") else "a project step",
@@ -364,6 +366,7 @@ _TEMPLATES: dict[str, Callable[[Mapping[str, Any]], str]] = {
     # Free roam: used only when a stored row carries no label of its own. Says only how it ended.
     # Used only when a stored moment has an empty label, which its adapter never makes.
     "pursuit_moment": lambda p: f"pursuit {p.get('pursuit_id') or '(no id)'} {str(p.get('verdict') or 'moment').replace('_', ' ')}",
+    "way_moment": lambda p: f"way [[{p.get('slug') or '(no slug)'}]] {str(p.get('verdict') or 'moment').replace('_', ' ')}",
     "embodied_roam": lambda p: "car roam " + (f"ended: {str(p['ended_reason']).replace('_', ' ')}"
                                               if p.get("ended_reason") else "with no end recorded"),
     # Swing A: used only when a stored finding bet carries no label of its own.
@@ -398,9 +401,9 @@ SHADOW_NOW_EXCLUDED_KINDS: frozenset[str] = frozenset()
 # The holds for the attention winner test (prime, dream, memory, reverie) ended when that test closed on 2026-12-24.
 HELD_FROM_READERS: dict[str, frozenset[str]] = {
     "curiosity": frozenset({"choice_sitting", "integration_measure", "expectation_result", "name_told", "name_correction",
-                            "camera_answer", "understanding_version", "pursuit_moment", "feeling_transition",
-                            "wonder_sitting"}),
-    "play": frozenset({"name_told", "name_correction"}),
+                            "who_told", "camera_answer", "understanding_version", "pursuit_moment", "feeling_transition",
+                            "way_moment", "wonder_sitting", "look_back_day"}),
+    "play": frozenset({"name_told", "name_correction", "who_told"}),
 }
 
 
@@ -608,7 +611,7 @@ def _recency(c: Mapping[str, Any]) -> float:
 
 
 def _revised(c: Mapping[str, Any]) -> bool:
-    """The store rewrote this row (payload.supersedes, a non-empty list; embodied_action, choice_sitting or name_correction, issue #4788).
+    """The store rewrote this row (payload.supersedes, a non-empty list; embodied_action, choice_sitting, name_correction or who_told, issue #4788).
     A candidate is only offered when its ingested_at is after the reader's ``since``, and a revision moves ingested_at,
     so a revised candidate's latest revision is inside the reader's window: for a reader whose cursor moves, one it
     has not seen. A reader that re-reads an old window (no cursor move) sees it lead its kind again, like every row

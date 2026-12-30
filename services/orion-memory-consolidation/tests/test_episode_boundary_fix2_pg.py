@@ -193,15 +193,15 @@ async def test_window_score_equals_chat_log_score_for_every_turn(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_shadow_rule3_keeps_a_stamped_morning_as_one_episode(monkeypatch):
-    """Austin-shaped: short pauses and a resumed_thread with a low judge score
+    """A long morning: short pauses and a resumed_thread with a low judge score
     stay one episode; the next morning's turn closes it with the lag recorded.
     Live windows are untouched by the shadow decision."""
     corrs = [str(uuid.uuid4()) for _ in range(6)]
     plan = [
         (corrs[0], T0, "next_day", 0.10, "hi", "hello"),
         (corrs[1], T0 + timedelta(minutes=5), "short_pause", 0.20, "which queue?", "the reading queue"),
-        (corrs[2], T0 + timedelta(minutes=33), "short_pause", 0.20, "work travel", "ok"),
-        (corrs[3], T0 + timedelta(hours=2, minutes=19), "resumed_thread", 0.50, "away from home", "oh"),
+        (corrs[2], T0 + timedelta(minutes=33), "short_pause", 0.20, "choir tour", "ok"),
+        (corrs[3], T0 + timedelta(hours=2, minutes=19), "resumed_thread", 0.50, "away all week", "oh"),
         (corrs[4], T0 + timedelta(hours=3, minutes=28), "resumed_thread", 0.30, "Run github compactor.", "Workflow: GitHub Compactor"),
         (corrs[5], T0 + timedelta(hours=21, minutes=35), "next_day", 0.20, "sup", "hey"),
     ]

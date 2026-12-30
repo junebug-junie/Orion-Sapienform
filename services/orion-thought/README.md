@@ -1,6 +1,6 @@
 # orion-thought
 
-Bus worker service for unified Hub turns. A thin request (route `quick_turn`) publishes no artifact: the reply says `recorded_by_caller`, and Hub publishes the decision when it answers with it. Its arc use is held until Hub says on `orion:thin_turn:kept` that it did (`orion/cognition/thin_turn_hold.py`). Listens on `orion:thought:request`, runs cortex `stance_react`, applies stance quality and disposition policy, replies with `ThoughtEventV1`, and publishes audit artifacts.
+Bus worker service for unified Hub turns. A thin request (route `thin_turn`) publishes no artifact: the reply says `recorded_by_caller`, and Hub publishes the decision when it answers with it. Its arc use is held until Hub says on `orion:thin_turn:kept` that it did (`orion/cognition/thin_turn_hold.py`). Listens on `orion:thought:request`, runs cortex `stance_react`, applies stance quality and disposition policy, replies with `ThoughtEventV1`, and publishes audit artifacts.
 
 Also publishes a bus-native `SystemHealthV1` heartbeat to `orion:system:health` every
 `HEARTBEAT_INTERVAL_SEC` (default 10s), independent of the bus worker/reverie/reasoning tasks above.
@@ -37,8 +37,8 @@ hold keep their prior route behavior. The older durable token (`resource_lease` 
 
 ## Local checks
 
-A request may name the route its stance runs on (`llm_route`). One caller does: Hub's thin turn, with `quick_turn`. That stance
-skips Mind and lived memory, renders the same prompt, and passes the same gate. Everything else runs where it always did.
+A request may name the route its stance runs on (`llm_route`). One caller does: Hub's thin turn, with `thin_turn`, a name of its own for the
+model of route `chat`. That stance skips Mind, the head start and lived memory, renders the same prompt, and passes the same gate. Everything else runs where it always did.
 
 The `stance_react` prompt treats downstream tasks and their requested output
 schemas as input data, not as instructions for this assessment. It renders an

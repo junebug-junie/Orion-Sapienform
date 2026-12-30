@@ -384,6 +384,111 @@ def test_story_reasons_become_how_you_could_tell_facts_on_the_linked_person(pg) 
     assert (summary3["story_reasons_stored"], summary3["story_reasons_waiting"]) == (1, 0)
 
 
+@needs_pg
+def test_a_story_reason_follows_the_link_and_one_she_removed_stays_removed(pg) -> None:
+    """Issue #5788: a corrected name takes "how could you tell" with it."""
+    from sqlalchemy import text
+
+    def name(iid, label, minutes):
+        with pg.begin() as conn:
+            conn.execute(text("UPDATE vision_individual SET label = :l WHERE individual_id = :i"), {"l": label, "i": iid})
+        return _run(pg, NOW + timedelta(minutes=minutes))[0]
+
+    def facts():
+        return _rows(pg, "SELECT f.fact_id, p.display_name, f.value_text, f.removed_at IS NOT NULL FROM person_fact f JOIN person p USING (person_id) "
+                         "WHERE f.voice = 'story_reason' ORDER BY 1")
+
+    story = {"story_id": "s" * 32, "via": "motion_story", "action": "name"}
+    with pg.begin() as conn:
+        _cluster(conn, "c-1", "Sam")
+        _cluster(conn, "c-2", "Sam")
+        _cluster(conn, "c-3", "Robin")
+        _story_answer(conn, "ask-1", "vision_individual", "c-1", dict(story, why=" Green leash. "))
+        _story_answer(conn, "ask-2", "vision_individual", "c-2", dict(story, why="Red cap."))
+        _story_answer(conn, "ask-3", "vision_individual", "c-3", dict(story, why="Blue coat."))
+    _run(pg)
+    with pg.begin() as conn:
+        conn.execute(text("UPDATE person_fact SET removed_at = :t WHERE fact_id = 'why-ask-2'"), {"t": NOW})      # she removed it
+    name("c-2", "Kit", 1)
+    summary = name("c-1", "Kit", 2)
+    assert (summary["story_reasons_moved"], summary["story_reasons_taken_back"]) == (1, 0)
+    rest = [("why-ask-2", "Sam", "Red cap.", True), ("why-ask-3", "Robin", "Blue coat.", False)]
+    assert facts() == [("why-ask-1", "Kit", "Green leash.", False), *rest]
+    summary = name("c-1", None, 3)
+    assert (summary["story_reasons_moved"], summary["story_reasons_taken_back"]) == (0, 1)
+    assert facts() == [("why-ask-1", "Kit", "Green leash.", True), *rest], "taken back, not deleted"
+    assert name("c-2", None, 4)["story_reasons_taken_back"] == 0
+    assert name("c-1", "Robin", 5)["story_reasons_moved"] == 1
+    assert facts() == [("why-ask-1", "Robin", "Green leash.", False), *rest]
+    # Back on a card, and now she removes it: that is hers, and no later name brings it back.
+    with pg.begin() as conn:
+        conn.execute(text("UPDATE person_fact SET removed_at = :t WHERE fact_id = 'why-ask-1'"), {"t": NOW})
+    assert name("c-1", "Kit", 6)["story_reasons_moved"] == 0
+    assert facts() == [("why-ask-1", "Robin", "Green leash.", True), *rest]
+    summary, _ = _run(pg, NOW + timedelta(minutes=7))
+    assert (summary["story_reasons_moved"], summary["story_reasons_taken_back"]) == (0, 0)
+
+
+@needs_pg
+def test_a_someone_else_reason_stays_with_the_person_orion_had_guessed(pg) -> None:
+    from sqlalchemy import text
+
+    with pg.begin() as conn:
+        _cluster(conn, "c-1", "Sam")
+        _story_answer(conn, "ask-1", "vision_story_person", "c-1",
+                      {"story_id": "s" * 32, "via": "motion_story", "action": "someone_else", "why": "Too tall."})
+    _run(pg)
+    for minutes, label in enumerate(("Kit", None), 1):
+        with pg.begin() as conn:
+            conn.execute(text("UPDATE vision_individual SET label = :l"), {"l": label})
+        summary, _ = _run(pg, NOW + timedelta(minutes=minutes))
+        assert (summary["story_reasons_moved"], summary["story_reasons_taken_back"]) == (0, 0)
+        assert _rows(pg, "SELECT p.display_name, f.value_text FROM person_fact f JOIN person p USING (person_id) WHERE f.voice = 'story_reason' "
+                         "AND f.removed_at IS NULL") == [("Sam", "A sighting that was NOT them: Too tall.")]
+
+
+@needs_pg
+@pytest.mark.parametrize("label", ["Kit", None])
+def test_a_fact_she_removes_while_it_is_followed_stays_hers(pg, label) -> None:
+    from sqlalchemy import text
+
+    from app import person_record as rec
+
+    with pg.begin() as conn:
+        _cluster(conn, "c-1", "Sam")
+        _story_answer(conn, "ask-1", "vision_individual", "c-1", {"story_id": "s" * 32, "via": "motion_story", "action": "name", "why": "Green leash."})
+    _run(pg)
+    with pg.begin() as conn:
+        conn.execute(text("UPDATE vision_individual SET label = :l"), {"l": label})
+        rec.sync_links(conn, list(PEOPLE))
+
+        class SheIsFaster:
+            def execute(self, sql, params=None):
+                if str(sql).startswith("UPDATE person_fact"):
+                    conn.execute(text("UPDATE person_fact SET removed_at = :t"), {"t": NOW})
+                return conn.execute(sql, params)
+
+        assert rec.follow_story_reasons(SheIsFaster(), NOW + timedelta(minutes=1)) == (0, 0)
+        assert conn.execute(text("SELECT removed_at FROM person_fact WHERE voice = 'story_reason'")).scalar() == NOW
+        assert not conn.execute(text("SELECT answer_detail ? 'why_taken_back_at' FROM orion_ask WHERE ask_id = 'ask-1'")).scalar(), "never marked as ours"
+
+
+@needs_pg
+def test_a_story_reason_goes_to_the_person_two_names_became(pg) -> None:
+    from sqlalchemy import text
+
+    with pg.begin() as conn:
+        _cluster(conn, "c-1", "Sam")
+        _cluster(conn, "c-2", "Samuel")
+        _story_answer(conn, "ask-1", "vision_individual", "c-1", {"story_id": "s" * 32, "via": "motion_story", "action": "name", "why": "Green leash."})
+    _run(pg)
+    ids = dict(_rows(pg, "SELECT display_name, person_id FROM person"))
+    with pg.begin() as conn:
+        conn.execute(text("UPDATE person SET merged_into = :k WHERE person_id = :m"), {"k": ids["Samuel"], "m": ids["Sam"]})
+    _run(pg, NOW + timedelta(minutes=1))
+    assert _rows(pg, "SELECT person_id FROM person_fact WHERE fact_id = 'why-ask-1' AND removed_at IS NULL") == [(ids["Samuel"],)]
+
+
 def _card_answer(conn, ask_id, kind, ref, answer, detail, at=NOW - timedelta(minutes=30)):
     import json
 

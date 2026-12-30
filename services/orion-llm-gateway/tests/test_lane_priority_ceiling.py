@@ -79,7 +79,7 @@ def test_orions_sight_keeps_perception_priority_through_cortex():
 
 def test_juniper_turn_routes_are_untouched():
     # chat lane keeps the caller's route; nothing interactive is demoted
-    for route in ("chat", "harness", "metacog_turn", "quick_turn", "quick_embodied", "prime_consent"):
+    for route in ("chat", "harness", "metacog_turn", "quick_turn", "quick_embodied", "prime_consent", "thin_turn"):
         plan = _plan(route, llm_lane="chat")
         assert (plan.route, plan.priority) == (route, "interactive")
     # the agent lane still lands on agent for an agent call

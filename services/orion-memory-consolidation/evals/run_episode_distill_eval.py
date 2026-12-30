@@ -4,7 +4,7 @@
     python services/orion-memory-consolidation/evals/run_episode_distill_eval.py \
         --route agent --compare-route quick_background --repeat 2 --out /tmp/memory-distill-eval
 
-* Episodes: the Austin morning (2026-09-28 06:26-09:54 UTC, the spec's worked example) plus the five
+* Episodes: one trip-day morning (2026-09-28 06:26-09:54 UTC, the spec's worked example) plus the five
   most recent other Rule 3 episodes with at least 3 content turns, from the 30-day boundary replay
   fixture. Turn text is read READ-ONLY from Postgres (full, untruncated) at run time.
 * The model is called through the live LLM gateway over the bus (route ``--route``; the new
@@ -19,8 +19,8 @@ Checks reported (label-free; nobody labels anything):
   command-only), referent-set Jaccard between repeated runs, tokens and latency per episode, and
   stakes as stakes:category per kept memory (``--live`` adds the episodes the deployed shadow
   distiller already ran, with the stakes their stored memories got as the "before"), and
-  the Austin property checks (event referent with alias "austin"; juniper_said memory with a
-  verified "introvert" quote; a follow_up due on/after 2026-09-30; no memory from command turns).
+  the worked-example property checks (event referent that names the place; juniper_said memory
+  with a verified quote of the trait she named; a follow_up due on/after 2026-09-30; no memory from command turns).
 """
 
 from __future__ import annotations
@@ -54,7 +54,7 @@ from orion.memory.episode.distill import (  # noqa: E402
 from orion.memory.episode.validate import coverage, validate_distillation  # noqa: E402
 
 PG_CONTAINER = "orion-athena-sql-db"
-AUSTIN = ("2026-09-28T06:00:00+00:00", "2026-09-28T10:30:00+00:00")
+EXAMPLE = ("2026-09-28T06:00:00+00:00", "2026-09-28T10:30:00+00:00")
 DEFAULT_BUS = os.environ.get("ORION_BUS_URL", "redis://100.92.216.81:6379/0")
 
 
@@ -73,9 +73,9 @@ def select_episodes(n_other: int = 5) -> list[dict[str, Any]]:
 
     fixture = json.loads(replay.FIXTURE.read_text(encoding="utf-8"))
     turns = replay.annotate(fixture["turns"])
-    a0, a1 = (datetime.fromisoformat(x) for x in AUSTIN)
-    austin = [t for t in turns if a0 <= t["at_dt"] <= a1]
-    episodes = [{"name": "austin", "turn_ids": [t["correlation_id"] for t in austin]}]
+    a0, a1 = (datetime.fromisoformat(x) for x in EXAMPLE)
+    example = [t for t in turns if a0 <= t["at_dt"] <= a1]
+    episodes = [{"name": "worked_example", "turn_ids": [t["correlation_id"] for t in example]}]
     others = []
     for ep in replay.split_v2(turns, score_key="first_pass"):
         ids = [t["correlation_id"] for t in ep["turns"]]
@@ -141,13 +141,13 @@ async def call_gateway(bus, prompt: str, *, route: str, timeout: float, max_toke
             "model": raw.get("model"), "latency_ms": int((time.monotonic() - started) * 1000)}
 
 
-def austin_checks(result, turns) -> dict[str, bool]:
+def example_checks(result, turns) -> dict[str, bool]:
     kept = result.memories
     commands = {t.correlation_id for t in turns if t.is_command}
     return {
-        "event_referent_with_alias_austin": any(
+        "event_referent_with_place_alias": any(
             k.startswith("event:") and "austin" in k for m in kept for k, _ in m.referents),
-        "juniper_said_verified_introvert_quote": any(
+        "juniper_said_verified_trait_quote": any(
             m.voice == "juniper_said" and any(e.verified and "introvert" in e.quote.lower() for e in m.evidence)
             for m in kept),
         "follow_up_due_on_or_after_2026_09_30": any(
@@ -234,8 +234,8 @@ async def main_async(args) -> dict[str, Any]:
                         result = validate_distillation(parsed, turns, episode_id=ep["name"],
                                                        prompt_version=template_prompt_version())
                         s = score(result, turns, answer, len(parsed.memories), parsed)
-                        if ep["name"] == "austin":
-                            s["austin_checks"] = austin_checks(result, turns)
+                        if ep["name"] == "worked_example":
+                            s["example_checks"] = example_checks(result, turns)
                         s["referents"] = sorted({k for m in result.memories for k, _ in m.referents})
                         (out / f"{ep['name']}.{route}.{i}.json").write_text(json.dumps(
                             {"answer": answer["text"], "validated": _private_dump(result)}, indent=1, default=str))

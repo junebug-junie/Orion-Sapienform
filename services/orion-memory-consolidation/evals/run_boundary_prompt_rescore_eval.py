@@ -15,8 +15,8 @@ What it does (read-only on Postgres; the model is called through cortex, the sam
 * Parses the BOUNDARY score with the live parser (``app.classify._llm_classify``, which reads logprobs off the cortex result).
 * Replays Rule 3 (wall-clock phase from the gap to the previous turn + the score) with each set of
   scores and reports: score distribution, the resumed_thread >= 0.92 rate, episodes per day, and the
-  episodes covering the 2026-10-05 02:55-04:20 UTC hub_orion session (the Chicago session) and the
-  2026-09-28 Austin morning.
+  episodes covering the 2026-10-05 02:55-04:20 UTC hub_orion session (the second trip) and the
+  2026-09-28 worked-example morning.
 
 PRIVACY: the summary holds only scores, counts, phases and times. No prompt or response text.
 """
@@ -57,8 +57,8 @@ ACTIVE = {"same_breath", "short_pause"}
 CLIP = 300  # app/classify.py::_MAX_TURN_FIELD_CHARS
 
 SESSIONS = {
-    "chicago_2026_10_05": ("2026-10-05T02:50:00+00:00", "2026-10-05T04:25:00+00:00"),
-    "austin_2026_09_28": ("2026-09-28T06:00:00+00:00", "2026-09-28T10:30:00+00:00"),
+    "second_trip_2026_10_05": ("2026-10-05T02:50:00+00:00", "2026-10-05T04:25:00+00:00"),
+    "worked_example_2026_09_28": ("2026-09-28T06:00:00+00:00", "2026-09-28T10:30:00+00:00"),
 }
 
 

@@ -12,6 +12,8 @@ since ``vision_individuals_cursor`` and:
    no confident face match) the crop joins the nearest same-kind
    ``vision_individual`` appearance centroid on its stream if cosine
    similarity is at or above the threshold, else opens a new individual.
+   At a camera whose body names Juniper found wrong too often, a new visit
+   does not join a NAMED person by the body (``body_quiet_streams``).
    Centroids are running means of unit vectors, renormalized. Two crops from
    the same frame never join the same individual (two people side by side
    are two people).
@@ -57,7 +59,7 @@ import math
 import uuid
 from dataclasses import dataclass, field, replace
 from datetime import date, datetime, timedelta, timezone
-from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, FrozenSet, Iterable, List, Optional, Sequence, Tuple
 from zoneinfo import ZoneInfo
 
 from orion.person_model.picture_verdicts import overridden_sql
@@ -352,6 +354,8 @@ class BatchResult:
     # new individuals = assigned.
     assigned_by_continuation: int = 0
     assigned_by_reid: int = 0
+    # Crops whose best body match was a group in ``no_body_join``, on a visit of its own.
+    body_names_refused: int = 0
 
 
 def box_centre_distance_in_heights(a: Sequence[float], b: Sequence[float]) -> float:
@@ -444,6 +448,7 @@ def apply_batch(
     continuation_gap_sec: float = 10.0,
     continuation_max_disp: float = 1.5,
     prior_observations: Iterable[Tuple[str, datetime, Sequence[float]]] = (),
+    no_body_join: Iterable[str] = (),
 ) -> BatchResult:
     """Cluster crops into individuals and group them into sightings.
 
@@ -485,6 +490,11 @@ def apply_batch(
     otherwise the best of all individuals joins at >= ``match_threshold``.
     With the continuation lane off this is exactly the single body rule it
     replaces.
+
+    ``no_body_join``: groups a NEW visit may not join by re-identification
+    (named people, at a camera whose body names were wrong too often). The crop
+    then takes the best group outside ``no_body_join``, or starts its own. A crop
+    whose best match has a visit within ``merge_gap_sec`` still joins it.
     """
     # stream -> stationary rule (unused when stationary_streams is None).
     rules = stream_rules(stationary_streams or (), stationary_min_sec, stationary_room_streams, stationary_room_min_sec)
@@ -514,6 +524,8 @@ def apply_batch(
     blocked = 0
     by_continuation = 0
     by_reid = 0
+    held = frozenset(no_body_join)
+    names_refused = 0
     crop_stationary: Dict[str, bool] = {}
     crop_individual: Dict[str, str] = {}
     # Time-sorted (t, individual_id, box) observations: the continuation
@@ -576,6 +588,10 @@ def apply_batch(
                     by_continuation += 1
         if best_id is None:
             aid, asim = index.nearest(crop, taken)
+            if (aid in held and asim >= match_threshold
+                    and _nearest_sighting(cands.get(aid, []), crop.observed_at, merge_gap_sec) is None):
+                names_refused += 1
+                aid, asim = index.nearest(crop, taken | held)     # no other name either, not even of somebody who is on a visit now
             if aid is not None and asim >= match_threshold:
                 best_id = aid
                 by_reid += 1
@@ -666,7 +682,7 @@ def apply_batch(
         assigned_by_face=by_face, crop_stationary=crop_stationary,
         became_stationary=_mark_run_sightings(inds, individuals, cands, touched),
         crop_individual=crop_individual, face_blocked_by_cannot_link=blocked,
-        assigned_by_continuation=by_continuation, assigned_by_reid=by_reid,
+        assigned_by_continuation=by_continuation, assigned_by_reid=by_reid, body_names_refused=names_refused,
     )
 
 
@@ -1332,10 +1348,14 @@ def run_one_individuals_cycle(
             streams |= {r[0] for r in conn.execute(text("SELECT stream_id FROM vision_individuals_cursor")).fetchall()}
             # Zone head counts must be able to decay to "absent" on a quiet street.
             streams |= {s for s, zs in zones_by_stream.items() if any(z.counts_presence for z in zs)}
+        # body_checks_read None: her checks could not be read, and body_quiet is what the last good read said.
+        quiet, summary["body_checks_read"] = body_quiet_streams(engine)
+        summary["body_quiet"] = sorted(quiet)
 
         for stream_id in sorted(streams):
             try:
-                _one_stream(engine, stream_id, ts, tz, cfg, zones_by_stream.get(stream_id, []), summary)
+                _one_stream(engine, stream_id, ts, tz, cfg, zones_by_stream.get(stream_id, []), summary,
+                            body_names=stream_id not in quiet)
                 summary["streams"] += 1
             except MigrationMissing:
                 raise
@@ -1453,8 +1473,45 @@ def _row_to_crop(r) -> CropRow:
     )
 
 
+_body_quiet_unread = False      # said once, until it can be read again
+_body_quiet_last: FrozenSet[str] = frozenset()      # what the last good read said: a fault must not bring wrong names back
+
+
+def body_quiet_streams(engine) -> Tuple[FrozenSet[str], Optional[int]]:
+    """(Cameras whose names from the body alone Juniper found wrong too often (orion/vision/belief_gate.py body_quiet), checks read).
+    When her checks cannot be read: the cameras of the last good read, and None. No good read since the start: no camera."""
+    global _body_quiet_unread, _body_quiet_last
+    from sqlalchemy import text
+
+    from app.vision_belief import kept_names
+    from orion.vision.belief_gate import BODY_CHECKS_SQL, body_quiet, under_kept_names
+
+    try:
+        with engine.begin() as conn:
+            if conn.execute(text("SELECT to_regclass('vision_belief_check') IS NULL")).scalar():
+                raise LookupError("no vision_belief_check table yet")
+            rows = [dict(r._mapping) for r in conn.execute(text(BODY_CHECKS_SQL))]
+            quiet = frozenset(body_quiet(under_kept_names(rows, kept_names(conn))))
+    except Exception as exc:  # noqa: BLE001 -- her checks not being readable must not stop the matching
+        if not _body_quiet_unread:
+            logger.warning("body_quiet_not_read still_quiet=%s: %s", ",".join(sorted(_body_quiet_last)) or "none", str(exc)[:200])
+        _body_quiet_unread = True
+        return _body_quiet_last, None
+    _body_quiet_unread, _body_quiet_last = False, quiet
+    return quiet, len(rows)
+
+
+def named_people(conn, individuals: Iterable[Individual]) -> FrozenSet[str]:
+    """Ids of the groups that carry a person's name. A prop or an animal with a name is not one."""
+    from app.vision_person_model import PEOPLE_KINDS, not_a_person_names
+
+    things = not_a_person_names(conn)
+    return frozenset(i.individual_id for i in individuals if i.kind in PEOPLE_KINDS and (i.label or "").strip()
+                     and i.label.strip().casefold() not in things)
+
+
 def _one_stream(engine, stream_id: str, now: datetime, tz: ZoneInfo, cfg: IndividualsConfig,
-                zones: List[Zone], summary: dict) -> None:
+                zones: List[Zone], summary: dict, body_names: bool = True) -> None:
     from sqlalchemy import text
 
     forbidden = {z.name for z in zones if not z.embed}
@@ -1555,6 +1612,7 @@ def _one_stream(engine, stream_id: str, now: datetime, tz: ZoneInfo, cfg: Indivi
                 continuation_gap_sec=min(cfg.continuation_gap_sec, cfg.merge_gap_sec),
                 continuation_max_disp=cfg.continuation_max_disp,
                 prior_observations=prior_obs,
+                no_body_join=() if body_names else named_people(conn, individuals.values()),
             )
             logger.info("[VISION_MATCH] stream=%s face=%d continuation=%d reid=%d new=%d",
                         stream_id, batch.assigned_by_face, batch.assigned_by_continuation,
@@ -1562,6 +1620,7 @@ def _one_stream(engine, stream_id: str, now: datetime, tz: ZoneInfo, cfg: Indivi
             summary["assigned_by_continuation"] = (summary.get("assigned_by_continuation", 0)
                                                    + batch.assigned_by_continuation)
             summary["assigned_by_reid"] = summary.get("assigned_by_reid", 0) + batch.assigned_by_reid
+            summary["body_names_refused"] = summary.get("body_names_refused", 0) + batch.body_names_refused
             summary["assigned"] += batch.assigned
             summary["assigned_by_face"] = summary.get("assigned_by_face", 0) + batch.assigned_by_face
             summary["stationary_crops"] = summary.get("stationary_crops", 0) + sum(

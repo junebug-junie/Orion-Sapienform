@@ -13,10 +13,11 @@ from typing import Any, Iterable, Mapping, Sequence
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
 
+from orion.prime.found import NO_REASON
+
 PRIME_READINGS_KEY = "orion:prime:readings"
 # About 25 thoughts a day: two weeks, so a letter written late still finds its day.
 PRIME_READINGS_KEEP = 400
-NO_REASON = "no reason given"  # what apply_answer writes when Prime gave none
 _DROPPED_RE = re.compile(r"^(\S+)\s*(?:\((.*)\))?$", re.DOTALL)
 
 

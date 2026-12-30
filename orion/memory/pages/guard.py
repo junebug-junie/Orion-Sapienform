@@ -148,6 +148,8 @@ class RecordState:
     created_at: datetime | None = None
     gone_at: datetime | None = None
     corrects: bool = False
+    #: Juniper took the record back. A sentence that cites it leaves the page whole, like one that cites a removed fact.
+    taken_back: bool = False
 
     def servable_at(self, at: datetime) -> bool:
         gone = _aware(self.gone_at)
@@ -693,7 +695,8 @@ def compare(role: str, before: PageVersion, after: PageVersion, records: Mapping
         return source_refs is None or ref in source_refs
 
     def cites_removed_fact(sentence: PageSentence) -> bool:
-        return any(r.startswith(f"{PERSON_FACT_KIND}:") and not servable(r) for r in sentence.refs)
+        return any((r.startswith(f"{PERSON_FACT_KIND}:") and not servable(r)) or (r in records and records[r].taken_back)
+                   for r in sentence.refs)
 
     later = [page_sentences(v.content) for v in reversed(between)]   # newest first
 

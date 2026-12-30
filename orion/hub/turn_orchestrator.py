@@ -56,6 +56,7 @@ from orion.schemas.harness_finalize import (
     HarnessRunV1,
 )
 from orion.prime.handback import PLAY_GUEST_SOURCE, PLAY_LINE_SOURCE
+from orion.schemas.look_back_run import is_look_back_turn
 from orion.schemas.self_sense import SELF_SENSE_SESSION_ID
 from orion.schemas.pre_turn_appraisal import (
     PreTurnAppraisalOptionsV1,
@@ -1876,7 +1877,9 @@ async def _execute_unified_turn_body(
     )
 
     # The Prime read (two Redis GETs plus the tending GET, concurrent, each <= 1 s) runs alongside the situation build, not after it.
-    prime_task = asyncio.create_task(_build_prime_block(bus, settings=cfg, correlation_id=correlation_id))
+    # Left out of a look-back: it says how Prime's bets and asks did, and the question is what one act was worth.
+    prime_task = None if is_look_back_turn(turn_workflow_label(payload, utterance_origin=utterance_origin)) else asyncio.create_task(
+        _build_prime_block(bus, settings=cfg, correlation_id=correlation_id))
     situation_bundle = await _build_situation_prompt_fragment(
         session_id=session_id,
         user_message=heard_message,
@@ -1905,7 +1908,7 @@ async def _execute_unified_turn_body(
     situation_prompt_fragment = await _situation_with_game_sitting(
         situation_prompt_fragment, bus, settings=cfg, correlation_id=correlation_id
     )
-    prime_block = await prime_task
+    prime_block = await prime_task if prime_task is not None else None
     # Map builder statuses onto CockpitHopStatusV1 (no "empty" in the schema).
     situation_hop_status = str(situation_bundle.get("status") or "ok")
     if situation_hop_status == "empty":

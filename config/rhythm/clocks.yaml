@@ -722,6 +722,20 @@ clocks:
       a second row. No temporal_self_event kind is dedicated to a reminiscence
       hop.
 
+  orion-durable-runs.look_back:
+    organ: memory
+    band: 4
+    configured_sec: 86400
+    configured_from: const:LOOK_BACK_HOUR_LOCAL
+    source:
+      table: durable_admission_runs
+      time_column: created_at
+      filter_sql: "run_id LIKE 'look-back-%'"
+    notes: >
+      The daily look-back. LOOK_BACK_POLL_SEC=600 inside Denver hours 9 to 20,
+      so the clock is daily. This clock keeps rows whose run_id starts with
+      look-back-. A same-day retry (suffix -a2) is a second row.
+
   # --- band 5: character, 7 to 30 days ---
 
   orion-field-digester.plasticity_half_life:
@@ -1006,11 +1020,14 @@ exemptions:
   temporal_kind:camera_switch: "Juniper turned a camera off or on with Hub's button; event-driven, not a period loop"
   temporal_kind:name_told: "a turn carried a camera's name for somebody to Orion, once per person and visit; it rides the turn, not its own period loop"
   temporal_kind:name_correction: "Juniper said a camera's name was wrong, or took that back; event-driven, not a period loop"
+  temporal_kind:who_told: "Juniper said who somebody was that no camera could name, or took that back; event-driven, not a period loop"
   temporal_kind:camera_answer: "a camera answered a question Prime asked; it rides Prime's own thoughts, not its own period loop"
   temporal_kind:choice_sitting: "one sitting in which Orion chose what to read, test or tell Juniper; it rides each reading, curiosity run and message, not its own period loop"
   temporal_kind:understanding_version: "one new version of the standing picture; it rides each mind.understanding run, which starts after a chat turn or, with none, at most every 6 h"
   temporal_kind:feeling_transition: "shadow Feeling transition event (onset, escalation, valence_up, valence_shift, stagnation, recovered); budgeted event-driven transition on the existing temporal_self.update cadence (TEMPORAL_SELF_TICK_SEC), not its own period loop (Patch 1)"
   ORION_HECATE_PROJECT_SESSIONS_TICK_SEC: "hecate project session watchdog tick (wake/ready/heat/deadline check); active only during bounded 3-hour hecate sessions, not a continuous mind clock (spec 2026-12-16 section 5)"
   temporal_kind:pursuit_moment: "one moment of something Orion took up on purpose (opened, a choice, a pause, an ending); written when it happens, not on a period"
+  temporal_kind:way_moment: "one moment when a way is born, rewritten, or rested (not one per use); written when it happens, not on a period"
   temporal_kind:orion_want: "one act on one of Orion's wants (said, changed, dropped with dig want); written when Orion chooses, not on a period (issue #4693)"
+  temporal_kind:look_back_day: "one a day at most: Orion looked back at a few of their own acts; written when that day's look_back.daily run ends, or after its window"
   temporal_kind:wonder_sitting: "one finished wonder sitting (opening or closing); rides the curiosity tick when idle and tension exists, up to 3/day, not its own fixed period loop (docs/superpowers/specs/2026-12-25-orion-wonders-design.md)"

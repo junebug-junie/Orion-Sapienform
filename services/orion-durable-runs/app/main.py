@@ -64,6 +64,8 @@ core_pages: dict[str, Any] = {}   # slug -> app.core_page_fold.CorePageFolder wh
 _core_pages_task: asyncio.Task | None = None
 reminiscence: Any = None    # app.reminiscence_poll.ReminiscenceTicker while REMINISCENCE_ENABLED (Patch 2)
 _reminiscence_task: asyncio.Task | None = None
+look_back: Any = None    # app.look_back_poll.LookBackTicker while LOOK_BACK_ENABLED
+_look_back_task: asyncio.Task | None = None
 body_lens_cache: Any = None  # app.body_voyage.BodyLensCacheTicker while BODY_LENS_CACHE_ENABLED
 _body_lens_cache_task: asyncio.Task | None = None
 dream_day: Any = None       # app.dream_day_poll.DreamDayTicker while DREAM_DAY_ENABLED (day dream Patch 2)
@@ -916,7 +918,7 @@ def _build_personality():
 async def lifespan(app: FastAPI):
     global runner, rpc_bus, hunter, heartbeat, _sweep_task, _resume_boot_task, admission, _admission_task, _reconcile_task
     global field_notes, _field_notes_task, reminiscence, _reminiscence_task, body_lens_cache, _body_lens_cache_task, dream_day, _dream_day_task, understanding
-    global integration_clock, _integration_clock_task
+    global integration_clock, _integration_clock_task, look_back, _look_back_task
     global emergence_projector, _emergence_projector_task
     global living_memory, _living_memory_task
     global rpc_health_publisher, situation, temporal_self, personality, market, cooling_act, _cooling_act_task
@@ -1181,6 +1183,12 @@ async def lifespan(app: FastAPI):
                                                   ledger=ReminiscenceLedger(_settings.reminiscence_ledger_dir,
                                                                             _settings.reminiscence_repo_dir))
                 _reminiscence_task = asyncio.create_task(reminiscence.run_forever(_stop))
+            # Was it worth doing? One look_back.daily run a Denver day, by day. Switched off, it takes every cover away instead.
+            from app import look_back_poll
+
+            look_back = await look_back_poll.ticker_or_uncover(_settings, admission.pool, admission.submit)
+            if look_back is not None:
+                _look_back_task = asyncio.create_task(look_back.run_forever(_stop))
             if _settings.body_lens_cache_enabled:
                 from app.body_voyage import BodyLensCacheTicker
 
@@ -1404,6 +1412,8 @@ async def lifespan(app: FastAPI):
             _field_notes_task.cancel()
         if _reminiscence_task is not None:
             _reminiscence_task.cancel()
+        if _look_back_task is not None:
+            _look_back_task.cancel()
         if _body_lens_cache_task is not None:
             _body_lens_cache_task.cancel()
         if _dream_day_task is not None:
@@ -1544,6 +1554,8 @@ async def health() -> dict[str, Any]:
         "field_note_poll": field_notes.health() if field_notes is not None else None,
         # Daily reminiscence Patch 2: the last tick's decision (episode, week, run submitted or why not).
         "reminiscence_tick": reminiscence.health() if reminiscence is not None else None,
+        # The daily look-back: the last tick's decision (how many acts, how many had no facts, are the old marks covered).
+        "look_back_tick": look_back.health() if look_back is not None else None,
         # The day dream Patch 2: the last night tick's decision (day, run submitted or why not).
         "dream_day_tick": dream_day.health() if dream_day is not None else None,
         # The weekly integration measure: the last tick's decision (window asked for, already asked, or waiting).
@@ -1641,6 +1653,35 @@ async def reminiscence_plan(any_hour: bool = False) -> dict[str, Any]:
     # (five hops written and a failed run today: the first step is the cross-read)
     return {**result.as_dict(), "first_step": first,
             "first_prompt": build_prompt(req.brief, first) if req is not None and first else None}
+
+
+@app.get("/look-back/plan")
+async def look_back_plan(any_hour: bool = False) -> dict[str, Any]:
+    """Read-only: what the look-back tick would do now (``any_hour``: as if inside the window). Writes no sheet, covers nothing and
+    submits nothing. Counts and families only: a sheet's words are Orion's to read first, so they are not shown here."""
+    if look_back is None:
+        raise HTTPException(503, "the look-back is off (LOOK_BACK_ENABLED / admission)")
+    return (await look_back.tick_once(dry_run=True, ignore_window=any_hour)).as_dict()
+
+
+@app.get("/look-back/story")
+async def look_back_story(since: str, until: str) -> dict[str, Any]:
+    """Read-only: the look-back answers as lines for the "Who am I now?" text. Its one caller is Hub's sitting, and only while
+    LOOK_BACK_IN_STORY is on there (off until that trial has closed and step 9c is measured, on Juniper's own yes)."""
+    from datetime import datetime
+
+    from app.look_back_store import LookBackStore
+
+    try:
+        lo, hi = datetime.fromisoformat(since), datetime.fromisoformat(until)
+        if lo.tzinfo is None or hi.tzinfo is None:
+            raise ValueError("no time zone")
+    except ValueError as exc:
+        raise HTTPException(422, f"since and until are ISO times with a zone: {exc}") from exc
+    try:
+        return {"lines": await asyncio.to_thread(LookBackStore(_settings.look_back_ledger_dir).story_lines, lo, hi)}
+    except (OSError, ValueError) as exc:
+        raise HTTPException(503, f"the look-back answers could not be read: {type(exc).__name__}") from exc
 
 
 @app.get("/dream-day/plan")
@@ -2259,7 +2300,7 @@ async def working_context(at: Optional[str] = None, limit: int = 50):
 
 
 @app.get("/temporal-self/catch-up")
-async def temporal_self_catch_up(run_ref: Optional[str] = None):
+async def temporal_self_catch_up(run_ref: Optional[str] = None, knows: Optional[str] = None):
     """Prime's catch-up (docs/superpowers/specs/2026-12-11-prime-wake-nod-design.md): the finished episodes Prime has
     not been shown, oldest lived first, at most CATCHUP_FRAME_BEATS (12), with the gaps between them and what Orion's
     senses recorded there (orion/temporal_self/catchup.py). Beside GET /temporal-self/now, which it does not change.
@@ -2267,29 +2308,32 @@ async def temporal_self_catch_up(run_ref: Optional[str] = None):
     Without ``run_ref`` this only looks: nothing is stored, ``shown_id`` is null. With it (a thought is about to show
     these) one ``experience_shown`` row holds the listed ids under reader key ``prime_catchup``; POST
     /temporal-self/now/use with its ``shown_id`` closes it, and only a closed row marks its episodes read. It never
-    moves Prime's glance cursor. The first call ever writes the floor: nothing stored before it is offered."""
+    moves Prime's glance cursor. The first call ever writes the floor: nothing stored before it is offered. ``knows``: the
+    newer kinds this reader can read (ASKED_FOR_KINDS); any other of them is held back and stays unread."""
     from datetime import datetime, timedelta, timezone
     from uuid import uuid4
 
     from orion.schemas.temporal_self import CATCHUP_READER_KEY
     from orion.temporal_self.catchup import (
-        EPISODE_KINDS,
         SENSING_KINDS,
         SPLIT_KIND,
         build_catchup,
         gap_spans,
+        kinds_for,
         plan_stretch,
     )
+
+    kinds = kinds_for(knows)
 
     store = _now_store()
     as_of = datetime.now(timezone.utc) - timedelta(seconds=NOW_COMMIT_MARGIN_SEC)
     floor = await _now_read(store.catchup_floor(as_of))
     lo = max(floor.astimezone(timezone.utc), as_of - timedelta(days=NOW_MAX_LOOKBACK_DAYS))
-    rows, lived_shown = await _now_read(store.catchup_rows(lo=lo, as_of=as_of, kinds=EPISODE_KINDS))
+    rows, lived_shown = await _now_read(store.catchup_rows(lo=lo, as_of=as_of, kinds=kinds))
     plan = plan_stretch(rows, lived_shown=lived_shown)
     ids = [str(r["event_id"]) for r in plan.frame]
     full = {str(r["event_id"]): r for r in await _now_read(store.by_id(ids, own_kinds=()))} if ids else {}
-    counts = await _now_read(store.catchup_gaps(gap_spans(plan, as_of), lo=lo, as_of=as_of, episode_kinds=EPISODE_KINDS,
+    counts = await _now_read(store.catchup_gaps(gap_spans(plan, as_of), lo=lo, as_of=as_of, episode_kinds=kinds,
                                                 sensing_kinds=SENSING_KINDS, split_kind=SPLIT_KIND))
     run = (run_ref or "").strip()[:300]
     shown_id = uuid4().hex if run and ids else None
@@ -2627,7 +2671,9 @@ async def act_by_id(act_id: str):
     """One act ledger row (grammar_acts) by id, or 404. Read-only. The resolver for reference kind
     ``act`` (orion/refs.py), shared by Prime (before it sends) and ``orion.dig act <id>``. On a
     curiosity-replica act some fields are covered (``_blind_replica_act``), and a replica plan act is a 404,
-    as it is absent from the view ``orion_scope.grammar_acts``."""
+    as it is absent from the view ``orion_scope.grammar_acts``. While Orion is looking back at an act, the marks code gave it
+    are covered (app/look_back_marks.py), here and in that view."""
+    from app import look_back_marks
     from orion.grammar.act_links import BLIND_GATE_REPLICA_PLAN_PREFIX
     from orion.refs import KINDS
 
@@ -2639,7 +2685,10 @@ async def act_by_id(act_id: str):
         row = await (await conn.execute(ACT_BY_ID_SQL, {"a": act_id})).fetchone()
     if row is None or str(row.get("object_ref") or "").startswith(BLIND_GATE_REPLICA_PLAN_PREFIX):
         raise HTTPException(404, f"act {act_id} is not on the act ledger, or is not shown while a blind test is open")
-    return {k: (v.isoformat() if hasattr(v, "isoformat") else v) for k, v in _blind_replica_act(dict(row)).items()}
+    shown = _blind_replica_act(dict(row))
+    if _settings.look_back_enabled and await look_back_marks.is_covered(_checkpointer_cm, act_id):
+        shown = look_back_marks.covered_row(shown)
+    return {k: (v.isoformat() if hasattr(v, "isoformat") else v) for k, v in shown.items()}
 
 
 @app.get("/wants/{want_id}/story")
@@ -2898,7 +2947,11 @@ async def body_map_preview(pr_number: int):
     from app.body_map_pool import for_hub
     from app.pr_review_brief_preview import preview_pr, publish_atlas_env
 
-    publish_atlas_env(_settings.falkordb_uri, _settings.falkordb_bus_graph)
+    publish_atlas_env(
+        _settings.falkordb_uri,
+        _settings.falkordb_bus_graph,
+        getattr(_settings, "orion_mesh_edge_pg_dsn", ""),
+    )
     result = await for_hub(
         preview_pr, pr_number, repo=_settings.field_note_github_repo, root=_settings.review_brief_now_root,
         enabled=_settings.review_brief_enabled)

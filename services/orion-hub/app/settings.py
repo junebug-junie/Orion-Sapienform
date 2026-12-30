@@ -1254,6 +1254,18 @@ class Settings(BaseSettings):
     HUB_CURIOSITY_ASK_JUNIPER_ENABLED: bool = Field(
         default=True, alias="HUB_CURIOSITY_ASK_JUNIPER_ENABLED"
     )
+    # Orion learns Juniper by guessing (docs/superpowers/specs/2026-12-29-orion-learns-juniper-by-guessing-design.md).
+    # An answered question card becomes one episode_memory row with her exact words (orion/memory/episode/card_answer.py).
+    # Off = answers stay on the card only; the pass after it is on again picks them up.
+    HUB_ASK_ANSWER_MEMORY_ENABLED: bool = Field(default=True, alias="HUB_ASK_ANSWER_MEMORY_ENABLED")
+    # A run that asks may write down what it thinks she will say; a second call to the same model, without Orion's
+    # memories, guesses too; she taps the closer one after answering (scripts/juniper_guess.py). Off = no guess is asked
+    # for, stored or shown, here or on the page of past questions, and no model is called. Rows stay, and so do the memory,
+    # "Correct this" and "Forget this".
+    HUB_JUNIPER_GUESS_ENABLED: bool = Field(default=True, alias="HUB_JUNIPER_GUESS_ENABLED")
+    # "Forget this" keeps one-way marks of her words, so a copy of them is still kept off GitHub, and of the question, so it is not
+    # asked again (scripts/taken_back.py). Off = Forget keeps no marks, and no check asks any that are there.
+    HUB_TAKEN_BACK_MARKS_ENABLED: bool = Field(default=True, alias="HUB_TAKEN_BACK_MARKS_ENABLED")
     # Reveries that ask (2026-11-18 spec, Patch 1): orion-thought's reverie may queue its question
     # (invocation_context "reverie": origin forced self, never replaces a pending focus) at most this
     # many times in a rolling 24 h. 0 = refused. Same key and meaning as orion-thought's own cap (it
@@ -1435,6 +1447,10 @@ class Settings(BaseSettings):
     HUB_CURIOSITY_SELF_NOW_ENABLED: bool = Field(
         default=True, alias="HUB_CURIOSITY_SELF_NOW_ENABLED"
     )
+    # The look-back answers ("was it worth doing?", docs/superpowers/specs/2026-12-24-ask-orion-was-it-worth-doing-design.md) as
+    # dated lines in the self.now text. OFF. It may be switched on only after the "Who am I now?" trial has closed AND its step 9c
+    # is measured, with Juniper's own yes to this switch: a new source in the text would change what both of them measure.
+    LOOK_BACK_IN_STORY: bool = Field(default=False, alias="LOOK_BACK_IN_STORY")
     # Wonder sittings (docs/superpowers/specs/2026-12-25-orion-wonders-design.md).
     # Off parks the line. The tick still waits until one want has gone the whole way.
     HUB_CURIOSITY_WONDER_ENABLED: bool = Field(
@@ -2260,8 +2276,9 @@ class Settings(BaseSettings):
     # False restores judge-before-display for every turn.
     HUB_UNIFIED_DRAFT_FIRST_ENABLED: bool = Field(default=True, alias="HUB_UNIFIED_DRAFT_FIRST_ENABLED")
     # The thin turn: Orion answers in seconds first (docs/superpowers/specs/2026-12-25-car-low-latency-chat-design.md).
-    # Both are off because, on Orion's own labelled turns, the live stance caught 0 of 8 waits and 4 of 7 refusals. A
-    # switch goes on when that check and its own surface's attended check pass. Off: the turn runs as Orion mode.
+    # Both are off: a reply takes about 25 s, and half of the short-only turns should have looked something up first
+    # (docs/superpowers/specs/2026-12-29-fluid-main-model-test.md). A switch goes on when that test and its own surface's
+    # attended check pass. Off: the turn runs as Orion mode.
     HUB_THIN_TURN_CAR_ENABLED: bool = Field(default=False, alias="HUB_THIN_TURN_CAR_ENABLED")
     HUB_THIN_TURN_DESK_ENABLED: bool = Field(default=False, alias="HUB_THIN_TURN_DESK_ENABLED")
     ORION_HARNESS_GOVERNOR_ENABLED: bool = Field(default=True, alias="ORION_HARNESS_GOVERNOR_ENABLED")
@@ -2759,6 +2776,11 @@ class Settings(BaseSettings):
     # Deprecated aliases (read by legacy env only)
     MEMORY_GRAPH_SUGGEST_FALLBACK_ROUTE: str = Field(default="brain", alias="MEMORY_GRAPH_SUGGEST_FALLBACK_ROUTE")
     MEMORY_GRAPH_SUGGEST_ENABLE_FALLBACK: bool = Field(default=True, alias="MEMORY_GRAPH_SUGGEST_ENABLE_FALLBACK")
+
+    # Emergence locked door (Swing 2, docs/superpowers/specs/2026-12-28-emergence-graph-and-locked-door-design.md).
+    # Kill switch: false refuses knocks, approvals, and invitations cleanly (503).
+    ORION_EMERGENCE_DOOR_ENABLED: bool = Field(default=True, alias="ORION_EMERGENCE_DOOR_ENABLED")
+    ORION_EMERGENCE_UNLOCK_TTL_HOURS: int = Field(default=72, ge=1, le=720, alias="ORION_EMERGENCE_UNLOCK_TTL_HOURS")
 
     @property
     def recall_service_url(self) -> str:

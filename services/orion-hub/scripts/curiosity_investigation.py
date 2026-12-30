@@ -1194,6 +1194,16 @@ def charter_file_path(*, module_file: str, repo_root: str = "", app_root: str = 
             return candidate
     return candidates[0]
 
+def _juniper_guess_enabled() -> bool:
+    try:
+        from scripts import juniper_guess
+
+        return juniper_guess.enabled()
+    except Exception as exc:  # noqa: BLE001 -- the guesses are an extra: without them the run and her answers go on
+        logger.error("juniper_guess_not_loaded err=%s", type(exc).__name__)
+        return False
+
+
 class CuriosityInvestigation:
     """Tick loop. Mirrors `EndogenousOutreach`'s lifecycle exactly."""
 
@@ -1305,6 +1315,8 @@ class CuriosityInvestigation:
         # Evolving self Patch 1 (self.now). Off for bare constructions (tests); settings ship it on
         # (HUB_CURIOSITY_SELF_NOW_ENABLED). Off parks self.now: it is never picked.
         self_now_enabled: bool = False,
+        # LOOK_BACK_IN_STORY: the look-back answers in the self.now text. Off until its trial has closed and step 9c is measured.
+        look_back_in_story: bool = False,
         wonder_enabled: bool = False,
         wonder_daily_cap: int = 3,
         wonder_min_cooldown_sec: float = 14400.0,
@@ -1547,6 +1559,7 @@ class CuriosityInvestigation:
         self.self_pinned_floor_days = float(self_pinned_floor_days)
         self.voice_mirror_enabled = bool(voice_mirror_enabled)
         self.self_now_enabled = bool(self_now_enabled)
+        self.look_back_in_story = bool(look_back_in_story)
         self.wonder_enabled = bool(wonder_enabled)
         self.wonder_daily_cap = int(wonder_daily_cap)
         self.wonder_min_cooldown_sec = float(wonder_min_cooldown_sec)
@@ -1712,6 +1725,8 @@ class CuriosityInvestigation:
                 except (asyncio.CancelledError, Exception):  # noqa: BLE001
                     pass
                 setattr(self, attr, None)
+        for task in list(self.__dict__.get("_stranger_tasks", {}).values()):
+            task.cancel()      # the card stays waiting for its second guess, and the next kickoff asks again
         for task in self._turn_tasks:
             task.cancel()
         await asyncio.gather(*self._turn_tasks, return_exceptions=True)
@@ -2311,15 +2326,77 @@ class CuriosityInvestigation:
         if not run_id or pool is None:
             return ()
         try:
-            from scripts.curiosity_ask_juniper import runs_without_a_card, take_answers
+            from scripts.curiosity_ask_juniper import remember_card_answers, runs_without_a_card, take_answers
 
+            await remember_card_answers(pool)  # an answer whose memory was not written when she gave it
             if self.ask_juniper_enabled:
                 for missed in await runs_without_a_card(pool):
                     await self._ask_juniper(missed)
-            return tuple(await take_answers(pool, run_id=run_id))
+            taken = await take_answers(pool, run_id=run_id)
         except Exception as exc:  # noqa: BLE001 -- the run goes on without them; they stay unclaimed
             logger.warning("curiosity_juniper_answers_failed run=%s err=%s", run_id, type(exc).__name__)
             return ()
+        return tuple(await self._with_juniper_guesses(pool, taken, run_id))
+
+    async def _with_juniper_guesses(self, pool: Any, taken: list, run_id: str) -> list:
+        """The answers with Orion's guess and her tap beside each, and any she tapped or corrected since a run saw them.
+        Never raises: without it the run still gets her answers."""
+        if not _juniper_guess_enabled():
+            return taken
+        try:
+            from scripts import juniper_guess as jg
+
+            for card in await jg.cards_waiting_for_a_stranger(pool):  # Hub went away before the second guess was made
+                self._schedule_stranger(card)
+            await jg.check_again(pool, self._reader)    # a tap whose check failed, say while the graph was away
+            news = await jg.take_news(pool, run_id=run_id)
+            try:
+                return await jg.add_guesses(pool, [*taken, *news])
+            except Exception:
+                await jg.release_news(pool, run_id=run_id)
+                raise
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("curiosity_juniper_guesses_failed run=%s err=%s", run_id, type(exc).__name__)
+            return taken
+
+    def _schedule_stranger(self, card: dict) -> None:
+        """The second guess, with only the card's words. In the background: it may wait for a GPU, and may be asked again to get the
+        model that made Orion's guess. The route says nothing about the model: ``agent`` has four seats and three models."""
+        from scripts import juniper_guess as jg
+
+        ask_id, tasks = str(card["ask_id"]), self.__dict__.setdefault("_stranger_tasks", {})
+        if ask_id in tasks:
+            return
+
+        async def run() -> None:
+            try:
+                await jg.ask_the_stranger(
+                    self._pool_provider(), self._bus, card, route=self.llm_route or "agent", source=self._source_ref,
+                    request_channel=self.cortex_request_channel, result_prefix=self.cortex_result_prefix)
+            except Exception as exc:  # noqa: BLE001 -- the card stands without it; the next kickoff tries again
+                logger.warning("juniper_guess_stranger_failed ask_id=%s err=%s", ask_id, type(exc).__name__)
+            finally:
+                tasks.pop(ask_id, None)
+
+        tasks[ask_id] = asyncio.create_task(run())
+
+    async def _keep_what_orion_took(self, run_id: str) -> None:
+        """The one line a run may leave about an answer of hers it was shown. Never raises."""
+        pool = self._pool_provider()
+        if not run_id or pool is None or getattr(self, "_reader", None) is None:
+            return
+        try:
+            from orion.curiosity.ask_juniper import parse_took, took_cypher
+            from scripts import juniper_guess as jg
+
+            if not jg.enabled() or not await jg.shown_to_run(pool, run_id=run_id):
+                return
+            rows = await asyncio.to_thread(self._reader.query, took_cypher(run_id))
+            took = parse_took(rows[0]) if rows else None
+            if took is not None:
+                await jg.keep_what_was_taken(pool, run_id=run_id, ask_id=took[0], line=took[1])
+        except Exception as exc:  # noqa: BLE001 -- the run's own result stands
+            logger.warning("curiosity_juniper_took_failed run=%s err=%s", run_id, type(exc).__name__)
 
     async def _juniper_cards(self, shown: Sequence[Any]) -> tuple:
         """Ids and statuses of Orion's own recent cards, so an answer shown once can be looked up later. Never raises."""
@@ -2343,8 +2420,13 @@ class CuriosityInvestigation:
             from scripts.curiosity_ask_juniper import confirm_answers
 
             await confirm_answers(pool, run_id=run_id)
+            if _juniper_guess_enabled():
+                from scripts import juniper_guess
+
+                await juniper_guess.confirm_news(pool, run_id=run_id)
         except Exception as exc:  # noqa: BLE001 -- unconfirmed: offered again after a day
             logger.warning("curiosity_juniper_answers_confirm_failed run=%s err=%s", run_id, type(exc).__name__)
+        await self._keep_what_orion_took(run_id)
 
     async def _release_juniper_answers(self, run_id: str) -> None:
         pool = self._pool_provider()
@@ -2354,6 +2436,10 @@ class CuriosityInvestigation:
             from scripts.curiosity_ask_juniper import release_answers
 
             await release_answers(pool, run_id=run_id)
+            if _juniper_guess_enabled():
+                from scripts import juniper_guess
+
+                await juniper_guess.release_news(pool, run_id=run_id)
         except Exception as exc:  # noqa: BLE001
             logger.warning("curiosity_juniper_answers_release_failed run=%s err=%s", run_id, type(exc).__name__)
 
@@ -2365,7 +2451,7 @@ class CuriosityInvestigation:
         try:
             from orion.curiosity.ask_juniper import ask_cypher, parse_ask
             from orion.curiosity.focus import REVERIE_CORRELATION_PREFIX, is_reverie_focus
-            from scripts.curiosity_ask_juniper import note_missing_outcome, open_card
+            from scripts.curiosity_ask_juniper import ask_id_for, note_missing_outcome, open_card
 
             focus = (await read_focus_for_runs(pool, [run_id])).get(run_id)
             if focus is None or not is_reverie_focus(focus):
@@ -2375,8 +2461,15 @@ class CuriosityInvestigation:
                 await note_missing_outcome(pool, run_id=run_id)
                 return
             question_id = str(focus.chat_correlation_id or "")[len(REVERIE_CORRELATION_PREFIX):]
-            await open_card(pool, run_id=run_id, ask=parse_ask(rows[0]),
-                            refs=[f"reverie_question:{question_id}", f"curiosity_focus:{focus.focus_id}"])
+            ask, guessing = parse_ask(rows[0]), _juniper_guess_enabled()
+            if guessing and str(rows[0].get("ask_guess") or "").strip() and not ask.guess:
+                logger.info("juniper_guess_dropped run=%s reason=not_in_the_agreed_form", run_id)
+            guessed = guessing and bool(ask.guess)
+            asked = await open_card(pool, run_id=run_id, ask=ask, **({"with_guess": True} if guessed else {}),
+                                    refs=[f"reverie_question:{question_id}", f"curiosity_focus:{focus.focus_id}"])
+            if asked == "asked" and guessed:
+                self._schedule_stranger({"ask_id": ask_id_for(run_id), "question": ask.question, "why": ask.why,
+                                         "found": ask.found})
         except Exception as exc:  # noqa: BLE001 -- the run's own result stands
             logger.warning("curiosity_ask_juniper_failed run=%s err=%s", run_id, type(exc).__name__)
 
@@ -3589,6 +3682,7 @@ class CuriosityInvestigation:
             juniper_answers=juniper_answers,
             juniper_cards=await self._juniper_cards(juniper_answers),
             ask_juniper_enabled=self.ask_juniper_enabled,
+            juniper_guess_enabled=_juniper_guess_enabled(),
             now=now_read,
             prior_finding_bets=await self._read_prior_finding_bets(view),
             readable_tables=await self._read_readable_tables(),
@@ -4953,6 +5047,14 @@ class CuriosityInvestigation:
         logger.info("curiosity_self_now_skipped reason=%s", reason)
         return others
 
+    async def _looked_back_lines(self, since: datetime, until: datetime) -> list[dict[str, Any]]:
+        """The look-back answers between two times, from orion-durable-runs, which holds them. A failed read is said in the text."""
+        root = str(self.durable_runs_url or "").strip().rstrip("/")
+        async with httpx.AsyncClient(timeout=10.0) as client:
+            resp = await client.get(f"{root}/look-back/story", params={"since": since.isoformat(), "until": until.isoformat()})
+        resp.raise_for_status()
+        return list(resp.json()["lines"])
+
     async def _self_now_sit(
         self, picked, *, now: datetime, run_id: str, correlation_id: str, done_today: int
     ) -> Optional[str]:
@@ -4968,7 +5070,8 @@ class CuriosityInvestigation:
                 if since is None:
                     raise RuntimeError("no letter to start from")
                 story, not_held = await gather_self_now(
-                    conn.fetch, now=now, since=since, first_story=last is None, charter_file=self._charter_file_path())
+                    conn.fetch, now=now, since=since, first_story=last is None, charter_file=self._charter_file_path(),
+                    looked_back=self._looked_back_lines if self.look_back_in_story else None)
                 if not_held is None:
                     await conn.execute(INSERT_SITTING_START_SQL, *start_args(run_id=run_id, started_at=now, story=story))
         except Exception as exc:  # noqa: BLE001 -- a crash here must not block the family

@@ -168,6 +168,14 @@ def _build_kind_specs() -> dict[str, KindSpec]:
             storage_kind="postgres",
         ),
         KindSpec(
+            "emergence_unlock",
+            "emergence_unlock",
+            "unlock_id",
+            False,
+            "Juniper-approved scoped emergence locked-door unlock (sanitized snapshot; wakes a waiting pursuit via record:emergence_unlock:<id>)",
+            storage_kind="postgres",
+        ),
+        KindSpec(
             "prime_concern",
             None,
             None,

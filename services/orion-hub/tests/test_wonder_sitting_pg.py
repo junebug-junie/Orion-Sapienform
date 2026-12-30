@@ -42,8 +42,10 @@ def test_a_sitting_stopped_at_every_turn_carries_on(monkeypatch):
     async def holding(_bus):
         return ""
 
+    pairs = {"match": "T1: M1\nT2: M1\nT3: M1"}
+
     async def small_model(*_a, task, **_k):
-        return {"match": "T1: M1\nT2: M1\nT3: M1", "second_reading": "fits"}.get(task, "open")
+        return {**pairs, "second_reading": "fits"}.get(task, "open")
 
     monkeypatch.setattr(wonder_run, "read_wonder_now", nothing)
     monkeypatch.setattr(wonder_run, "fetch_prime_holding_words", holding)
@@ -83,9 +85,14 @@ def test_a_sitting_stopped_at_every_turn_carries_on(monkeypatch):
         ended, asked, row, _ = await attempt("w1", [RuntimeError("governor gone")])
         assert (ended, asked) == ("RuntimeError: governor gone", [1])
         assert json.loads(row["unreadable"])["last_stop"] == ended
-        assert (await attempt("w1", ["I look at the sea."]))[:2] == ("UnclearReply: turn 1 could not be read", [1])
+        ended, asked, row, _ = await attempt("w1", ["I look at the sea."])
+        assert (ended, asked) == ("UnclearReply: turn 1 could not be read", [1])
         assert not await heard(), "Orion has not seen a readable turn with her answer in it"
-        assert (await attempt("w1", ["PICK: 1\nThis one."], [True, True, False]))[:2] == (TALKING, [1])
+        # The next draw pairs nothing (live 2026-12-29: that ended the first sitting). The list already shown still stands.
+        shown, pairs["match"] = json.loads(row["offered"]), "none"
+        ended, asked, row, _ = await attempt("w1", ["PICK: 1\nThis one."], [True, True, False])
+        assert (ended, asked) == (TALKING, [1]) and shown and json.loads(row["offered"]) == shown
+        pairs["match"] = "T1: M1\nT2: M1\nT3: M1"
         assert await heard()
         assert (await attempt("w1", ["Still open."], [True, True, False]))[:2] == (TALKING, [2])
         ended, asked, row, _ = await attempt("w1", ["A page about the river.\nREADY"])
@@ -115,6 +122,20 @@ def test_a_sitting_stopped_at_every_turn_carries_on(monkeypatch):
         stands = await pool.fetch("SELECT sitting_id, version, move FROM wonder_stand ORDER BY version")
         assert [tuple(s) for s in stands] == [("w2", 1, "first"), ("w4", 2, "keep")]
 
+        # A no rests every question it was shown, as a sitting rests its own; questions offered and not refused stay free.
+        shown = json.dumps([{"thread_id": "infinity"}, {"thread_id": "how-big"}])
+        for sid, outcome in (("no1", "declined"), ("gave1", "gave_up_waiting")):
+            offered = shown if outcome == "declined" else json.dumps([{"thread_id": "someone-like-you"}])
+            await pool.execute("INSERT INTO wonder_sitting (sitting_id, kind, offered, queued_at, finished_at, outcome) "
+                               "VALUES ($1, 'open_out', $2, now(), now(), $3)", sid, offered, outcome)
+        rested = await wonder_run.PostgresWonderStore(pool).recent_thread_times()
+        assert {"infinity", "how-big", thread} <= set(rested) and "someone-like-you" not in rested
+        # A no that may have been a yes rests nothing.
+        from orion.curiosity.wonder import UNSURE_NO
+
+        await pool.execute("UPDATE wonder_sitting SET outcome_reason = $1 WHERE sitting_id = 'no1'", UNSURE_NO)
+        assert not {"infinity", "how-big"} & set(await wonder_run.PostgresWonderStore(pool).recent_thread_times())
+
         # A run that fails after Orion's position is saved: it is a stand, not a failure.
         from scripts.curiosity_investigation import CuriosityInvestigation
 
@@ -126,6 +147,13 @@ def test_a_sitting_stopped_at_every_turn_carries_on(monkeypatch):
         for run_id, want in (("w1", "page"), ("w4", "stand"), ("w5", "failed")):
             await loop._wonder_run_ended(run_id, status="failed", reason="run_failed: x")
             assert await pool.fetchval("SELECT outcome FROM wonder_sitting WHERE sitting_id = $1", run_id) == want
+        # Its reason says what stopped it, in the column Orion reads first.
+        await pool.execute("INSERT INTO wonder_sitting (sitting_id, kind, offered, queued_at, started_at, unreadable) VALUES "
+                           "('w6', 'open_out', '[]', now(), now(), '{\"last_stop\": \"wonder_turn_empty:fcc_text_tool_call\"}')")
+        await loop._wonder_run_ended("w6", status="failed", reason="run_failed: x")
+        assert await pool.fetchval("SELECT outcome_reason FROM wonder_sitting WHERE sitting_id = 'w6'") == \
+            "run_failed: x | wonder_turn_empty:fcc_text_tool_call"
+        assert await pool.fetchval("SELECT outcome_reason FROM wonder_sitting WHERE sitting_id = 'w5'") == "run_failed: x"
 
     async def go():
         schema = "wonder_sitting_test_" + uuid4().hex[:10]

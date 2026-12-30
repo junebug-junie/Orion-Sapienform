@@ -33,8 +33,6 @@ from orion.autonomy.repository import (
 from orion.core.schemas.reasoning_io import ReasoningWriteContextV1, ReasoningWriteRequestV1
 from orion.core.schemas.reasoning_summary import ReasoningSummaryRequestV1, ReasoningSummaryV1
 from orion.reasoning import InMemoryReasoningRepository, ReasoningSummaryCompiler
-from orion.cognition.thin_turn_hold import held_for_thin_turn
-from orion.llm.routes import is_thin_turn_route
 from orion.schemas.attention_frame import AttentionFrameV1
 from orion.schemas.chat_stance import ChatStanceBrief
 from orion.thought.stance_quality import EMERGENCE_HAZARD, EMERGENCE_PRIORITY
@@ -407,14 +405,6 @@ def _unified_beliefs_for_stance(ctx: Dict[str, Any]) -> UnifiedRelationalBeliefS
     return beliefs
 
 
-async def _write_belief_log(ctx: Dict[str, Any], **row: Any) -> None:
-    """One row off the event loop. A thin turn's waits until Hub has answered with that stance."""
-    session_id = ctx.get("session_id")
-    if not held_for_thin_turn(ctx, "belief_log", lambda kept, _bus: asyncio.to_thread(
-            publish_chat_stance_belief_log_sync, ctx={"correlation_id": kept.correlation_id, "session_id": session_id}, **row)):
-        await asyncio.to_thread(publish_chat_stance_belief_log_sync, ctx=ctx, **row)
-
-
 async def _publish_chat_stance_belief(ctx: Dict[str, Any], beliefs: UnifiedRelationalBeliefSetV1 | None) -> None:
     """Durable per-turn behavioral fact (self-model rebuild arc, 2026-09-05):
     beliefs used to be computed every turn and thrown away. Now logged for
@@ -436,8 +426,9 @@ async def _publish_chat_stance_belief(ctx: Dict[str, Any], beliefs: UnifiedRelat
         from app.pcr_chat_memory import _extract_turn_change_appraisal
 
         appraisal = _extract_turn_change_appraisal(ctx) or {}
-        await _write_belief_log(
-            ctx,
+        await asyncio.to_thread(
+            publish_chat_stance_belief_log_sync,
+            ctx=ctx,
             anchors=beliefs.anchors,
             degraded_producers=beliefs.degraded_producers,
             lineage=beliefs.lineage,
@@ -523,8 +514,9 @@ async def publish_chat_stance_classification(
         getattr(brief, "needs_self_model_check", False)
     )
     try:
-        await _write_belief_log(
-            ctx,
+        await asyncio.to_thread(
+            publish_chat_stance_belief_log_sync,
+            ctx=ctx,
             anchors=None,
             degraded_producers=None,
             lineage=None,
@@ -919,6 +911,22 @@ LIVED_TRACE_CTX_KEY = "orion_lived_trace"
 LIVED_FULL_CTX_KEY = "orion_lived_full"
 
 
+def _positions(ctx: Dict[str, Any]) -> Dict[str, Any]:
+    """This turn's positions that are *mine*, or {} while they may not leave the sittings (orion/curiosity/wonder_mine.py)."""
+    from orion.curiosity.wonder_mine import positions_open
+    from orion.curiosity.wonder_shown import POSITIONS_CTX_KEY, read_failed_payload
+
+    if not positions_open():
+        return {}
+    if not isinstance(ctx.get(POSITIONS_CTX_KEY), dict):
+        from app.substrate_felt_state_reader import hydrate_felt_state_ctx
+
+        hydrate_felt_state_ctx(ctx, lanes=(POSITIONS_CTX_KEY,))
+        if not isinstance(ctx.get(POSITIONS_CTX_KEY), dict):  # the reader is off, or has no database
+            ctx[POSITIONS_CTX_KEY] = read_failed_payload("not_read")
+    return ctx[POSITIONS_CTX_KEY]
+
+
 def _strip_lived_answer_lines(lines: list[str]) -> list[str]:
     return [line for line in lines if not str(line).startswith(LIVED_MARKER_PREFIX)]
 
@@ -1012,6 +1020,11 @@ def apply_lived_self_to_ctx(ctx: Dict[str, Any]) -> bool:
             ctx[LIVED_ANSWERS_CTX_KEY] = []
     raw = ctx.get(LIVED_ANSWERS_CTX_KEY)
     answers = [row for row in raw if isinstance(row, dict)] if isinstance(raw, list) else []
+    positions = _positions(ctx)
+    if positions.get("stepped_back"):
+        # Out of ctx too, so the relevance pick can not bring one back as the full answer. The stored rows stay.
+        answers = [a for a in answers if a.get("question_id") not in positions["stepped_back"]]
+        ctx[LIVED_ANSWERS_CTX_KEY] = answers
     current = ctx.get("orion_identity_summary")
     if isinstance(current, list):
         stripped = _strip_lived_answer_lines([str(v) for v in current])
@@ -1058,6 +1071,10 @@ def apply_lived_self_to_ctx(ctx: Dict[str, Any]) -> bool:
     }
     if reason == "read_failed":
         ctx[LIVED_TRACE_CTX_KEY]["read_error"] = str(ctx.get(LIVED_ANSWERS_READ_ERROR_KEY) or "unknown")
+    if positions:
+        from orion.curiosity.wonder_shown import positions_trace
+
+        ctx[LIVED_TRACE_CTX_KEY]["positions"] = positions_trace(positions)
     return bool(gists)
 
 
@@ -2906,7 +2923,8 @@ async def build_chat_stance_inputs(ctx: Dict[str, Any]) -> Dict[str, Any]:
         # Orion's 7 short lived answers, the same lines WHO YOU ARE shows; stance_react.j2 renders
         # them as their own block. Never the full answer: the relevance pick runs after the stance
         # step (spec 2026-12-02, section 5, Juniper's answer to missing question 4).
-        "lived_gists": lived_gist_lines(ctx.get(LIVED_GISTS_CTX_KEY) or []),
+        # Then the positions Orion holds as theirs, when those may be shown here.
+        "lived_gists": lived_gist_lines(ctx.get(LIVED_GISTS_CTX_KEY) or []) + list(_positions(ctx).get("lines") or []),
     }
     # memory_graph disposition hints (inputs["memory_graph"]) removed
     # 2026-07-22: both producers (fetch_chat_stance_memory_graph_hints's
@@ -3004,9 +3022,7 @@ async def build_chat_stance_inputs(ctx: Dict[str, Any]) -> Dict[str, Any]:
             # Outside the frame-build block above: a bug in a writer must not
             # pop the (already-successful) chat_attention_frame/_debug ctx keys.
             leg = str(ctx.get("verb") or "").strip() or None
-            if not held_for_thin_turn(ctx, "attention", lambda kept, _bus: _write_attention(
-                    attention_frame.model_copy(update={"correlation_id": kept.correlation_id}), leg)):
-                await _write_attention(attention_frame, leg)
+            await _write_attention(attention_frame, leg)
 
     _inject_prior_stance_to_inputs(ctx, inputs)
     continuity_digest = ctx.get("continuity_digest")
@@ -3031,8 +3047,7 @@ async def build_chat_stance_inputs(ctx: Dict[str, Any]) -> Dict[str, Any]:
     ctx["chat_situation_summary"] = situation
     ctx["chat_mutation_cognition_context"] = mutation_cognition
     try:
-        # It starts and stores a reflection of Orion's own. A thin turn has seconds, and its stance may be thrown away.
-        ctx["chat_endogenous_runtime"] = None if is_thin_turn_route(ctx.get("llm_route")) else runtime_service().maybe_invoke(
+        ctx["chat_endogenous_runtime"] = runtime_service().maybe_invoke(
             ctx=ctx,
             reasoning_summary=reasoning["summary"],
             reflective=reflective,

@@ -11,8 +11,6 @@ CockpitStageV1 = Literal[
     "ingress",
     "pre_turn_appraisal",
     "association",
-    # Which path answers: a short reply, a short reply with a deeper one behind it, or the unified turn (orion/hub/turn_depth.py).
-    "turn_depth",
     "thought_rpc",
     "mind_enrichment",
     "stance_inputs",

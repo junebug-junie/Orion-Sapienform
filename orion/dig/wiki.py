@@ -100,6 +100,15 @@ USAGE = (
     "            you used that skill page in this turn, as it is now or in version n, and it worked again\n"
     "       wiki find <words>\n"
     "            pages that share a word, skills first\n"
+    '       wiki way <slug> --when "<what the spot looks like>" --try "<what to do>" --because "<why>"\n'
+    "            --topic thing|question|making|how-i-am [--at <ref>] [--shape <shape>] [--unless ...] [--from ...]\n"
+    "            what to do in a kind of spot. It can be offered back to you, only with --at (such as pr:6014) or\n"
+    "            --shape, and never with the topic how-i-am. A skill page is steps for a task: you find it by search,\n"
+    "            and it shows as a reminder only when `wiki about` ties it, or a page linked with it, to something\n"
+    '       wiki way use <slug> --expect "<what will happen>" | wiki way skip <slug> --because "<why not here>"\n'
+    "            your answer to an offered way. Only these two count, not what you write in a reply\n"
+    "       wiki way went <slug> worked|did-not|cannot-tell | wiki way rest|unrest <slug>\n"
+    "       wiki about <slug> <ref>... | wiki map [<slug>|quiet|speak|sitting] | wiki wrong <slug> --found <ref>\n"
     "       wiki help"
 )
 

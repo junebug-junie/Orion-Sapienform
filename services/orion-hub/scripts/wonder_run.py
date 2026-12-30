@@ -10,6 +10,7 @@ import hashlib
 import json
 import logging
 import os
+import time
 from datetime import datetime, timedelta, timezone
 from typing import Any, Coroutine, Mapping, Optional, Sequence
 from uuid import uuid4
@@ -17,11 +18,12 @@ from zoneinfo import ZoneInfo
 
 import httpx
 
+from orion.cognition.cortex_payload_extract import cortex_payload_truncated
 from orion.core.bus.bus_schemas import BaseEnvelope
 from orion.curiosity import wonder as w
 from orion.curiosity import wonder_anchors as wa
 from orion.curiosity import wonder_tension as wt
-from orion.curiosity.wonder_sitting import PostgresWonderStore, WonderSittings, offers_already_shown
+from orion.curiosity.wonder_sitting import PAGE_STEP, PostgresWonderStore, WonderSittings, offers_already_shown
 from orion.durable_runs.turn_identity import wonder_turn_correlation_id
 from orion.dig.day_letter import MARKED_SQL, mark_of_row, under_mark
 from orion.llm.routes import WONDER_ROUTE, WONDER_ROUTE_FCC_MODEL_LABEL
@@ -33,20 +35,28 @@ from orion.schemas.harness_finalize import ContextExecPermissionV1, HarnessRunRe
 from orion.schemas.personality import PERSONALITY_CHOICE_CHANNEL, PERSONALITY_CHOICE_KIND
 from orion.schemas.thought import StanceHarnessSliceV1, ThoughtEventV1
 from orion.schemas.wonder import WONDER_NOT_IDLE, WonderBindingV1
+from orion.harness.cut_short import is_cut_short_reply
 from orion.wonder.hands import scrub
 from scripts.curiosity_ask_juniper import confirm_wonder_answers, release_wonder_answers, take_wonder_answers
 from scripts.harness_governor_client import HarnessGovernorClient
 from scripts.wonder_hands_backend import register_sitting_token, revoke_sitting_token, set_sitting_living_it
+from scripts.wonder_rivals import write_missing_rivals
 
 logger = logging.getLogger("orion-hub.wonder-run")
 DENVER = ZoneInfo("America/Denver")
 WONDER_MOVE_VERB = "wonder_move"
 GOVERNOR_HEALTH_TIMEOUT_SEC = 2.0
 NOW_READER_ORGAN = "wonder"
+GATEWAY_URL = "http://127.0.0.1:8210"  # Hub is on the host network. A wrong address means no rival, never a leak
+RIVAL_CALL_SEC = 90.0  # what the gateway may take
+RIVAL_WAIT_SEC = RIVAL_CALL_SEC + 15.0  # Hub waits longer than that, so a call has ended when Hub stops waiting
+RIVALS_MAX_SEC = 300.0  # all of them together, after a sitting that has ended
+RIVALS_LEASE_MARGIN_SEC = 30.0
 
 
 async def governor_supports_wonder_binding(governor_url: str) -> bool:
-    """Section 13 deploy safety: Hub refuses to start a sitting until the governor reports wonder_binding=true."""
+    """Section 13 deploy safety: Hub refuses to start a sitting until the governor reports wonder_binding=true, and every
+    field this Hub sends. An older governor would drop a new one in silence."""
     url = (governor_url or "").strip().rstrip("/")
     if not url:
         return False
@@ -56,8 +66,19 @@ async def governor_supports_wonder_binding(governor_url: str) -> bool:
         if resp.status_code != 200:
             return False
         data = resp.json()
-        return bool(isinstance(data, dict) and data.get("wonder_binding") is True)
+        return bool(isinstance(data, dict) and data.get("wonder_binding") is True
+                    and set(WonderBindingV1.model_fields) <= set(data.get("wonder_binding_fields") or ()))
     except Exception:  # noqa: BLE001
+        return False
+
+
+async def gateway_does_not_embed_wonder(gateway_url: str) -> bool:
+    """An older gateway sends every reply to the vector store Orion's shell can read. No rival is written until it says it does not."""
+    try:
+        async with httpx.AsyncClient(timeout=GOVERNOR_HEALTH_TIMEOUT_SEC) as client:
+            resp = await client.get(f"{gateway_url.strip().rstrip('/')}/health")
+        return resp.status_code == 200 and WONDER_ROUTE in (resp.json().get("not_embedded_routes") or ())
+    except Exception:  # noqa: BLE001 -- unknown is no
         return False
 
 
@@ -157,6 +178,36 @@ async def call_wonder_move(
     timeout_sec: float = 45.0,
 ) -> str:
     """Call the cortex verb ``wonder_move`` on route ``wonder`` carrying the sitting's lease/run_id."""
+    payload = await _wonder_move_payload(
+        bus, cortex_request_channel=cortex_request_channel, cortex_result_prefix=cortex_result_prefix, source_ref=source_ref,
+        task=task, writing=writing, prompt=prompt, run_id=run_id, gpu_lease=gpu_lease, timeout_sec=timeout_sec)
+    return str(payload.get("final_text") or "").strip()
+
+
+async def call_wonder_rival(bus: Any, *, prompt: str, **call: Any) -> tuple[str, Optional[str]]:
+    """(the reply, the model that gave it) for one rival of test 2. Same verb, so its words stay out of the traces too."""
+    payload = await _wonder_move_payload(bus, task="rival", prompt=prompt, timeout_sec=RIVAL_CALL_SEC, wait_sec=RIVAL_WAIT_SEC,
+                                         max_tokens=700, **call)
+    if cortex_payload_truncated(payload):
+        return "", None
+    return str(payload.get("final_text") or "").strip(), (payload.get("metadata") or {}).get("model")
+
+
+async def _wonder_move_payload(
+    bus: Any,
+    *,
+    cortex_request_channel: str,
+    cortex_result_prefix: str,
+    source_ref: Any,
+    task: str,
+    writing: str = "",
+    prompt: str = "",
+    run_id: str,
+    gpu_lease: Optional[GpuLeaseRefV1],
+    timeout_sec: float,
+    max_tokens: int = 200,
+    wait_sec: Optional[float] = None,
+) -> dict[str, Any]:
     corr = uuid4()
     reply_channel = f"{cortex_result_prefix}:{corr}"
     if prompt:
@@ -177,7 +228,7 @@ async def call_wonder_move(
             "llm_route": WONDER_ROUTE,
             "llm_lane": "agent",
             "execution_lane": "background",
-            "max_tokens": 200,
+            "max_tokens": max_tokens,
             "chat_template_kwargs": {"enable_thinking": False},
             "gateway_read_timeout_sec": timeout_sec,
             "skip_brain_reply_context": True,
@@ -207,14 +258,12 @@ async def call_wonder_move(
             payload=req.model_dump(mode="json"),
         ),
         reply_channel=reply_channel,
-        timeout_sec=timeout_sec,
+        timeout_sec=wait_sec or timeout_sec,
         require_listener=True,
     )
     decoded = bus.codec.decode(raw.get("data") if isinstance(raw, dict) else raw)
     payload = decoded.envelope.payload if decoded.ok else None
-    if not isinstance(payload, dict) or not payload.get("ok", False):
-        return ""
-    return str(payload.get("final_text") or "").strip()
+    return payload if isinstance(payload, dict) and payload.get("ok", False) else {}
 
 
 async def run_wonder_grounded_turn(
@@ -226,12 +275,12 @@ async def run_wonder_grounded_turn(
     token: str,
     hub_url: str,
     holding: str,
-    kind: str,
     allow_living_it: bool,
     gpu_lease: Optional[GpuLeaseRefV1],
     timeout_sec: float,
     now: datetime,
     corr: Optional[str] = None,
+    page_turn: bool = False,
 ) -> tuple[str, Optional[str]]:
     """Run one grounded Orion turn through orion-harness-governor with wonder_binding.
 
@@ -243,13 +292,13 @@ async def run_wonder_grounded_turn(
         sitting_id=sitting_id,
         turn_n=turn_n,
         turn_id=corr,
-        kind="take_a_stand" if kind == "take_a_stand" else "open_out",
         hub_url=hub_url,
         token=token,
         place="athena",
         when=now.astimezone(DENVER).strftime("%Y-%m-%d %H:%M %Z"),
         holding=holding,
         allow_living_it=allow_living_it,
+        page_turn=page_turn,
     )
     thought = ThoughtEventV1(
         event_id=f"wonder:{sitting_id}:{turn_n}",
@@ -295,6 +344,8 @@ async def run_wonder_grounded_turn(
     text = str(run.final_text or "").strip()
     if not text:
         raise RuntimeError(f"wonder_turn_empty:{run.grounding_status or run.compliance_verdict}")
+    if is_cut_short_reply(text, run.grounding_status):  # the harness's own words for a turn that stopped, never Orion's
+        raise RuntimeError(f"wonder_turn_cut_short:{run.grounding_status}")
     return text, run.fcc_served_model
 
 
@@ -490,6 +541,70 @@ async def execute_wonder_sitting_run(
     source_ref: Any,
     cortex_request_channel: str,
     cortex_result_prefix: str,
+    run_id: str,
+    timeout_sec: float,
+    gpu_lease: Optional[GpuLeaseRefV1],
+    is_idle: Optional[Any] = None,
+    **sitting: Any,
+) -> str:
+    """One sitting, then the rivals of test 2 that are still missing, on the same lease. The sitting has ended and is saved by
+    then, so nothing about a rival can change or fail it."""
+    call = {"cortex_request_channel": cortex_request_channel, "cortex_result_prefix": cortex_result_prefix, "source_ref": source_ref,
+            "run_id": run_id, "gpu_lease": gpu_lease}
+    started = time.monotonic()
+    ended = await _run_sitting(pool=pool, bus=bus, timeout_sec=timeout_sec, is_idle=is_idle, **call, **sitting)
+    deadline = min(time.monotonic() + RIVALS_MAX_SEC, started + timeout_sec - RIVALS_LEASE_MARGIN_SEC)
+
+    async def may_ask() -> bool:
+        if is_idle is not None and not await is_idle():
+            why = "not_idle"
+        elif not await gateway_does_not_embed_wonder(GATEWAY_URL):
+            why = "gateway_embeds_wonder"
+        elif time.monotonic() + RIVAL_WAIT_SEC > deadline:  # last: the two reads above take time too
+            why = "no_time_left"
+        else:
+            return True
+        logger.info("wonder_rivals_wait sitting=%s reason=%s", run_id, why)
+        return False
+
+    async def ask_rival(prompt: str) -> tuple[str, Optional[str]]:
+        reply, reported = await call_wonder_rival(bus, prompt=prompt, **call)
+        return reply, await model_named(pool, gpu_lease, reported)
+
+    left = deadline - time.monotonic()
+    if bus is not None and left > RIVAL_WAIT_SEC:
+        try:
+            # The limit can only cut a database read: no call starts that could still be running then.
+            await asyncio.wait_for(
+                write_missing_rivals(pool, ask=ask_rival, may_ask=may_ask), left)
+        except Exception as exc:  # noqa: BLE001 -- the next sitting tries again. The type only: a fault can quote what it was given
+            logger.warning("wonder_rivals_stopped sitting=%s err=%s", run_id, type(exc).__name__)
+    return ended
+
+
+SEAT_MODEL_SQL = """
+SELECT detail->'grant'->>'model_file' FROM gpu_pool_events WHERE lease_id = $1 AND event = 'granted' ORDER BY generated_at DESC LIMIT 1
+"""
+
+
+async def model_named(pool: Any, gpu_lease: Optional[GpuLeaseRefV1], reported: Optional[str]) -> Optional[str]:
+    """The model file on the seat, so a position and its rivals are named by one source. The roads name one model differently:
+    Orion's turns report the route ("wonder"), the bus reports the file. Stored now, because the pool's events are kept 30 days."""
+    try:
+        name = await pool.fetchval(SEAT_MODEL_SQL, gpu_lease.lease_id, timeout=5) if gpu_lease is not None else None
+    except Exception as exc:  # noqa: BLE001 -- a name never stops a sitting; the row then says where its name came from
+        logger.warning("wonder_seat_model_unread err=%s", type(exc).__name__)
+        name = None
+    return str(name) if name else (f"reported:{reported}" if reported else None)
+
+
+async def _run_sitting(
+    *,
+    pool: Any,
+    bus: Any,
+    source_ref: Any,
+    cortex_request_channel: str,
+    cortex_result_prefix: str,
     durable_runs_url: str,
     hub_url: str,
     run_id: str,
@@ -540,7 +655,6 @@ async def execute_wonder_sitting_run(
         due_thread = next(t for t in await store.list_threads() if t["thread_id"] == saved["thread_id"])
     else:
         due_thread = await store.find_thread_due_for_closing()
-    kind = "take_a_stand" if due_thread is not None else "open_out"
 
     token = register_sitting_token(run_id, allow_living_it=False)
     served_model_holder: dict[str, Optional[str]] = {"model": None}
@@ -555,15 +669,14 @@ async def execute_wonder_sitting_run(
             token=token,
             hub_url=hub_url,
             holding=holding,
-            kind=kind,
             allow_living_it=allow_living_it,
             gpu_lease=gpu_lease,
             timeout_sec=min(float(timeout_sec), 580.0),
             now=datetime.now(timezone.utc),
+            page_turn=step == PAGE_STEP,
             corr=wonder_turn_correlation_id(turn_corr, turn_n) if turn_corr else None,
         )
-        if model:
-            served_model_holder["model"] = model
+        served_model_holder["model"] = await model_named(pool, gpu_lease, model) or served_model_holder["model"]
         return text
 
     async def classify_move(writing: str) -> str:
@@ -650,7 +763,9 @@ async def execute_wonder_sitting_run(
             answered_card=answered_card,
             quiet_due_threads=quiet_due,
         )
-        offered = shown_offers or offered
+        # A new draw can come back empty (the small model pairs them). The list Orion was already asked about still stands.
+        earlier = saved.get("offered") or []
+        offered = shown_offers or offered or (json.loads(earlier) if isinstance(earlier, str) else list(earlier))
         if not offered:
             why = "sources_unread" if tensions_unread else "no_tension"
             await release_wonder_answers(pool, sitting_id=run_id)

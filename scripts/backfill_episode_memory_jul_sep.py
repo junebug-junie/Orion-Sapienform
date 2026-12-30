@@ -226,9 +226,6 @@ def memory_turn_initiator(prompt: Any, client_meta: Any) -> Optional[str]:
     # The raw value, not the parsed one: a JSON-string client_meta is never outreach.
     if isinstance(client_meta, dict) and client_meta.get("unsolicited") is True:
         return "orion"
-    # Orion's deeper reply behind a short one. No row this old has it; the rule stays equal to the live one.
-    if isinstance(meta, dict) and meta.get("turn_depth") == "thin_then_deep" and meta.get("parent_correlation_id"):
-        return "orion"
     return None
 
 

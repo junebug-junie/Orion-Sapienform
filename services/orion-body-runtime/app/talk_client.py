@@ -208,6 +208,7 @@ class _Player:
         self._ws, self._play_fn, self._on_played = ws, play_fn, on_played
         self._items: asyncio.Queue = asyncio.Queue()
         self._clips_waiting = 0
+        self._left_out: Any = None
         self._speaker = _Speaker()
 
     def add(self, msg: Optional[dict]) -> None:
@@ -240,9 +241,15 @@ class _Player:
         for _k in ("chunk_index", "chunk_total"):
             if isinstance(msg.get(_k), int):
                 report[_k] = msg[_k]
-        continuer = msg.get("kind") == "continuer"
+        # A continuer or a line Orion says on autopilot: about right now, so it plays at once or not at all, and gives way.
+        continuer = _gives_way(msg)
         between_parts = self._speaker.held
-        skip = _continuer_skip_reason(msg, waited=time.monotonic() - arrived, newer_clip=self._clips_waiting > 0)
+        # The next part of the same line is nothing newer, and after a part that was left out the rest makes no sense.
+        more, left_out = _more_parts(msg), self._left_out == corr and bool(msg.get("chunk_index"))
+        skip = "part_left_out" if continuer and left_out else _continuer_skip_reason(
+            msg, waited=time.monotonic() - arrived, newer_clip=self._clips_waiting > (1 if more else 0))
+        if msg.get("aside") and not skip and between_parts:
+            skip = "speaker_busy"    # never between the parts of a reply
         if continuer and not skip and not self._speaker.take():
             skip = "speaker_busy"
         if skip:
@@ -261,6 +268,8 @@ class _Player:
                 # She pressed Talk while this part sounded. It plays again, from its start, when she has finished.
             if not (between_parts if continuer else _more_parts(msg)):
                 self._speaker.release()
+        if continuer and report.get("reason"):
+            self._left_out = corr
         try:
             await self._ws.send(json.dumps(report))
         except Exception as exc:  # noqa: BLE001
@@ -393,15 +402,23 @@ class CutOff(Exception):
     """The mic opened while this clip sounded."""
 
 
+# As long as Hub's page waits (static/js/quick-ack.js): an ack for the voice that speaks, a mutter for nothing.
+ASIDE_PLAY_WITHIN_SEC = {"ack": 12.0, "mutter": 1.0}
+
+
+def _gives_way(msg: dict) -> bool:
+    return msg.get("kind") == "continuer" or bool(msg.get("aside"))
+
+
 def _continuer_skip_reason(msg: dict, *, waited: float, newer_clip: bool) -> Optional[str]:
     """Why a continuer must stay silent now, or None. A clip of a reply is always played, if need be later."""
-    if msg.get("kind") != "continuer":
+    if not _gives_way(msg):
         return None
     if mic_open.is_set():
         return "mic_open"
     if newer_clip:
         return "newer_clip"
-    limit = msg.get("play_within_sec")
+    limit = ASIDE_PLAY_WITHIN_SEC.get(msg.get("aside"), msg.get("play_within_sec"))
     if isinstance(limit, (int, float)) and not isinstance(limit, bool) and waited > limit:
         return "late"
     return None

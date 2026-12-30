@@ -169,7 +169,7 @@ channels:
     stability: "experimental"
     since: "2026-01-08"
 
-  # orion-hub: the thin_reply verb (orion/hub/thin_turn.py).
+  # orion-hub: the quick_ack and quick_mutter verbs (orion/hub/quick_ack.py).
   - name: "orion:cortex:exec:request:chat"
     kind: "request"
     schema_id: "CortexExecRequestPayload"
@@ -3341,6 +3341,7 @@ channels:
     # docs/superpowers/specs/2026-11-11-causal-geometry-redesign.md; the reader is
     # the Patch 2 replay eval. The mirror subscribes to orion:* and so also counts
     # its own rollup message (one per bucket) -- expected, not a loop.
+    # writes_dropped (PR #6075): the model refuses unknown fields, so deploy orion-sql-writer first.
     producer_services: ["orion-bus-mirror"]
     consumer_services: ["orion-sql-writer"]
     stability: "experimental"
@@ -3409,21 +3410,10 @@ channels:
     stability: "experimental"
     since: "2026-07-05"
 
-  - name: "orion:thin_turn:kept"
-    kind: "event"
-    schema_id: "ThinTurnKeptV1"
-    message_kind: "thin.turn.kept.v1"
-    producer_services: ["orion-hub"]
-    consumer_services: ["orion-thought", "orion-cortex-exec"]
-    stability: "experimental"
-    since: "2026-12-27"
-    description: "Hub answered with a thin turn's stance (orion/hub/thin_turn.py). orion-thought and orion-cortex-exec held what they would have stored as Orion's attention, thought and use of a day (orion/cognition/thin_turn_hold.py) and store it now, under the chat turn's id. A stance that was thrown away gets no message and its writes are dropped after 300 s. Pub/sub: a lost message costs those writes for one turn, never the chat row and never the decision, which Hub publishes itself on orion:thought:artifact."
-
   - name: "orion:thought:artifact"
     kind: "event"
     schema_id: "ThoughtEventV1"
-    # orion-hub: only the decision behind a thin turn's answer (orion/hub/thin_turn.py). orion-thought leaves that one to it.
-    producer_services: ["orion-thought", "orion-hub"]
+    producer_services: ["orion-thought"]
     consumer_services: ["*"]
     stability: "experimental"
     since: "2026-07-05"
@@ -3906,6 +3896,26 @@ channels:
     consumer_services: ["orion-harness-governor"]
     stability: "experimental"
     since: "2026-07-10"
+
+  - name: "orion:harness:run:interject"
+    kind: "request"
+    schema_id: "HarnessRunInterjectV1"
+    message_kind: "harness.run.interject.v1"
+    producer_services: ["orion-hub"]
+    consumer_services: ["orion-harness-governor"]
+    single_consumer: true
+    stability: "experimental"
+    since: "2026-12-30"
+    description: "A message Juniper sent while a chat turn runs. The governor puts it where the running motor's hook reads it at the next step. The reply says whether that turn can still be offered it; whether it was read is in HarnessRunV1.interjections."
+
+  - name: "orion:harness:run:interject:result:*"
+    kind: "result"
+    schema_id: "HarnessRunInterjectResultV1"
+    message_kind: "harness.run.interject.result.v1"
+    producer_services: ["orion-harness-governor"]
+    consumer_services: ["orion-hub"]
+    stability: "experimental"
+    since: "2026-12-30"
 
   - name: "orion:harness:run:result:*"
     kind: "result"

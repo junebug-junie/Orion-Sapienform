@@ -240,3 +240,17 @@ def test_end_to_end_contract_orch_to_exec_to_gateway_parsers():
     assert parsed_hold == hold
     assert parsed_wait == pytest.approx(420.0)
     assert sent_timeout >= 55.0 + 420.0 + 15.0
+
+
+def test_the_words_of_a_wonder_call_stay_out_of_the_log(caplog):
+    """A second reading holds a position and a rival's prompt holds life material (wonders test 2)."""
+    from app.orchestrator import build_plan_request
+
+    def logged(verb):
+        caplog.clear()
+        with caplog.at_level("INFO"):
+            build_plan_request(_client_req().model_copy(update={"verb": verb}), correlation_id="corr-words")
+        return "\n".join(r.getMessage() for r in caplog.records)
+
+    assert "check the hold path" in logged("chat_general")
+    assert "wonder_move:redacted" in logged("wonder_move") and "check the hold path" not in logged("wonder_move")

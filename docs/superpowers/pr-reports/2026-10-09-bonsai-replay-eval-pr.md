@@ -60,7 +60,7 @@ Anything the router misses (e.g. `bash -c "psql ..."`) falls into the shell cont
 
 - `orion/evals/model_replay/fixture.py`: task schema (`model_replay.task.v1`), load/dump.
 - `orion/evals/model_replay/extract.py`, `scripts/extract_model_replay_fixture.py`: task picks and read-only extraction (`--check` diffs against the committed file).
-- `orion/evals/model_replay/fixtures/tasks.v1.jsonl`: the 30 frozen tasks (1.1 MB; mostly the 10 briefs, each ~37k chars, twice: as the message and inside its stance prompt).
+- `orion/evals/model_replay/fixtures/tasks.v1.jsonl` (replaced by `tasks.v2.jsonl` on 2026-12-29): the 30 frozen tasks (1.1 MB; mostly the 10 briefs, each ~37k chars, twice: as the message and inside its stance prompt).
 - `orion/evals/model_replay/pool_hold.py`: operator holds, seat verification, ledger, leftover release.
 - `orion/evals/model_replay/sandbox.py`, `command_split.py`: tool surface and no-write lanes.
 - `orion/evals/model_replay/graph_scratch.py`: production DUMP (read-only allowlist), scratch FalkorDB, prior snapshot/diff.

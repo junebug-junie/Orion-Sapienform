@@ -35,8 +35,8 @@ class Psql:
 
     role = "orion_readonly"
 
-    def __init__(self, *fail, stored=()):
-        self.fail, self.stored, self.asked = fail, list(stored), []
+    def __init__(self, *fail, stored=(), unlooked=()):
+        self.fail, self.stored, self.unlooked, self.asked = fail, list(stored), list(unlooked), []
 
     def run(self, sql, flags):
         self.asked.append(sql)
@@ -46,6 +46,8 @@ class Psql:
             return f'psql:<stdin>:2: ERROR:  permission denied for table {source.split(".")[-1]}', 3
         if source == "orion_scope.exploration_work" and "GROUP BY" in sql:
             return table([{"kind": "explorer", "state": "done", "n": 12, "last": "2026-12-16T22:00:00Z"}]), 0
+        if source == "orion_scope.exploration_work" and "untested_on_purpose" in sql:
+            return table(self.unlooked), 0
         if source == "orion_scope.exploration_work":
             return table([{"kind": "explorer", "domain": "memory", "start_ref": DOCK, "state": "running", "waiting_on": ""}]), 0
         if source == "orion_scope.scout_look":
@@ -85,6 +87,15 @@ def test_mind_now_prints_every_part(out):
     assert f"thread {THREAD}: Ready: findings from 2 separate sources point at it." in text
     assert "“the dock”" in text and "7 open findings" in text and "refused, nothing can be opened from there" in text
     assert json.loads(open(text.rsplit(": ", 1)[1], encoding="utf-8").read())["agenda"]["threads"][0]["findings"]
+
+
+def test_a_start_left_unlooked_on_purpose_is_said_with_its_reason(out):
+    """Issue #6025: a written-off start is a row in the ledger, and this is where Orion meets it later."""
+    row = {"start_ref": "referent:lake", "reason": "untested_on_purpose: 3 looks did not open it (#6025)", "n": 7, "at": "2026-12-30T09:00:00Z"}
+    text = dig.cmd_mind_now(out, Psql(unlooked=[row]), get)
+    assert "Left unlooked on purpose, and unlooked still: 7. The newest:" in text
+    assert "2026-12-30 09:00Z" in text and "[referent:lake]: 3 looks did not open it (#6025)" in text
+    assert "Left unlooked" not in dig.cmd_mind_now(out, Psql(), get)
 
 
 def test_how_a_look_was_picked_is_never_asked_for(out):

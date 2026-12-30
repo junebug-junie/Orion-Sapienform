@@ -2965,7 +2965,8 @@ no more, and a failed tick logs the error type and place without its message: Or
 A link that code writes by itself is wiring, not a find (2026-12-30). `orion/emergence/projector.py` marks it with `wired_by`,
 from a list tied to the code that writes each one (`WIRED_EXPERIENCE_LINKS`, `WIRED_ACT_OBJECTS`, turn stamps). It never makes a
 `topology_divergence` or a `cross_surface_bridge`, but it still counts in how common a pair is. A `self_modeling_cycle` does not
-count when a turn in it is held only by turn stamps, or when it is closed by a `found_in` link. Counts from before that date are
+count when a turn in it is held only by turn stamps, when it is one turn and one page, or when it is closed by a `found_in` link
+(a finding page's link to where it was found, which PR #6071 adds). Counts from before that date are
 not comparable. Old sighting rows stay, and stop being refreshed.
 
 A run is `ok` only if every read was whole. It is `partial`, with the reason in `error`, when the designed bus wiring was not

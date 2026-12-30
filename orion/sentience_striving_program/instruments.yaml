@@ -787,7 +787,7 @@ instruments:
       (emergence_projector_run, emergence_sighting). Every read covers 30 days except turns, which cover 2: so
       unprompted_drilldown is a two-day count. No graph is stored in FalkorDB while issue #5268 is open. Swing 2 adds
       the locked door (orion.dig emergence -> Orion's Asking in Hub -> Approve -> sanitized emergence_unlock +
-      record:emergence_unlock:<id> pursuit wake) and Juniper's Hub telescope (/emergence).
+      record:emergence_unlock:<id> pursuit wake) and Juniper's Hub page of moments (/emergence).
     last_reviewed: 2026-12-29
     claims:
       - id: swing0_live_replay_rest_state

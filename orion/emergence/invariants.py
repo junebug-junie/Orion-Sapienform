@@ -322,12 +322,14 @@ def find_self_modeling_cycles(
 ) -> list[EmergenceSighting]:
     """Invariant 5: directed simple cycles (len 2..max_len) in G_observed spanning >= 2 surfaces.
 
-    Two closings do not count, because code makes them and not Orion:
-    - an edge with ``found_in`` (a finding page's link back to the record it was found in);
+    Three closings do not count, because code makes them and not Orion:
+    - an edge with ``found_in`` (a finding page's link back to the record it was found in; PR #6071 writes that key);
+    - a turn and a page only: the page was saved and opened, or opened and saved, in one turn;
     - a turn that is both entered and left by turn stamps only. That loop says two records were made in one turn.
     """
     adj: dict[str, list[str]] = defaultdict(list)
     chosen: set[tuple[str, str]] = set()  # the pairs with at least one link that is not a turn stamp
+    beyond_page: set[tuple[str, str]] = set()  # and at least one that is not a page saved or opened in a turn either
     for e in graph.edges:
         if e.layer != "observed" or e.meta.get("backfill") or e.meta.get("found_in"):
             continue
@@ -335,9 +337,13 @@ def find_self_modeling_cycles(
             adj[e.src].append(e.dst)
             if e.meta.get("wired_by") != "turn_stamp":
                 chosen.add((e.src, e.dst))
+                if e.rel not in ("AUTHORED_WIKI", "REVISED_WIKI", "OPENED_WIKI"):
+                    beyond_page.add((e.src, e.dst))
 
     def only_shares_a_turn(path: list[str]) -> bool:
         hops = list(zip(path, path[1:] + path[:1]))
+        if len(hops) == 2 and not any(h in beyond_page for h in hops):
+            return True
         return any(
             a[1].startswith(("turn:", "chat_turn:")) and a not in chosen and b not in chosen
             for a, b in zip(hops, hops[1:] + hops[:1])

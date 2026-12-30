@@ -33,7 +33,7 @@ def _moment(pid: str, at: str, verdict: str, by: str = "orion", turn: str = "t3"
 def test_a_want_its_pursuit_its_steps_and_its_turn_are_one_story_told_in_order() -> None:
     out = build_moments(
         [_s("diachronic_reach", "want:w", "pursuit:p", "pursuit_step:s"), _s("diachronic_reach", "pursuit:p", "pursuit_step:s", "turn:t2"),
-         _s("topology_divergence", "prime_thought:x", f"orion_want:w-2026-12-01T00:00:00Z", at="2026-12-04T00:00:00Z"),
+         _s("topology_divergence", "prime_thought:x", "orion_want:w-2026-12-01T00:00:00Z", at="2026-12-04T00:00:00Z"),
          _s("unprompted_drilldown", "turn:t2", "table:bird_log", at="2026-12-02T01:00:00Z", verified=True)],
         want_events=[_want("w", "2026-12-01T00:00:00Z")], pursuits=[_pursuit("p", "2026-12-02T00:00:00Z", want="w")],
         steps=[_step("s", "p", "2026-12-02T02:00:00Z")],
@@ -52,7 +52,7 @@ def test_a_want_its_pursuit_its_steps_and_its_turn_are_one_story_told_in_order()
     assert [i["by"] for i in s["trail"]].count("house") == 1 and s["trail"][5]["by"] == "house"
     assert s["prompted"]["label"] == "Juniper asked" and s["checked"]["key"] == "yes"
     assert s["ended"] == "Orion finished it." and s["why_here"] == (
-        "Orion said a want, took it up and wrote 1 step in 2 turns, over 3 days. It was also named once by later thoughts or runs.")
+        "Orion said a want, took it up and wrote 1 step in 1 turn, over 2 days. It was also named once by later thoughts or runs, the last one 3 days on.")
     assert s["kinds"] == ["diachronic_reach", "unprompted_drilldown", "topology_divergence"]
     assert len(s["details"]) == 4 and s["seed_ref"] == "pursuit:p"
 
@@ -72,8 +72,9 @@ def test_a_want_named_by_a_step_joins_that_pursuit_and_hiding_either_name_hides_
     seen = [_s("diachronic_reach", "pursuit:p", "pursuit_step:s")]
     assert [s["title"] for s in build_moments(seen, **kw)["stories"]] == ["I want to learn the names of birds"]
     for name in ("want:w", "pursuit:p"):
-        out = build_moments(seen, hidden=[name], **kw)
-        assert [s["hidden"] for s in out["stories"]] == [True]  # marked, not removed
+        out = build_moments(seen, hidden=[name, "want:other"], **kw)
+        # Marked, not removed. The name it was hidden under comes back, so showing it again clears that one.
+        assert [(s["hidden"], s["hidden_as"]) for s in out["stories"]] == [(True, [name])]
 
 
 def test_the_order_is_the_rule_the_page_states() -> None:
@@ -97,7 +98,7 @@ def test_the_order_is_the_rule_the_page_states() -> None:
 def test_a_link_with_no_story_is_routine_and_one_link_is_one_row() -> None:
     link = ("prime_thought:x", "day_letter:1")
     out = build_moments([_s("topology_divergence", *link), _s("cross_surface_bridge", *link), _s("topology_divergence", "prime_thought:y", "day_letter:1"),
-                         _s("topology_divergence", "prime_thought:z", f"orion_want:w-2026-12-01T00:00:00Z", at="2026-12-01T00:10:00Z")],
+                         _s("topology_divergence", "prime_thought:z", "orion_want:w-2026-12-01T00:00:00Z", at="2026-12-01T00:10:00Z")],
                         want_events=[_want("w", "2026-12-01T00:00:00Z")])
     assert out["stories"] == []  # a want said once and named ten minutes later is not something Orion came back to
     rows = {tuple(r["refs"]): r for g in out["routine"] for r in g["rows"]}
@@ -125,6 +126,54 @@ def test_a_page_counts_only_when_rewritten_or_opened_well_after_it_was_saved() -
     assert build_moments(seen)["stories"] == [] and build_moments(seen)["routine"][0]["count"] == 1  # the page is gone
 
 
+def test_more_in_the_same_sitting_is_not_carried_forward() -> None:
+    def groups(**kw: Any) -> list[str]:
+        return [s["group"] for s in build_moments([_s("diachronic_reach", "pursuit:p", "pursuit_step:s"), _s("diachronic_reach", "want:w", "turn:x")], **kw)["stories"]]
+
+    opened = _pursuit("p", "2026-12-02T00:00:00Z", state="open")
+    assert groups(pursuits=[opened], steps=[_step("s", "p", "2026-12-02T00:01:00Z")]) == []
+    assert groups(pursuits=[opened], steps=[_step("s", "p", "2026-12-02T00:01:00Z", turn="t7")]) == ["carried"]  # another turn
+    assert groups(pursuits=[opened], steps=[_step("s", "p", "2026-12-02T01:00:00Z")]) == ["carried"]  # an hour on
+    assert groups(want_events=[_want("w", "2026-12-01T00:00:00Z"), _want("w", "2026-12-01T00:00:30Z", action="held")]) == []
+    # The house opening a turn for it is not Orion going on with it.
+    assert groups(pursuits=[opened], pursuit_moments=[_moment("p", "2026-12-05T00:00:00Z", "picked_up", by="code")]) == []
+
+
+def test_the_sentence_says_only_what_the_records_show() -> None:
+    named = _s("topology_divergence", "prime_thought:x", "orion_want:w-2026-12-01T00:00:00Z", at="2026-12-06T00:00:00Z")
+    held_at_once = [_want("w", "2026-12-01T00:00:00Z"), _want("w", "2026-12-01T00:10:00Z", action="held")]
+    s = build_moments([named], want_events=held_at_once)["stories"][0]
+    assert (s["group"], s["why_here"]) == ("came_back", "After Orion said this want, 1 later thought or run named it as something they used, the last one 5 days on.")
+    s = build_moments([_s("topology_divergence", "prime_thought:x", "pursuit:p", at="2026-12-06T00:00:00Z")], pursuits=[_pursuit("p", "2026-12-01T00:00:00Z", state="open")])["stories"][0]
+    assert s["why_here"] == "Orion took this up. It was also named once by later thoughts or runs, the last one 5 days on."
+
+
+def test_a_page_opened_later_moves_the_dates_of_the_story_it_joins() -> None:
+    out = build_moments(
+        [_s("diachronic_reach", "want:w", "turn:x"), _s("diachronic_reach", "wiki:birds", "turn:t5")],
+        want_events=[_want("w", "2026-12-01T00:00:00Z"), _want("w", "2026-12-01T02:00:00Z", action="held")],
+        pages={"birds": {"title": "Birds", "body": "a list", "updated_at": "2026-12-01T00:05:00Z", "turn_id": "t1", "versions": []}},
+        turns={"t5": {"at": "2026-12-09T00:00:00Z"}})
+    assert [(s["last_at"][:10], s["ran_a_day"], s["span"]) for s in out["stories"]] == [("2026-12-09", True, "8 days")]
+
+
+def test_a_rewritten_page_does_not_say_who_started_it() -> None:
+    page = {"title": "Birds", "body": "a list", "updated_at": "2026-12-05T00:00:00Z", "turn_id": "t4"}
+
+    def who(**more: Any) -> str:
+        return build_moments([_s("diachronic_reach", "wiki:birds", "turn:t5")], pages={"birds": {**page, **more}},
+                             turns={"t4": BROWSER, "t5": {"at": "2026-12-08T00:00:00Z"}})["stories"][0]["prompted"]["key"]
+
+    assert who(versions=[]) == "juniper" and who(versions=[{"version": 1, "written_at": "2026-12-01T00:00:00Z"}]) == "unknown"
+
+
+def test_a_question_looked_into_at_once_or_at_no_known_time_is_routine() -> None:
+    for ended in ("2026-12-01T00:05:00Z", None):
+        out = build_moments([_s("self_modeling_cycle", "curiosity_run:r", "reverie_question:q")],
+                            questions=[{"question_id": "q", "question": "Do birds rest?", "created_at": "2026-12-01T00:00:00Z", "outcome_at": ended}])
+        assert out["stories"] == [] and out["routine"][0]["count"] == 1
+
+
 def test_a_question_and_the_run_that_named_it_are_one_story() -> None:
     out = build_moments([_s("self_modeling_cycle", "curiosity_run:r", "reverie_question:q", "curiosity_run:r")],
                         questions=[{"question_id": "q", "question": "Do birds rest?", "why": "I never see it", "created_at": "2026-12-01T00:00:00Z",
@@ -137,7 +186,7 @@ def test_a_question_and_the_run_that_named_it_are_one_story() -> None:
 def test_who_started_it_is_said_only_when_a_record_says_it() -> None:
     assert who_prompted(BROWSER)["key"] == "juniper"
     assert who_prompted({"source": "endogenous_outreach"})["key"] == "orion" == who_prompted({"source": "intention_carry:1"})["key"]
-    for turn in (None, {}, {"source": ""}, {"source": "chat"}, {"source": "chat", "surface_context": {}},
+    for turn in (None, {}, {"source": ""}, {"source": "curiosity_investigation"}, {"source": "curiosity_self_inquiry"}, {"source": "chat"}, {"source": "chat", "surface_context": {}},
                  {"source": "chat", "surface_context": {"surface": "operator_review"}}, {**BROWSER, "chat_history_source": "retro_guest"},
                  {"source": "consult_orion_turn:t1"}, {"source": "something_new"}, {"prompt": "words with no first line"}):
         assert who_prompted(turn)["key"] == "unknown", turn

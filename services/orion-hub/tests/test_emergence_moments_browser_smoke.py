@@ -138,12 +138,12 @@ def test_moments_page_browser_smoke(engine: str, scenario: str) -> None:
 
             page.locator(".story").first.get_by_role("button", name="Not interesting").click()
             page.wait_for_function("document.getElementById('mHiddenCount').textContent === '(1)'")
-            assert posts[-1] == ("emergence/moments/hide", {"key": "want:w0", "hidden": True}, "orion-hub")
+            assert posts[-1] == ("emergence/moments/hide", {"keys": ["want:w0"], "hidden": True}, "orion-hub")
             assert page.locator('.story[data-key="want:w0"]').count() == 0
             page.locator("summary", has_text="Not interesting").click()
             page.get_by_role("button", name="Show it again").click()
             page.wait_for_selector('.story[data-key="want:w0"]')
-            assert posts[-1][1] == {"key": "want:w0", "hidden": False}
+            assert posts[-1][1] == {"keys": ["want:w0"], "hidden": False}
 
         page.locator("summary", has_text="Routine links").click()
         page.locator("#mRoutine summary").first.click()

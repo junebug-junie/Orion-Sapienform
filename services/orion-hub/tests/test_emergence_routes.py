@@ -109,10 +109,10 @@ class _FakeConn:
             }
             return "INSERT 0 1"
         if low.startswith("insert into emergence_moment_hidden"):
-            self.s["hidden"][args[0]] = True
+            self.s["hidden"].update(dict.fromkeys(args[0], True))
             return "INSERT 0 1"
         if low.startswith("update emergence_moment_hidden"):
-            self.s["hidden"][args[0]] = False
+            self.s["hidden"].update(dict.fromkeys(args[0], False))
             return "UPDATE 1"
         if low.startswith("insert into emergence_invitation"):
             inv_id, seed, sid, note, now, exp = args
@@ -185,7 +185,7 @@ class _FakeConn:
         return None
 
     async def fetchval(self, sql: str, *args: Any) -> Any:
-        assert "to_regclass('emergence_moment_hidden')" in sql
+        assert "to_regclass('emergence_moment_hidden')" in sql and sql.count("has_table_privilege") == 3
         return "hidden" in self.s
 
     async def fetch(self, sql: str, *args: Any) -> list[dict[str, Any]]:
@@ -473,12 +473,12 @@ def test_not_interesting_hides_one_story_and_can_be_undone(monkeypatch: pytest.M
     # Before the database update: the page loads and says it can not hide.
     before = client.get("/api/emergence/moments").json()
     assert before["hide_ready"] is False and [s["hidden"] for s in before["stories"]] == [False]
-    missing = client.post(hide, headers=csrf, json={"key": "turn:77b632d8"})
+    missing = client.post(hide, headers=csrf, json={"keys": ["turn:77b632d8"]})
     assert missing.status_code == 503 and missing.json()["detail"] == "emergence_moment_hidden_missing"
 
     store["hidden"] = {}
     sightings = json.dumps(store["sightings"], default=str)
-    assert client.post(hide, headers=csrf, json={"key": "turn:77b632d8"}).json() == {"ok": True, "key": "turn:77b632d8", "hidden": True}
+    assert client.post(hide, headers=csrf, json={"keys": ["turn:77b632d8"]}).json() == {"ok": True, "keys": ["turn:77b632d8"], "hidden": True}
     after = client.get("/api/emergence/moments").json()
     assert [s["hidden"] for s in after["stories"]] == [True]
     assert json.dumps(store["sightings"], default=str) == sightings and after["routine"] == before["routine"]
@@ -486,9 +486,9 @@ def test_not_interesting_hides_one_story_and_can_be_undone(monkeypatch: pytest.M
     monkeypatch.setattr(emergence_routes, "_live_reader", lambda req, tid: None)
     assert "hidden" not in client.get("/api/orion/emergence/unlocks?turn_id=t").text
 
-    client.post(hide, headers=csrf, json={"key": "turn:77b632d8", "hidden": False})
+    client.post(hide, headers=csrf, json={"keys": ["turn:77b632d8"], "hidden": False})
     assert [s["hidden"] for s in client.get("/api/emergence/moments").json()["stories"]] == [False]
-    assert client.post(hide, headers=csrf, json={"key": "table:chat_history_log"}).status_code == 422
+    assert client.post(hide, headers=csrf, json={"keys": ["table:chat_history_log"]}).status_code == 422
 
 
 def _with_client_ip(app: FastAPI, host: str) -> Any:
@@ -512,8 +512,8 @@ def test_real_guards_enforce_docker_isolation_live_turn_and_hub_csrf() -> None:
     # 1. Docker caller (Orion's sandbox) is refused (403) on EVERY Juniper route, even WITH the Hub CSRF header.
     csrf = {"X-Requested-With": CSRF_HEADER_VALUE}
     assert docker_client.get("/api/emergence/moments").status_code == 403
-    assert docker_client.post("/api/emergence/moments/hide", headers=csrf, json={"key": "turn:x"}).status_code == 403
-    assert host_client.post("/api/emergence/moments/hide", json={"key": "turn:x"}).status_code == 403
+    assert docker_client.post("/api/emergence/moments/hide", headers=csrf, json={"keys": ["turn:x"]}).status_code == 403
+    assert host_client.post("/api/emergence/moments/hide", json={"keys": ["turn:x"]}).status_code == 403
     assert docker_client.get("/emergence").status_code == 403
     assert docker_client.post("/api/asks/emgask_1/emergence-approve", headers=csrf, json={}).status_code == 403
     assert docker_client.post("/api/asks/emgask_1/emergence-decline", headers=csrf, json={}).status_code == 403
@@ -639,3 +639,19 @@ def test_vision_asks_js_renders_emergence_unlock_card_with_approve_and_decline()
     assert out["calls"] == [["emgask_1", "emergence-approve"], ["emgask_1", "emergence-decline"]]
     assert out["fetchUrl"] == "/api/asks/emgask_1/emergence-approve"
     assert out["csrf"] == "orion-hub"
+
+
+def test_a_question_marks_only_the_story_it_was_about() -> None:
+    """A story's trail can run into another story. Asking about that one must not mark this one as asked."""
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node not installed")
+    js = Path(__file__).resolve().parents[1] / "static" / "js" / "emergence.js"
+    script = f"""
+      const m = require({json.dumps(str(js))});
+      const story = {{ seed_ref: "pursuit:p", names: ["pursuit:p", "want:w"], details: [{{ refs: ["pursuit:p", "turn:t", "want:other"] }}] }};
+      const about = (ref) => !!m.askedAbout(story, [{{ seed_ref: ref }}]);
+      console.log(JSON.stringify([about("pursuit:p"), about("want:w"), about("want:other"), about("turn:t")]));
+    """
+    out = subprocess.run([node, "-e", script], capture_output=True, text=True, check=True)
+    assert json.loads(out.stdout) == [True, True, False, False]

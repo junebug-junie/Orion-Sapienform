@@ -23,7 +23,7 @@ import json
 import logging
 import uuid
 from datetime import datetime, timedelta, timezone
-from typing import Any, Optional
+from typing import Annotated, Any, Optional
 
 from fastapi import APIRouter, Header, HTTPException, Path, Query, Request
 from fastapi.responses import HTMLResponse
@@ -90,7 +90,8 @@ class EmergenceInvitationCreateBody(BaseModel):
 class EmergenceHideBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    key: str = Field(pattern=r"^(want|pursuit|question|wiki|turn):\S{1,200}$")
+    # One story can go by several names: a want, and the pursuit it became. Hiding stores one; showing it again clears them all.
+    keys: list[Annotated[str, Field(pattern=r"^(want|orion_want|pursuit|question|reverie_question|wiki|turn):\S{1,200}$")]] = Field(min_length=1, max_length=50)
     hidden: bool = True
 
 
@@ -801,18 +802,19 @@ async def juniper_hide_moment(
                 raise HTTPException(503, "emergence_moment_hidden_missing")
             if body.hidden:
                 await conn.execute(
-                    "INSERT INTO emergence_moment_hidden (story_key, hidden_at, shown_again_at) VALUES ($1, $2, NULL) "
+                    "INSERT INTO emergence_moment_hidden (story_key, hidden_at, shown_again_at) SELECT unnest($1::text[]), $2, NULL "
                     "ON CONFLICT (story_key) DO UPDATE SET hidden_at = EXCLUDED.hidden_at, shown_again_at = NULL",
-                    body.key, now,
+                    sorted(set(body.keys)), now,
                 )
             else:
                 await conn.execute(
-                    "UPDATE emergence_moment_hidden SET shown_again_at = $2 WHERE story_key = $1 AND shown_again_at IS NULL", body.key, now)
+                    "UPDATE emergence_moment_hidden SET shown_again_at = $2 WHERE story_key = ANY($1::text[]) AND shown_again_at IS NULL",
+                    body.keys, now)
     except HTTPException:
         raise
     except Exception as exc:
         ask_routes._raise_store_http(exc)
-    return {"ok": True, "key": body.key, "hidden": body.hidden}
+    return {"ok": True, "keys": body.keys, "hidden": body.hidden}
 
 
 @router.post("/api/emergence/invitations")

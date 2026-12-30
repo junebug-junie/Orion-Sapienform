@@ -32,13 +32,28 @@ def _obj(raw: Any) -> Any:
     return raw
 
 
-def _some(ids: Iterable[str]) -> list[str]:
-    return sorted({str(i) for i in ids if i})[:MAX_IDS]
+class _Reads:
+    """Row and id limits. ``cut`` turns true when any read hit one, and the page says so."""
+
+    def __init__(self, conn: Any) -> None:
+        self.conn, self.cut = conn, False
+
+    def some(self, ids: Iterable[str]) -> list[str]:
+        every = sorted({str(i) for i in ids if i})
+        self.cut = self.cut or len(every) > MAX_IDS
+        return every[:MAX_IDS]
+
+    async def fetch(self, sql: str, *args: Any, limit: int = MAX_ROWS) -> list[dict[str, Any]]:
+        rows = [dict(r) for r in await self.conn.fetch(f"{sql} LIMIT {limit + 1}", *args)]
+        self.cut = self.cut or len(rows) > limit
+        return rows[:limit]
 
 
 async def hide_ready(conn: Any) -> bool:
-    """False until manual_migration_emergence_moment_hidden_v1.sql is applied. The page then says it can not hide."""
-    return bool(await conn.fetchval("SELECT to_regclass('emergence_moment_hidden') IS NOT NULL"))
+    """False until manual_migration_emergence_moment_hidden_v1.sql and Hub's grant are applied. The page then says it can not hide."""
+    return bool(await conn.fetchval(
+        "SELECT CASE WHEN to_regclass('emergence_moment_hidden') IS NULL THEN false ELSE has_table_privilege('emergence_moment_hidden', 'SELECT') "
+        "AND has_table_privilege('emergence_moment_hidden', 'INSERT') AND has_table_privilege('emergence_moment_hidden', 'UPDATE') END"))
 
 
 async def read_hidden(conn: Any) -> list[str]:
@@ -69,35 +84,34 @@ async def load_moments(conn: Any) -> dict[str, Any]:
         "ORDER BY stored_at DESC LIMIT 20")]
     good = next((r for r in runs if r["status"] in ("ok", "partial")), None)
     # A sighting the newest check did not find again keeps its row, but it is no longer true of the graph.
-    rows = [] if good is None else [dict(r) for r in await conn.fetch(
+    reads = _Reads(conn)
+    rows = [] if good is None else await reads.fetch(
         "SELECT sighting_id, invariant, domain_kind, seed_ref, path_refs, observed_at, scaffolding_account, surplus_summary, "
-        f"epistemic_verified FROM emergence_sighting WHERE run_id = $1 ORDER BY observed_at DESC NULLS LAST, sighting_id LIMIT {MAX_SIGHTINGS + 1}",
-        good["run_id"])]
-    cut = len(rows) > MAX_SIGHTINGS
-    rows = rows[:MAX_SIGHTINGS]
+        "epistemic_verified FROM emergence_sighting WHERE run_id = $1 ORDER BY observed_at DESC NULLS LAST, sighting_id",
+        good["run_id"], limit=MAX_SIGHTINGS)
     ids = refs_to_read(rows)
 
     pursuits = [dict(r) for r in await conn.fetch(
         "SELECT pursuit_id, words, why, opened_turn_id, want_id, state, opened_at FROM orion_pursuit WHERE pursuit_id = ANY($1::text[])",
-        _some(ids["pursuit"]))]
+        reads.some(ids["pursuit"]))]
     pids = [p["pursuit_id"] for p in pursuits]
-    steps = [dict(r) for r in await conn.fetch(
+    steps = await reads.fetch(  # newest first, so a limit never drops how a story ended
         "SELECT step_id, pursuit_id, turn_id, kind, words, because, expected, result, refs, closed_as, outcome, at FROM orion_pursuit_step "
-        f"WHERE pursuit_id = ANY($1::text[]) ORDER BY at LIMIT {MAX_ROWS}", pids)]
-    trail = [dict(r) for r in await conn.fetch(
+        "WHERE pursuit_id = ANY($1::text[]) ORDER BY at DESC", pids)
+    trail = await reads.fetch(
         "SELECT moment_id, pursuit_id, turn_id, verdict, said_by, because, self_started, at FROM orion_pursuit_moment "
-        f"WHERE pursuit_id = ANY($1::text[]) ORDER BY at LIMIT {MAX_ROWS}", pids)]
-    wants = [dict(r) for r in await conn.fetch(
+        "WHERE pursuit_id = ANY($1::text[]) ORDER BY at DESC", pids)
+    wants = await reads.fetch(
         "SELECT event_id, want_id, action, words, because, status, at, stored_at, turn_corr, supersedes_event_id, also_supersedes, "
         "wait_for, from_need FROM orion_want_event WHERE want_id IN (SELECT want_id FROM orion_want_event "
-        f"WHERE want_id = ANY($1::text[]) OR event_id = ANY($2::text[]) OR turn_corr = ANY($3::text[])) ORDER BY at LIMIT {MAX_ROWS}",
-        _some([*ids["want"], *(p["want_id"] for p in pursuits)]), _some(ids["orion_want"]), _some(ids["turn"]))]
+        "WHERE want_id = ANY($1::text[]) OR event_id = ANY($2::text[]) OR turn_corr = ANY($3::text[])) ORDER BY at DESC",
+        reads.some([*ids["want"], *(p["want_id"] for p in pursuits)]), reads.some(ids["orion_want"]), reads.some(ids["turn"]))
     questions = [{**dict(r), "outcome": _obj(r["outcome"])} for r in await conn.fetch(
         "SELECT question_id, question, why, outcome, created_at, outcome_at FROM reverie_question WHERE question_id::text = ANY($1::text[])",
-        _some(ids["reverie_question"]))]
-    pages, wiki_readable = await asyncio.to_thread(_read_pages, _some(ids["wiki"]))
+        reads.some(ids["reverie_question"]))]
+    pages, wiki_readable = await asyncio.to_thread(_read_pages, reads.some(ids["wiki"]))
 
-    turn_ids = _some([*ids["turn"], *(p["opened_turn_id"] for p in pursuits), *(w["turn_corr"] for w in wants if w["action"] == "spoke"),
+    turn_ids = reads.some([*ids["turn"], *(p["opened_turn_id"] for p in pursuits), *(w["turn_corr"] for w in wants if w["action"] == "spoke"),
                       *(p.get("turn_id") for p in pages.values())])
     turns: dict[str, dict[str, Any]] = {}
     for r in await conn.fetch(
@@ -106,7 +120,7 @@ async def load_moments(conn: Any) -> dict[str, Any]:
             "WHERE correlation_id = ANY($1::text[]) AND stage = 'ingress' AND seq = 0", turn_ids):
         turns[r["correlation_id"]] = {"at": r["ts"], "source": r["source"], "surface_context": _obj(r["surface_context"]),
                                       "chat_history_source": r["chat_history_source"]}
-    looks = set(_some(ids["turn"]))
+    looks = set(reads.some(ids["turn"]))
     for r in await conn.fetch(
             "SELECT correlation_id, reply_turn_id, left(prompt, 2000) AS prompt, left(response, 2000) AS response, "
             "created_at AT TIME ZONE 'UTC' AS at FROM chat_history_log "
@@ -120,7 +134,7 @@ async def load_moments(conn: Any) -> dict[str, Any]:
                          pages=pages, hidden=await read_hidden(conn) if ready else ())
     newest = runs[0] if runs else None
     return {
-        **told, "hide_ready": ready, "wiki_readable": wiki_readable, "cut": cut,
+        **told, "hide_ready": ready, "wiki_readable": wiki_readable, "cut": reads.cut,
         "run": None if good is None else {k: good[k] for k in ("run_id", "window_days", "turn_window_days", "status", "stored_at")},
         # A later check that failed: the stories below are older than they look.
         "newest_failed": None if newest is None or newest is good else {"status": newest["status"], "stored_at": newest["stored_at"]},

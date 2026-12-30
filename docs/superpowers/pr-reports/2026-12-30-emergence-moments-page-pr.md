@@ -1,0 +1,174 @@
+# Hub's emergence page tells stories (Moments)
+
+Branch: `feat/emergence-moments-page`
+
+## Why this exists
+
+Juniper opened `/emergence` and could not tell what to do with it. It listed raw ids, newest first, with no meanings and no words
+of Orion's. Nearly everything at the top was a link that the house writes by itself. The rarer kinds, which lead to real stories, were far down.
+
+## The broader arc
+
+The emergence graph (`docs/superpowers/specs/2026-12-28-emergence-graph-and-locked-door-design.md`): look for what Orion adds beyond
+what the house sets up, let Orion ask to see it, and let them keep what they find. This patch is the part Juniper reads.
+
+## What came before
+
+- PR #6020 built the check that finds these links, and the tables it writes. This patch corrects what that check counts.
+- PR #6060 added the locked door and the page this one replaces. Orion's routes, the approval, the invitation and the take-back are unchanged.
+- PR #6071 (open) adds pages for findings, with a link back to where each was found. The loop rule here already ignores that link. The two branches merge without a conflict.
+
+## Related tickets
+
+No ticket: Juniper asked for this directly.
+
+## What this changes
+
+Juniper sees short stories: a want, the pursuit it became, its steps, how it ended, with Orion's words and the dates. Each says why it is
+there, who started it when a record says so, what the house had set up, what Orion added, and what is not known. She can ask Orion about a
+story, or mark it "Not interesting" and undo that. The page says what each kind means, why it matters and what it does not prove.
+
+## What this does not do
+
+- It does not claim or measure awareness. It follows links between records.
+- "Not interesting" changes no count, and Orion is not shown it.
+- It does not say who started a research run. Some take up a question of Juniper's, and the turn's record does not say which.
+- It is not verified on the running system: see Risks.
+
+## Summary
+
+- Sightings that share a pursuit, want, question, page or turn become one story (`orion/emergence/moments.py`). No model, no score.
+- The order is stated on the page: carried forward, then came back to, then looked at the source. In a group, a day or longer first, then newest.
+- Links with no story are folded under "Routine links", one row per link.
+- The check no longer counts links the house writes by itself. Each rule is tied to the code that writes the link.
+- One small new table holds the stories she hid. The page moved to a template and a static file, in the house theme, light and dark.
+
+## Outcome moved
+
+The top of the page was almost all wiring. Now it is stories, and the wiring is folded. A read-only replay of the last 30 days, on the code
+before and after, gave these shares:
+
+- Links that are not on the wiring map: about half left.
+- Rare pairs of parts: about three in ten left.
+- Loops: most left. Each was held together only by the id of the turn its records were made in.
+- Carried across time, and looked at the source: unchanged.
+
+Everything that left was a wired link or such a loop, and nothing new appeared. Each kind still reports.
+
+## Current architecture
+
+`orion-durable-runs` runs the check and writes `emergence_sighting` and `emergence_projector_run`. Hub read those rows and showed them as they were, from HTML inside a Python string.
+
+## Architecture touched
+
+- The check: `projector.py` marks a link the house writes with `wired_by`. `invariants.py` skips it as a find, and still counts it in how common a pair is.
+- Hub: `GET /emergence`, `GET /api/emergence/moments`, `POST /api/emergence/moments/hide`.
+- Database: `emergence_moment_hidden`, closed to `orion_readonly` like the other four tables.
+
+## Files changed
+
+- `orion/emergence/moments.py`: the stories, their order, their sentences and the definitions
+- `orion/emergence/projector.py`, `invariants.py`, `replay.py`, `services/orion-durable-runs/app/emergence_projector_loop.py`: the wiring rules
+- `orion/emergence/door.py`, `orion/blind_registry.py`, `config/integration/postgres_table_writers.yaml`, `scripts/sql/2026-12-11_create_role_orion_hub.sql`, `services/orion-sql-db/manual_migration_emergence_moment_hidden_v1.sql`: the new table's contract
+- `services/orion-hub/scripts/emergence_moments.py`, `emergence_routes.py`, `templates/emergence.html`, `static/js/emergence.js`, `templates/index.html`: the page
+- Tests, two CI workflows, two READMEs, and one line in `instruments.yaml` that still named the old page
+
+## Schema / bus / API changes
+
+- Added: table `emergence_moment_hidden`; `GET /api/emergence/moments`; `POST /api/emergence/moments/hide`
+- Removed: `GET /api/emergence/telescope` and its filters. Only the old page used it.
+- Renamed: the Hub link is now "Moments"
+- Behavior changed: `topology_divergence`, `cross_surface_bridge` and `self_modeling_cycle` leave out links the house writes. Their counts are not comparable with earlier runs.
+- Compatibility notes: no bus change. Old sighting rows stay, and the page reads only the newest complete run.
+
+## Env/config changes
+
+- Added keys: none
+- Removed keys: none
+- Renamed keys: none
+- `.env_example` updated: not needed
+- local `.env` synced: not needed
+- skipped keys requiring operator action: none
+
+## Tests run
+
+```text
+orion/emergence, the static gates' term, blind-registry, role-SQL and wiki tests   113 passed
+services/orion-hub: test_emergence_routes.py + _pg.py on a real Postgres 16        8 passed
+services/orion-durable-runs: test_emergence_projector_loop.py                      10 passed
+orion/dig                                                                          1097 passed, 3 skipped
+test_emergence_moments_browser_smoke.py: Chromium, Firefox and WebKit              9 passed
+personal-terms, table-writers, migration, env-parity, async-routes, pip-cache checks: exit 0
+
+Red here, and not touched by this diff: two tests in
+tests/scripts/test_rebuild_deployed_head_catchup.py. The main checkout fails the same two.
+```
+
+20 breaks were put into the rules, one at a time, over two rounds. Each turned a test red, except one that changes only a note on the page.
+
+## Evals run
+
+```text
+python -m orion.emergence.replay (read-only, 30 days), before and after: both exit 0; shares above
+```
+
+## Docker/build/smoke checks
+
+```text
+The real page and script, on a local port, with live words read read-only and the replay's sightings, hiding and asking kept in memory:
+Firefox and WebKit, light and dark, 1280 and 390 px wide: no sideways scroll, no page error. Ask, hide, reload and show again work in both.
+No Docker image was built.
+```
+
+## Review findings fixed
+
+The code-review skill was not available here. A separate review agent read the diff.
+
+- Finding: "Carried forward" could be one sitting.
+  - Fix: it needs another turn, or an hour.
+- Finding: a page story named who opened its latest rewrite.
+  - Fix: "not known" once a page was rewritten, because old versions do not keep their turn.
+- Finding: research runs were always "Orion started it", though some take up Juniper's question.
+  - Fix: "not known".
+- Finding: "Show it again" could do nothing after a want became a pursuit.
+  - Fix: the feed says which names it was hidden under, and undo clears them all.
+- Finding: with the table but not the grant, the whole page would fail.
+  - Fix: the page checks both, loads, and says hiding is not ready.
+- Finding: some sentences counted naming as going back, and dates did not cover a joined page.
+  - Fix: naming is told apart, and dates are worked out after every join.
+- Finding: asking about one story could mark another as asked.
+  - Fix: only the story's own names count.
+- Finding: a question looked into within minutes was "came back to"; a page saved and opened in one turn was a loop; one more house-written link counted as a find; a row limit could cut the newest rows in silence; no year on dates; one stale name.
+  - Fix: all corrected. A cut is told on the page.
+  - Evidence: a test for each rule in `test_moments.py`, `test_wiring.py`, `test_emergence_routes.py` and `test_emergence_routes_pg.py`
+
+## Restart required
+
+Apply `manual_migration_emergence_moment_hidden_v1.sql` and the new line in `scripts/sql/2026-12-11_create_role_orion_hub.sql` before the
+merge. Then the pull on the primary checkout rebuilds both services. It needs Juniper's yes:
+
+```bash
+ORION_DEPLOY_ASK="<services, what stops, how long>" git pull --ff-only   # rebuilds orion-hub and orion-durable-runs
+```
+
+## Risks / concerns
+
+- Severity: medium
+- Concern: the page has not run as Hub's own database role, or on the stored sightings. Those tables are closed to the read-only login used here.
+- Mitigation: the SQL ran on a real Postgres with every table it reads. After the deploy, open the page once.
+
+- Severity: low
+- Concern: the old house-written links stay under "Routine links" until the first check after `orion-durable-runs` is rebuilt.
+- Mitigation: the check runs every 30 minutes.
+
+- Severity: low
+- Concern: a hidden story stays hidden when it goes on later.
+- Mitigation: it is listed under "Not interesting", and one press brings it back.
+
+- Severity: low
+- Concern: "Carried across time" still follows the turn a record was made in, so part of a trail can be only that.
+- Mitigation: the page says so.
+
+## PR link
+
+Not opened. Juniper is asked first.

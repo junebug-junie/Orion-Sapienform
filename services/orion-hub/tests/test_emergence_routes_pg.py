@@ -402,7 +402,7 @@ async def test_locked_door_real_postgres_lifecycle_guards_closed_items_and_beyon
 async def test_the_moments_feed_and_hiding_on_real_postgres() -> None:
     """The page's own SQL, with every table it reads. Only the newest good run's rows are told. Words are made up."""
     asyncpg = pytest.importorskip("asyncpg")
-    from scripts import emergence_routes
+    from scripts import emergence_moments, emergence_routes
     from scripts.rest_mode_routes import CSRF_HEADER_VALUE
 
     schema = "emergence_moments_pg_" + uuid4().hex[:10]
@@ -460,12 +460,29 @@ async def test_the_moments_feed_and_hiding_on_real_postgres() -> None:
                 return {s["key"]: s["hidden"] for s in (await client.get("/api/emergence/moments")).json()["stories"]}
 
             for _ in range(2):  # twice: hiding a hidden story is no error
-                assert (await client.post("/api/emergence/moments/hide", headers=headers, json={"key": "pursuit:p"})).status_code == 200
+                assert (await client.post("/api/emergence/moments/hide", headers=headers, json={"keys": ["pursuit:p"]})).status_code == 200
             assert await hidden() == {"pursuit:p": True, "question:q": False, "turn:look": False}
-            await client.post("/api/emergence/moments/hide", headers=headers, json={"key": "pursuit:p", "hidden": False})
+            await client.post("/api/emergence/moments/hide", headers=headers, json={"keys": ["pursuit:p"], "hidden": False})
             assert not any((await hidden()).values())
-            await client.post("/api/emergence/moments/hide", headers=headers, json={"key": "pursuit:p"})
+            await client.post("/api/emergence/moments/hide", headers=headers, json={"keys": ["pursuit:p"]})
             assert (await hidden())["pursuit:p"] is True
+            # Hidden earlier as the want alone: the story shows under the pursuit's name, and its feed says which names to clear.
+            await client.post("/api/emergence/moments/hide", headers=headers, json={"keys": ["want:w"]})
+            story = next(s for s in (await client.get("/api/emergence/moments")).json()["stories"] if s["key"] == "pursuit:p")
+            assert story["hidden_as"] == ["pursuit:p", "want:w"]
+            await client.post("/api/emergence/moments/hide", headers=headers, json={"keys": story["hidden_as"], "hidden": False})
+            assert not any((await hidden()).values())
+            # The table without Hub's grant: the page loads, and says it can not hide.
+            role = "moments_nogrant_" + uuid4().hex[:8]
+            await admin.execute(f'CREATE ROLE {role}; GRANT USAGE ON SCHEMA "{schema}" TO {role}; GRANT SELECT ON ALL TABLES IN SCHEMA "{schema}" TO {role}')
+            try:
+                async with pool.acquire() as conn:
+                    assert await emergence_moments.hide_ready(conn) is True
+                    async with conn.transaction():
+                        await conn.execute(f"SET LOCAL ROLE {role}")
+                        assert await emergence_moments.hide_ready(conn) is False
+            finally:
+                await admin.execute(f'DROP OWNED BY {role}; DROP ROLE {role}')
             assert await admin.fetchval(f'SELECT count(*) FROM "{schema}".emergence_sighting') == 4
     finally:
         await pool.close()

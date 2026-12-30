@@ -23,7 +23,9 @@
     if (!iso) return "time not recorded";
     const d = new Date(iso);
     if (Number.isNaN(d.getTime())) return String(iso);
-    return d.toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
+    const parts = { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" };
+    if (d.getFullYear() !== new Date().getFullYear()) parts.year = "numeric";
+    return d.toLocaleString([], parts);
   }
 
   function clip(text, n) {
@@ -36,12 +38,10 @@
       + "You do not have to answer.", NOTE_MAX);
   }
 
-  // The newest question she asked about this story, if any.
+  // The newest question she asked about this story, if any. Only the story's own names count: its trail can run into another story.
   function askedAbout(story, invitations) {
-    const refs = new Set([story.seed_ref]);
-    (story.details || []).forEach((d) => (d.refs || []).forEach((r) => refs.add(r)));
-    return (invitations || []).find((i) => i.seed_ref === story.seed_ref)
-      || (invitations || []).find((i) => refs.has(i.seed_ref) && !i.seed_ref.startsWith("table:")) || null;
+    const names = [story.seed_ref, ...(story.names || [])];
+    return (invitations || []).find((i) => names.includes(i.seed_ref)) || null;
   }
 
   function sections(groups, stories) {
@@ -145,9 +145,10 @@
   }
 
   async function setHidden(story, hidden, flash) {
-    const res = await post("/api/emergence/moments/hide", { key: story.key, hidden });
+    const res = await post("/api/emergence/moments/hide", { keys: hidden ? [story.key] : story.hidden_as, hidden });
     if (!res.ok) { flash(errorText(res.code, res.detail), true); return; }
     story.hidden = hidden;
+    story.hidden_as = hidden ? [story.key] : [];
     render();
   }
 
@@ -318,7 +319,7 @@
       if (run.status === "partial") notes.push("That check could not read every row, so a story may be missing.");
     }
     if (data.newest_failed) notes.push("A newer check, at " + fmtAt(data.newest_failed.stored_at) + ", did not finish. What you see is from the one before it.");
-    if (data.cut) notes.push("There were more links than one page can read, so a story may be missing.");
+    if (data.cut) notes.push("There were more records than one page can read, so a story or a step may be missing.");
     if (!data.wiki_readable) notes.push("Orion's wiki could not be read, so stories about its pages are missing.");
     if (!data.door_enabled) notes.push("Asking Orion is switched off right now.");
     $("mRun").textContent = notes.join(" ");

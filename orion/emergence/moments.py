@@ -36,8 +36,8 @@ ORDER_RULE = (
 
 GROUPS: tuple[dict[str, str], ...] = (
     {"key": "carried", "title": "Carried forward",
-     "means": "Orion said they wanted something, or took something up, and later did more about it: a step, a change of "
-              "mind, a new version, or an ending they gave themself.",
+     "means": "Orion said they wanted something, or took something up, and did more about it in another turn, or an hour or "
+              "more later: a step, a change of mind, a new version, or an ending they gave themself.",
      "matters": "It shows something of Orion's lasting from one turn to the next.",
      "not_proof": "It does not show that nobody asked for it, or that the work was good."},
     {"key": "came_back", "title": "Came back to",
@@ -93,7 +93,7 @@ CHECKED = {
 }
 
 # Turn sources that Hub's own runs write (turn_workflow_label in orion/hub/turn_orchestrator.py). No person's message opens them.
-_OWN_RUNS = ("endogenous_outreach", "curiosity_", "intention_carry", "pursuit_turn", "session_roundup", "look_back_",
+_OWN_RUNS = ("endogenous_outreach", "intention_carry", "pursuit_turn", "session_roundup", "look_back_",
              "orion_day_letter", "reminiscence_", "wonder")
 
 _NOUNS = {
@@ -106,6 +106,7 @@ _NOUNS = {
     "retro_line": "a line from the game", "retro_play": "a game", "orion_ask": "a question card", "intention_close": "an ended intention",
 }
 # Records that name what they used (experience_use). A memory that quotes a want is made by the house, so it is not in here.
+_OWN_VOICE = ("orion", "prime")  # said_by on a pursuit moment: Orion in a turn, or Orion's deeper thinking
 _NAMERS = ("prime_thought", "curiosity_run", "visual_run", "reverie_question", "dream_day", "dream_carry", "retro_line")
 _RUN_TAGS = ("curiosity_investigation", "curiosity_self_inquiry", "curiosity_outreach")
 _WANT_DID = {
@@ -157,9 +158,12 @@ def who_prompted(turn: Optional[Mapping[str, Any]]) -> dict[str, str]:
             return {"key": "juniper", "label": "Juniper asked",
                     "note": "It began in a turn that answered a message you sent from Hub. That does not mean you asked for this very thing."}
         return {"key": "unknown", "label": "Not known", "note": "It began in a chat turn whose record does not say who sent the message."}
+    if source.startswith("curiosity_"):  # a run can take up a question she asked, or be started by hand: the line says neither
+        return {"key": "unknown", "label": "Not known",
+                "note": "It began in a research run. Some of those runs take up a question you asked, and this record does not say which."}
     if source.startswith(_OWN_RUNS):
         return {"key": "orion", "label": "Orion started it",
-                "note": "It began in one of Orion's own runs, with no message from anyone. The house may have opened that run on a timer."}
+                "note": "It began in one of Orion's own runs, and no message opened it. The house may have opened that run on a timer."}
     if source.startswith("consult"):
         return {"key": "unknown", "label": "Not known", "note": "It began when a coding session asked Orion something. No record says who was behind that."}
     return {"key": "unknown", "label": "Not known", "note": "The record of the first turn does not settle it."}
@@ -254,10 +258,10 @@ def _pursuit_items(p: Mapping[str, Any], steps: list[Mapping[str, Any]], moments
                        else _item(at, "It was set to wait", by="house", because=m.get("because"), refs=refs))
         elif verdict in ("finished", "let_go"):
             out.append(_item(at, "Orion finished it" if verdict == "finished" else "Orion let it go", because=m.get("because"),
-                             house="Ending a pursuit is Orion's to do." if said_by == "orion" else "",
-                             added="The ending, and the reason." if said_by == "orion" else "",
+                             house="Ending a pursuit is Orion's to do." if said_by in _OWN_VOICE else "",
+                             added="The ending, and the reason." if said_by in _OWN_VOICE else "",
                              unknown="Nobody else has checked that it is really done." if verdict == "finished" else "",
-                             by="orion" if said_by == "orion" else "house", refs=refs))
+                             by="orion" if said_by in _OWN_VOICE else "house", refs=refs))
         elif verdict in ("paused", "starved", "stopped"):
             who = {"juniper": "Juniper stopped it", "prime": "Orion's deeper thinking stopped it"}.get(said_by) if verdict == "stopped" else None
             out.append(_item(at, who or {"paused": "It was paused", "starved": "It found no room to run", "stopped": "It was stopped"}[verdict],
@@ -424,15 +428,15 @@ def build_moments(
     turn_story: dict[str, list[dict[str, Any]]] = defaultdict(list)
 
     def add(key: str, group: str, *, title: Any, about: str, trail: list[dict[str, Any]], held: list[Mapping[str, Any]], why: str,
-            began_in: Optional[Mapping[str, str]], ended: str, seeds: Iterable[str], marks: Iterable[str] = (), why_words: Any = None, also: Iterable[str] = (), one_turn: bool = False) -> dict[str, Any]:
-        trail = sorted(trail, key=lambda i: i["at"] or "9999")
-        own = [as_time(i["at"]) for i in trail if i["by"] == "orion" and i["at"]]
-        first, last = (min(own), max(own)) if own else (None, None)
+            began_in: Optional[Mapping[str, str]], ended: str, seeds: Iterable[str], marks: Iterable[str] = (), why_words: Any = None,
+            also: Iterable[str] = (), one_turn: bool = False) -> dict[str, Any]:
+        trail, seeds = sorted(trail, key=lambda i: i["at"] or "9999"), list(seeds)
+        names = {key, *also, *seeds}
         story = {
             "key": key, "group": group, "title": clean(title, 280) or "No words were kept for this one", "about": about,
-            "reason": clean(why_words, 400), "started_at": _iso(first), "last_at": _iso(last),
-            "span": "" if one_turn else _span(first, last), "ran_a_day": bool(not one_turn and first and last and last - first >= LONG), "marks": list(marks), "why_here": why, "prompted": dict(began_in or who_prompted(None)),
-            "ended": ended, "trail": trail, "held": list(held), "seed_ref": _seed(list(held), seeds), "hidden": bool(hidden & {key, *also}),
+            "reason": clean(why_words, 400), "one_turn": one_turn, "marks": list(marks), "why_here": why,
+            "prompted": dict(began_in or who_prompted(None)), "ended": ended, "trail": trail, "held": list(held),
+            "seed_ref": _seed(list(held), seeds), "names": sorted(names), "hidden": bool(hidden & names), "hidden_as": sorted(hidden & names),
         }
         stories.append(story)
         for t in {x.partition(":")[2] for i in trail for x in i["refs"] if x.startswith("turn:")}:
@@ -473,33 +477,48 @@ def build_moments(
                  and key_of(r["path_refs"][1]) == key and _kind(r["path_refs"][0]) in _NAMERS and not (_run_turns(r["path_refs"][0]) & own_turns)
                  and began and (as_time(r.get("observed_at")) or began) - began >= LATER]
         cite_items = [_cite_item(r, "this want" if _kind(r["path_refs"][1]) in ("want", "orion_want") else "this pursuit") for r in cites]
-        n_steps = sum(len(steps_of[p]) for p in pids)
-        later = [e for w in said for e in w["history"][1:]]
-        went_on = bool(later or n_steps or any(m.get("verdict") in ("picked_up", "finished", "let_go") for p in pids for m in moments_of[p]))
+        first = min(([(as_time(w["origin"].get("at")), w["origin"].get("turn_corr")) for w in said[:1]])
+                    + [(as_time(by_pid[p].get("opened_at")), by_pid[p].get("opened_turn_id")) for p in pids[:1]], key=lambda x: str(x[0] or ""))
+
+        def carried(turn: Any, at: Any) -> bool:
+            """Not in the sitting it began in: another turn, or an hour or more later."""
+            at = as_time(at)
+            return bool((turn and first[1] and str(turn) != str(first[1])) or (at and first[0] and at - first[0] >= LATER))
+
+        later = [e for w in said for e in w["history"][1:] if carried(e.get("turn_corr"), e.get("at"))]
+        all_steps = [s for p in pids for s in steps_of[p]]
+        went_on = bool(later or any(carried(by_pid[p].get("opened_turn_id"), by_pid[p].get("opened_at")) for p in pids)
+                       or any(carried(s.get("turn_id"), s.get("at")) for s in all_steps)
+                       or any(m.get("verdict") in ("picked_up", "finished", "let_go") and m.get("said_by") in _OWN_VOICE
+                              and carried(m.get("turn_id"), m.get("at")) for p in pids for m in moments_of[p]))
         if not went_on and not cite_items:
             rest += held
             continue
-        trail += cite_items
-        changed = any(e.get("action") == "changed" for e in later) or any(
-            s.get("outcome") == "did_not" or s.get("kind") == "broke_my_rule" for p in pids for s in steps_of[p])
+        changed = any(e.get("action") == "changed" for w in said for e in w["history"][1:]) or any(
+            s.get("outcome") == "did_not" or s.get("kind") == "broke_my_rule" for s in all_steps)
         lead = by_pid[pids[-1]] if pids else None
         want = said[0] if said else None
-        first = min(([(as_time(want["origin"].get("at")), want["origin"].get("turn_corr"))] if want else [])
-                    + [(as_time(by_pid[p].get("opened_at")), by_pid[p].get("opened_turn_id")) for p in pids[:1]], key=lambda x: str(x[0] or ""))
         last_state = _PURSUIT_STATE.get(str(lead.get("state")), "") if lead else _WANT_STATE.get(str(want["current"].get("status")), "")
-        own_times = [as_time(i["at"]) for i in trail if i["by"] == "orion" and i["at"]]
-        span = _span(min(own_times), max(own_times)) if own_times else ""
+        # The sentence counts only what Orion did with it. A later naming is told apart, with its own time.
+        did = [t for t in (as_time(i["at"]) for i in trail if i["by"] == "orion" and not any(x.startswith("wiki:") for x in i["refs"])) if t]
+        over = _span(min(did), max(did)) if did else ""
+        cited_at = max((t for t in (as_time(i["at"]) for i in cite_items) if t), default=None)
+        on = f", the last one {_span(began, cited_at)} on" if _span(began, cited_at) else ""
         if pids:
-            turn_ids = {str(x.get("turn_id")) for p in pids for x in (*steps_of[p], *moments_of[p]) if x.get("turn_id")}
-            why = ("Orion said a want, took it up" if want else "Orion took this up") + f" and wrote {_n(n_steps, 'step')} in {_n(len(turn_ids), 'turn')}"
-            why += f", over {span}." if span else "."
+            why = "Orion said a want" if want else "Orion took this up"
+            if all_steps:
+                n_turns = len({str(s["turn_id"]) for s in all_steps if s.get("turn_id")})
+                why += (", took it up" if want else "") + f" and wrote {_n(len(all_steps), 'step')}" + (f" in {_n(n_turns, 'turn')}" if n_turns else "")
+            elif want:
+                why += " and took it up"
+            why += f", over {over}." if over else "."
         elif later:
-            why = f"Orion went back to this want {_times(len(later))} after saying it" + (f", over {span}." if span else ".")
+            why = f"Orion went back to this want {_times(len(later))} after saying it" + (f", over {over}." if over else ".")
         else:
-            why = f"After Orion said this want, {_n(len(cite_items), 'later thought or run', 'later thoughts or runs')} named it as something they used" + (
-                f", the last one {span} on." if span else ".")
-        if went_on and cite_items:
-            why += f" It was also named {_times(len(cite_items))} by later thoughts or runs."
+            why = f"After Orion said this want, {_n(len(cite_items), 'later thought or run', 'later thoughts or runs')} named it as something they used{on}."
+        if cite_items and (pids or later):
+            why += f" It was also named {_times(len(cite_items))} by later thoughts or runs{on}."
+        trail += cite_items
         add(key, "carried" if went_on else "came_back", title=(want["current"].get("words") if want else lead.get("words")),
             about="A want that became a pursuit" if want and pids else "A want" if want else "A pursuit", trail=trail, held=held, why=why,
             began_in=who_prompted(turns.get(str(first[1] or ""))), ended=last_state,
@@ -510,6 +529,10 @@ def build_moments(
 
     for qid in sorted(loops):
         q, held = asked[qid], loops[qid]
+        a, b = as_time(q.get("created_at")), as_time(q.get("outcome_at"))
+        if not (a and b and b - a >= LATER):
+            rest += held
+            continue
         out = q.get("outcome") if isinstance(q.get("outcome"), Mapping) else {}
         found = out.get("continue_note") or out.get("finding_excerpt")
         trail = [
@@ -519,11 +542,10 @@ def build_moments(
             _item(as_time(q.get("outcome_at")), "A research run of Orion's looked into it, and named the question", words=found,
                   house="The house handed the question to the run.", added="What they looked into and wrote down.",
                   unknown="Whether the answer is right is not recorded.", refs=[x for r in held for x in r["path_refs"] if x.startswith("curiosity_run:")])]
-        a, b = as_time(q.get("created_at")), as_time(q.get("outcome_at"))
         add(f"question:{qid}", "came_back", title=q.get("question"), about="A question", trail=trail, held=held, why_words=q.get("why"),
-            why="Orion asked this while daydreaming, and a later run of theirs went back to it" + (f" {_span(a, b)} on." if _span(a, b) else "."),
+            why=f"Orion asked this while daydreaming, and a later run of theirs went back to it {_span(a, b)} on.",
             began_in={"key": "orion", "label": "Orion started it", "note": "It is a question from Orion's own daydreaming. The house runs that on a timer."},
-            ended="A run answered it." if q.get("outcome_at") else "", seeds=(f"reverie_question:{qid}",))
+            ended="", seeds=(f"reverie_question:{qid}",))
 
     for slug in sorted(wiki_rows):
         held = wiki_rows[slug]
@@ -543,7 +565,8 @@ def build_moments(
             continue
         add(f"wiki:{slug}", "carried" if n_rewrites else "came_back", title=pages[slug].get("title"), about="A wiki page", trail=trail, held=held,
             why=(f"Orion rewrote this page {_times(n_rewrites)}." if n_rewrites else "Orion saved this page and opened it again in a later turn."),
-            began_in=who_prompted(turns.get(author)), ended="", seeds=(f"wiki:{slug}",), marks=(["Changed or corrected"] if n_rewrites else []))
+            began_in=who_prompted(None if n_rewrites else turns.get(author)),  # an old version does not keep its turn
+            ended="", seeds=(f"wiki:{slug}",), marks=(["Changed or corrected"] if n_rewrites else []))
 
     # A look at a source joins the story whose turn it was made in. With no such story it is one of its own.
     for tid in sorted(looks):
@@ -572,8 +595,11 @@ def build_moments(
             why_words=opened["words"],
             why=f"In this turn Orion opened {_n(n_tables, 'stored record')} that the setup had not offered.", seeds=(f"turn:{tid}",))
 
-    for s in stories:
-        held = s.pop("held")
+    for s in stories:  # after every join, so a story's dates cover its whole trail
+        held, one_turn = s.pop("held"), s.pop("one_turn")
+        own = [t for t in (as_time(i["at"]) for i in s["trail"] if i["by"] == "orion") if t]
+        a, b = (min(own), max(own)) if own else (None, None)
+        s.update(started_at=_iso(a), last_at=_iso(b), span="" if one_turn else _span(a, b), ran_a_day=bool(not one_turn and own and b - a >= LONG))
         s["checked"] = checked_state(held)
         s["kinds"] = [k for k in KINDS if any(r["invariant"] == k for r in held)]
         s["details"] = _details(held)

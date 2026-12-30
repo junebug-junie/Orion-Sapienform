@@ -120,6 +120,19 @@ def test_a_loop_made_only_of_turn_stamps_is_not_a_loop() -> None:
     assert [set(s.path_refs) for s in find_self_modeling_cycles(g)] == [{"pursuit:p1", "pursuit_step:s1", "turn:t1", "wiki:p"}]
 
 
+def test_one_turn_that_saves_and_opens_one_page_is_not_a_loop() -> None:
+    def graph(*more: tuple[str, str, str]) -> EmergenceGraph:
+        g = EmergenceGraph()
+        g.add_node(GraphNode(ref="turn:t", kind="episode", surface="chat"))
+        g.add_node(GraphNode(ref="wiki:a", kind="wiki", surface="wiki"))
+        for src, dst, rel in (("turn:t", "wiki:a", "AUTHORED_WIKI"), ("wiki:a", "turn:t", "OPENED_WIKI"), *more):
+            g.add_edge(GraphEdge(src=src, dst=dst, rel=rel, layer="observed", source_id=rel))
+        return g
+
+    assert find_self_modeling_cycles(graph()) == []
+    assert len(find_self_modeling_cycles(graph(("wiki:a", "turn:t", "CITES")))) == 1  # the page names the turn in its own text
+
+
 def test_a_finding_that_points_back_to_where_it_was_found_does_not_close_a_loop() -> None:
     def graph(*back: dict[str, str]) -> EmergenceGraph:
         g = EmergenceGraph()

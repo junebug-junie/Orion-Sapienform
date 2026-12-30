@@ -5536,13 +5536,13 @@ ended. It opens with what the page is and what Juniper can do there. It replaces
   Orion came back to something an hour or more later; Orion looked at the source. In a group, stories of a day or longer come
   first, then the newest. The page states this rule (`ORDER_RULE`), and the tests hold it.
 - **Routine links.** A sighting with no story goes under "Routine links", folded, one row per link.
-- **Who started it.** "Juniper asked" and "Orion started it" need a turn record that says so. Everything else is "not known".
+- **Who started it.** "Juniper asked" and "Orion started it" need a turn record that says so. Everything else is "not known", research runs too: some of those take up a question of hers.
 - **Definitions** of each group and kind (what it means, why it matters, what it does not prove) are in `GROUPS` and `KINDS`,
   and a new sighting kind without one fails a test.
 - **Ask Orion about this** posts to `/api/emergence/invitations`, as before, with a plain note that can be edited. Orion may decline.
-- **Not interesting** posts `{"key", "hidden"}` to `/api/emergence/moments/hide`. It writes `emergence_moment_hidden`
+- **Not interesting** posts `{"keys": [...], "hidden"}` to `/api/emergence/moments/hide`. It writes `emergence_moment_hidden`
   (`manual_migration_emergence_moment_hidden_v1.sql`), and it can be undone on the page. It hides the story for her only: it changes no count,
-  and no route or read of Orion's carries it. Without the table the page still loads and says that hiding is not available yet.
+  and no route or read of Orion's carries it. Without the table or its grant the page still loads and says that hiding is not available yet.
 - **Reads.** `GET /api/emergence/moments` reads by id only what the sightings name, with row limits and an 8 s limit per statement
   (`scripts/emergence_moments.py`). Blind rows are left out, and every stored word goes through the same unblinding as an unlock.
 - Code: `scripts/emergence_routes.py`, `templates/emergence.html`, `static/js/emergence.js`. Tests: `tests/test_emergence_routes.py`,

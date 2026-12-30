@@ -2,26 +2,46 @@
 """Write one lost nightly walkway grade into Orion's journal (issue #6057).
 
     python3 scripts/backfill_walkway_grade_nights.py 2026-12-21 2026-12-22      # dry run: reads, sends nothing
-    python3 scripts/backfill_walkway_grade_nights.py 2026-12-21 --write         # sends one night
+    python3 scripts/backfill_walkway_grade_nights.py 2026-12-21 --write         # sends one night, then verifies its act
+    python3 scripts/backfill_walkway_grade_nights.py 2026-12-29 --check         # read back entry + act, sends nothing
+    python3 scripts/backfill_walkway_grade_nights.py 2026-12-29 --correct       # dry run of a correction beside an entry
+
+Who can run it: anything with psql and ORION_CURIOSITY_PG_DSN (role orion_readonly) for the reads; --write
+also needs ORION_BUS_URL. No docker: reads go over TCP with the same role and the same query guard as
+scripts/orion_sql_read.py, only without its container door (my own review of this PR, q1).
 
 The scheduler never reopens a closed night. This builds the night with the real builder and sends the trigger that
-orion-actions already accepts (orion:actions:trigger:journal.v1): it composes, checks the numbers and writes the entry.
+orion-actions already accepts (orion:actions:trigger:journal.v1, in the bus catalog): it composes, checks the
+numbers and writes the entry. The envelope's source name never reaches the act row -- every journal act is
+recorded as actor ``actions.journal`` (services/orion-actions/app/act_emit.py), so a backfill is told apart
+from a nightly run ONLY by ``written_late`` on the act's outcome note, which the deployed consumer must add.
+That is why --write ends by reading its own act back: until #6078 is deployed the marker is absent, the verify
+fails, and --write returns 1 so the next night is not run onto an unmarked record.
 
-- The night is graded as it was stated then: unnamed cars included, no parts of the day (neither rule existed yet).
+- The night is graded as it was stated then, and the entry says so: unnamed cars included, no parts of the day.
 - Hit rates count the 14 days up to that night, not up to today.
 - The entry says it is written late. ``created_at`` stays the true writing time.
+- Only nights up to 2026-12-29: a later one also has parts of the day, which this does not read.
+- ``--correct`` writes a second entry about a night in ``CORRECTIONS``, under ``<source_ref>:correction``. It never
+  edits the first one, and is refused when there is no first one or a correction already stands. One night then has
+  two entries: ``dig days`` files both under the day they were WRITTEN (created_at), never under the night, and
+  recall sees two separate entries; the night lives only in ``source_ref``, which the code-built title carries.
 - A night that already has an entry is refused. One night per run: while this act's record is failing the
   self-monitor gate allows one new try per 6 hours, so leave the 6 hours before 05:30 UTC to the nightly run.
+  A correction counts as a run too. Run ``--check`` after every --write, and do not run the next night until
+  it shows ``written_late`` on that act.
 """
 from __future__ import annotations
 
 import argparse
 import asyncio
+import inspect
 import json
 import os
 import subprocess
 import sys
-from datetime import date, datetime, time, timedelta, timezone
+import time
+from datetime import date, datetime, time as dtime, timedelta, timezone
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -30,28 +50,45 @@ sys.path[:0] = [str(ROOT / "services" / "orion-actions"), str(ROOT)]
 
 from app import walkway_forecast as wf  # noqa: E402
 from orion.journaler import JournalTriggerV1  # noqa: E402
-from scripts.orion_sql_read import argv, check  # noqa: E402
+from scripts.orion_sql_read import check  # noqa: E402
 
 STREAM, TZ = "walkway", ZoneInfo("America/Denver")
+LAST_NIGHT = date(2026, 12, 29)
+# What a stored entry got wrong. Orion asked for this one to be corrected beside it (thread 56a1805d332e, 2026-12-30).
+CORRECTIONS = {date(2026, 12, 29): "It gave 90 as the number confirmed, but 90 was every verdict together."}
 CHANNEL, KIND = "orion:actions:trigger:journal.v1", "orion.actions.trigger.journal.v1"
+DSN_ENV = "ORION_CURIOSITY_PG_DSN"
+ACT_TABLE = "orion_scope.grammar_acts"  # the act lane this read role can open (checked live 2026-12-30)
+VERIFY_WAIT_SEC, VERIFY_POLL_SEC = 900, 20
 
 
 def read(query: str) -> list[dict]:
-    """Rows of one read-only query, through the same door and role as scripts/orion_sql_read.py."""
-    out = subprocess.run(argv(check(f"SELECT coalesce(json_agg(q), '[]') FROM ({query}) q")),
+    """Rows of one read-only query, over TCP as role orion_readonly.
+
+    Same role and same one-statement guard (``check``) as scripts/orion_sql_read.py, but no docker: that
+    door's ``argv`` execs into the DB container, and a session denied docker cannot run this tool at all.
+    ``ORION_CURIOSITY_PG_DSN`` connects as orion_readonly; through it journal_entries,
+    vision_percept_expectation and grammar_acts are readable (verified live 2026-12-30)."""
+    dsn = os.environ.get(DSN_ENV, "").strip()
+    if not dsn:
+        raise SystemExit(f"{DSN_ENV} must be set: the read-only Postgres DSN (it connects as orion_readonly)")
+    sql = check(f"SELECT coalesce(json_agg(q), '[]') FROM ({query}) q")
+    out = subprocess.run(["psql", dsn, "-X", "-q", "-v", "ON_ERROR_STOP=1", "-At",
+                          "-c", "SET statement_timeout = '60s'", "-c", "BEGIN READ ONLY",
+                          "-c", sql, "-c", "ROLLBACK"],
                          capture_output=True, text=True, timeout=90, check=True).stdout
     return json.loads(out)
 
 
 def rows_sql(night: date) -> str:
-    start = datetime.combine(night, time.min, tzinfo=TZ)
-    end = datetime.combine(night + timedelta(days=1), time.min, tzinfo=TZ)
+    start = datetime.combine(night, dtime.min, tzinfo=TZ)
+    end = datetime.combine(night + timedelta(days=1), dtime.min, tzinfo=TZ)
     return (f"SELECT {wf._EXPECTATION_COLUMNS} FROM vision_percept_expectation WHERE stream_id = '{STREAM}' "
             f"AND window_start >= '{start.isoformat()}' AND window_start < '{end.isoformat()}' ORDER BY window_start")
 
 
 def calibration_sql(night: date) -> str:
-    end = datetime.combine(night + timedelta(days=1), time.min, tzinfo=TZ)
+    end = datetime.combine(night + timedelta(days=1), dtime.min, tzinfo=TZ)
     start = end - timedelta(days=wf.CALIBRATION_LOOKBACK_DAYS)
     return ("SELECT subject_key, max(subject_label) AS subject_label, count(*) FILTER (WHERE status = 'met') AS met, "
             "count(*) FILTER (WHERE status = 'missed') AS missed, "
@@ -61,18 +98,48 @@ def calibration_sql(night: date) -> str:
             "GROUP BY subject_key ORDER BY subject_key")
 
 
-def build_trigger(night: date, rows: list[dict], calibration: list[dict], *, written_on: date) -> JournalTriggerV1:
+def then_sql(night: date, written_at: str) -> str:
+    """How the night stood when its first entry was written."""
+    counts = ", ".join(f"count(*) FILTER (WHERE status = '{s}' AND scored_at <= '{written_at}') AS {w}"
+                       for s, w in wf.VERDICT_BY_STATUS.items())
+    return f"SELECT {counts} FROM ({rows_sql(night).replace(wf._EXPECTATION_COLUMNS, 'status, window_start, scored_at', 1)}) n"
+
+
+def _entry_sql(ref: str) -> str:
+    return f"SELECT entry_id, created_at FROM journal_entries WHERE source_ref = '{ref}'"
+
+
+def build_trigger(night: date, rows: list[dict], calibration: list[dict], *, counted_at: datetime,
+                  corrects: tuple[str, dict[str, int]] | None = None) -> JournalTriggerV1:
+    """``corrects``: when the first entry was written, and the night's verdicts at that moment."""
+    written_on = counted_at.astimezone(TZ).date()
     parsed = [{**r, **{k: datetime.fromisoformat(r[k]) for k in ("window_start", "window_end") if r.get(k)}} for r in rows]
-    seed = wf.build_grade_seed(parsed, calibration, day=night, tz=TZ)
+    if "as_of" in inspect.signature(wf.build_grade_seed).parameters:  # deployed >= #6078: count only what was scored then
+        seed = wf.build_grade_seed(parsed, calibration, day=night, tz=TZ, as_of=counted_at)
+    else:  # main predates #6078: the four lost nights were all scored long before this runs either way
+        seed = wf.build_grade_seed(parsed, calibration, day=night, tz=TZ)
     if seed is None:
         raise SystemExit(f"{night}: no expectation was stated for this night, so there is nothing to grade")
-    late = (f"This entry is written late, on {written_on.isoformat()}. "
-            f"The entry for {night.isoformat()} failed that night and was never written.")
-    seed["written_late"] = late
-    seed["lines"] = [late, *seed["lines"]]
+    if corrects:
+        first_at, then = datetime.fromisoformat(corrects[0]).astimezone(TZ), corrects[1]
+        late = (f"This corrects the entry for {night.isoformat()}, written on {first_at:%Y-%m-%d at %H:%M}. {CORRECTIONS[night]} "
+                "When it was written: " + ", ".join(f"{n} {w}" for w, n in then.items()) + ".")
+        seed["correction"], seed["totals_when_written"] = True, then
+    else:
+        late = (f"This entry is written late, on {written_on.isoformat()}. "
+                f"The entry for {night.isoformat()} failed that night and was never written.")
+    rules = (f"Rules in force that night: every sighting counted, cars I had no name for included; "
+             f"no parts-of-the-day block, because no part-of-the-day expectation existed before {LAST_NIGHT.isoformat()}.")
+    seed["written_late"] = True
+    seed["say_first"] = late
+    seed["lines"] = [late, rules, *seed["lines"]]
     if len(json.dumps(seed, sort_keys=True, default=str)) > wf.GRADE_SEED_MAX_CHARS:
         raise SystemExit(f"{night}: the seed is over {wf.GRADE_SEED_MAX_CHARS} characters with the late note")
     trigger = wf.build_walkway_trigger("walkway_grade", seed, stream_id=STREAM)
+    if corrects:
+        return trigger.model_copy(update={
+            "source_ref": f"{trigger.source_ref}:correction",
+            "summary": f"Correction of the walkway grade for {night.isoformat()}, written on {written_on.isoformat()}."})
     return trigger.model_copy(update={
         "summary": f"Walkway grade for {night.isoformat()}, written late on {written_on.isoformat()}: "
                    "what I expected that day and what happened."})
@@ -93,23 +160,110 @@ async def send(trigger: JournalTriggerV1, bus_url: str) -> str:
         await bus.close()
 
 
+# ------------------------------------------------------------------ read back
+# Every journal act is actor actions.journal, nightly or hand-run alike, so the only thing separating a
+# backfill from a nightly success in the 7-day record is the marker on its outcome note. --write never trusts
+# that it landed: it reads the entry and its act back and fails the run if the marker is not there.
+
+def _act_sql(*, entry_id: str | None, since: str | None) -> str:
+    where = f"outcome_note LIKE 'entry_id={entry_id}%'" if entry_id else f"opened_at >= '{since}'"
+    return (f"SELECT act_id, outcome_value, coalesce(outcome_note, '') AS outcome_note, opened_at, closed_at "
+            f"FROM {ACT_TABLE} WHERE object_ref = 'journal_trigger:walkway_grade' AND {where} "
+            "ORDER BY opened_at DESC LIMIT 1")
+
+
+def _report_entry(night: date, ref: str, entry: dict, act: dict | None) -> int:
+    if entry:
+        print(f"  entry {entry['entry_id']} written {entry['created_at']}")
+    else:
+        print(f"  {ref}: no entry")
+    if not act:
+        if entry:
+            print("    its act is not visible: cannot confirm it is marked -- do not run the next night until "
+                  "--check clears this one")
+            return 1
+        return 0
+    if not act["closed_at"]:
+        print(f"    act {act['act_id']} is still open: check later with --check before running any other night")
+        return 1
+    print(f"  act {act['act_id']} outcome={act['outcome_value']}")
+    print(f"    act note: {act['outcome_note'][:200]}")
+    if str(act["outcome_value"]) != "1":
+        print("    the compose failed: see the note above; the self-monitor gate allows one retry per 6 h")
+        return 1
+    if "written_late" not in act["outcome_note"]:
+        print("    NOT MARKED: the deployed consumer adds no written_late marker (#6078 not live). This entry reads "
+              "beside the nightly ones as a clean run. Do not run the remaining nights until it is deployed.")
+        return 1
+    print("    marked written_late: this night is safe in the record")
+    return 0
+
+
+def check_night(night: date) -> int:
+    """Read back what stands for one night (plain entry and correction), sending nothing."""
+    ref, rc = f"walkway_grade:{STREAM}:{night.isoformat()}", 0
+    for candidate in (ref, f"{ref}:correction"):
+        entry = read(_entry_sql(candidate))
+        if not entry and candidate.endswith(":correction"):
+            continue
+        act = read(_act_sql(entry_id=entry[0]["entry_id"], since=None)) if entry else []
+        rc = max(rc, _report_entry(night, candidate, entry[0] if entry else {}, act[0] if act else None))
+    return rc
+
+
+def verify_write(night: date, ref: str, *, since: datetime, wait_sec: int) -> int:
+    """After a send: wait for the entry and its act, then report as --check does."""
+    deadline = time.monotonic() + wait_sec
+    print(f"  reading the entry and its act back (up to {wait_sec}s)...")
+    while True:
+        entry = read(_entry_sql(ref))
+        act = read(_act_sql(entry_id=entry[0]["entry_id"] if entry else None,
+                             since=since.isoformat()))
+        if (entry and act and act[0]["closed_at"]) or (act and str(act[0]["outcome_value"]) != "1"):
+            return _report_entry(night, ref, entry[0] if entry else {}, act[0] if act else None)
+        if time.monotonic() >= deadline:
+            print(f"  still not closed after {wait_sec}s: check later with --check {night} before running any other night")
+            return 1
+        time.sleep(VERIFY_POLL_SEC)
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("nights", nargs="+", type=date.fromisoformat)
     ap.add_argument("--write", action="store_true")
+    ap.add_argument("--correct", action="store_true")
+    ap.add_argument("--check", action="store_true", help="read back entry + act; sends nothing, needs no bus")
+    ap.add_argument("--wait", type=int, default=VERIFY_WAIT_SEC, help="seconds to wait for the act after --write")
     args = ap.parse_args()
+    if args.check and (args.write or args.correct):
+        ap.error("--check sends nothing; run it on its own")
     if args.write and len(args.nights) != 1:
         ap.error("--write takes exactly one night")
     if args.write and not os.environ.get("ORION_BUS_URL"):
         ap.error("--write needs ORION_BUS_URL")
+    if max(args.nights) > LAST_NIGHT:
+        ap.error(f"only nights up to {LAST_NIGHT}: later ones also have parts of the day")
+    if args.correct and set(args.nights) - set(CORRECTIONS):
+        ap.error(f"--correct knows only {', '.join(str(n) for n in CORRECTIONS)}")
+    rc = 0
     for night in args.nights:
-        ref = f"walkway_grade:{STREAM}:{night.isoformat()}"
-        have = read(f"SELECT entry_id, created_at FROM journal_entries WHERE source_ref = '{ref}'")
+        if args.check:
+            rc = max(rc, check_night(night))
+            continue
+        ref, corrects = f"walkway_grade:{STREAM}:{night.isoformat()}", None
+        have = read(_entry_sql(ref))
+        if args.correct:
+            if not have:
+                print(f"{night}: no entry to correct")
+                continue
+            corrects = (have[0]["created_at"], read(then_sql(night, have[0]["created_at"]))[0])
+            ref += ":correction"
+            have = read(_entry_sql(ref))
         if have:
             print(f"{night}: already written at {have[0]['created_at']}, nothing to do")
             continue
-        trigger = build_trigger(night, read(rows_sql(night)), read(calibration_sql(night)),
-                                written_on=datetime.now(timezone.utc).astimezone(TZ).date())
+        rows, calibration = read(rows_sql(night)), read(calibration_sql(night))
+        trigger = build_trigger(night, rows, calibration, counted_at=datetime.now(timezone.utc), corrects=corrects)
         assert trigger.source_ref == ref
         seed = json.loads(trigger.prompt_seed or "{}")
         counts = {v: sum(1 for g in seed.get("graded", []) if g["verdict"] == v)
@@ -119,10 +273,16 @@ def main() -> int:
         for line in seed["lines"]:
             print(f"  {line[:240]}{'...' if len(line) > 240 else ''}")
         if args.write:
-            print(f"  sent, correlation {asyncio.run(send(trigger, os.environ['ORION_BUS_URL']))}")
+            corr = asyncio.run(send(trigger, os.environ["ORION_BUS_URL"]))
+            print(f"  sent, correlation {corr}")
+            since = datetime.now(timezone.utc)
+            rc = max(rc, verify_write(night, ref, since=since, wait_sec=args.wait))
+            if rc:
+                print(f"  STOP: {night} is not cleared in the record; do not run the next night until --check clears it")
+                return rc
     if not args.write:
         print("dry run: nothing was sent")
-    return 0
+    return rc
 
 
 if __name__ == "__main__":

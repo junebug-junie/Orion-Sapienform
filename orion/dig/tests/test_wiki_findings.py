@@ -163,7 +163,7 @@ def test_no_write_replaces_words_that_no_saved_version_has(world, capsys, marks,
     assert code != 0 and ("no saved version" in err or "is a finding page" in err)
     assert page.read_text() == text and not (wiki_dir(world) / "twice.v1.md").exists()
     code, out, err = run(capsys, "wiki", "move", "twice", "kept-aside")       # the way out that the refusal names
-    assert code == 0 and "no saved version to bring along" in out, err
+    assert code == 0 and "in no saved version" in out, err
     assert run(capsys, "wiki", *words)[0] == 0
     assert (wiki_dir(world) / "kept-aside.md").read_text() == text
 
@@ -180,12 +180,27 @@ def test_a_moved_page_says_its_name_now_keeps_its_first_line_and_takes_a_new_ver
     assert "name now:" not in run(capsys, "wiki", "notes/second-name")[1]
 
 
-def test_a_page_moved_by_hand_without_its_versions_is_not_called_unsaved(world, capsys, marks):
+@pytest.mark.parametrize("moved_first", [False, True])
+def test_a_page_moved_by_hand_without_its_versions_is_not_called_unsaved(world, capsys, marks, moved_first):
     run(capsys, "wiki", "write", "first-name", "Title", "Early words.")
-    (wiki_dir(world) / "first-name.md").rename(wiki_dir(world) / "second-name.md")
+    left = "first-name"
+    if moved_first:
+        run(capsys, "wiki", "move", "first-name", "between")
+        left = "between"
+    (wiki_dir(world) / f"{left}.md").rename(wiki_dir(world) / "second-name.md")
+    assert "no saved version" not in run(capsys, "wiki", "move", "second-name", "third-name")[1]
+    (wiki_dir(world) / "third-name.md").rename(wiki_dir(world) / "second-name.md")
     code, _out, err = run(capsys, "wiki", "write", "second-name", "Title", "Later words.")
     assert code == 0, err
-    assert "Early words." in (wiki_dir(world) / "first-name.v1.md").read_text()
+    assert "Early words." in (wiki_dir(world) / f"{left}.v1.md").read_text()
+
+
+def test_a_move_says_when_words_edited_by_hand_are_in_none_of_the_versions_it_brings(world, capsys, marks):
+    run(capsys, "wiki", "write", "first-name", "Title", "Early words.")
+    page = wiki_dir(world) / "first-name.md"
+    page.write_text(page.read_text() + "Added by hand.\n")
+    out = run(capsys, "wiki", "move", "first-name", "second-name")[1]
+    assert "1 version(s) kept" in out and "in no saved version" in out
 
 
 def test_an_ordinary_page_can_become_a_finding_and_its_old_words_stay_in_a_version(world, capsys, marks):

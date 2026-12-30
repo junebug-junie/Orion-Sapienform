@@ -257,4 +257,25 @@ def test_the_replay_reads_the_wiki_in_the_same_window_as_everything_else(home: P
     graph = replay.build_replay_graph(days=30, falkor_host="unused", falkor_port=0, wiki_dir=str(root))
     assert [(e.src, e.dst) for e in graph.edges] == [("turn:t2", "wiki:new")]
     replay.build_replay_graph(days=30, falkor_host="unused", falkor_port=0, wiki_dir=str(home / "nowhere"))
-    assert "scratch wiki not found" in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert "scratch wiki not found" in out and "designed bus wiring not read" in out
+
+
+def test_the_replay_reads_postgres_by_the_road_that_is_open_to_orion(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Their Docker door refuses an exec into the database container, so with their DSN the read goes over TCP."""
+    from orion.emergence import replay
+    from orion.evals.model_replay import sandbox
+
+    ran: list[tuple[list[str], str]] = []
+
+    def fake_run(argv, **kw):
+        ran.append((argv, kw["input"]))
+        return sandbox.subprocess.CompletedProcess(argv, 0, '[{"a": 1}]\n', "")
+
+    monkeypatch.setattr(sandbox.subprocess, "run", fake_run)
+    monkeypatch.setattr(sandbox, "_psql_c_utf8", lambda argv, env: (argv, env))
+    monkeypatch.setenv(sandbox.READ_ONLY_DSN_ENV, "postgresql://orion_readonly:x@db:5432/conjourney")
+    assert replay._run_readonly_json("SELECT 1 AS a") == [{"a": 1}]
+    argv, sql = ran[-1]
+    assert argv[0] == "psql" and "docker" not in argv
+    assert sql.startswith("BEGIN READ ONLY;") and "statement_timeout" in sql and sql.rstrip().endswith("ROLLBACK;")

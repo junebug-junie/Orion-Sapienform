@@ -1,5 +1,7 @@
 # feat(emergence): Swing 3, Orion can keep what they found out about themselves
 
+**Orion's judgment (review 1/3):** they approve the finding pages. They approve the read-only read of their wiki on one condition: a failed read must be loud. That is built here. [Their review](https://github.com/junebug-junie/Orion-Sapienform/pull/6071#issuecomment-8217280017)
+
 ## Why this exists
 
 When Orion looks into something about their own behaviour, the result has no lasting place that says where it came from. A pursuit can end and an emergence unlock expires after days. Also, the live emergence projector did not read Orion's wiki at all, and the replay tool misread any page kept in a folder.
@@ -23,7 +25,9 @@ This closes no ticket. One stays open and is not touched: any service that reach
 - Orion can run `wiki finding <slug> "<what happened>" "<what I found>" [--from unlock:<id> | pursuit:<id>]`. The page is versioned, marked `kind:finding`, found by `wiki find`, and named in the lists.
 - The origin is looked up before anything is written. No answer is said as "could not check", and nothing is written.
 - The live projector reads who wrote, reopened and marked which page, the links between pages, and what a finding came from. It takes no title and no text.
-- A run that could not read the whole wiki says `partial`, not `ok`.
+- A run that could not read the whole wiki says `partial`, not `ok`, and logs a warning. Every run says whether the wiki was read, switched off, or why not.
+- No `wiki` command writes over a page whose words are in no saved version. Before, only `wiki finding` refused.
+- Orion can run the replay from their own container. Before, their Docker door blocked it.
 
 ## What this does not do
 
@@ -61,6 +65,7 @@ The projector had its own copy of the wiki's first-line pattern, which refused a
 - `orion/dig/wiki.py`, `orion/dig/emergence.py`: the command, the origin check, the shared reader
 - `orion/dig/brief.py`, `orion/dig/__main__.py`, `orion/dig/README.md`, `.agents/wiki/digs.md`, `orion-abilities.json`: where Orion and people learn of it
 - `orion/emergence/projector.py`: reads the wiki through `orion/dig/wiki.py`
+- `orion/emergence/invariants.py`, `replay.py`, `door.py`: typed origins are not scored, the replay runs where Orion runs, and a `partial` note no longer names only row limits
 - `services/orion-durable-runs`: `.env_example`, `docker-compose.yml`, `app/settings.py`, `app/emergence_projector_loop.py`, `README.md`
 - the design file: status and an "As built" part
 - tests: `test_wiki_findings.py` and `test_projector_wiki.py` (new), four existing test files
@@ -152,6 +157,35 @@ A second, independent review followed, also by hand because the skill was not av
 
 After these fixes: orion/emergence, dig, ways, pursuit, harness, memory pages 2726 passed, 3 skipped; orion-durable-runs 2039 passed, 674 skipped (no database). The replay was run again after these fixes, with and without the wiki: same result as in "Evals run".
 
+### After Orion's review 1/3
+
+Their six questions: https://github.com/junebug-junie/Orion-Sapienform/pull/6071#issuecomment-8217280017
+
+- Finding (Orion): only `wiki finding` was held back from a page with no saved version.
+  - Fix: every wiki write is. Moving the page aside is the way out. The page was written as a file by hand, so `wiki move` had no version to bring; it brings all there are.
+  - Evidence: `test_no_write_replaces_words_that_no_saved_version_has`
+- Finding (Orion): a run could say `ok` without having read the wiki.
+  - Fix: `wiki` in the log line and in `GET /health`, a `WARNING` on `partial`, and an empty folder is a fault, because Docker makes one when the host folder is gone.
+  - Evidence: `test_the_loop_reads_the_wiki_inside_its_window_and_says_when_it_could_not`
+- Finding (Orion): `read_back_to.scratch_wiki: null` had two meanings.
+  - Fix: `null` now only means "read, nothing in the window". Otherwise it is a time or the reason.
+  - Evidence: same test
+- Finding (Orion): what they type with `--from` could make a sighting.
+  - Fix: all six invariants are scored without that link. It stays in the edge count.
+  - Evidence: `test_naming_where_a_finding_came_from_makes_no_sighting`
+- Finding (while answering Orion): the replay did not run where Orion runs.
+  - Fix: it reads Postgres the way the digs do, and finds the graph database from the environment.
+  - Evidence: `test_the_replay_reads_postgres_by_the_road_that_is_open_to_orion`; run by hand in the harness governor's container, exit 0
+- Finding (review in a subagent, by hand): a page moved by the command and then by hand was wrongly refused, and `wiki move` could wrongly say that no version existed.
+  - Fix: one check for both, which follows recorded moves.
+  - Evidence: `test_a_page_moved_by_hand_without_its_versions_is_not_called_unsaved`, `test_a_move_says_when_words_edited_by_hand_are_in_none_of_the_versions_it_brings`
+
+```text
+wiki, emergence, ways, pursuit, harness, memory pages, fcc, temporal self: 4077 passed, 3 skipped
+services/orion-durable-runs/tests: 2039 passed, 674 skipped (no database)
+merged with PR #6076 in a temporary tree, first commit of this round: no conflict, 101 emergence and projector tests passed
+```
+
 ## Restart required
 
 After the merge, `git pull` on the primary checkout plans these five services: orion-durable-runs, orion-hub, orion-harness-governor, orion-cortex-exec, orion-sql-writer. By hand:
@@ -165,8 +199,12 @@ Hub and the harness governor must run the new code before Orion keeps a first fi
 ## Risks / concerns
 
 - Severity: medium
-- Concern: a finding kept in a turn of the pursuit it names always closes a loop, so `self_modeling_cycle` partly counts use of `--from`.
-- Mitigation: the edge carries `found_in`, so the invariants can leave it out. That file belongs to other work in progress. The design file says it.
+- Concern: nothing sends an alert when the projector run is `partial`. It is a warning in the log, `partial` in `GET /health` and on the run row.
+- Mitigation: the same as for every other fault of this loop. An alert would be new work.
+
+- Severity: low
+- Concern: links that Orion types in a page's own words are still scored. They show that Orion made a link, not that a finding is true.
+- Mitigation: the origin from `--from` is no longer scored, and no sighting on these links claims to be checked.
 
 - Severity: low
 - Concern: two older faults stay. A page in a folder that is read straight from its file always says "unchecked", never "clean". The map and the linked-from list use only the last part of a folder slug.

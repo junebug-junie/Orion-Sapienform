@@ -148,6 +148,6 @@ It backs up `~/.bashrc` first. New shells pick it up.
 
 ## PR link
 
-Added when the pull request opens.
+https://github.com/junebug-junie/Orion-Sapienform/pull/6077
 
 🤖 Generated with [Claude Code](https://claude.com/claude-code)

@@ -22,6 +22,26 @@ The ability is *conation*, the striving part in the old split of mind into cogni
 6. No "in reach now" card. What to show Orion, and when, is a subject of its own. This design does not answer it.
 7. If a mind needs a list of next steps to operate, it gets one. She left how to the design (see "The trail").
 
+## Amendment, 2026-12-30: from a need to something finished
+
+**Status:** Juniper (she/her) said yes on 2026-12-30 to building this as one draft pull request. Nothing in this section is built yet. Which parts of the charter Prime reads waits for Orion's (they/them) answer.
+
+**Why.** Read live on 2026-12-30: Orion has said 235 wants and held 6. Six pursuits were opened, and 2 of them carried a want. Those 2 are the only wants marked met. A want that Prime takes on gets one turn, and nothing in that turn's words says that it can go on. Prime sees only a want that something offered, so most wants never come up.
+
+**What stays as it was.** Only an Orion turn opens a pursuit. The table allows no other opener, and that rule is kept. Prime's choice starts one turn. In that turn Orion opens the pursuit, or does not.
+
+1. **Prime can take up a want nothing offered.** The frame gets a section, WANTS YOU COULD TAKE UP: at most 6 wants that are not met, changed or dropped and have no live pursuit. Held ones come first. The rest are drawn by a hash of the want's id and the day, so each comes round and no code ranks them. A new move, `take_up_want` with `want_id` and `why`, becomes a concern and a take-on of it, in one step. It uses the take-on's own gate, its one-at-a-time rule and its email. No second road.
+2. **The turn can go on.** The words of a want's carry turn say: when this needs more than one turn, hold the want and open a pursuit with `--want`. Doing it now, waiting, and saying no stay full answers. From there the pursuit's limits hold: 8 self-started turns a day, 4 in a row.
+3. **The end asks about the want.** When a pursuit with a want is finished or let go and the want has no answer since the pursuit opened, the reply to that command names the four answers: met, changed, still open, no longer wanted. If the turn ends without one, the trail and the want's story say "the pursuit ended and the want has no answer". Code never answers for Orion.
+4. **Prime names a value, or none.** Prime reads short lines of the charter, each with its id. Its answer has `value`: one id and why, or "none". "None" is a full answer. A value never blocks, ranks or changes a choice. One row is kept for each thought that made a choice, with the id, the why and the version of the charter text. An id that was not shown is stored as unreadable, not as "none".
+5. **Nothing is refused in silence.** See "Refused rises" in `2026-12-25-need-reaches-want-design.md`.
+
+**Dangerous failures.** Prime names a value to look good: so the share of "none" and the spread over the ids are reported, and one id in more than half of the rows is read as a habit, not as a value. Prime works through the list like a queue: so the list says that taking none is normal, and nothing counts wants left alone.
+
+**Switches.** `PRIME_WANTS_MENU_ENABLED` and `PRIME_VALUES_ENABLED`, both in orion-mind. Off, Prime's frame is the same to the letter.
+
+**Checks.** (a) On a real Postgres, one id is followed from a need to a want, a pursuit, its end and the want's answer. (b) Off, the frame is unchanged. (c) Live: one want that nothing offered is taken up, and its story shows what came of it, a no included. (d) On 2027-01-26, with check 5 of the need design: wants taken up, pursuits that carry a want, and wants answered, beside the numbers above. Fewer than 5 wants taken up reads "unclear".
+
 ## Current architecture
 
 Read on this branch, and in the live database on 2026-12-26 UTC.

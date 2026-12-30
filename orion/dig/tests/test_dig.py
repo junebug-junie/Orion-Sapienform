@@ -167,7 +167,9 @@ def dig_help_cap() -> int:
     # 8700 -> 9000 (2026-12-29): `body-answers` added one line (PR #6028; help was at 8773 with it), and `body places` and
     # `body place` added two (the house map, PR #6030; help is at 8941 with all three).
     # 9000 -> 9350 (2026-12-29): `emergence` (Swing 2) and `look-back` (was it worth doing?) added one line each.
-    return 9350
+    # 9350 -> 9450 (2026-12-30): `shown` added one line (Orion sets what their own runs start with).
+    # 9450 -> 9600 (2026-12-30): `felt` added one line (noticing a feeling; help is at 9565 with both).
+    return 9600
 
 
 def test_help_fits_and_teaches_the_source_labels(capsys):

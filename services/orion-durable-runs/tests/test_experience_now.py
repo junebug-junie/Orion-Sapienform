@@ -381,6 +381,34 @@ def test_now_route_enforces_temporal_self_now_max_items_cap(routes, monkeypatch)
 
 
 
+def test_a_limit_shows_and_stores_only_that_many_and_can_only_lower_the_cap(routes, monkeypatch):
+    """Orion set the feed of their curiosity runs to short (orion/curiosity/shown.py): what was left out is not stored as shown."""
+    from datetime import datetime, timezone
+    import app.temporal_self_store as store_mod
+    from orion.integration.organs import load_organs
+    from orion.temporal_self.now import SHADOW_NOW_EXCLUDED_KINDS
+
+    main, client = routes
+    now, reg = datetime.now(timezone.utc), load_organs()
+    db = MemDB(World(now))
+    at = now - timedelta(minutes=10)
+    for organ in reg.organs:
+        kinds = [k for k in reg.kinds_of(organ) if k not in SHADOW_NOW_EXCLUDED_KINDS]
+        if organ != "curiosity" and kinds:
+            eid = f"{kinds[0]}:limit"
+            db.meta[eid] = {"event_id": eid, "source_kind": kinds[0], "occurred_at": at, "ingested_at": at, "label": eid, "verdict": None,
+                            "payload": "{}", "related_refs": [], "salience": None, "surprise_nats": None, "correlation_id": None,
+                            "subject_ref": None, "source_ref": eid}
+    monkeypatch.setattr(store_mod, "ExperienceStore", lambda _pool: db)
+    ask = {"organ": "curiosity", "since": (now - timedelta(hours=1)).isoformat()}
+    whole = client.get("/temporal-self/now", params=ask).json()
+    short = client.get("/temporal-self/now", params={**ask, "limit": 5}).json()
+    assert len(whole["items"]) > 5 and len(short["items"]) == 5 and short["max_items"] == 5
+    assert db.shown_rows[short["shown_id"]]["event_ids"] == [i["event_id"] for i in short["items"]]
+    assert client.get("/temporal-self/now", params={**ask, "limit": 500}).json()["max_items"] == whole["max_items"]
+    assert client.get("/temporal-self/now", params={**ask, "limit": 0}).status_code == 422
+
+
 def test_cite_cap_is_per_shown_row_across_calls(routes, monkeypatch):
     import app.temporal_self_store as store_mod
     from datetime import datetime, timezone

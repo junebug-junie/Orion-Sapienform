@@ -63,6 +63,7 @@ from .personality_cue import build_personality_cue
 from .self_readings_cue import build_self_readings_block
 from .self_track_record_cue import build_self_track_record_cue
 from .open_promises_cue import build_open_promises_cue
+from .shown_choice_cue import build_shown_choice_cue
 from . import intent_head_start
 from .visual_steps import run_visual_step
 
@@ -174,6 +175,7 @@ def build_stance_react_context(
     personality_cue: str | None = None,
     self_track_record: str | None = None,
     open_promises: str | None = None,
+    shown_choice: str | None = None,
     label_estimates: bool = False,
     head_start: str | None = None,
 ) -> dict[str, Any]:
@@ -261,6 +263,9 @@ def build_stance_react_context(
     if open_promises:
         # Intention ledger D3 (THOUGHT_OPEN_PROMISES_CUE_ENABLED, ships off until #3531).
         context["open_promises"] = open_promises
+    if shown_choice:
+        # What Orion set for the start of their own runs (SHOWN_CHOICE_CUE_ENABLED, ships off): one line of record.
+        context["shown_choice"] = shown_choice
     if head_start:
         # Understanding Step 2 (INTENT_HEAD_START_ENABLED): the standing picture and Prime's block, in place of
         # this message's Mind run (app/intent_head_start.py).
@@ -305,6 +310,7 @@ def build_stance_react_plan_request(
     personality_cue: str | None = None,
     self_track_record: str | None = None,
     open_promises: str | None = None,
+    shown_choice: str | None = None,
     label_estimates: bool = False,
     head_start: str | None = None,
 ) -> PlanExecutionRequest:
@@ -315,6 +321,7 @@ def build_stance_react_plan_request(
         request, mind_coloring=mind_coloring, stance_prepare_requested=stance_prepare_requested,
         temporal_self_cue=temporal_self_cue, self_readings=self_readings,
         personality_cue=personality_cue, self_track_record=self_track_record, open_promises=open_promises,
+        shown_choice=shown_choice,
         label_estimates=label_estimates, head_start=head_start,
     )
     return PlanExecutionRequest(
@@ -342,6 +349,7 @@ async def execute_stance_react(
     personality_cue: str | None = None,
     self_track_record: str | None = None,
     open_promises: str | None = None,
+    shown_choice: str | None = None,
     label_estimates: bool = False,
     head_start: str | None = None,
 ) -> tuple[dict[str, Any], dict[str, Any] | str]:
@@ -359,6 +367,7 @@ async def execute_stance_react(
         request, mind_coloring=mind_coloring, stance_prepare_requested=stance_prepare_requested,
         temporal_self_cue=temporal_self_cue, self_readings=self_readings,
         personality_cue=personality_cue, self_track_record=self_track_record, open_promises=open_promises,
+        shown_choice=shown_choice,
         label_estimates=label_estimates, head_start=head_start,
     )
     exec_result = await client.execute_plan(
@@ -659,6 +668,7 @@ async def run_stance_react(
         track_record = await build_self_track_record_cue(request.correlation_id, purpose="stance")
         # Intention ledger D3: off until #3531 posts live precision (app/open_promises_cue.py).
         open_promises = await build_open_promises_cue(request.correlation_id, request.stance_inputs)
+        shown_choice = await build_shown_choice_cue(request.correlation_id, request.stance_inputs)
         exec_result, raw_payload = await execute_stance_react(
             request,
             client=client,
@@ -669,6 +679,7 @@ async def run_stance_react(
             personality_cue=personality.text or None,
             self_track_record=track_record.text or None,
             open_promises=open_promises or None,
+            shown_choice=shown_choice or None,
             label_estimates=readings_enabled,
             head_start=head_start.text if head_start else None,
         )

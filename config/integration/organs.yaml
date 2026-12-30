@@ -93,7 +93,8 @@ organs:
     workflows: [dream.carry, dream.day]
     reads_now: services/orion-durable-runs/app/dream_day_store.py
   curiosity:
-    acts: [durable.curiosity_investigate, durable.self_inquiry, durable.wonder, curiosity.replica, curiosity.replica.answer]
+    # orion.shown_choice (dig shown, 2026-12-30): Orion's own choice of what these runs start with. Filed from any turn.
+    acts: [durable.curiosity_investigate, durable.self_inquiry, durable.wonder, curiosity.replica, curiosity.replica.answer, orion.shown_choice]
     # Stance arc cites (patch 7d): curiosity runs (investigation, self-inquiry, self-fit) and a run's own outreach step. When their stance cites a day arc, the experiences behind it
     # count as curiosity's use (shown rows reader_organ=curiosity, run ref thought_decision:<corr>).
     stance_workflows: [curiosity, curiosity_outreach]
@@ -107,7 +108,7 @@ organs:
       curiosity_run: curiosity_moved_formed
       finding_bet: surprise_nats
     families: [durable.curiosity_investigate, curiosity.replica, curiosity.compaction, curiosity.supervisor,
-               durable.self_inquiry, durable.wonder, hub.curiosity_finding]
+               durable.self_inquiry, durable.wonder, hub.curiosity_finding, orion.shown_choice]
     workflows: [curiosity.investigate, curiosity.compaction]
     reads_now: services/orion-hub/scripts/curiosity_now.py
   reading:
@@ -487,6 +488,7 @@ unproven_acts:
   durable.wonder: {until: 2027-02-28, why: "Orion's wonder sittings (docs/superpowers/specs/2026-12-25-orion-wonders-design.md, W1, new 2026-12-26). Sittings start only after W1 is deployed, governor reports wonder_binding, and at least one want has gone the whole way. On the date: if wonder_sitting has rows with started_at and this actor has none, the act is not reaching the ledger, and that is a fault. If no sitting has started yet, move the date (0 rows, 2026-12-26)"}
   durable.pursuit: {until: 2027-01-31, why: "the next turn of a pursuit, which starts by itself when a choice Orion stored is due (new 2026-12-26). They can use it once part 2 is deployed, and need not. On the date: if orion_pursuit_turn has a row with began_at and this actor has none, the act is not reaching the ledger, and that is a fault. If no turn began, move the date (0 rows, 2026-12-26)"}
   orion.pursuit: {until: 2027-01-31, why: "Orion takes something up on purpose (dig pursue, new 2026-12-26). They can use it once it is deployed, and need not. On the date: if orion_pursuit has rows and this actor has none, the acts are not reaching the ledger, and that is a fault. If orion_pursuit has no rows, move the date (0 rows, 2026-12-26)"}
+  orion.shown_choice: {until: 2027-03-31, why: "Orion's own choice of what their runs start with (dig shown, new 2026-12-30, ships switched off). They can use it and need not. On the date: if HUB_CURIOSITY_SHOWN_CHOICE_ENABLED is still false, or they have not used it, move the date (0 rows, 2026-12-30)"}
   orion.memory_hold: {until: 2027-02-28, why: "Orion's own choice to keep a memory from fading (dig hold, new 2026-12-25). They can use it and need not. On the date, move the date if they still have not (0 rows, 2026-12-25)"}
   body.roam: {until: 2027-01-31, why: "Orion's free roam of the body car (verb skills.body.roam.v1). An act opens only when Orion starts or stops a roam themself, inside a window Juniper opened. The roam code is not deployed and no roam has run, so there are 0 rows (2026-12-25). On the date: a window existed when body_operator_request (PR #5939) has a row with op open_window and ok true. No table holds that Orion knew of it, so such a row with no act is not by itself a choice against roaming: ask them. If there were windows and they chose not to roam, move the date; if segments are stored and no act opened, that is a fault in services/orion-sql-writer/app/body_roam_persist.py"}
   orion.watch_choice: {until: 2027-01-31, why: "Orion's own switch for watching a game (dig watch). They can use it and have not, which is their choice and no fault. On the date, move the date (0 rows, 2026-12-24)"}

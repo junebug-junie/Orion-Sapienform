@@ -80,8 +80,14 @@ _CDAY = _DAY.format(col="created_at AT TIME ZONE 'UTC'")
 
 
 def _in_window(a: str, b: str) -> str:
-    # Late grades are read past the end of the window. An old window reads the whole table (0.23 s on 2026-12-30).
-    return (f"created_at >= '{a}' AND (created_at < '{b}' OR source_ref LIKE 'walkway_grade:%') "
+    # A late grade of a night in the window is written after its end. It is looked up by name (indexed), so the cost
+    # follows the days asked for (at most MAX_DAYS), not the length of the journal.
+    d, last = (datetime.fromisoformat(x).astimezone(ZONE).date() for x in (a, b))
+    refs = []
+    while d < last:
+        refs += [f"'walkway_grade:walkway:{d}'", f"'walkway_grade:walkway:{d}:correction'"]
+        d += timedelta(days=1)
+    return (f"created_at >= '{a}' AND (created_at < '{b}' OR source_ref IN ({', '.join(refs)})) "
             f"AND {_JAT} >= '{a}' AND {_JAT} < '{b}'")
 
 
@@ -102,8 +108,11 @@ def entries_sql(a: str, b: str) -> str:
     """The written kinds whole; each high-volume kind as SAMPLES_PER_DAY rows spread over the day."""
     hv = ", ".join(f"'{k}'" for k in HIGH_VOLUME)
     body = f"left(regexp_replace(body, '[[:space:]]+', ' ', 'g'), {BODY_CHARS})"
+    # An entry with a correction beside it says so, or a reader who sees only the first one would trust it.
+    title = ("coalesce(title, '') || CASE WHEN source_ref LIKE 'walkway_grade:%' AND EXISTS (SELECT 1 FROM journal_entries c "
+             "WHERE c.source_ref = journal_entries.source_ref || ':correction') THEN ' [corrected by a later entry]' ELSE '' END")
     return f"""
-SELECT entry_id, created_at, coalesce(source_kind, '?') AS kind, coalesce(title, '') AS title, {body} AS body
+SELECT entry_id, created_at, coalesce(source_kind, '?') AS kind, {title} AS title, {body} AS body
   FROM journal_entries
  WHERE {_in_window(a, b)} AND coalesce(source_kind, '?') NOT IN ({hv})
 UNION ALL

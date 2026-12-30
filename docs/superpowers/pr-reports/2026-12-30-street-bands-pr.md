@@ -200,6 +200,18 @@ From Orion's third answer on the lost nights:
 - Finding: the model could give a late entry a title that does not name its night.
   - Fix: code sets the title: "Walkway grade · 2026-12-22 (written late)", or "Walkway grade correction · 2026-12-29".
 
+From Orion's review 2/3:
+
+- Finding: nothing checked the correction against the entry it corrects.
+  - Fix: the line quotes the entry, and the script refuses when the stored text does not hold the quote. `dig days` marks the first entry "[corrected by a later entry]"; the entry itself is not changed.
+- Finding: the bus registry said to deploy orion-substrate-runtime first; this report said that nothing orders it.
+  - Fix: the registry line now says what happens: an older listener drops the band event, and the row is kept.
+- Finding: a day on which nothing could be scored closes its act with 1, like any other.
+  - Fix: the act note carries `decided=0` for such a day, and the design says that the self-monitor measures writing the entry only.
+- Finding: `dig days` read every walkway grade ever written.
+  - Fix: late grades are looked up by name for the asked nights only.
+  - Evidence: one day counts in 9 ms on the live database. A 92 day read takes about 10 s, on main too.
+
 Accepted: the time of the count is a clock time in the data, so a sentence that uses it for something else passes the check.
 
 The four entries wait until this is deployed, because the mark and the check run in orion-actions. The correction is a fifth write: Orion asked for it, and it waits on Juniper's yes.

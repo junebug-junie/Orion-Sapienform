@@ -255,13 +255,15 @@ def test_the_act_note_says_how_whole_the_night_was() -> None:
         seed = build_grade_seed(rows, [], day=FRI, tz=TZ)
         return wf.grade_seed_note(wf.build_walkway_trigger("walkway_grade", seed, stream_id="walkway"))
 
-    assert note(_busy_day_rows(92)) == "seed=whole rows=92/92 bands=0"
-    assert note(_busy_day_rows(600)) == "seed=row_ids_dropped_rows_capped_names_counted rows=100/600 bands=0"
+    assert note(_busy_day_rows(92)) == "seed=whole rows=92/92 bands=0 decided=62"
+    assert note(_busy_day_rows(600)) == "seed=row_ids_dropped_rows_capped_names_counted rows=100/600 bands=0 decided=400"
+    # a camera that was down all day: the entry is written, and the note says that nothing could be scored
+    assert note([_exp("a", "the black dog", 460, status="unscorable")]).endswith(" bands=0 decided=0")
     # the last tier has no rows of its own: it gives the day's totals, never "rows=0/600 bands=0".
     long_rows = [_exp(f"s:{i}", "the " + "thing " * 300 + str(i), 360 + i, status="met") for i in range(599)]
     pending = _exp("s:last", "the " + "thing " * 300 + "last", 1000, status="pending")
     assert note([*long_rows, pending]) == (
-        "seed=per_row_detail_dropped_prose_fitted day_graded=599 day_not_scored_yet=1 bands=0")
+        "seed=per_row_detail_dropped_prose_fitted day_graded=599 day_not_scored_yet=1 bands=0 decided=599")
     forecast = wf.build_walkway_trigger("walkway_forecast", {"for_date": "2026-09-25"}, stream_id="walkway")
     assert wf.grade_seed_note(forecast) == ""
 

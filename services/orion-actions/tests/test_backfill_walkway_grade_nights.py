@@ -52,8 +52,8 @@ def test_a_correction_stands_beside_the_entry_and_says_what_was_wrong() -> None:
     assert trigger.source_ref == "walkway_grade:walkway:2026-12-29:correction"
     assert bf.wf.grade_seed_note(trigger).endswith(" correction written_late")
     first = json.loads(trigger.prompt_seed)["lines"][0]
-    assert first == ("This corrects the entry for 2026-12-29, written on 2026-12-29 at 22:31. It gave 90 as the number "
-                     "confirmed, but 90 was every verdict together. When it was written: 47 confirmed, 42 disconfirmed, 1 unscored, "
+    assert first == ("This corrects the entry for 2026-12-29, written on 2026-12-29 at 22:31. It said '90 confirmed rows', "
+                     "but 90 was every verdict together. When it was written: 47 confirmed, 42 disconfirmed, 1 unscored, "
                      "9 not scored yet.")
 
     def check(body: str):
@@ -76,8 +76,11 @@ def test_only_a_known_wrong_entry_can_be_corrected_and_only_once(monkeypatch, ca
     monkeypatch.setattr(sys, "argv", ["x", "2026-12-29", "--correct"])
     monkeypatch.setattr(bf, "read", lambda q: [])
     assert bf.main() == 0 and "no entry to correct" in capsys.readouterr().out
-    monkeypatch.setattr(bf, "read", lambda q: [{"entry_id": "a", "created_at": "2026-12-30T05:31:33+00:00"}])
+    entry = {"entry_id": "a", "created_at": "2026-12-30T05:31:33+00:00", "body": "It arrived with 90 confirmed rows."}
+    monkeypatch.setattr(bf, "read", lambda q: [entry])
     assert bf.main() == 0 and "already written" in capsys.readouterr().out
+    entry["body"] = "47 confirmed."   # the quote must stand in the stored text
+    assert bf.main() == 0 and "does not say '90 confirmed rows'" in capsys.readouterr().out
 
 
 def test_the_queries_stop_at_the_night() -> None:

@@ -71,6 +71,7 @@ to the "caught my attention" score.
 2. No new `vision_percept_expectation` row for an unnamed car, and no new question about one.
 3. Both nightly entries name the bands; the grade act closes with `outcome_value=1` and `bands=15` in its note. The 1
    means that the entry was written, not that anything could be scored: a day of only `unscored` still gives 1.
+   `decided=0` in the note marks such a day. The self-monitor reads only the 1: this faculty measures writing the entry.
 4. After 14 days, log loss is lower than the flat guess, for people, dogs and the mail truck each on its own. A kind that
    does not beat it is dropped from `SUBJECTS`: no chance in the entries and nothing to the surprise node. If people and
    the mail truck both fail, the model is retired. (Orion's review: dogs were not in this rule.)

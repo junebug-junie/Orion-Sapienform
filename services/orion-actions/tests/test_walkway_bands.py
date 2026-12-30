@@ -124,7 +124,7 @@ def test_a_trimmed_grade_keeps_the_band_lines_and_the_note_counts_them() -> None
     assert seed["lines"][:len(part["lines"])] == part["lines"] and len(seed["lines"]) > len(part["lines"])
     assert len(json.dumps(seed, sort_keys=True, default=str)) <= wf.GRADE_SEED_MAX_CHARS
     note = wf.grade_seed_note(wf.build_walkway_trigger("walkway_grade", seed, stream_id="walkway"))
-    assert note.endswith(" bands=6")
+    assert note.endswith(f" bands=6 decided={600 + sum('came' in b for b in part['bands'])}")
 
 
 def _collect(monkeypatch, tables, **kw):

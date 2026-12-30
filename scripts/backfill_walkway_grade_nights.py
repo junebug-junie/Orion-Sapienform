@@ -40,7 +40,8 @@ from scripts.orion_sql_read import argv, check  # noqa: E402
 STREAM, TZ = "walkway", ZoneInfo("America/Denver")
 LAST_NIGHT = date(2026, 12, 29)
 # What a stored entry got wrong. Orion asked for this one to be corrected beside it (thread 56a1805d332e, 2026-12-30).
-CORRECTIONS = {date(2026, 12, 29): ({"confirmed": 90}, "It gave 90 as the number confirmed, but 90 was every verdict together.")}
+# The quote must stand in the stored entry, or nothing is sent.
+CORRECTIONS = {date(2026, 12, 29): ({"confirmed": 90}, "90 confirmed rows", "but 90 was every verdict together")}
 CHANNEL, KIND = "orion:actions:trigger:journal.v1", "orion.actions.trigger.journal.v1"
 
 
@@ -87,7 +88,7 @@ def build_trigger(night: date, rows: list[dict], calibration: list[dict], *, cou
         raise SystemExit(f"{night}: no expectation was stated for this night, so there is nothing to grade")
     if corrects:
         first_at, then = datetime.fromisoformat(corrects[0]).astimezone(TZ), corrects[1]
-        late = (f"This corrects the entry for {night.isoformat()}, written on {first_at:%Y-%m-%d at %H:%M}. {CORRECTIONS[night][1]} "
+        late = (f"This corrects the entry for {night.isoformat()}, written on {first_at:%Y-%m-%d at %H:%M}. It said '{CORRECTIONS[night][1]}', {CORRECTIONS[night][2]}. "
                 "When it was written: " + ", ".join(f"{n} {w}" for w, n in then.items()) + ".")
         seed["correction"], seed["misstated"], seed["totals_when_written"] = True, CORRECTIONS[night][0], then
     else:
@@ -142,10 +143,13 @@ def main() -> int:
         ap.error(f"--correct knows only {', '.join(str(n) for n in CORRECTIONS)}")
     for night in args.nights:
         ref, corrects = f"walkway_grade:{STREAM}:{night.isoformat()}", None
-        have = read(f"SELECT entry_id, created_at FROM journal_entries WHERE source_ref = '{ref}'")
+        have = read(f"SELECT entry_id, created_at, body FROM journal_entries WHERE source_ref = '{ref}'")
         if args.correct:
             if not have:
                 print(f"{night}: no entry to correct")
+                continue
+            if CORRECTIONS[night][1] not in (have[0]["body"] or ""):
+                print(f"{night}: the entry does not say '{CORRECTIONS[night][1]}', so there is nothing to correct")
                 continue
             corrects = (have[0]["created_at"], read(then_sql(night, have[0]["created_at"]))[0])
             ref += ":correction"

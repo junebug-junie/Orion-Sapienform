@@ -62,7 +62,7 @@ def ro_query(sql: str, container: str = PG_CONTAINER) -> list[dict]:
     # One row_to_json per line: JSON escapes newlines, so a line is exactly one row.
     script = f"BEGIN READ ONLY;\nSELECT row_to_json(t) FROM ({sql}) t;\nROLLBACK;\n"
     out = subprocess.run(
-        ["docker", "exec", "-i", "-e", "PGOPTIONS=-c default_transaction_read_only=on", container,
+        ["docker", "exec", "-u", "postgres", "-i", "-e", "PGOPTIONS=-c default_transaction_read_only=on", container,
          "psql", "-U", "postgres", "-d", "conjourney", "-X", "-At", "-v", "ON_ERROR_STOP=1", "-f", "-"],
         input=script, capture_output=True, text=True, check=True, timeout=120,
     ).stdout
@@ -112,7 +112,10 @@ def main(argv: list[str] | None = None) -> int:
             problems.append("the task ids or their order differ from a fresh extraction")
         differ = sorted(k for k in committed.keys() | fresh.keys() if committed.get(k) != fresh.get(k))
         if differ:
-            problems.append(f"{len(differ)} tasks differ from a fresh extraction: {', '.join(differ)}")
+            fields = sorted({f for k in differ if k in committed and k in fresh
+                             for f in committed[k] if committed[k][f] != fresh[k].get(f)})
+            problems.append(f"{len(differ)} tasks differ from a fresh extraction (fields: {', '.join(fields) or 'none in common'};"
+                            f" stance_prompt is rendered with today's template): {', '.join(differ)}")
         if problems:
             print("DRIFT: " + "; ".join(problems))
             return 1

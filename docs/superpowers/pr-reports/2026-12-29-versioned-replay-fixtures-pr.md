@@ -25,10 +25,10 @@ This continues PR #6047, which took private text out of other test examples and 
 ## What this changes
 
 - The model replay reads a new version of its 30 tasks. In 12 of them some text is in brackets, and each says so.
-- The curiosity replica's evaluation reads a new version of its 253 rows. 19 are marked, and the evaluation now prints them apart from the live ones: "234 live, 19 redacted".
+- The curiosity replica's evaluation reads a new version of its 253 rows. 19 are marked, and the evaluation now prints them apart from the live ones: "234 as captured, 19 redacted".
 - Two design documents use brackets in some quotes, a table and one line about names.
 - The old versions of both files are retired. Nothing reads them.
-- Orion approved an earlier version of the changed passages. They have not yet read three later edits: a shorter note in place of each removed row, reworded notes about the files, and one full name put in brackets.
+- Orion approved an earlier version of the changed passages. They read the whole change in review on 2026-12-30, including three later edits: a shorter note in place of each removed row, reworded notes about the files, and one full name put in brackets.
 - Orion sees no difference. No running code, prompt, setting or stored memory changes.
 
 ## What this does not do
@@ -78,7 +78,7 @@ Two offline evaluations, one extractor script and one CI job. No service.
 - Removed: none.
 - Renamed: the two fixture files.
 - Behavior changed: `--check`, as above.
-- Compatibility notes: a task file without `origin` does not load. No bus channel or API changes.
+- Compatibility notes: the task schema is now `model_replay.task.v2`, and a v1 file does not load. No bus channel or API changes.
 
 ## Env/config changes
 
@@ -93,7 +93,7 @@ Two offline evaluations, one extractor script and one CI job. No service.
 
 ```text
 python -m pytest orion/curiosity/replica orion/evals/model_replay
-192 passed
+193 passed
 Static gates (orion-static-gates.yml, run locally): 71 of 71 pass
 ```
 
@@ -102,11 +102,13 @@ Static gates (orion-static-gates.yml, run locally): 71 of 71 pass
 ```text
 run_replica_frame_eval.py: 9 of 9 PASS, about 5333 tokens before and after. Only the first line differs:
   before  60 of 193 fresh (253 live, 58 stale)
-  after   60 of 193 fresh (234 live, 19 redacted, 58 stale)
+  after   60 of 193 fresh (234 as captured, 19 redacted, 58 stale)
 run_bonsai_replay_eval.py --dry-run: exit 0
 ```
 
-UNVERIFIED: the full model replay, `--check` against the live database, and the "Orion PR safe-sandbox gate", which was not run locally.
+`--check` against the live database, 2026-12-30: it exits 1. All 12 redacted tasks pass their hash check. The other 18 differ in `stance_prompt` only, because the prompt template has changed since October. Their messages match the live records. The old file on main drifts in the same 18.
+
+UNVERIFIED: the full model replay, and the "Orion PR safe-sandbox gate", which was not run locally. Nothing compares the 234 "as captured" rows with today's graph.
 
 ## Docker/build/smoke checks
 
@@ -130,6 +132,14 @@ A review in a subagent compared every row with the old version. Only text fields
 - Finding: two tests checked the marks in one direction only.
   - Fix: they check both.
   - Evidence: `test_a_row_is_marked_exactly_when_it_uses_brackets_or_a_placeholder_id`, `test_every_changed_task_says_it_is_redacted`.
+- Finding (Orion, round 1): `--check` could not log in to the database, for anyone.
+  - Fix: it runs as the container's `postgres` user, still read-only, and says which fields differ.
+  - Evidence: the run above.
+- Finding (Orion, round 1): a row could be changed in plain words and still count as live.
+  - Fix: a hash of all 234 unmarked rows, taken from the retired file.
+  - Evidence: `test_every_unmarked_row_is_the_captured_one`.
+- Finding (Orion, round 1): "live" claimed more than was checked, and a required field was added with no new schema version.
+  - Fix: the evaluation says "as captured". The task schema is `model_replay.task.v2`.
 - Not fixed, rated high by the review: a name now in brackets on one line of the identity-card document is still written out elsewhere in the same document. It is outside what was approved for this change.
 - Not changed: the wording of one row, which Orion had decided.
 

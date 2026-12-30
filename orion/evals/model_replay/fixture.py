@@ -72,7 +72,7 @@ class ReplayTaskV1(BaseModel):
     # A validation error names the field, not its value: a fresh extract can hold private chat.
     model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
 
-    schema_version: Literal["model_replay.task.v1"] = "model_replay.task.v1"
+    schema_version: Literal["model_replay.task.v2"] = "model_replay.task.v2"
     task_id: str
     kind: TaskKind
     source: str                         # e.g. durable_admission_runs:d4db8c2bacb4

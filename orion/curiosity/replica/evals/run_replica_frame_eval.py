@@ -48,9 +48,9 @@ RUN_ID = "eval0replica"
 
 
 def pool_line(rows: list[dict]) -> str:
-    """How many rows are the live ones word for word. A row marked redacted never counts as live."""
+    """How many rows are as captured on 2026-11-04. The live graph has moved on since, and nothing here compares with it."""
     redacted = sum(bool(r.get("redacted")) for r in rows)
-    return f"{len(rows) - redacted} live, {redacted} redacted"
+    return f"{len(rows) - redacted} as captured, {redacted} redacted"
 
 
 def run() -> list[tuple[str, bool, str]]:

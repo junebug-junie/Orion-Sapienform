@@ -22,8 +22,8 @@ challenge or refuse and a one-sentence reason. Two more contracts carry that:
   applies orion/curiosity/focus.py ``refuse_focus`` and answers ``CuriosityFocusRefusalResultV1`` on
   ``orion:curiosity:replica:focus_refusal:result:<correlation_id>``;
 * the replies view: the replica writes ``CuriosityReplicaRepliesViewV1`` to Redis ``orion:curiosity:replica:replies``
-  on every save -- the challenges and refusals that reached Prime in the last 48 h (held-back ones are never in
-  it). Prime reads it for its frame's ORGAN REPLIES section and to name a refusal in its settle notes
+  on every save -- the challenges and refusals that reached Prime in the last 48 h. Prime reads
+  it for its frame's ORGAN REPLIES section and to name a refusal in its settle notes
   (services/orion-mind/app/prime_loop.py). It is the replica's first published call, the mirror of Prime's
   ``orion:prime:concerns``.
 
@@ -276,7 +276,7 @@ class CuriosityReplicaReplyV1(BaseModel):
 
 class CuriosityReplicaRepliesViewV1(BaseModel):
     """What the replica publishes to Prime (Redis ``REPLIES_KEY``): its delivered challenges and refusals of
-    the last ``REPLIES_WINDOW_SEC``. Never a held-back answer, never a support, never a plan reason."""
+    the last ``REPLIES_WINDOW_SEC``. Never a support, never a plan reason."""
 
     model_config = ConfigDict(extra="forbid")
 

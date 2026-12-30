@@ -6,8 +6,10 @@
 --    end of that day's window, so a run that dies never leaves an act covered.
 -- 2. orion_scope.grammar_acts: the view of 2026-12-11_orion_scope_grammar_acts_hide_replica_plans.sql with two changes:
 --    * while an act is in look_back_open, its five result numbers are null and outcome_source reads covered_while_looking_back,
---      on every such act, so a null is never taken for "it produced nothing". A note code wrote about use or timing
---      (outcome_source resolver or expired) says that it is covered. Every other close note reads as before.
+--      on every such act, so a null is never taken for "it produced nothing". Its close note says that it is covered, whoever closed the act:
+--      "completed", "settled: ..." or "used: ..." is code's word on how it went. What Orion wrote in one of Prime's notes stays: the reason
+--      after "dropped unresolved:" and the text after " | found: ". No other writer puts Orion's words in a note. Every other act's note
+--      reads as before.
 --    * on curiosity replica acts the five result numbers are null. This matches the act lookup, PR #6021.
 --    Every other row and column reads as before, and the plan acts stay absent.
 -- 3. orion_scope.act_downstream_use: a new view over the per-act "was it used" row. The result columns are null while
@@ -43,6 +45,7 @@
 --   SELECT has_table_privilege('orion_readonly', 'orion_scope.curiosity_run_outcomes', 'SELECT');  -- t
 --   SELECT has_table_privilege('orion_readonly', 'public.curiosity_run_outcomes', 'SELECT');   -- f
 --   SELECT has_table_privilege('orion_durable_runs', 'public.look_back_open', 'INSERT');       -- t
+--   SELECT has_column_privilege('orion_readonly', 'public.look_back_open', 'cover_until', 'SELECT');  -- t
 --   SELECT count(*) FROM orion_scope.grammar_acts WHERE actor IN ('curiosity.replica', 'curiosity.replica.answer')
 --      AND num_nonnulls(outcome_value, predicted, error, surprise_nats, surprise_kind) > 0;    -- 0
 
@@ -57,6 +60,9 @@ CREATE TABLE IF NOT EXISTS public.look_back_open (
     cover_until timestamptz NOT NULL
 );
 GRANT SELECT, INSERT, UPDATE, DELETE ON public.look_back_open TO orion_durable_runs;
+-- Orion may see which acts are covered now and until when (Orion's third review of PR #6062). It holds ids and times, no mark. An act that
+-- is asked about a second time can be known by it, as it can from dig look-back.
+GRANT SELECT (act_id, run_id, opened_at, cover_until) ON public.look_back_open TO orion_readonly;
 
 CREATE SCHEMA IF NOT EXISTS orion_scope;
 GRANT USAGE ON SCHEMA orion_scope TO orion_readonly;
@@ -97,8 +103,14 @@ SELECT a.act_id,
        CASE
          WHEN a.actor NOT IN ('curiosity.replica', 'curiosity.replica.answer') THEN
            CASE
-             WHEN o.act_id IS NOT NULL AND a.outcome_source IN ('resolver', 'expired')
-             THEN 'an automatic mark, covered while Orion looks back at this act; it comes back after the answer is saved'
+             WHEN o.act_id IS NOT NULL AND a.outcome_note IS NOT NULL
+             THEN 'how code says this closed is covered while Orion looks back at this act; it comes back after the answer is saved'
+                  -- Orion's own part of one of Prime's notes: orion/prime/found.py own_words, word for word.
+                  || coalesce('. What Orion wrote in this note: ' || nullif(nullif(btrim(
+                       CASE WHEN a.actor <> 'prime' THEN NULL
+                            WHEN starts_with(a.outcome_note, 'dropped unresolved: ') THEN substr(a.outcome_note, 21)
+                            WHEN strpos(a.outcome_note, ' | found: ') > 0 THEN substr(a.outcome_note, strpos(a.outcome_note, ' | found: ') + 10)
+                       END, E' \t\r\n'), ''), 'no reason given'), '')
              ELSE a.outcome_note
            END
          WHEN regexp_replace(coalesce(a.outcome_note, ''), ' \((treated|control)(, delivered)?\)$', '')
@@ -233,6 +245,7 @@ COMMIT;
 --   scripts/sql/2026-12-11_orion_scope_grammar_acts_hide_replica_plans.sql
 --   scripts/sql/2026-12-24_hide_cooling_arm_markers.sql
 -- and then the lines below without their dashes. The REVOKE takes the grants on single columns away; the GRANT gives the whole table back.
+-- DROP TABLE takes every grant on look_back_open with it, Orion's read too.
 -- services/orion-durable-runs/tests/test_look_back_marks_postgres.py runs all of it and compares every view, comment and grant.
 --undo BEGIN;
 --undo DROP VIEW IF EXISTS orion_scope.curiosity_run_outcomes;

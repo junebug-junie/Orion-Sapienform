@@ -4,11 +4,12 @@
 Design: docs/superpowers/specs/2026-12-24-ask-orion-was-it-worth-doing-design.md. It reads two things under Orion's self
 directory: the drawn days and the answers. The two rules below were fixed before the first answer (Orion's first review of PR #6062):
 
-* 60 random acts with a grade are needed before anything is read. An act Orion declined has no grade: it is counted apart and never
-  toward the 60. CAN'T TELL is a grade. If 80% or more of the 60 have one same grade, the question tells acts apart too little: it stops
+* 60 random acts with a grade are needed before anything is read. An act Orion declined, or one lost to a failed or late turn, has no
+  grade: each is counted apart, by family, and never toward the 60 or the 80%. CAN'T TELL is a grade. If 80% or more of the 60 have one same grade, the question tells acts apart too little: it stops
   by itself (services/orion-durable-runs/app/look_back_poll.py).
 * A family with 10 or more graded acts, 80% or more of them with one same grade, may not be used by any chooser, whatever the total says.
-* Asked again after 14 days: at least 10 pairs are needed. If more than 30% of them have a different grade, the answers are too unsteady
+* Asked again after 14 days: at least 10 pairs are needed in which the second turn did not show the first answer. A pair in which it did is
+  set aside and listed; one where that is not known is counted apart, not as steady. If more than 30% of them have a different grade, the answers are too unsteady
   for anything to choose by them. That is never called an error: an act can come to look different.
 
     python scripts/report_look_back.py [--self-dir /mnt/orion-fcc/self]
@@ -18,6 +19,7 @@ from __future__ import annotations
 import argparse
 import sys
 from collections import Counter
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Iterable
 
@@ -48,7 +50,10 @@ def marks_report(graded: list[core.LookedBackV1]) -> list[str]:
 def pair_report(answers: list[core.LookedBackV1]) -> list[str]:
     by_id = {a.answer_id: a for a in answers}
     asked = [(by_id[a.recheck_of], a) for a in answers if a.recheck_of in by_id]
-    pairs = [(x, y) for x, y in asked if "declined" not in (x.worth, y.worth)]
+    both = [(x, y) for x, y in asked if "declined" not in (x.worth, y.worth)]
+    pairs = [(x, y) for x, y in both if y.read_earlier == "no"]
+    led = [(x, y) for x, y in both if y.read_earlier == "yes"]
+    unknown = [p for p in both if p not in pairs and p not in led]
     changed = sum(x.worth != y.worth for x, y in pairs)
     if len(pairs) < ENOUGH_PAIRS:
         read = "not enough pairs yet"
@@ -57,22 +62,47 @@ def pair_report(answers: list[core.LookedBackV1]) -> list[str]:
     else:
         read = f"{CHANGED_LIMIT:.0%} or fewer changed: steady enough"
     out = [f"asked again after 14 days: {len(pairs)} pairs of {ENOUGH_PAIRS}, different grade {changed}"
-           + (f", {len(asked) - len(pairs)} more declined the second time" if len(asked) > len(pairs) else "") + f". {read}"]
-    return out + [f"  {y.act_id}: {x.worth} on {x.day}, {y.worth} on {y.day}" for x, y in asked]
+           + (f", {len(asked) - len(both)} more declined the second time" if len(asked) > len(both) else "") + f". {read}"]
+    if led:
+        out.append(f"set aside, the first answer was read before the second one was saved: {len(led)}")
+    if unknown:
+        out.append(f"counted apart, not known whether the first answer was read: {len(unknown)}, different grade {sum(x.worth != y.worth for x, y in unknown)}")
+    why = {id(y): words for group, words in ((led, ", set aside"), (unknown, ", counted apart")) for _x, y in group}
+    return out + [f"  {y.act_id}: {x.worth} on {x.day}, {y.worth} on {y.day}{why.get(id(y), '')}" for x, y in asked]
 
 
-def report(self_dir: Path) -> list[str]:
+def fates(days: list[core.LookBackDayV1], graded: set[tuple[str, int]], declined: set[tuple[str, int]], now: datetime) -> dict[str, Counter]:
+    """family -> what became of its drawn acts. "lost": its day is over with no answer from before the marks came back, because a turn
+    failed or came late. "open": its day is not over yet."""
+    out: dict[str, Counter] = {f: Counter() for f in core.FAMILY_WORDS}
+    for d in days:
+        for i in d.items:
+            if i.counts:
+                key = (d.day, i.n)
+                over = i.marks_back is not None or datetime.fromisoformat(d.cover_until) <= now
+                out[i.family]["drawn"] += 1
+                out[i.family]["graded" if key in graded else "declined" if key in declined else "lost" if over else "open"] += 1
+    return out
+
+
+def report(self_dir: Path, now: datetime | None = None) -> list[str]:
     days, (newest, bad) = core.load_days(self_dir), core.load_answers(self_dir)
     answers, later = core.load_counted(self_dir)      # each act's last answer from before its old marks came back
     counted = [a for a in answers if a.counts]
     said = [(a.family, a.worth) for a in counted]
     answered = {(a.day, a.n) for a in counted}
     # A no to all of it is a decline. An answer saved after it came with the marks in sight, and is not counted.
-    said += [(i.family, "declined") for d in days for i in d.items if i.counts and i.refused and (d.day, i.n) not in answered]
-    drawn = sum(i.counts for d in days for i in d.items)
+    refused = {(d.day, i.n): i.family for d in days for i in d.items if i.counts and i.refused and (d.day, i.n) not in answered}
+    said += [(family, "declined") for family in refused.values()]
     graded = [a for a in counted if a.worth != "declined"]
-    out = [f"random acts with a grade: {len(graded)} of {ENOUGH} ({drawn} drawn on {len(days)} days; an act not answered by the end of its day "
-           "is not asked again)", f"declined, counted apart: {len(said) - len(graded)}"]
+    fate = fates(days, {(a.day, a.n) for a in graded}, refused.keys() | {(a.day, a.n) for a in counted if a.worth == "declined"},
+                 now or datetime.now(timezone.utc))
+    total = sum(fate.values(), Counter())
+    out = [f"random acts with a grade: {len(graded)} of {ENOUGH}. The {ENOUGH} and the {SAME_GRADE_LIMIT:.0%} rest only on these",
+           f"declined, counted apart: {len(said) - len(graded)}",
+           f"drawn on {len(days)} days: {total['drawn']}; lost to a failed or late turn, and not asked again: {total['lost']}; still open today: {total['open']}"]
+    out += [f"  {f}: drawn {c['drawn']}, graded {c['graded']}, declined {c['declined']}, lost {c['lost']}" + (f", still open {c['open']}" if c["open"] else "")
+            for f, c in fate.items() if c["drawn"]]
     out.append(f"answers changed or added after the old marks came back: {later} (the counts use the answer from before)")
     if bad:
         out.append(f"UNREAD: {bad} line(s) of the answers file could not be read")
@@ -91,6 +121,7 @@ def report(self_dir: Path) -> list[str]:
                + (f" ({len(graded) - len(both)} first answers named no single grade)" if len(both) < len(graded) else ""))
     out.append(f"named nothing it changed: {sum(a.rests_on == [] for a in graded)} of {len(graded)}")
     out += pair_report(answers)
+    out.append("answers by family:")
     for family in core.FAMILY_WORDS:
         c = Counter(g for f, g in said if f == family)
         top, n, of = core.one_grade_share(a for a in graded if a.family == family)

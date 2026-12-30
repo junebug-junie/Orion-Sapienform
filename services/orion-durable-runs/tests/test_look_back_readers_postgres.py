@@ -136,7 +136,7 @@ def test_the_counts_of_every_other_reader_are_the_same_with_acts_open(db, monkey
     before = everything()
     assert any(before[(d, "acts")] for d in (DAY, NOW.date())) and len(before["replay"]) >= 2
     look(db)
-    assert everything() == {**before, "replay": {k: [{**r, **({"outcome_note": marks.NOTE_COVERED} if r.get("act_id") in ("say", "paint") else {})}
+    assert everything() == {**before, "replay": {k: [{**r, **({"outcome_note": marks.NOTE_COVERED} if r.get("act_id") in OPEN else {})}
                                                     for r in v] for k, v in before["replay"].items()}}
 
 

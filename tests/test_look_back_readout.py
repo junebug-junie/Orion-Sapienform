@@ -31,7 +31,8 @@ def run(tmp_path, answers):
 
 def test_below_sixty_it_says_not_enough_yet_and_leaves_out_what_does_not_count(tmp_path):
     base = [answer(i, "partly", first="yes" if i else None) for i in range(8)] + [answer(8, "yes", first="yes"), answer(9, "declined")]
-    extra = [answer(20, "no", chosen_by="orion"), answer(21, "partly", recheck_of=base[0].answer_id), answer(22, "no", recheck_of=base[1].answer_id)]
+    extra = [answer(20, "no", chosen_by="orion"), answer(21, "partly", recheck_of=base[0].answer_id, read_earlier="no"),
+             answer(22, "no", recheck_of=base[1].answer_id, read_earlier="no")]
     out = run(tmp_path, base + extra)
     assert "with a grade: 9 of 60" in out and "partly 8, no 0" in out and "partly, 89%" in out and "declined, counted apart: 1" in out
     assert "could be looked up: 7 of 8" in out and "(1 first answers named no single grade)" in out
@@ -60,12 +61,47 @@ def test_eighty_percent_itself_stops_and_just_under_does_not(tmp_path):
 def test_ten_pairs_and_more_than_thirty_percent_changed_is_unsteady_and_never_an_error(tmp_path):
     def pairs(n, changed):
         base = [answer(i, "partly") for i in range(n)]
-        return base + [answer(100 + i, "yes" if i < changed else "partly", recheck_of=b.answer_id).model_copy(update={"act_id": b.act_id})
+        return base + [answer(100 + i, "yes" if i < changed else "partly", recheck_of=b.answer_id, read_earlier="no").model_copy(update={"act_id": b.act_id})
                        for i, b in enumerate(base)]
     assert "9 pairs of 10, different grade 9. not enough pairs yet" in run(tmp_path, pairs(9, 9))
     assert "different grade 3. 30% or fewer changed" in run(tmp_path, pairs(10, 3))
     out = run(tmp_path, pairs(10, 4))
     assert "too unsteady for anything to choose by. Not an error" in out and "  act_0: partly on 2027-01-01, yes on 2027-04-11" in out
+
+
+def test_a_pair_that_was_led_is_set_aside_and_an_unknown_one_never_counts_as_steady(tmp_path):
+    base = [answer(i, "partly") for i in range(12)]
+    seen = ["no"] * 9 + ["yes", "cannot_tell", None]
+    out = run(tmp_path, base + [answer(100 + i, "partly" if i != 10 else "no", recheck_of=b.answer_id, read_earlier=s).model_copy(update={"act_id": b.act_id})
+                                for i, (b, s) in enumerate(zip(base, seen))])
+    assert "after 14 days: 9 pairs of 10, different grade 0. not enough pairs yet" in out
+    assert "set aside, the first answer was read before the second one was saved: 1" in out
+    assert "counted apart, not known whether the first answer was read: 2, different grade 1" in out
+    lines = [x for x in out.splitlines() if x.startswith("  act_")]
+    assert len(lines) == 12 and lines[9].endswith("2027-04-20, set aside") and lines[10].endswith(", counted apart") and lines[0].endswith("2027-04-11")
+
+
+def test_drawn_graded_declined_and_lost_are_told_apart_by_family(tmp_path):
+    from scripts import report_look_back as r
+
+    sheet = core.SheetV1(kind="k", when="w", meant="m", came="c")
+    said = answer(0, "yes").model_copy(update={"written_at": "2027-01-01T18:00:00+00:00"})
+    late = said.model_copy(update={"answer_id": "lb:late", "n": 4, "written_at": "2027-01-02T09:00:00+00:00"})          # after its day: lost
+    no = said.model_copy(update={"answer_id": "lb:no", "n": 3, "worth": "declined"})
+
+    def day(on, items):
+        core.save_day(tmp_path, core.LookBackDayV1(day=on, seed="s", drawn_at="t", cover_until=f"{on[:-2]}{int(on[-2:]) + 1:02d}T03:00:00+00:00", items=[
+            core.DayItemV1(n=n, act_id=f"act_{on}{n}", family=f, act_at="t", chosen_by=by, sheet=sheet, **kw) for n, f, by, kw in items]))
+    day(said.day, [(1, "concern", "random", {}), (2, "concern", "random", {}), (3, "message", "random", {}), (4, "message", "random", {}), (5, "painting", "orion", {})])
+    day("2027-01-02", [(1, "concern", "random", {"refused": True}), (2, "curiosity", "random", {})])
+    (tmp_path / core.LEDGER_FILE).write_text("".join(a.model_dump_json() + "\n" for a in (said, late, no)))
+    out = "\n".join(r.report(tmp_path, r.datetime(2027, 1, 2, 20, tzinfo=r.timezone.utc)))
+    assert "with a grade: 1 of 60. The 60 and the 80% rest only on these" in out
+    assert "drawn on 2 days: 6; lost to a failed or late turn, and not asked again: 2; still open today: 1" in out
+    for line in ("  concern: drawn 3, graded 1, declined 1, lost 1", "  message: drawn 2, graded 0, declined 1, lost 1",
+                 "  curiosity: drawn 1, graded 0, declined 0, lost 0, still open 1"):
+        assert line in out.splitlines()
+    assert "painting: drawn" not in out                      # Orion's own choice is not a draw
 
 
 def test_the_grades_are_split_by_what_the_second_turn_shows(tmp_path):
@@ -112,7 +148,7 @@ def test_an_answer_changed_after_the_marks_came_back_is_named_and_not_counted(tm
     core.save_day(tmp_path, core.LookBackDayV1(day=old.day, seed="s", drawn_at="t", cover_until="2027-01-03T03:00:00+00:00", items=[
         core.DayItemV1(n=1, act_id="act_1", family="message", act_at="t", chosen_by="random", sheet=sheet,
                        marks_back=core.MarksBackV1(at="t", answer_id=old.answer_id))]))
-    again = answer(20, "no", recheck_of=old.answer_id)
+    again = answer(20, "no", recheck_of=old.answer_id, read_earlier="no")
     out = run(tmp_path, [old, new, again])
     assert "yes 0, partly 0, no 1" in out and "most common: no, 100%" in out and "could be looked up: 0 of 1" in out
     assert "after 14 days: 1 pairs of 10, different grade 0" in out and "after the old marks came back: 1 " in out

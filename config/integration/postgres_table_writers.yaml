@@ -1064,7 +1064,7 @@ services:
     current_role: orion_readonly
     read_ref: orion/memory/mesh_edge.py
     reads: [public.self_concept_history, public.episode_memory, public.memory_crystallizations, public.person_fact,
-      public.person]
+      public.person, public.look_back_open]
     dsn_env_keys: [ORION_MESH_EDGE_PG_DSN]
     superuser_dsn: false
   orion-hub:

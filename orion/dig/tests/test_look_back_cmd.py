@@ -29,6 +29,7 @@ def form(**over):
 @pytest.fixture
 def home(tmp_path, monkeypatch):
     monkeypatch.setenv("ORION_DIG_HOME", str(tmp_path))
+    monkeypatch.setattr(dig, "_look_back_covered", lambda runner=None: [])          # no test reads the live table
     sheet = core.SheetV1(kind="a painting you made", when="2027-03-15", meant="a lit window", came="a lit window",
                          after=[core.AfterRecordV1(n=1, ref="journal:j1", at="t", text="It stayed with me.")])
     core.save_day(tmp_path / "self", core.LookBackDayV1(day=TODAY.isoformat(), seed="s", drawn_at="t", cover_until=(datetime.now(dig.ZONE) + timedelta(hours=1)).isoformat(), items=[
@@ -52,18 +53,53 @@ def test_write_prints_the_receipt_and_read_shows_the_words(home, capsys):
     assert m and m.group(1) == "1"
     code, out, _ = run(capsys, "look-back")
     assert code == 0 and WORDS in out and "journal:j1" in out and "PARTLY" in out
-    assert run(capsys, "look-back", TODAY.isoformat())[1].splitlines()[:-1] == out.splitlines()[:-1]
+    assert [*run(capsys, "look-back", TODAY.isoformat())[1].splitlines()[:-1], "no act's marks are covered now"] == out.splitlines()[:-1]
     assert "no look-back answers" in run(capsys, "look-back", (TODAY - timedelta(days=1)).isoformat())[1]
 
 
 def test_the_lookups_of_the_turn_are_kept_and_shown(home, capsys, tmp_path, monkeypatch):
     from orion.look_back import lookups
 
-    monkeypatch.setattr(lookups, "of_answer", lambda h, day, n, act_id, run_id: lookups.Lookups(4, "another_act") if (act_id, run_id) == ("act_00000001", None) else None)
+    monkeypatch.setattr(lookups, "of_answer", lambda h, day, n, act_id, run_id, **again: lookups.Lookups(4, "another_act") if (act_id, run_id) == ("act_00000001", None) else None)
     assert run(capsys, "look-back", "write", "1", said=form())[0] == 0
     (saved,), _ = core.load_answers(home / "self")
     assert (saved.lookups, saved.touched_marks) == (4, "another_act")
     assert "looked up before saving: 4; a mark of code came up: another act's" in run(capsys, "look-back")[1]
+
+
+def test_it_lists_what_is_covered_now_and_until_when(home, capsys, monkeypatch):
+    monkeypatch.setattr(dig, "_look_back_covered", lambda runner=None: [{"act_id": "act_00000001", "until": "2027-03-21 02:00 UTC"}])
+    out = run(capsys, "look-back")[1]
+    assert "covered now" in out and "  act_00000001, 2027-03-21 02:00 UTC" in out and "asked about a second time" in out
+    assert "covered now" not in run(capsys, "look-back", TODAY.isoformat())[1]
+
+    def denied(runner=None):
+        raise RuntimeError("needs GRANT SELECT ON look_back_open TO orion_readonly")
+    monkeypatch.setattr(dig, "_look_back_covered", denied)
+    code, out, _ = run(capsys, "look-back")
+    assert code == 0 and "could not be read: needs GRANT SELECT" in out and "no act's marks" not in out
+
+
+@pytest.mark.parametrize("seen,said", [("yes", "yes"), ("no", "no"), ("cannot_tell", "cannot tell"), (None, "cannot tell")])
+def test_a_second_asking_keeps_whether_the_first_answer_was_read(home, capsys, monkeypatch, seen, said):
+    from orion.look_back import lookups
+
+    day = core.load_day(home / "self", TODAY)
+    assert run(capsys, "look-back", "write", "1", said=form())[0] == 0
+    (first,), _ = core.load_answers(home / "self")
+    assert first.read_earlier is None and "first time before saving" not in run(capsys, "look-back")[1]
+    old = first.model_copy(update={"answer_id": "lb:2026-01-01:1:0123456789", "day": "2026-01-01", "why": "The window stayed lit all night for me."})
+    (home / "self" / core.LEDGER_FILE).write_text(old.model_dump_json() + "\n")
+    core.save_day(home / "self", day.model_copy(update={"items": [day.items[0].model_copy(update={"recheck_of": old.answer_id})]}))
+    asked = {}
+
+    def of_answer(h, d, n, act_id, run_id, **again):
+        asked.update(again)
+        return lookups.Lookups(1, "no", seen)
+    monkeypatch.setattr(lookups, "of_answer", of_answer)
+    assert run(capsys, "look-back", "write", "1", said=form())[0] == 0
+    assert old.answer_id in asked["earlier"] and old.why in asked["earlier"] and any("a lit window" in k for k in asked["known"])
+    assert f"read what you answered the first time before saving: {said}" in run(capsys, "look-back")[1]
 
 
 def test_a_save_outside_the_run_says_not_known(home, capsys):

@@ -4,7 +4,8 @@ The transcript is the one record that keeps the whole commands and results: Hub'
 PR #6062). ``dig look-back write`` runs inside that same turn, so its own running call must be in the transcript it reads. When it is
 not, this is another conversation or a record that lags, and the answer is "not known", never a guess.
 
-What is kept is a number and one of yes / another_act / no / cannot_tell. Never which commands, never a result."""
+What is kept is a number, one of yes / another_act / no / cannot_tell, and on a second asking whether the first answer came up. Never which
+commands, never a result."""
 from __future__ import annotations
 
 import json
@@ -13,9 +14,10 @@ import time
 from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
-from typing import Any, Literal, Optional
+from typing import Any, Literal, Optional, Sequence
 
 from orion.harness.session_resume import _read, _registry_path, find_transcript, session_id_for
+from orion.look_back.core import LEDGER_FILE, NOTE_COVERED, OWN_WORDS_FOLLOW, Known
 from orion.schemas.look_back_run import LOOK_BACK_TAG_PREFIX, look_back_run_id
 
 #: "yes": a mark of the act Orion was asked about. "another_act": marks came up, and each one was another act's.
@@ -29,13 +31,16 @@ _NOT_A_LOOK = frozenset({"TodoWrite", "ToolSearch"})
 #: A helper's own commands are in another file.
 _HELPERS = frozenset({"Task", "Agent"})
 _NAMES = ("realized_nats|surprise_nats|surprise_kind|outcome_value|signed_excess|prediction_error|observed_delta|posterior_mean|claim_upheld|was_used"
-          "|used_by|downstream_use")
-_TABLES = "act_downstream_use|curiosity_run_outcomes|substrate_action_outcomes|temporal_self_event|grammar_acts|experience_use"
+          "|used_by|downstream_use|outcome_note")
+_TABLES = "act_downstream_use|curiosity_run_outcomes|substrate_action_outcomes|temporal_self_event|grammar_acts|experience_use|act_closed"
 _NAMED = re.compile(rf"(?i)(?:{_NAMES}|{_TABLES})")
 #: A name with nothing beside it shows no mark: that is how a covered one reads.
 _EMPTY = re.compile(rf"(?i)(?:{_NAMES})\\*[\"']?\s*[:=]\s*(?:null|none)\b")
-#: A mark beside its value: JSON, name=value, or the act lookup's "outcome 1.0 (resolver)".
-_VALUE = re.compile(rf"(?i)(?:{_NAMES})\\*[\"']?\s*[:=]\s*\\*[\"']?(?:-?\d|true|false)|\boutcome -?\d[\d.]* \(")
+#: A covered close note, as the view and the act lookup print it: no mark. Orion's own words after it are none either.
+_COVERED_NOTE = re.compile(rf"(?i)(?:outcome_note\\*[\"']?\s*[:=]\s*\\*[\"']?|close note: ){re.escape(NOTE_COVERED)}(?:{re.escape(OWN_WORDS_FOLLOW)})?")
+#: A mark beside its value: JSON, name=value, the act lookup's "outcome 1.0 (resolver)", or a close note, which is code's word on how it went.
+_VALUE = re.compile(rf"(?i)(?:{_NAMES})\\*[\"']?\s*[:=]\s*\\*[\"']?(?:-?\d|true|false)|\boutcome -?\d[\d.]* \("
+                    r"|\boutcome_note\\*[\"']?\s*[:=]\s*\\*[\"']?(?!null\b|none\b)\w|^close note: \S")
 #: Whose a mark is. A record's own act id counts first, then its run id, then the first act it names. A surprise or an error on a record that
 #: names none can be a prediction's or a belief's.
 _ID = r"act_[0-9a-f]{24}(?![0-9a-f])"
@@ -43,7 +48,7 @@ _OWNER = [re.compile(p) for p in (rf"(?<![a-zA-Z_])act_id\\*[\"']?\s*[:=]\s*\\*[
                                   r"(?<![a-zA-Z_])run_id\\*[\"']?\s*[:=]\s*\\*[\"']?(?!null\b|none\b)([\w:.-]+)", rf"({_ID})")]
 #: The act lookup's first line. Its outcome stands on the next one, without the id (orion/refs.py).
 _LOOKUP = re.compile(rf"act ({_ID}):")
-_LOOKUP_OUTCOME = re.compile(r"\boutcome -?\d[\d.]* \(")
+_LOOKUP_OUTCOME = re.compile(r"\boutcome -?\d[\d.]* \(|^close note: ")
 #: How a page tells the same marks in words (orion/orion_day/temporal_core.py, the organ round-up), and the reads that open such a page.
 _TOLD = re.compile(r"(?i)\bheld\b|\bdid not hold\b|\bnats\b|\bgraded outcome|\bungraded\b|\buse rate|\bgoodhart")
 _PAGES = re.compile(r"(?i)orion[-_]day|day[-_]letter|dream[-_]day|temporal_self_day|\borion\.dig\b[^\n|;&]*\s(?:organs|days)\b")
@@ -52,13 +57,20 @@ _SAVE = re.compile(r"\s*(?:cd\s+\S+\s*(?:&&|;|\n)\s*)?(?:[A-Z_][A-Z0-9_]*=\S+\s+
                    r"\s*<<-?\s*['\"]?(\w+)['\"]?[ \t]*\n.*?^\s*\2\s*", re.S | re.M)
 
 
+#: The files that hold what Orion answered before, named in a command. ``dig look-back`` holds that answer back itself.
+_ANSWER_FILES = re.compile(rf"{re.escape(LEDGER_FILE.split('.')[0])}|\blook_back\b|/self/?(?:\*|\s|$)")
+PASSAGE = 40           # so many characters in a row of an earlier answer are that answer; a shorter one counts as a whole, from 16 on
+SHORTEST = 16
+
+
 @dataclass(frozen=True)
 class Lookups:
     count: Optional[int]
     marks: Touched
+    earlier: Optional[Known] = None      # None: nobody asked, because this is no second asking
 
 
-NOT_KNOWN = Lookups(None, "cannot_tell")
+NOT_KNOWN = Lookups(None, "cannot_tell", "cannot_tell")
 
 
 @dataclass
@@ -104,6 +116,7 @@ def _marks_in(c: _Call, act_id: str, run_id: Optional[str]) -> Touched:
     for rec in _records(c.result):
         first = _LOOKUP.match(rec)
         looked_up = first.group(1) if first else looked_up
+        rec = _COVERED_NOTE.sub("", rec)
         if _VALUE.search(rec):
             owner = next((m.group(1) for m in (p.search(rec) for p in _OWNER) if m), looked_up if _LOOKUP_OUTCOME.search(rec) else None)
             if owner in mine:
@@ -156,14 +169,47 @@ def step_calls(home: Path, resume_key: str) -> Optional[dict[str, _Call]]:
     return calls
 
 
-def summarize(calls: dict[str, _Call], act_id: str, run_id: Optional[str] = None) -> Lookups:
+def _plain(text: str) -> str:
+    """Letters and digits only, so quoting, line breaks and JSON escapes make no difference."""
+    text = re.sub(r"\\+u([0-9a-fA-F]{4})", lambda m: chr(int(m.group(1), 16)), str(text or ""))
+    return " ".join(re.findall(r"\w+", re.sub(r"\\+[nrt]", " ", text).lower()))
+
+
+def _passages(words: Sequence[str], known: Sequence[str]) -> list[str]:
+    """What shows the earlier answer: its ids, and each stretch of its words that does not also stand in ``known``."""
+    seen_anyway = "\n".join(_plain(k) for k in known)
+    out = []
+    for text in map(_plain, words):
+        parts = [text[i:i + PASSAGE] for i in range(0, len(text), PASSAGE)] if len(text) >= PASSAGE else [text]
+        out += [p for p in parts if len(p) >= (PASSAGE if len(text) >= PASSAGE else SHORTEST) and p not in seen_anyway]
+    return out
+
+
+def _earlier_in(c: _Call, passages: Sequence[str]) -> Known:
+    shown = _plain(c.result or "")
+    if any(p in shown for p in passages):
+        return "yes"
+    given = "\n".join(_text(v) for v in c.input.values())
+    unsure = c.result is None or c.name in _HELPERS or _CUT.search(c.result) or _ANSWER_FILES.search(given)
+    return "cannot_tell" if unsure else "no"
+
+
+def summarize(calls: dict[str, _Call], act_id: str, run_id: Optional[str] = None, *, earlier: Optional[Sequence[str]] = None,
+              known: Sequence[str] = ()) -> Lookups:
     looked = [c for c in calls.values() if c.saves is None and c.name not in _NOT_A_LOOK]
     seen = {_marks_in(c, act_id, run_id) for c in looked}
-    return Lookups(len(looked), next((t for t in ("yes", "cannot_tell", "another_act") if t in seen), "no"))
+    again: Optional[Known] = None
+    if earlier is not None:
+        passages = _passages(earlier, known)
+        told = {_earlier_in(c, passages) for c in looked}
+        again = "cannot_tell" if not passages else next((t for t in ("yes", "cannot_tell") if t in told), "no")
+    return Lookups(len(looked), next((t for t in ("yes", "cannot_tell", "another_act") if t in seen), "no"), again)
 
 
-def of_answer(home: Path, day: date, n: int, act_id: str, run_id: Optional[str] = None, *, wait_s: float = WAIT_S) -> Lookups:
-    """What the turn that is saving number ``n`` right now looked up so far. ``act_id``, ``run_id``: the act it was asked about."""
+def of_answer(home: Path, day: date, n: int, act_id: str, run_id: Optional[str] = None, *, earlier: Optional[Sequence[str]] = None,
+              known: Sequence[str] = (), wait_s: float = WAIT_S) -> Lookups:
+    """What the turn that is saving number ``n`` right now looked up so far. ``act_id``, ``run_id``: the act it was asked about.
+    ``earlier``: on a second asking, the ids and words of the first answer (core.earlier_words); ``known``: texts Orion was given anyway."""
     end = time.monotonic() + wait_s
     keys = [f"{look_back_run_id(day)}{suffix}:{LOOK_BACK_TAG_PREFIX}{n}" for suffix in RUN_SUFFIXES]
     while True:
@@ -175,7 +221,7 @@ def of_answer(home: Path, day: date, n: int, act_id: str, run_id: Optional[str] 
             return NOT_KNOWN
         calls = {k: v for part in ran for k, v in part.items()}
         if any(c.saves == n and c.result is None for c in ran[-1].values()):
-            return summarize(calls, act_id, run_id)
+            return summarize(calls, act_id, run_id, earlier=earlier, known=known)
         if time.monotonic() >= end:
             return NOT_KNOWN
         time.sleep(0.2)

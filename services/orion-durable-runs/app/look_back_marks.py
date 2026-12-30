@@ -11,6 +11,9 @@ from typing import Any, Sequence
 
 from psycopg.errors import UndefinedTable
 
+from orion.look_back.core import NOTE_COVERED, OWN_WORDS_FOLLOW
+from orion.prime.found import own_words
+
 logger = logging.getLogger("orion-durable-runs.look_back_marks")
 
 #: A curiosity run has a second copy of its score, found by the run's id: the row keeps that id too. An act that is not on the ledger is
@@ -28,12 +31,10 @@ IS_OPEN_SQL = "SELECT 1 AS open FROM public.look_back_open WHERE act_id = %(id)s
 
 #: What the lookup empties on such an act: the result numbers. The same five the view empties.
 COVERED = ("outcome_value", "predicted", "error", "surprise_nats", "surprise_kind")
-#: Who writes a close note that is itself a mark. A note a run or Prime wrote ("carried: ...", "settled: ...") is a fact and stays.
-AUTOMATIC_SOURCES = ("resolver", "expired")
 #: outcome_source of every covered act, here and in the view, so an empty number is never taken for "it produced nothing".
 SOURCE_COVERED = "covered_while_looking_back"
-#: The view says the same words.
-NOTE_COVERED = "an automatic mark, covered while Orion looks back at this act; it comes back after the answer is saved"
+# The close note, whoever closed the act: "completed", "settled: ...", "faded: ..." and "used: ..." are all code's word on how it went. Only the
+# part of one of Prime's notes that Orion wrote stays (orion/prime/found.py own_words). The view does the same, in the same words.
 
 
 async def cover(pool: Any, act_ids: Sequence[str], until: datetime) -> bool:
@@ -79,6 +80,7 @@ async def is_covered(pool: Any, act_id: str) -> bool:
 
 def covered_row(row: dict[str, Any]) -> dict[str, Any]:
     out = {**row, **dict.fromkeys(COVERED), "outcome_source": SOURCE_COVERED}
-    if row.get("outcome_source") in AUTOMATIC_SOURCES:
-        out["outcome_note"] = NOTE_COVERED
+    if row.get("outcome_note") is not None:
+        own = own_words(row["outcome_note"]) if row.get("actor") == "prime" else None
+        out["outcome_note"] = NOTE_COVERED + (f"{OWN_WORDS_FOLLOW}{own}" if own else "")
     return out

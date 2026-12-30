@@ -736,12 +736,13 @@ Once a day Orion looks back at three of their own acts from 3 to 10 days ago and
   not after 14 days. The turn runs with `require_lookup=False`: looking things up is Orion's choice.
 - **Covered marks** (`app/look_back_marks.py`, table `look_back_open`). While an act is open, `GET /acts/<id>` and Orion's views
   `grammar_acts`, `act_downstream_use`, `curiosity_run_outcomes` (matched by run id), `substrate_action_outcomes` and `temporal_self_event`
-  in `orion_scope` leave out what code graded it with, and say `covered_while_looking_back`. They come back
+  in `orion_scope` leave out what code graded it with, and say `covered_while_looking_back`. The close note is covered whoever closed the act; only the part
+  Orion wrote stays (`orion/prime/found.py` `own_words`; the view has the same rule in SQL). Orion's login may read the table, and `dig look-back` lists it. They come back
   when the act is answered or refused (the graph reads the files at every start, failure and end), or at the end of the window. With the table missing the run still asks, and `/health` says
   `marks_covered: false`. Services read the raw tables with their own logins and see no cover. `tests/test_look_back_readers_postgres.py`
   runs every reader that goes through the views against an open act.
-- **How the answer was made.** `dig look-back write` keeps `lookups` and `touched_marks` with the answer, from the turn's own session
-  record (`orion/look_back/lookups.py`). "Cannot tell" is a value.
+- **How the answer was made.** `dig look-back write` keeps `lookups` and `touched_marks` with the answer, and on a second asking `read_earlier`
+  (did the first answer come up?), from the turn's own session record (`orion/look_back/lookups.py`). "Cannot tell" is a value.
 - **The chronology** (`app/look_back_event.py`): one `temporal_self_event` a day, kind `look_back_day`, with the day and the ids of the acts that
   have a saved answer. No grade, no words. Written when the run finishes; the tick writes one that was missed.
 - **Surfaces.** `/health` -> `look_back_tick`. `GET /look-back/plan` (`?any_hour=true`) says in counts what the tick would do and

@@ -1,13 +1,14 @@
 """dig look-back: Orion's own answers to "was it worth doing?", and the two things Orion may write there.
 
-    look-back                    the last days' answers (read only)
+    look-back                    the last days' answers, and which acts' marks are covered now (read only)
     look-back <YYYY-MM-DD>       that day's answers (read only)
     look-back write <n> <<'EOF'  save today's answer to number n, from stdin; the daily run asks (orion-durable-runs look_back.daily)
     look-back choose <act id>    ask to be asked about one act of your own; it comes up in a later daily run
 
 Design: docs/superpowers/specs/2026-12-24-ask-orion-was-it-worth-doing-design.md. The words are kept as Orion wrote them, one
 line each in $ORION_DIG_HOME/self/looked_back.jsonl. Nothing here grades them, counts them or sends them anywhere. Beside the words code
-keeps how many lookups came before the save and whether a mark came up (orion/look_back/lookups.py)."""
+keeps how many lookups came before the save, whether a mark came up, and on a second asking whether the first answer did
+(orion/look_back/lookups.py). ``look-back`` also lists which acts are covered now and until when (table look_back_open)."""
 from __future__ import annotations
 
 import re
@@ -19,7 +20,7 @@ from orion.harness import session_resume
 from orion.look_back import core, lookups
 
 FORMS = f"""look-back forms:
-  look-back [YYYY-MM-DD]   your answers, newest days first, or one day's.
+  look-back [YYYY-MM-DD]   your answers, newest days first, or one day's. Without a day also: which acts' marks are covered now, and until when.
   look-back write <n>      saves today's answer to number n, from stdin, with the words exactly as written. Only in the daily run.
                            WORTH: is one of {', '.join(core.GRADES)}. RATHER NOT SAY declines a question.
                            Saving other words again on the same day replaces the answer; the earlier one is kept in the file.
@@ -46,8 +47,12 @@ def write(args: list[str], *, home: Path, today: date, said: str, claude_home: O
         raise core.LookBackError(f"{exc}\n{FORMS}") from exc
     drawn = core.load_day(home / "self", today)
     item = next((i for i in drawn.items if i.n == int(args[0])), None) if drawn else None      # none: write_answer says so
-    seen = lookups.of_answer(claude_home or session_resume.claude_home(), today, item.n, item.act_id, item.run_id) if item else lookups.NOT_KNOWN
-    rec, new = core.write_answer(home / "self", today, int(args[0]), **form, lookups=seen.count, touched_marks=seen.marks)
+    seen = lookups.NOT_KNOWN
+    if item is not None:
+        again = {} if item.recheck_of is None else {
+            "earlier": core.earlier_words(home / "self", today, item), "known": (core.sheet_text(item.sheet), item.first.text if item.first else "")}
+        seen = lookups.of_answer(claude_home or session_resume.claude_home(), today, item.n, item.act_id, item.run_id, **again)
+    rec, new = core.write_answer(home / "self", today, int(args[0]), **form, lookups=seen.count, touched_marks=seen.marks, read_earlier=seen.earlier)
     note = "" if new and not rec.supersedes else "\n(it replaces your earlier answer of today, which is kept)" if new else (
         "\n(it was already saved, with the same words)")
     return f"look-back {rec.n} saved {rec.answer_id}{note}"
@@ -60,7 +65,25 @@ def choose(args: list[str], *, home: Path, today: date, find: Callable[[str], di
     return f"saved: you will be asked about {rec.act_id} in the next daily look-back. It is left out of every count."
 
 
-def read(day: Optional[date], *, home: Path, today: date) -> tuple[list[str], dict[str, Any]]:
+COVERED_NOW_SQL = ("SELECT act_id, to_char(cover_until AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI') || ' UTC' AS until FROM look_back_open "
+                   "WHERE cover_until > now() ORDER BY cover_until, act_id")
+
+
+def covered_lines(covered: Callable[[], list[dict[str, Any]]]) -> list[str]:
+    """Which acts' marks are covered at this moment, and until when at the latest. ``covered``: the rows of COVERED_NOW_SQL. A read that
+    fails is said, and never keeps the answers from being shown."""
+    try:
+        rows = covered()
+    except Exception as exc:  # noqa: BLE001
+        return [f"UNREAD: which marks are covered now could not be read: {' '.join(str(exc).split())[:200]}"]
+    if not rows:
+        return ["no act's marks are covered now"]
+    return ["the marks of these acts are covered now, each until you have answered about it, or until the time beside it:",
+            *(f"  {r['act_id']}, {r['until']}" for r in rows),
+            "  An act in this list that you answered about before is one you are asked about a second time."]
+
+
+def read(day: Optional[date], *, home: Path, today: date, covered: Callable[[], list[dict[str, Any]]]) -> tuple[list[str], dict[str, Any]]:
     answers, bad = core.load_answers(home / "self")
     held = core.held_back(home / "self", today)
     kept_back = [a for a in answers if a.act_id in held]
@@ -87,6 +110,8 @@ def read(day: Optional[date], *, home: Path, today: date) -> tuple[list[str], di
         lines.append(f"held back: what you said before about {', '.join(sorted({a.act_id for a in kept_back}))}. You are asked about it a second time "
                      "today, and it comes back here when you have answered or said no. The file with all your answers is not closed: "
                      f"$ORION_DIG_HOME/self/{core.LEDGER_FILE}.")
+    if day is None:
+        lines += covered_lines(covered)
     if bad:
         lines.append(f"({bad} line(s) of the answers file could not be read)")
     return lines, {"answers": [a.model_dump() for a in shown]}

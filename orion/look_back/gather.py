@@ -2,9 +2,10 @@
 
 The caller injects ``fetch(sql, params) -> list of dict rows`` (psycopg named parameters). Three things never reach a sheet:
 
-* a mark code gave the act: an outcome value, "used"/"unused", realized_nats, a surprise or a prediction. They are what this
-  question replaces, and in the practice round they steered the answers. The columns are never selected, and
-  ``without_marks`` takes a sentence about them out of any text;
+* a mark code gave the act: an outcome value, "used"/"unused", realized_nats, a surprise, a prediction, or how the close note says it ended.
+  They are what this question replaces, and in the practice round they steered the answers. The number columns are never selected, of the
+  close note only Orion's own words are kept (orion/prime/found.py ``own_words``), and ``without_marks`` takes a sentence about a mark out
+  of any text;
 * a column a blind test needs hidden (orion/blind_registry.py): ``test_before``, ``personality_choice.situation`` and
   ``chosen_market_rank`` are never selected, and no replica act is ever read;
 * a guess. A thing with no readable facts raises ``NoFacts`` with the reason, and the draw counts it.
@@ -17,7 +18,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Awaitable, Callable, Mapping, Optional, Sequence
 
 from orion.look_back.core import FAMILIES, FAMILY_WORDS, MAX_AGE_DAYS, MIN_AGE_DAYS, AfterRecordV1, SheetV1
-from orion.prime.found import split_found
+from orion.prime.found import own_words
 from orion.temporal_self.sources import REPLICA_ACTORS
 
 Fetch = Callable[[str, Mapping[str, Any]], Awaitable[Sequence[Mapping[str, Any]]]]
@@ -33,7 +34,7 @@ class NoFacts(ValueError):
     """This act has nothing to show. The message is a short reason code."""
 
 
-_ACT_COLUMNS = "act_id, actor, verb, object_ref, goal_ref, correlation_id, opened_at, closed_at, outcome_source, outcome_note"
+_ACT_COLUMNS = "act_id, actor, verb, object_ref, goal_ref, correlation_id, opened_at, closed_at, outcome_note"
 ELIGIBLE_SQL = f"""
 SELECT {_ACT_COLUMNS} FROM grammar_acts
  WHERE opened_at >= %(lo)s AND opened_at < %(hi)s
@@ -262,12 +263,11 @@ async def _concern(fetch: Fetch, act: Mapping[str, Any], now: datetime) -> tuple
     if act["closed_at"] is None:
         came = "It is still open."
     else:
-        # How it ended, as the record has it. A note code wrote by itself about use or timing is a mark, not an ending.
-        note = "" if act["outcome_source"] in ("resolver", "expired") else str(act["outcome_note"] or "").strip()
-        note, found = split_found(note)
-        came = f"It ended on {when(act['closed_at'])}" + (f": {note}" if note else ". No reason was recorded.")
-        if found:
-            came += f"\nWhat you wrote you found: {found}"
+        # That it closed and when is a fact. How it closed is code's judgement, and the view and the act lookup cover it too.
+        came = f"It closed on {when(act['closed_at'])}. How code judged that is left out here."
+        own = own_words(act["outcome_note"])
+        if own:
+            came += f"\nWhat you wrote when it closed: {own}"
     return words, came, await _journal(fetch, [key], act["opened_at"], now)
 
 

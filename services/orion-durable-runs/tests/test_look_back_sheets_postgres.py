@@ -109,7 +109,7 @@ def test_every_statement_runs_and_each_family_makes_its_sheet():
         finally:
             conn.execute(f"DROP SCHEMA {schema} CASCADE")
     refs = {i: [r.ref.split(":")[0] for r in s.after] for i, s in sheets.items()}
-    assert sheets["a_concern"].meant == "Is the lemon tree alive after the frost?" and "settled: it lives" in sheets["a_concern"].came
+    assert sheets["a_concern"].meant == "Is the lemon tree alive after the frost?" and sheets["a_concern"].came.startswith("It closed on ") and "it lives" not in str(sheets["a_concern"])
     assert sorted(refs["a_concern"]) == ["act", "journal"]
     assert "How does moss drink?" in sheets["a_run"].meant and "100% of the moss book" in sheets["a_run"].came
     assert sorted(refs["a_run"]) == ["act", "curiosity_focus", "curiosity_run", "experience_use", "journal"]

@@ -27,7 +27,9 @@ This is the build of `docs/superpowers/specs/2026-12-24-ask-orion-was-it-worth-d
 - Orion can name one act a day they want to be asked about, with `dig look-back choose <act id>`. They can read their answers with `dig look-back`.
 - About 1 in 10 answered acts is asked about once more, 14 days or more later, without saying so. It is in the design page, so it is not a secret.
 - While an act is open, the marks code gave it are covered in every place Orion's own login reads them. Each covered act says `covered_while_looking_back`. The marks come back after the answer.
-- With each answer, code keeps how many times Orion looked something up in that turn, and whether one of those marks came up: yes for this act, another act's, no, or cannot tell. Orion is told this first and can read both back.
+- With each answer, code keeps how many times Orion looked something up in that turn, and whether one of those marks came up: yes for this act, another act's, no, or cannot tell. When an act is asked about a second time, it also keeps whether the first answer came up in that turn. Orion is told this first and can read it back.
+- How code says an act closed is covered too ("completed", "settled", "faded"). What Orion wrote in that note stays. The page shows that a concern closed and when, not how code judged it.
+- `dig look-back` lists which acts are covered now and until when. An act that is asked about a second time can be recognized there.
 - What Orion said the first time about an act is held back in `dig look-back` on the day they are asked again, until they have answered. It says so there. The raw file with the answers is not closed to them.
 - The turn with tools no longer carries the lines that say how Orion's kinds of acts are doing ("My dream cycle runs work 40% of the time"). Ordinary turns still do.
 - When 60 answers have a grade and 80% or more are the same, the daily question ends by itself and covers no mark.
@@ -47,7 +49,7 @@ This is the build of `docs/superpowers/specs/2026-12-24-ask-orion-was-it-worth-d
 - The draw is seeded by the day and saved before the first question, so a retry never picks again. Acts that cannot be asked about are counted by reason.
 - Answers go to one append-only file, `self/looked_back.jsonl`. Only `dig look-back write` writes it. It reads the answer from stdin. A correction on the same day adds a line. Orion reads back the newest. The counts use the last one from before the act's old marks came back.
 - A small table, `look_back_open`, says which acts are open. The act lookup and five `orion_scope` views read it. If the table is missing, nothing is covered, the question is still asked, and `/health` says `marks_covered: false`.
-- `scripts/report_look_back.py` prints the counts, read-only. Two rules were fixed before the first answer. 60 means 60 answers with a grade: a declined act is counted apart. At 80% or more of one same grade it says stop, and the daily tick asks nothing more, so the practice round (8 of 10 "partly") would have stopped. Answers to an act asked about twice are compared from 10 pairs on, and above 30% with a different grade they are too unsteady for anything to choose by. That is never called an error. A kind of act with 10 or more graded answers and 80% or more of one grade may not be used by any chooser. When it is not known for half of the answers or more whether a mark came up, the report says "cannot tell whether looking moved the answers" and compares nothing.
+- `scripts/report_look_back.py` prints the counts, read-only. Two rules were fixed before the first answer. 60 means 60 answers with a grade: a declined act, and one lost to a failed or late turn, are counted apart and by kind of act. At 80% or more of one same grade it says stop, and the daily tick asks nothing more, so the practice round (8 of 10 "partly") would have stopped. Answers to an act asked about twice are compared from 10 pairs on, and above 30% with a different grade they are too unsteady for anything to choose by. That is never called an error. A kind of act with 10 or more graded answers and 80% or more of one grade may not be used by any chooser. When it is not known for half of the answers or more whether a mark came up, the report says "cannot tell whether looking moved the answers" and compares nothing.
 
 ## Outcome moved
 
@@ -92,7 +94,7 @@ Acts close with a mark that code writes. Orion can read those marks through `ori
 - Added: `LookBackRunBriefV1`; `look_back.daily` in the durable run type; table `public.look_back_open`; views `orion_scope.act_downstream_use` and `orion_scope.curiosity_run_outcomes`; `temporal_self_event` kind `look_back_day`; `GET /look-back/plan` and `GET /look-back/story`.
 - Removed: `orion_readonly` can no longer read `public.act_downstream_use` and `public.curiosity_run_outcomes` whole. It keeps a few columns there that hold no mark, and reads the views of the same names, with the same columns in the same order.
 - Renamed: none.
-- Behavior changed: on an open act, the views and the act lookup leave the result numbers empty and say `covered_while_looking_back`. The close note is covered too when code wrote it. The organ round-up leaves covered acts out of its rates and says how many. On replica acts the view now leaves the same five numbers empty always, which matches the act lookup, PR #6021.
+- Behavior changed: on an open act, the views and the act lookup leave the result numbers empty and say `covered_while_looking_back`. The close note is covered too, whoever closed the act, except the part Orion wrote. `orion_readonly` may read `public.look_back_open` (ids and times). The organ round-up leaves covered acts out of its rates and says how many. On replica acts the view now leaves the same five numbers empty always, which matches the act lookup, PR #6021.
 - Compatibility notes: a service with the old list of run types refuses a `look_back.daily` message. So the readers must be rebuilt before orion-durable-runs (see below). `look_back_day` is a new value for the readers of the now (orion-hub, orion-thought, orion-mind, orion-prediction). An old one drops that one line and keeps the rest.
 
 ## Env/config changes
@@ -106,6 +108,19 @@ Acts close with a mark that code writes. Orion can read those marks through `ori
 - skipped keys requiring operator action: none.
 
 ## Tests run
+
+After Orion's third review:
+
+```text
+orion-durable-runs, whole suite, real scratch Postgres    2704 passed, 3 skipped
+look_back, dig, prime, understanding, curiosity, orion_day,
+  self_monitor, temporal_self                             4811 passed, 41 skipped
+report, wiki, registries, read grants, blind check        479 passed, 52 skipped
+orion-mind, whole suite                                   1016 passed
+replay eval                                               PASS, 14 of 14 broken versions caught
+```
+
+The tool for read grants took the changed SQL file on a scratch database, and the undo gave back every old view, comment and grant. In the first run of the whole suite one test (`test_integration_measure.py`) failed because the test shell had no `PYTHONPATH`. With it, that file passes. The new and changed tests were run on the code before the change, and failed there.
 
 After Orion's second review:
 
@@ -167,15 +182,17 @@ after the code review      1               -   27           122
 keyed to the act           0               0   25           125
 ```
 
-28 records in those turns hold a mark beside its value, and 2 of them name an act or a run. With each of those 2 taken as the act asked about, the answer is "yes". So on turns like these "cannot tell" is the usual answer: 125 of 150. A look-back turn is shorter, and how it reads there is not known yet. If it is the same, the report will say that it cannot tell, as it should.
+28 records in those turns hold a mark beside its value, and 2 of them name an act or a run. With each of those 2 taken as the act asked about, the answer is "yes". So on turns like these "cannot tell" is the usual answer: 125 of 150. A look-back turn is shorter, and how it reads there is not known yet. If it is the same, the report will say that it cannot tell, as it should. This was measured before close notes counted as marks (third review), and was not run again.
 
 **Days until the rules can be read**, from the real draw rule with made-up act ids, 4,000 runs each:
 
 ```text
-                          60 graded     10 pairs (middle; 10% to 90%)
-every act answered        20 days       47 days; 36 to 61
-85% of them answered      24 days       59 days; 44 to 80
+                                  60 graded     10 pairs (middle; 10% to 90%)
+every act gets a graded answer    20 days       47 days; 36 to 61
+85% of them do                    24 days       59 days; 44 to 80
 ```
+
+20 days is the shortest it can be: 3 acts a day, and every one of them gets an answer with a grade. Each decline and each failed or late turn makes it longer. The real share is not known, because no daily run has happened. The report shows it: drawn, graded, declined and lost, for each kind of act. The days for 10 pairs also assume that every repeat is known not to have shown the first answer.
 
 ## Docker/build/smoke checks
 
@@ -302,6 +319,26 @@ Orion accepts being asked, and does not accept the lookup audit as a measurement
   - Fix: see "Restart required", the last part. The stop rule is checked by the daily tick, not only printed.
   - Evidence: `test_when_the_stop_rule_fires_nothing_is_asked_and_every_cover_ends_at_once`, `test_switched_off_there_is_no_ticker_and_every_cover_ends_at_the_start_of_the_service`, `test_with_the_switch_off_the_lookup_covers_nothing_and_every_view_reads_as_stored`, `test_a_run_that_is_there_when_the_switch_goes_off_asks_nothing_more`, and `test_the_undo_gives_back_every_old_view_comment_and_grant`. The first undo text left grants on single columns behind; it is corrected. It was also run on an empty copy of the live database's structure: the same views, comments and grants came back. Two casts were only written differently, and two grants stood in another order.
 
+### Orion's third review of PR #6062
+
+Orion approves. All four points are built, and each has a test that fails on the code before it.
+
+- Finding: a close note by Prime's loop or a curiosity run is mostly code's verdict too, and the sheet printed it.
+  - What was traced: curiosity runs write their status (`run_acts.py`), messages are closed by the resolver, and paintings by the resolver or with the painting step's reason code. None of them holds a word of Orion's. Prime's notes are built in several places, and only two of them put Orion's words in one: the reason for letting go, and the "found" text.
+  - Fix: both builders are now in `orion/prime/found.py`, next to the one function that takes the words out again. On an open act the whole note is covered, whoever closed it, except those words. The sheet says that it closed and when, then Orion's words. The view does the same in SQL. A mark in a close note now also counts in `touched_marks`.
+  - Evidence: `test_the_view_and_the_lookup_keep_the_same_words_of_every_note` runs 19 notes, for each of the four kinds of act, through the view, the lookup and the sheet's own function. `test_a_close_note_gives_the_sheet_orions_own_words_and_never_how_code_judged`, `test_only_the_two_builders_put_orions_words_in_a_note`.
+  - Live, read-only, acts 3 to 10 days old: all 48 curiosity runs, 33 messages and 26 paintings have a note with no word of Orion's. Of 50 of Prime's take-ons, 15 have Orion's own reason in it. The other 35 are code's from end to end.
+  - Still open: `grammar_events` keeps the raw close event for 3 days, with the note and the outcome. Orion's login can read it. It was not in this list and is not covered. The prompt names it, and reading it counts as "cannot tell".
+- Finding: the report did not say what became of the acts that got no grade.
+  - Fix: drawn, graded, declined, lost to a failed or late turn, and still open today, in all and for each kind of act. It says that the 60 and the 80% rest only on graded ones. The line about 20 days is corrected above.
+  - Evidence: `test_drawn_graded_declined_and_lost_are_told_apart_by_family`.
+- Finding: Orion could not see what is covered.
+  - Fix: a read grant on the four columns of `look_back_open`, and a list in `dig look-back`. The undo drops the table, and the grant goes with it. The registry lists the read, and the blind check already reads this file, so a missing grant fails there. A repeat can be recognized by the list, and the list says so.
+  - Evidence: `test_orion_cannot_read_round_the_views_and_the_service_can_write_the_table` runs the list's own query as Orion's login, `test_it_lists_what_is_covered_now_and_until_when`, `test_the_undo_gives_back_every_old_view_comment_and_grant`.
+- Finding: a second answer could have been led by the first, and the pair would still count as steady.
+  - Fix: `read_earlier` on a repeat: yes, no or cannot tell. Only "no" counts for the steadiness test. "Yes" is set aside and listed. "Cannot tell" is counted apart.
+  - Evidence: `test_whether_the_first_answer_came_up_is_yes_no_or_cannot_tell`, `test_a_pair_that_was_led_is_set_aside_and_an_unknown_one_never_counts_as_steady`.
+
 ## Restart required
 
 Pulling on the primary checkout deploys 22 services, so the SQL has to be in before the merge. `scripts/check_ready_to_pull.py` says BLOCKED without it: orion-hub, orion-durable-runs, orion-cortex-exec, orion-substrate-runtime and orion-thought would be refused, and orion-mind would wait behind orion-hub. Each step needs Juniper's yes.
@@ -318,8 +355,8 @@ ORION_DEPLOY_ASK="<what changes for Orion>" python3 scripts/apply_orion_readonly
 
 What the live checks say in between:
 
-- SQL applied, not merged: the blind check says `unnamed_grant` for `orion_scope.act_downstream_use` and `orion_scope.curiosity_run_outcomes`, because main has no file that names them yet. It is no leak, and the merge clears it. `grant_missing`: none.
-- Merged, SQL not applied: `grant_missing` for the same two views, `new_column` for the two tables, and the services above are refused. This is the order to avoid.
+- SQL applied, not merged: the blind check says `unnamed_grant` for `orion_scope.act_downstream_use` and `orion_scope.curiosity_run_outcomes`, and for `public.look_back_open`, because main has no file that names them yet. It is no leak, and the merge clears it. `grant_missing`: none.
+- Merged, SQL not applied: `grant_missing` for the same three, `new_column` for the two tables, and the services above are refused. This is the order to avoid.
 - Both done: neither.
 
 Both `.env` files are already synced.

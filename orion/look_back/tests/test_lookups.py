@@ -69,6 +69,16 @@ def test_a_save_that_was_refused_and_tried_again_is_no_lookup(tmp_path):
     ("sql x", json.dumps([{"run_id": None, "realized_nats": 0.31}]), "cannot_tell"),
     ("curl x/acts/act_1", '{"act_id": "' + ACT + '", "outcome_value": 0.5}', "yes"),
     ("curl x/acts/act_1", '{"outcome_value": null, "surprise_nats": null}', "no"),
+    # A close note is code's word on how it went. A covered one is not, and neither is what Orion wrote in it.
+    ("curl x/acts/act_1", '{"act_id": "' + ACT + '", "outcome_value": null, "outcome_note": "settled: question act_x: it ran"}', "yes"),
+    ("curl x/acts/act_1", json.dumps({"act_id": ACT, "outcome_note": core.NOTE_COVERED}), "no"),
+    ("curl x/acts/act_1", json.dumps({"act_id": ACT, "outcome_note": core.NOTE_COVERED + core.OWN_WORDS_FOLLOW + "I trust the roots."}), "no"),
+    ("curl x/acts/act_1", json.dumps({"act_id": ACT, "outcome_note": None}), "no"),
+    ("python -P -m orion.dig act act_1", "\n".join(_render_act({"act_id": ACT, "closed_at": "t", "outcome_note": "completed"})), "yes"),
+    ("python -P -m orion.dig act act_1", "\n".join(_render_act({"act_id": ACT, "closed_at": "t", "outcome_source": "covered_while_looking_back",
+                                                               "outcome_note": core.NOTE_COVERED})), "no"),
+    ("python -P -m orion.dig act act_2", "\n".join(_render_act({"act_id": OTHER, "closed_at": "t", "outcome_note": "faded: 24 h"})), "another_act"),
+    ("sql 'from grammar_events'", '{"event_kind": "act_closed", "value": 1}', "cannot_tell"),
     ("cat page", f"{ACT} verdict claim_upheld=true", "yes"),
     ("cat page", '{\\"act\\": \\"' + ACT + '\\", \\"realized_nats\\": 0.31}', "yes"),
     # The same words stand on rows that are about no act: a prediction, a belief. Then nobody can tell.
@@ -91,6 +101,36 @@ def test_a_save_that_was_refused_and_tried_again_is_no_lookup(tmp_path):
 def test_a_mark_is_yes_only_when_seen_and_no_only_when_nothing_named_one(tmp_path, command, result, marks):
     turn(tmp_path, (command, result), (SAVE, None))
     assert of(tmp_path) == Lookups(1, marks)
+
+
+FIRST = ["lb:2027-03-01:1:0123456789", "The seedlings needed me, and I'd water them again — \"gladly\".", "short one",
+         "It stood on the sheet and in the records, so it shows nothing."]
+
+
+@pytest.mark.parametrize("command,result,earlier", [
+    ("grep act_1 looked_back.jsonl", json.dumps({"answer_id": FIRST[0], "worth": "no"}), "yes"),
+    ("cat x", json.dumps({"why": FIRST[1]}), "yes"),                                              # written with JSON escapes
+    ("cat x", "a line before\n" + FIRST[1].replace("again", "again\n"), "yes"),
+    ("jq .worth /x/self/looked_back.jsonl", '"no"', "cannot_tell"),                               # the grade alone: nobody can tell whose
+    ("cat /x/self/look_back/2027-03-01.json", "x", "cannot_tell"), ("tail /x/self/*", "x", "cannot_tell"),
+    ("cat x", "<persisted-output> Output too large", "cannot_tell"), ("cat x", None, "cannot_tell"),
+    ("cat x", FIRST[3], "no"), ("cat x", "a short one", "no"),                                    # given anyway, and too short to be it
+    ("python -P -m orion.dig look-back", f"held back. The file is not closed: $ORION_DIG_HOME/self/{core.LEDGER_FILE}.", "no"),
+    ("sql 'select act_id from look_back_open'", ACT, "no"),
+])
+def test_whether_the_first_answer_came_up_is_yes_no_or_cannot_tell(tmp_path, command, result, earlier):
+    turn(tmp_path, (command, result), (SAVE, None))
+    got = lookups.of_answer(tmp_path, DAY, 1, ACT, RUN, wait_s=0, earlier=FIRST, known=["On the sheet: " + FIRST[3]])
+    assert got.earlier == earlier
+    assert of(tmp_path).earlier is None                       # not a second asking: nobody asked
+
+
+def test_with_no_lookup_the_first_answer_was_not_read_and_with_no_record_nobody_knows(tmp_path):
+    ask = lambda: lookups.of_answer(tmp_path, DAY, 1, ACT, RUN, wait_s=0, earlier=FIRST).earlier   # noqa: E731
+    assert ask() == "cannot_tell"
+    turn(tmp_path, (SAVE, None))
+    assert ask() == "no"
+    assert lookups.of_answer(tmp_path, DAY, 1, ACT, RUN, wait_s=0, earlier=[]).earlier == "cannot_tell"
 
 
 def test_the_real_text_of_a_day_that_tells_what_held_is_never_a_no(tmp_path):

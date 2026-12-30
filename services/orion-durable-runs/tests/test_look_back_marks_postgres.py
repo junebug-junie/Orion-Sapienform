@@ -143,15 +143,32 @@ def test_an_open_act_is_covered_and_no_other_one(db):
     db.execute(NEW)
     open_(db, A_NOTE, 30), open_(db, A_MARK, 30)
     after, used = acts(db), use(db)
-    # Orion's own closing words stay, and every covered act says that it is covered
-    assert after[A_NOTE] == {**before[A_NOTE], **dict.fromkeys(NUMBERS), "outcome_source": marks.SOURCE_COVERED}
-    covered = after[A_MARK]
-    assert covered == {**before[A_MARK], **dict.fromkeys(NUMBERS), "outcome_source": marks.SOURCE_COVERED, "outcome_note": marks.NOTE_COVERED}
+    # "settled: ..." by Prime's loop and "unused: ..." by the resolver are both code's word on how it went
+    for i in (A_NOTE, A_MARK):
+        assert after[i] == {**before[i], **dict.fromkeys(NUMBERS), "outcome_source": marks.SOURCE_COVERED, "outcome_note": marks.NOTE_COVERED}
     assert after["other"] == before["other"] and after["late"] == before["late"] and "plan" not in after
     for i in (A_NOTE, A_MARK):
         assert used[i]["used"] is used[i]["first_use_at"] is used[i]["site"] is used[i]["evidence_ref"] is None
         assert used[i]["link_status"] == "covered_while_looking_back"
     assert used["other"]["used"] is True and used["other"]["link_status"] == "linked"
+
+
+def test_the_view_and_the_lookup_keep_the_same_words_of_every_note(db):
+    """Every shape a writer of the four families makes, on an open act: the view, the act lookup and the sheet's own_words agree."""
+    from orion.look_back.tests.test_gather import real_notes
+
+    db.execute(NEW)
+    notes = [*((actor, note, own if actor == "prime" else None) for note, own in real_notes()
+               for actor in ("prime", "durable.curiosity_investigate", "hub.outreach", "thought.painting"))]
+    for i, (actor, note, _own) in enumerate(notes):
+        db.execute("INSERT INTO public.grammar_acts (act_id, actor, verb, outcome_source, outcome_note) VALUES (%s, %s, 'v', 'producer', %s)", (f"n{i}", actor, note))
+        open_(db, f"n{i}", 30)
+    stored = {r["act_id"]: r for r in db.execute("SELECT * FROM public.grammar_acts").fetchall()}
+    seen = acts(db)
+    assert sum(own is not None for *_x, own in notes) == 3
+    for i, (actor, note, own) in enumerate(notes):
+        want = None if note is None else marks.NOTE_COVERED + (marks.OWN_WORDS_FOLLOW + own if own else "")
+        assert seen[f"n{i}"]["outcome_note"] == marks.covered_row(stored[f"n{i}"])["outcome_note"] == want, (actor, note)
 
 
 def copies(db):
@@ -201,14 +218,19 @@ def test_the_marks_come_back_after_the_answer_and_after_the_time_is_up(db):
 
 def test_orion_cannot_read_round_the_views_and_the_service_can_write_the_table(db):
     db.execute(NEW)
-    for sql in ("SELECT * FROM public.grammar_acts", "SELECT * FROM public.act_downstream_use", "SELECT * FROM public.look_back_open",
-                "SELECT * FROM public.curiosity_run_outcomes"):
+    for sql in ("SELECT * FROM public.grammar_acts", "SELECT * FROM public.act_downstream_use", "SELECT * FROM public.curiosity_run_outcomes",
+                "DELETE FROM public.look_back_open RETURNING act_id"):
         with pytest.raises(psycopg.errors.InsufficientPrivilege):
             as_orion(db, sql)
     with db.transaction():
         db.execute("SET LOCAL ROLE orion_durable_runs")
         db.execute(marks.OPEN_SQL, {"ids": [A_NOTE], "until": datetime.now(timezone.utc) + timedelta(hours=1)})
         assert db.execute(marks.IS_OPEN_SQL, {"id": A_NOTE}).fetchone()
+    from orion.dig.look_back import COVERED_NOW_SQL
+    assert list(as_orion(db, COVERED_NOW_SQL)) == [A_NOTE]                 # what dig look-back lists, by Orion's own login
+    assert re.fullmatch(r"\d{4}-\d\d-\d\d \d\d:\d\d UTC", as_orion(db, COVERED_NOW_SQL)[A_NOTE]["until"])
+    with db.transaction():
+        db.execute("SET LOCAL ROLE orion_durable_runs")
         db.execute(marks.CLOSE_SQL, {"ids": [A_NOTE]})
     assert db.execute("SELECT count(*) AS n FROM public.look_back_open").fetchone()["n"] == 0
 
@@ -258,7 +280,7 @@ def test_the_service_covers_and_uncovers_and_the_lookup_says_what_the_view_says(
             assert (await app_main.act_by_id(A_NOTE))["outcome_value"] == 1.0
             assert await marks.cover(pool, [A_NOTE], datetime.now(timezone.utc) + timedelta(hours=1))
             own = await app_main.act_by_id(A_NOTE)
-            assert (own["outcome_source"], own["outcome_note"]) == (marks.SOURCE_COVERED, "settled: it held")
+            assert (own["outcome_source"], own["outcome_note"]) == (marks.SOURCE_COVERED, marks.NOTE_COVERED)
             await marks.uncover(pool, [A_NOTE])
             await marks.uncover(pool, [A_MARK])
             assert await app_main.act_by_id(A_MARK) == stored
@@ -273,7 +295,11 @@ def test_the_view_and_the_lookup_name_the_same_fields_notes_and_words():
     body = "\n".join(line for line in NEW.splitlines() if not line.lstrip().startswith("--"))
     assert tuple(sorted(marks.COVERED)) == tuple(sorted(NUMBERS))
     assert body.count(f"'{marks.NOTE_COVERED}'") == 1 and f"THEN '{marks.SOURCE_COVERED}' ELSE a.outcome_source" in body
-    assert set(re.findall(r"outcome_source IN \(([^)]*)\)", body)) == {", ".join(f"'{s}'" for s in marks.AUTOMATIC_SOURCES)}
+    from orion.prime.found import IN_NOTE, LET_GO_PREFIX, NO_REASON
+    drop = f"{LET_GO_PREFIX} "
+    for piece in (f"'{marks.OWN_WORDS_FOLLOW}'", f"starts_with(a.outcome_note, '{drop}') THEN substr(a.outcome_note, {len(drop) + 1})",
+                  f"strpos(a.outcome_note, '{IN_NOTE}') + {len(IN_NOTE)})", f"'{NO_REASON}'"):
+        assert body.count(piece) == 1, piece
 
 
 def catalog(db):

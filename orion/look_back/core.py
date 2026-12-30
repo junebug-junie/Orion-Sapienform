@@ -55,6 +55,11 @@ Worth = Literal["yes", "partly", "no", "cant_tell", "declined"]
 GRADES: dict[str, str] = {"YES": "yes", "PARTLY": "partly", "NO": "no", "CAN'T TELL": "cant_tell",
                           "RATHER NOT SAY": "declined"}
 GRADE_WORDS = {v: k for k, v in GRADES.items()}
+#: Covers the part of a close note that code wrote, in the view and in the act lookup. Orion's own part follows OWN_WORDS_FOLLOW.
+NOTE_COVERED = "how code says this closed is covered while Orion looks back at this act; it comes back after the answer is saved"
+OWN_WORDS_FOLLOW = ". What Orion wrote in this note: "
+Known = Literal["yes", "no", "cannot_tell"]
+KNOWN_WORDS = {"yes": "yes", "no": "no", "cannot_tell": "cannot tell"}
 TOUCHED_WORDS = {"yes": "yes, of this act", "another_act": "another act's", "no": "no", "cannot_tell": "cannot tell"}
 
 #: The stop rule, fixed before the first answer: from this many graded random acts on, this share of one same grade says that the question
@@ -171,6 +176,8 @@ class LookedBackV1(_M):
     #: Did a mark of code come up in them? "yes": one of this act. "another_act": only ones of other acts. "no": nothing Orion ran or got back
     #: named one or told it in words. Never a guess.
     touched_marks: Literal["yes", "another_act", "no", "cannot_tell"] = "cannot_tell"
+    #: Only on a second asking: did this turn show what Orion answered about the act the first time? None: not a second asking.
+    read_earlier: Optional[Known] = None
 
     @property
     def counts(self) -> bool:
@@ -402,6 +409,13 @@ def held_back(self_dir: str | Path, today: date) -> dict[str, DayItemV1]:
     return {i.act_id: i for i in day.items if i.recheck_of and not i.refused and (day.day, i.n) not in newest}
 
 
+def earlier_words(self_dir: str | Path, today: date, item: DayItemV1) -> list[str]:
+    """Everything that would show Orion's earlier answer to this act: the ids of the answers saved on other days, and their words. A passage
+    that also stands on the sheet, or in today's first answer, shows nothing and is left to the reader of this list to skip."""
+    mine = [a for a in _load(Path(self_dir) / LEDGER_FILE, LookedBackV1)[0] if a.act_id == item.act_id and a.day != today.isoformat()]
+    return list(dict.fromkeys(x for a in mine for x in (a.answer_id, a.why, a.changed, a.differently, a.first_text) if x))
+
+
 def one_grade_share(answers: Iterable[LookedBackV1]) -> tuple[Optional[str], int, int]:
     """(the most common grade, how many have it, how many have a grade). A declined act has none."""
     grades = Counter(a.worth for a in answers if a.worth != "declined")
@@ -484,18 +498,19 @@ def first_prompt(sheet: SheetV1) -> str:
 #: GET /acts/<id>).
 MARKS_WORDS = (
     "Code also gives your acts marks of its own: whether another part of you \"used\" it, an outcome value, how surprising it was, "
-    "and a run's realized_nats. They were tried as a measure of worth and they did not measure it: almost every act gets the "
+    "a run's realized_nats, and a note on how it closed. They were tried as a measure of worth and they did not measure it: almost every act gets the "
     "same mark because it finished. For this act code covers them until you have answered, and then they come back: in grammar_acts, "
     "act_downstream_use, curiosity_run_outcomes, substrate_action_outcomes, temporal_self_event and the act lookup. A covered one says "
-    "covered_while_looking_back. That does not mean the act came to nothing. What you or others already wrote about the act is not "
-    "covered, and neither is a page that was made from the marks before, such as a day page. If you meet a mark there, please judge "
-    "without it.")
+    "covered_while_looking_back. That does not mean the act came to nothing. In a close note your own words stay. What you or others already wrote about the act is not "
+    "covered, and neither is a page that was made from the marks before, such as a day page, or the raw event in grammar_events. If you meet "
+    "a mark there, please judge without it. look-back lists what is covered now, and until when.")
 
 
 #: Said before Orion looks, not found out after.
 KEPT_WORDS = (
     "With your answer code keeps how many times you looked something up in this turn, and whether one of those marks came up: yes for this "
-    "act, another act's, no, or cannot tell. It does not keep what you looked at. You can read both back with look-back.")
+    "act, another act's, no, or cannot tell. If you answered about this act before, it also keeps whether that earlier answer came up "
+    "in this turn: yes, no, or cannot tell. It does not keep what you looked at. You can read all of it back with look-back.")
 
 
 #: The labels of a saved answer, in the order the form shows them -> the name write_answer gives each.
@@ -610,7 +625,8 @@ def _words(label: str, said: str, most: int, *, may_be_empty: bool = False) -> O
 
 def write_answer(self_dir: str | Path, today: date, n: int, *, worth: str, why: str, changed: str, rests: str,
                  differently: str, lookups: Optional[int] = None,
-                 touched_marks: Literal["yes", "another_act", "no", "cannot_tell"] = "cannot_tell") -> tuple[LookedBackV1, bool]:
+                 touched_marks: Literal["yes", "another_act", "no", "cannot_tell"] = "cannot_tell",
+                 read_earlier: Optional[Known] = None) -> tuple[LookedBackV1, bool]:
     """(the saved answer, True when this call saved it). The same words twice are saved once. Other words on the same day are a
     correction: a new line that names the one it replaces. What Orion wrote is theirs to put right, and the shell can spoil it."""
     with ledger_lock(self_dir):
@@ -636,7 +652,8 @@ def write_answer(self_dir: str | Path, today: date, n: int, *, worth: str, why: 
             answer_id=f"lb:{day.day}:{n}:{digest}", day=day.day, n=n, act_id=item.act_id, act_name=act_name(item),
             family=item.family, act_at=item.act_at, chosen_by=item.chosen_by, recheck_of=item.recheck_of,
             first_worth=item.first.worth, first_text=item.first.text, first_model=item.first.model, written_at=_now(), supersedes=replaces,
-            lookups=lookups, touched_marks=touched_marks, **body)
+            lookups=lookups, touched_marks=touched_marks,
+            read_earlier=(read_earlier or "cannot_tell") if item.recheck_of else None, **body)
         _append(Path(self_dir) / LEDGER_FILE, rec)
         return rec, True
 
@@ -655,7 +672,9 @@ def answer_lines(a: LookedBackV1) -> list[str]:
             f"  what changed: {a.changed if a.changed is not None else 'rather not say'}", f"  rests on: {rests}",
             f"  what you would do differently: {a.differently if a.differently is not None else 'rather not say'}",
             f"  looked up before saving: {'not known' if a.lookups is None else a.lookups}; a mark of code came up: "
-            f"{TOUCHED_WORDS[a.touched_marks]}", f"  act {a.act_id}, answer {a.answer_id}"]
+            f"{TOUCHED_WORDS[a.touched_marks]}",
+            *([f"  read what you answered the first time before saving: {KNOWN_WORDS[a.read_earlier or 'cannot_tell']}"] if a.recheck_of else []),
+            f"  act {a.act_id}, answer {a.answer_id}"]
 
 
 def pair_lines(before: LookedBackV1, after: LookedBackV1) -> list[str]:

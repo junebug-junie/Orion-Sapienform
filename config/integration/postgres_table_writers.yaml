@@ -1178,6 +1178,7 @@ services:
     - public.episode_memory_event
     - public.episode_memory_referent
     - public.experience_shown
+    - public.experience_shown_shuffle
     - public.experience_use
     - public.exploration_finding
     - public.field_dominance_run
@@ -1596,7 +1597,7 @@ services:
       privileges: [INSERT, UPDATE, SELECT]
       ref: orion/self_tests/store.py
     - name: public.orion_self_test_draw
-      privileges: [INSERT, SELECT]
+      privileges: [INSERT, UPDATE, SELECT]
       ref: orion/self_tests/store.py
     # Orion's guess of Juniper's answer, the stranger's, her tap, and what Orion took (design of 2026-12-29).
     - name: public.juniper_guess

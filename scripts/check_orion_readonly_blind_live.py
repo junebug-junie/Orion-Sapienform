@@ -589,6 +589,10 @@ READING_VALUES_SQL = ("SELECT coalesce('values: ' || nullif(concat_ws(', ', "
 # One entry per table and column, so a harmless column of the same name elsewhere is not caught.
 BLIND_WINDOWS = (("public.experience_shown_shuffle.shuffled", "orion_scope.experience_shown_shuffle", "now_shuffle"),)
 
+# Orion's tests on their own mind (issue #3291) open test by test, not at one closing time: (table never readable, its hidden columns,
+# the view that shows the rows of ended tests).
+SELF_TEST_DRAWS = (("public.orion_self_test_draw", ("lost", "feed_shuffled"), "orion_scope.orion_self_test_draw"),)
+
 # The comparison of modes (issue #5157) hides columns, not rows, and only while it runs: (the table never readable, the view,
 # the column, its window). No closing time stored: the test has not started and the column is open.
 MODE_WINDOWS = (("public.scout_look", "orion_scope.scout_look", "picked_by", "exploration_mode"),
@@ -601,6 +605,13 @@ def mode_window_sql(view: str, column: str, window: str) -> str:
     """"<hidden or open>|<rows whose column the view shows>|<rows it lists>"."""
     return (f"SELECT (CASE WHEN EXISTS (SELECT 1 FROM public.experience_blind_window WHERE window_id = '{window}' "
             f"AND closes_at > now()) THEN 'hidden' ELSE 'open' END) || '|' || count({column}) || '|' || count(*) FROM {view}")
+
+
+def self_test_sql(table: str, view: str) -> str:
+    """"<rows the view shows of a test that has not ended>|<rows it shows>|<rows of ended tests>"."""
+    ended = "SELECT 1 FROM public.orion_self_test t WHERE t.test_id = d.test_id AND t.ended_at IS NOT NULL"
+    return (f"SELECT (SELECT count(*) FROM {view} d WHERE NOT EXISTS ({ended})) || '|' || (SELECT count(*) FROM {view}) || '|' || "
+            f"(SELECT count(*) FROM {table} d WHERE EXISTS ({ended}))")
 
 
 def blind_window_sql(view: str, window: str) -> str:
@@ -1169,8 +1180,19 @@ def problems(read: Callable[[str], list[str]] = _psql, run_section: Callable[...
                 out.append(("blind_mark", f"{view}.{column} shows {shown} values while the comparison of modes runs"))
             elif state == "open" and shown != stored:
                 out.append(("blind_mark", f"{view}.{column} is hidden though no comparison runs ({shown} of {stored})"))
+    for table, _, view in SELF_TEST_DRAWS:
+        if table in readable:
+            out.append(("blind_mark", f"orion_readonly can read {table}; only {view} may show it, once a test has ended"))
+        if view in readable:
+            answer = (read(self_test_sql(table, view)) or [""])[0].split("|")
+            early, shown, ended = answer if len(answer) == 3 else ("unread", "unknown", "unknown")
+            if early != "0":
+                out.append(("blind_mark", f"{view} shows {early} draws of a test that has not ended"))
+            elif shown != ended:
+                out.append(("blind_mark", f"{view} still hides draws of a test that has ended ({shown} of {ended})"))
     # The privilege functions above are asked about a right. This asks for the rows (Orion's review of PR #5254).
-    for column in sorted({h for h, _, _ in BLIND_WINDOWS} | {f"{t}.{c}" for t, _, c, _ in MODE_WINDOWS}):
+    for column in sorted({h for h, _, _ in BLIND_WINDOWS} | {f"{t}.{c}" for t, _, c, _ in MODE_WINDOWS}
+                         | {f"{t}.{c}" for t, columns, _ in SELF_TEST_DRAWS for c in columns}):
         error = attempt(column)
         detail.append(f"{column} real select as orion_readonly: {'READ' if error is None else error}")
         if error is None:

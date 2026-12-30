@@ -346,6 +346,8 @@ def test_the_windows_of_the_live_check_are_in_the_list():
         assert closed[table][column] is False
     for table, _, column, _ in gate.MODE_WINDOWS:
         assert closed[table.split(".")[1]][column.split("->")[0]] is False
+    for table, columns, _ in gate.SELF_TEST_DRAWS:
+        assert closed[table.split(".")[1]] == {column: False for column in columns}
 
 
 def test_the_registry_loads_without_the_repo_on_the_path():

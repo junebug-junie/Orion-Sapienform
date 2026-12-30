@@ -8,32 +8,37 @@
 -- One row per test. Nothing in it says which run drew what.
 CREATE TABLE IF NOT EXISTS orion_self_test (
     test_id     text PRIMARY KEY,
-    left_out    text NOT NULL,          -- the shown section a run goes without: orion/self_tests/draw.py SECTIONS
+    left_out    text NOT NULL CHECK (left_out = 'feed'),   -- the section a run goes without. The feed is the only one code can leave out
+    losses      smallint NOT NULL CHECK (losses IN (1, 2)),        -- of each eight starts
     expects     text NOT NULL CHECK (expects IN ('up', 'down')),   -- which way the novelty score should move without it
     because     text NOT NULL,
     added_by    text NOT NULL CHECK (added_by IN ('orion', 'juniper')),
     created_at  timestamptz NOT NULL DEFAULT now(),
-    started_at  timestamptz,            -- its first draw. Empty: it is waiting
+    yes_at      timestamptz,            -- Juniper's yes to this test. Without it no run draws
+    started_at  timestamptz,            -- its first draw
     ends_at     timestamptz,            -- eight weeks later. No draw after this
     ended_at    timestamptz,            -- stopped, or answered. Its draws are open to Orion from now on
     stopped_by  text CHECK (stopped_by IN ('orion', 'juniper')),
     answer      jsonb,                  -- written once, with ended_at
+    CONSTRAINT orion_self_test_yes_chk CHECK (started_at IS NULL OR yes_at IS NOT NULL),
     CONSTRAINT orion_self_test_ended_chk CHECK ((ended_at IS NULL) = (stopped_by IS NULL AND answer IS NULL)),
     CONSTRAINT orion_self_test_one_end_chk CHECK (stopped_by IS NULL OR answer IS NULL)
 );
 -- One open test for each section.
 CREATE UNIQUE INDEX IF NOT EXISTS orion_self_test_open_section_uq ON orion_self_test (left_out) WHERE ended_at IS NULL;
 
--- One row per start that drew. A run that may lose nothing has no row, and neither has one whose draw failed.
+-- One row per start that drew. A run on the list of orion/self_tests/never_touch.py has no row, and neither has one whose draw failed.
 CREATE TABLE IF NOT EXISTS orion_self_test_draw (
-    run_id      text PRIMARY KEY,
-    drawn_at    timestamptz NOT NULL DEFAULT now(),
-    stratum     text NOT NULL,          -- the kind of run, and what it could lose
-    block       integer NOT NULL CHECK (block >= 0),
-    place       smallint NOT NULL CHECK (place BETWEEN 0 AND 7),
-    sections    text[] NOT NULL,        -- what the block could take
-    tests       text[] NOT NULL,        -- the test of each section, in the same order
-    lost        text,                   -- the section this run went without. Empty: a usual run. Hidden until its tests have ended
-    CONSTRAINT orion_self_test_draw_place_uq UNIQUE (stratum, block, place),
-    CONSTRAINT orion_self_test_draw_lost_chk CHECK (lost IS NULL OR lost = ANY (sections))
+    run_id        text PRIMARY KEY,
+    test_id       text NOT NULL,
+    nth           integer NOT NULL CHECK (nth >= 0),     -- its place among all starts of the test, of both kinds
+    drawn_at      timestamptz NOT NULL DEFAULT now(),
+    kind          text NOT NULL,
+    block         integer NOT NULL CHECK (block >= 0),
+    place         smallint NOT NULL CHECK (place BETWEEN 0 AND 7),
+    lost          boolean NOT NULL,       -- this run went without the feed. Hidden until the test has ended
+    feed_shuffled boolean,                -- its feed was one of the shuffled ones (issue #5155). Never shown to Orion here
+    CONSTRAINT orion_self_test_draw_nth_uq UNIQUE (test_id, nth),
+    CONSTRAINT orion_self_test_draw_place_uq UNIQUE (test_id, kind, block, place),
+    CONSTRAINT orion_self_test_draw_shuffled_chk CHECK (feed_shuffled IS NULL OR NOT lost)
 );

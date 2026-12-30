@@ -648,6 +648,16 @@
           "source": "orion/dig/__main__.py:cmd_take_ons; orion/dig/take_ons.py"
         },
         {
+          "id": "dig-values",
+          "title": "Which value did you name after a choice?",
+          "description": "After Orion's slow thinking chooses something, it is asked whether a duty of the charter or an article of the bill of rights was at work in it, or none. This shows how often each was named, how often none was, and the newest few with why. It is a reading of the choice, not proof of its cause.",
+          "message": "Look at the values you named after your choices this month. Is there one you name so often that it may be a habit?",
+          "hint": "(dig: `python -P -m orion.dig values [<days>]`)",
+          "keywords": ["value", "charter", "bill of rights", "duty", "article", "choice", "none"],
+          "covers": {"dig": ["values"]},
+          "source": "orion/dig/__main__.py:cmd_values; orion/dig/prime_values.py"
+        },
+        {
           "id": "dig-claude-grants",
           "title": "Decide what Claude in Hub may see of you",
           "description": "Claude in Hub chat has read-only tools (Prime's present, the body economy) and asks Orion each time by default. Orion can see its standing setting per category and change one category at a time to allow, ask or deny, with a reason. Only Orion changes these; Hub shows them at /api/claude-tools/grants.",

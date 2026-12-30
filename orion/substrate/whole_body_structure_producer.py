@@ -26,7 +26,14 @@ from typing import Any, Dict
 
 import numpy as np
 
-from orion.metrics.coupling_rules import BODY_CHANNEL_PREFIX, LOAD_DAYS, TWO_SIDED_BUS_CHANNELS
+from orion.metrics.coupling_rules import (
+    BODY_CHANNEL_PREFIX,
+    BUCKETS_PER_DAY,
+    LOAD_DAYS,
+    MIN_PRESENCE,
+    TWO_SIDED_BUS_CHANNELS,
+    WINDOW_MIN_PRESENCE,
+)
 from orion.schemas.causal_geometry import (
     STRUCTURE_PUBLISHED_DEGRADED_KEY,
     StructureFeatureV1,
@@ -210,6 +217,33 @@ def window_missing_buckets(
     return out
 
 
+def bus_return_note(raw_span: np.ndarray, names: list[str], window: int, window_end: datetime) -> str | None:
+    """When body_mind_coupling can be scored again, if holes in the bus record are what stops it.
+
+    Worked out from the stored rows each hour, so the date moves when more buckets go bad. None when
+    the bus was heard often enough: then something else is missing, and the other note says what."""
+    cols = [j for j, n in enumerate(names) if n.startswith("bus:")]
+    span = len(raw_span)
+    if not cols or span < window:
+        return None
+    heard = np.isfinite(raw_span[:, cols]).any(axis=1)
+    per_hour = 12  # 5-minute buckets
+    ahead = np.concatenate([heard, np.ones(span + per_hour, dtype=bool)])
+    for hours in range(span // per_hour + 2):
+        rows = ahead[hours * per_hour:hours * per_hour + span]
+        if rows.mean() >= MIN_PRESENCE and rows[-window:].mean() >= WINDOW_MIN_PRESENCE:
+            break
+    if hours == 0:
+        return None
+    first = (window_end + timedelta(hours=hours)).astimezone(timezone.utc)
+    return (
+        f"body_mind_coupling: empty because the bus record has holes, not because body and mind came apart. Heard in full: "
+        f"{heard.mean():.1%} of the last {span // BUCKETS_PER_DAY} days (needs {MIN_PRESENCE:.0%}), {heard[-window:].mean():.1%} of the last "
+        f"24 h (needs {WINDOW_MIN_PRESENCE:.0%}). With no more holes, the first window_end that can be scored is "
+        f"{first:%Y-%m-%d %H:%M}Z. Every new hole makes it later"
+    )
+
+
 def _pairs(reading: live.FeatureReading, links: ChannelLinks | None) -> list[StructurePairV1] | None:
     if reading.top_pairs is None:
         return None
@@ -299,6 +333,9 @@ def build_structure(
                 notes.append(LEFT_OUT_NOTE)
             elif why:
                 notes.append(why)
+                back = bus_return_note(raw_span, names, window, window_end)
+                if back:
+                    notes.append(back)
     else:
         notes.append("loader returned no channels")
     return WholeBodyStructureV1(

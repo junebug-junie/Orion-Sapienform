@@ -183,6 +183,26 @@ def test_mark_gap_flags_a_loss_too_short_to_hear_as_silence() -> None:
     assert [e.partial for e in events] == [True, True, False]
 
 
+def test_a_dropped_write_counts_in_the_bucket_of_its_message() -> None:
+    acc = TrafficRollupAccumulator(node="athena")
+    for now, dropped in ((T0 + 299, 2), (T0 + 301, 1)):
+        acc.observe_message("orion:a", now)
+        acc.add_writes_dropped(dropped, now)
+    acc.add_writes_dropped(0, T0 + 900)  # nothing dropped makes no bucket
+    first, second = acc.flush_closed(T0 + 1200)
+    assert (first.writes_dropped, first.message_count, first.partial) == (2, 1, False)  # heard, not saved
+    assert second.writes_dropped == 1
+
+
+def test_a_drop_for_a_bucket_already_sent_goes_to_the_open_one() -> None:
+    acc = TrafficRollupAccumulator(node="athena")
+    acc.observe_message("orion:a", T0 + 10)
+    assert len(acc.flush_closed(T0 + 300)) == 1
+    acc.add_writes_dropped(1, T0 + 299)  # the clock stepped back
+    [event] = acc.flush_closed(T0 + 600)
+    assert (event.bucket_start.timestamp(), event.writes_dropped) == (T0 + 300, 1)
+
+
 def test_grace_holds_a_just_closed_bucket() -> None:
     acc = _acc()
     acc.observe_message("orion:a", T0 + 299.5)

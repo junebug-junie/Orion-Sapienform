@@ -10,7 +10,9 @@ import inspect
 import json
 import sqlite3
 import threading
+from collections import deque
 from contextlib import asynccontextmanager
+from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -86,6 +88,7 @@ def mirror(tmp_path, monkeypatch):
 
     run.graph = graph
     run.counted = lambda: sum(b.message_count for b in built[0]._buckets.values()) if built else 0
+    run.dropped = lambda: sum(b.writes_dropped for b in built[0]._buckets.values())
     run.partial = lambda: bool(built[0]._partial_starts)
 
     def log(channel: str) -> list[str]:
@@ -203,6 +206,82 @@ async def test_dropped_rows_leave_a_row_that_says_how_many_and_when(mirror, monk
     [hole] = [h for h in mirror.holes() if h["reason"] == "sqlite queue full"]
     assert 0 < hole["dropped"] == 100 - mirror.rows()
     assert hole["since"] <= hole["until"]
+    # The lasting count, in the five-minute rows: both stores together.
+    assert mirror.dropped() == sum(h.get("dropped", 0) for h in mirror.holes())
+
+
+@pytest.mark.asyncio
+async def test_dropped_graph_writes_are_in_the_lasting_count(mirror, monkeypatch) -> None:
+    release = threading.Event()
+    mirror.graph.record_publish.side_effect = lambda fact: release.wait(30)
+    monkeypatch.setattr(main_mod, "WRITE_QUEUE_MAX", 200)
+    monkeypatch.setattr(main_mod, "WRITE_QUEUE_DRAIN_SEC", 0)
+    try:
+        async with mirror(_Bus(_messages(300))):
+            await _until(lambda: mirror.counted() == 300)
+            await _until(lambda: any(h["reason"] == "graph queue full" for h in mirror.holes()))
+            release.set()
+    finally:
+        release.set()
+    assert mirror.dropped() == sum(h.get("dropped", 0) for h in mirror.holes()) >= 99
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("waited", [True, False])
+async def test_a_silence_is_logged_with_the_age_of_the_message_that_ended_it(mirror, monkeypatch, waited) -> None:
+    """An old message waited for a deaf mirror. A fresh one ends a quiet bus."""
+    monkeypatch.setattr(settings, "MIRROR_SILENCE_GAP_SEC", 0.3)
+    lines: list[str] = []
+    monkeypatch.setattr(main_mod.logger, "warning", lambda msg, *a: lines.append(msg.format(*a)))
+    bus, feed = _Bus(), _messages(1)
+
+    async def get_message(**_):
+        await asyncio.sleep(0.01)
+        return feed.pop() if feed else None
+
+    bus.get_message = get_message
+    async with mirror(bus):
+        await _until(lambda: mirror.counted() == 1)
+        waiting = _messages(1)  # stamped now, heard after the silence
+        await asyncio.sleep(0.5)
+        feed.extend(waiting if waited else _messages(1))
+        await _until(lambda: any("heard nothing" in line for line in lines))
+    [line] = [line for line in lines if "heard nothing" in line]
+    age = float(line.rsplit(" was ", 1)[1].split()[0])
+    assert (age > 0.3) is waited, line
+
+
+def test_the_silence_gap_is_one_env_key_everywhere() -> None:
+    root = Path(main_mod.__file__).resolve().parents[1]
+    assert f"MIRROR_SILENCE_GAP_SEC={type(settings).model_fields['MIRROR_SILENCE_GAP_SEC'].default:g}\n" in (
+        root / ".env_example"
+    ).read_text()
+    assert "MIRROR_SILENCE_GAP_SEC: ${MIRROR_SILENCE_GAP_SEC:-" in (root / "docker-compose.yml").read_text()
+
+
+@pytest.mark.asyncio
+async def test_the_silence_gap_reaches_the_rollup(mirror, monkeypatch) -> None:
+    monkeypatch.setattr(settings, "MIRROR_SILENCE_GAP_SEC", 12.0)
+    seen: list[float] = []
+    build = main_mod.TrafficRollupAccumulator
+    monkeypatch.setattr(
+        main_mod, "TrafficRollupAccumulator", lambda **kw: seen.append(kw["silence_gap_sec"]) or build(**kw)
+    )
+    async with mirror(_Bus(_messages(1))):
+        await _until(lambda: mirror.counted() == 1)
+    assert seen == [12.0]
+
+
+@pytest.mark.asyncio
+async def test_a_longer_silence_gap_holds_the_bucket_longer(monkeypatch) -> None:
+    # Published sooner, a bucket would go out before the silence that began in it can be known.
+    monkeypatch.setattr(settings, "MIRROR_SILENCE_GAP_SEC", 30.0)
+    start = 1_763_000_100
+    acc, bus = TrafficRollupAccumulator(node="athena", silence_gap_sec=30.0), AsyncMock()
+    acc.observe_message("orion:a", start + 290)
+    assert await main_mod._flush_traffic_rollup_once(bus, acc, deque(), start + 306) == 0
+    assert await main_mod._flush_traffic_rollup_once(bus, acc, deque(), start + 331) == 1
+    assert bus.publish.await_args.args[1].payload["partial"] is True
 
 
 @pytest.mark.asyncio

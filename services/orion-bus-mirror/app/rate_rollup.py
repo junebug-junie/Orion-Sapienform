@@ -36,7 +36,7 @@ DEFAULT_MAX_HOPS_PER_BUCKET = 2000
 # The bus carries about 40 messages a second. In 35 minutes of healthy listening on
 # 2026-12-30 (101,165 messages) the longest silence was 2.1 s. A longer silence than this
 # means the mirror was not receiving, and the buckets on both sides of the gap are flagged
-# `partial` instead of reading as a traffic dip.
+# `partial` instead of reading as a traffic dip. The env key MIRROR_SILENCE_GAP_SEC sets it.
 DEFAULT_SILENCE_GAP_SEC = 5.0
 
 
@@ -58,6 +58,7 @@ class _Bucket:
     hops: dict[tuple[str, str], _HopAgg] = field(default_factory=dict)
     publishes: dict[tuple[str, str], int] = field(default_factory=dict)
     tracts_dropped: int = 0
+    writes_dropped: int = 0
     self_published: int = 0
 
 
@@ -156,6 +157,12 @@ class TrafficRollupAccumulator:
             return
         self._bucket(now_epoch).tracts_dropped += int(count)
 
+    def add_writes_dropped(self, count: int, now_epoch: float) -> None:
+        """Store writes given up for a message heard at `now_epoch`: same bucket as its count."""
+        if count <= 0:
+            return
+        self._bucket(now_epoch).writes_dropped += int(count)
+
     def observe_self_published(self, now_epoch: float, count: int = 1) -> None:
         if count <= 0:
             return
@@ -210,6 +217,7 @@ class TrafficRollupAccumulator:
             publishes=publishes,
             decode_failures=bucket.decode_failures,
             tracts_dropped=bucket.tracts_dropped,
+            writes_dropped=bucket.writes_dropped,
             self_published=bucket.self_published,
             partial=partial,
         )

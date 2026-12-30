@@ -3341,6 +3341,7 @@ channels:
     # docs/superpowers/specs/2026-11-11-causal-geometry-redesign.md; the reader is
     # the Patch 2 replay eval. The mirror subscribes to orion:* and so also counts
     # its own rollup message (one per bucket) -- expected, not a loop.
+    # writes_dropped (PR #6075): the model refuses unknown fields, so deploy orion-sql-writer first.
     producer_services: ["orion-bus-mirror"]
     consumer_services: ["orion-sql-writer"]
     stability: "experimental"

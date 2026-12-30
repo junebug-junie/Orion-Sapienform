@@ -180,6 +180,7 @@ async def test_mirror_counts_messages_and_hops_and_publishes_the_rollup(tmp_path
     monkeypatch.setattr(settings, "MIRROR_TRAFFIC_ROLLUP_ENABLED", True)
     monkeypatch.setattr(main_mod, "TRAFFIC_ROLLUP_FLUSH_CHECK_SEC", 0.02)
     monkeypatch.setattr(main_mod, "TRAFFIC_ROLLUP_FLUSH_GRACE_SEC", 0.0)
+    monkeypatch.setattr(settings, "MIRROR_SILENCE_GAP_SEC", 0.01)
 
     built: list[TrafficRollupAccumulator] = []
 

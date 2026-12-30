@@ -54,6 +54,8 @@ SQLITE_BATCH_MAX = 500  # rows per commit
 WRITE_DROP_LOG_INTERVAL_SEC = 30.0
 # A failed commit is tried again with the same rows after this pause.
 WRITE_RETRY_SEC = 0.2
+# A prune that takes long says how far it is this often, so one that never ends is visible too.
+PRUNE_LOG_INTERVAL_SEC = 600.0
 # Raw-log rows on this channel are the mirror's own: each names a hole in the log around it.
 HOLE_CHANNEL = "__mirror_hole__"
 # On stop, how long the waiting writes get before what is left is given up and logged.
@@ -64,6 +66,7 @@ WRITE_QUEUE_DRAIN_SEC = 5.0
 TRAFFIC_ROLLUP_FLUSH_CHECK_SEC = 10.0
 # A bucket is published this long after it ends, so a silence that began in it is known
 # (longer than the rollup's silence gap) before its `partial` flag is fixed.
+# The silence gap wins when it is longer.
 TRAFFIC_ROLLUP_FLUSH_GRACE_SEC = 5.0
 TRAFFIC_ROLLUP_MAX_PENDING = 12
 # Segments per orion:bus:tract message. Not an env key.
@@ -89,11 +92,14 @@ class WriteQueue:
         hole, self._hole = self._hole, None
         return hole
 
-    def put(self, item: Any) -> None:
+    def put(self, item: Any) -> bool:
+        """False when the item was dropped."""
+        dropped = False
         try:
             self._queue.put_nowait(item)
             self._unsaved += 1
         except asyncio.QueueFull:
+            dropped = True
             self.dropped += 1
             now = datetime.now(timezone.utc).isoformat()
             if self._hole is None:
@@ -106,6 +112,7 @@ class WriteQueue:
                 self._name, self.dropped - self._logged, self.dropped,
             )
             self._logged, self._logged_at = self.dropped, time.monotonic()
+        return not dropped
 
     async def run(self, write: Callable[[list], Awaitable[None]], *, batch_max: int) -> None:
         """Pass everything that waits to ``write``, at most ``batch_max`` items at a time."""
@@ -196,19 +203,41 @@ async def _prune_old_bus_events(
     took, capping the prune at ~1/(1+yield_ratio) of the connection's time.
     Live 2026-10-02 a back-to-back prune of an 8-day backlog cut message
     throughput from ~77/s to 4.7/s and the bus lag climbed past a minute.
+
+    Logs rows, time, the longest DELETE, the age of the oldest row and the file size at the
+    end, and every ``PRUNE_LOG_INTERVAL_SEC`` on the way. README: "Is the prune keeping up?".
     """
     cutoff = ((now or datetime.now(timezone.utc)) - timedelta(hours=retention_hours)).isoformat()
     # One transaction at a time on the shared connection: without this, a commit here could
     # save half of a failing insert, and that insert's rollback could undo this delete.
     lock = lock or asyncio.Lock()
-    total = 0
+    total = deletes = 0
+    longest = 0.0
+    began = logged_at = time.monotonic()
+
+    async def log_line(state: str, oldest_at: Optional[str]) -> None:
+        pages, page_size, free = [
+            (await (await conn.execute(f"PRAGMA {name}")).fetchone())[0]
+            for name in ("page_count", "page_size", "freelist_count")
+        ]
+        age = "none"
+        if oldest_at is not None:
+            hours = (datetime.now(timezone.utc) - datetime.fromisoformat(oldest_at)).total_seconds() / 3600
+            age = f"{hours:.1f} h"
+        logger.info(
+            "bus_mirror sqlite retention: {} {} rows in {:.0f} s, {} DELETEs, longest {:.2f} s, "
+            "oldest row {}, file {:.2f} GB of which {:.2f} GB free",
+            state, total, time.monotonic() - began, deletes, longest, age,
+            pages * page_size / 1e9, free * page_size / 1e9,
+        )
+
     while True:
         async with lock:
             started = time.monotonic()
             cursor = await conn.execute("SELECT timestamp FROM bus_events ORDER BY rowid LIMIT 1")
             oldest = await cursor.fetchone()
             if oldest is None or oldest[0] >= cutoff:
-                return total
+                break
             cursor = await conn.execute(
                 "DELETE FROM bus_events WHERE rowid IN "
                 "(SELECT rowid FROM bus_events ORDER BY rowid LIMIT ?) AND timestamp < ?",
@@ -217,9 +246,17 @@ async def _prune_old_bus_events(
             await conn.commit()
             took = time.monotonic() - started
         if cursor.rowcount == 0:
-            return total
+            break
         total += cursor.rowcount
+        deletes += 1
+        longest = max(longest, took)
+        if time.monotonic() - logged_at >= PRUNE_LOG_INTERVAL_SEC:
+            logged_at = time.monotonic()
+            await log_line("still pruning,", oldest[0])
         await asyncio.sleep(took * yield_ratio)
+    if total:
+        await log_line("pruned", oldest[0] if oldest else None)
+    return total
 
 
 async def _run_sqlite_retention_loop(conn: aiosqlite.Connection, lock: Optional[asyncio.Lock] = None) -> None:
@@ -234,11 +271,9 @@ async def _run_sqlite_retention_loop(conn: aiosqlite.Connection, lock: Optional[
     # the file reached 30.5GB.
     while True:
         try:
-            deleted = await _prune_old_bus_events(
+            await _prune_old_bus_events(
                 conn, retention_hours=settings.MIRROR_SQLITE_RETENTION_HOURS, lock=lock
             )
-            if deleted:
-                logger.info("bus_mirror sqlite retention: pruned {} rows", deleted)
         except Exception as exc:  # fail-open, matching this module's other background loops:
             # an unhandled exception here would otherwise die silently (nothing
             # awaits this task directly) instead of just skipping one prune cycle.
@@ -392,7 +427,8 @@ async def _flush_traffic_rollup_once(
     queued for the next tick, and never raises. ``pending`` is bounded
     (TRAFFIC_ROLLUP_MAX_PENDING), so a long bus outage drops the oldest buckets.
     """
-    for event in rollup.flush_closed(now_epoch, grace_sec=TRAFFIC_ROLLUP_FLUSH_GRACE_SEC):
+    grace_sec = max(TRAFFIC_ROLLUP_FLUSH_GRACE_SEC, settings.MIRROR_SILENCE_GAP_SEC)
+    for event in rollup.flush_closed(now_epoch, grace_sec=grace_sec):
         if pending.maxlen is not None and len(pending) == pending.maxlen:
             logger.warning("bus traffic rollup pending full; dropping bucket {}", pending[0].rollup_id)
         pending.append(event)
@@ -495,6 +531,16 @@ def note_mirrored_traffic(
         rollup.observe_publish(fact.organ_id, fact.channel, now_epoch)
     except Exception as exc:
         logger.warning("bus traffic publish count failed channel={} err={}", channel, exc)
+
+
+def _message_age_sec(decoded: DecodeResult, now: datetime) -> Optional[float]:
+    """Seconds between the sender's stamp and now. None when there is no usable stamp."""
+    created = getattr(decoded.envelope, "created_at", None) if decoded.ok else None
+    if created is None:
+        return None
+    if created.tzinfo is None:
+        created = created.replace(tzinfo=timezone.utc)
+    return (now - created).total_seconds()
 
 
 def _tract_envelope(batch: BusTractBatchV1) -> BaseEnvelope:
@@ -683,7 +729,8 @@ async def mirror_bus() -> None:
     rollup: Optional[TrafficRollupAccumulator] = None
     if settings.MIRROR_TRAFFIC_ROLLUP_ENABLED:
         rollup = TrafficRollupAccumulator(
-            node=settings.NODE_NAME, catalog_names=catalog_names, started_at_epoch=time.time()
+            node=settings.NODE_NAME, catalog_names=catalog_names, started_at_epoch=time.time(),
+            silence_gap_sec=settings.MIRROR_SILENCE_GAP_SEC,
         )
         logger.info(
             "Bus traffic rollup enabled: channel={} catalog_channels={}",
@@ -861,8 +908,17 @@ async def mirror_bus() -> None:
                 if last_heard is None:  # the hole the last stop left, its unsaved rows included
                     since = newest[0] if newest else None
                     holes.append({"reason": "mirror restarted", "since": since, "until": now.isoformat()})
-                last_heard = now.isoformat()
                 decoded = bus.codec.decode(message.get("data", b""))
+                if last_heard is not None:
+                    silence = (now - datetime.fromisoformat(last_heard)).total_seconds()
+                    if silence > settings.MIRROR_SILENCE_GAP_SEC:
+                        age = _message_age_sec(decoded, now)
+                        # An old message waited while the mirror was deaf. A fresh one ends a quiet bus.
+                        logger.warning(
+                            "bus_mirror heard nothing for {:.1f} s; the message that ended it was {} old",
+                            silence, "an unknown time" if age is None else f"{age:.1f} s",
+                        )
+                last_heard = now.isoformat()
                 note_tract_step(
                     channel=channel,
                     decoded=decoded,
@@ -880,13 +936,17 @@ async def mirror_bus() -> None:
                     catalog_names=catalog_names,
                     rollup=rollup,
                 )
+                dropped = 0
                 if channel != BUS_TRACT_CHANNEL and chain_tracker is not None and decoded.ok:
                     item = _note_graph_event(
                         chain_tracker, decoded, channel, now_epoch, catalog_names, rollup
                     )
-                    if graph_writes is not None and item is not None:
-                        graph_writes.put(item)
-                rows.put((now.isoformat(), channel, _serialize_envelope(for_the_log(channel, decoded))))
+                    if graph_writes is not None and item is not None and not graph_writes.put(item):
+                        dropped += 1
+                if not rows.put((now.isoformat(), channel, _serialize_envelope(for_the_log(channel, decoded)))):
+                    dropped += 1
+                if dropped and rollup is not None:
+                    rollup.add_writes_dropped(dropped, now_epoch)
 
             # A Redis drop resubscribes in-process with backoff instead of exiting, so
             # the retention loop and graph tracker keep running.

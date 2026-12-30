@@ -8,7 +8,7 @@ from __future__ import annotations
 from collections import Counter, defaultdict, deque
 from typing import Any
 
-from orion.emergence.model import EmergenceGraph, EmergenceSighting, ReplaySummary
+from orion.emergence.model import EmergenceGraph, EmergenceSighting, GraphEdge, ReplaySummary
 
 LINEAGE_RELS = frozenset({
     "ORIGINATED",
@@ -49,6 +49,11 @@ ARTIFACT_KINDS = frozenset({
 DRILLDOWN_NOTE_RELS = frozenset({"VERIFIED_AGAINST_SOURCE", "UNVERIFIED_LEAP"})
 
 
+def _is_wiring(edge: GraphEdge) -> bool:
+    """The house wrote this link by itself (``wired_by``, set in projector.py): a record, not something Orion added."""
+    return bool(edge.meta.get("wired_by"))
+
+
 def _day_key(ts: str | None) -> str | None:
     if not ts or len(ts) < 10:
         return None
@@ -81,7 +86,7 @@ def find_topology_divergences(graph: EmergenceGraph) -> list[EmergenceSighting]:
     for e in graph.edges:
         if e.layer != "observed" or e.rel in DRILLDOWN_NOTE_RELS:
             continue
-        if e.meta.get("backfill"):
+        if e.meta.get("backfill") or _is_wiring(e):
             continue
         a = graph.nodes[e.src]
         b = graph.nodes[e.dst]
@@ -162,7 +167,8 @@ def find_cross_surface_bridges(
     seen_edges: set[tuple[str, str, str]] = set()
     for e, pair in cross_edges:
         share = pair_counts[pair] / total
-        if share >= rarity_threshold:
+        # Wiring still counts in the shares above: it is part of how often two surfaces meet. It is never a find.
+        if share >= rarity_threshold or _is_wiring(e):
             continue
         key = (e.src, e.dst, e.rel)
         if key in seen_edges:
@@ -314,13 +320,28 @@ def find_self_modeling_cycles(
     max_cycles: int = 50,
     max_expansions_per_start: int = 1500,
 ) -> list[EmergenceSighting]:
-    """Invariant 5: directed simple cycles (len 2..max_len) in G_observed spanning >= 2 surfaces."""
+    """Invariant 5: directed simple cycles (len 2..max_len) in G_observed spanning >= 2 surfaces.
+
+    Two closings do not count, because code makes them and not Orion:
+    - an edge with ``found_in`` (a finding page's link back to the record it was found in);
+    - a turn that is both entered and left by turn stamps only. That loop says two records were made in one turn.
+    """
     adj: dict[str, list[str]] = defaultdict(list)
+    chosen: set[tuple[str, str]] = set()  # the pairs with at least one link that is not a turn stamp
     for e in graph.edges:
-        if e.layer != "observed" or e.meta.get("backfill"):
+        if e.layer != "observed" or e.meta.get("backfill") or e.meta.get("found_in"):
             continue
         if e.src != e.dst:
             adj[e.src].append(e.dst)
+            if e.meta.get("wired_by") != "turn_stamp":
+                chosen.add((e.src, e.dst))
+
+    def only_shares_a_turn(path: list[str]) -> bool:
+        hops = list(zip(path, path[1:] + path[:1]))
+        return any(
+            a[1].startswith(("turn:", "chat_turn:")) and a not in chosen and b not in chosen
+            for a, b in zip(hops, hops[1:] + hops[:1])
+        )
 
     canonical_seen: set[tuple[str, ...]] = set()
     sightings: list[EmergenceSighting] = []
@@ -339,7 +360,7 @@ def find_self_modeling_cycles(
             for nxt in adj.get(cur, ()):
                 if nxt == start and len(path) >= 2:
                     surfs = {graph.nodes[r].surface for r in path if graph.nodes[r].surface != "unknown"}
-                    if len(surfs) < 2:
+                    if len(surfs) < 2 or only_shares_a_turn(path):
                         continue
                     canon = tuple(path)
                     if canon in canonical_seen:

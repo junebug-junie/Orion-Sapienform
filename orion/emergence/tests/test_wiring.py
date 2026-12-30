@@ -1,0 +1,142 @@
+"""Links the house writes by itself are wiring, not surplus. Each rule is tied to the code that writes the link."""
+from __future__ import annotations
+
+import re
+from pathlib import Path
+
+from orion.emergence.invariants import find_cross_surface_bridges, find_self_modeling_cycles, find_topology_divergences
+from orion.emergence.model import EmergenceGraph, GraphEdge, GraphNode
+from orion.emergence.projector import (
+    WIRED_ACT_OBJECTS,
+    WIRED_EXPERIENCE_LINKS,
+    project_experience_edges,
+    project_grammar_acts,
+    project_wants_and_pursuits,
+    wired_experience_link,
+)
+
+ROOT = Path(__file__).resolve().parents[3]
+
+
+def _edge(writer: str, src: str, kind: str, dst: str) -> dict[str, str]:
+    return {"written_by": writer, "from_ref": src, "kind": kind, "to_ref": dst, "origin": "earned", "observed_at": "2026-12-01T00:00:00Z"}
+
+
+def _seen(rows: list[dict[str, str]]) -> set[tuple[str, ...]]:
+    g = EmergenceGraph()
+    project_experience_edges(g, rows)
+    return {s.path_refs for s in find_topology_divergences(g)}
+
+
+def test_a_want_naming_the_turn_it_was_said_in_is_not_a_find_but_a_chosen_cite_is() -> None:
+    assert _seen([_edge("held", "orion_want:e1", "cites", "chat_turn:c1")]) == set()
+    # The same two kinds of record, named by Orion: still a find. So is a row that does not say who wrote it.
+    assert _seen([_edge("cites", "orion_want:e1", "cites", "chat_turn:c1")]) == {("orion_want:e1", "chat_turn:c1")}
+    assert _seen([_edge("", "orion_want:e1", "cites", "chat_turn:c1")]) == {("orion_want:e1", "chat_turn:c1")}
+
+
+def test_every_wired_link_is_left_out_and_its_neighbours_are_not() -> None:
+    for (writer, a, kind, b), why in WIRED_EXPERIENCE_LINKS.items():
+        dst = "memory_episode" if b == "*" else b
+        assert wired_experience_link(writer, f"{a}:1", kind, f"{dst}:2") == why
+        assert wired_experience_link("cites", f"{a}:1", kind, f"{dst}:2") is None
+    # What a pursuit left behind, and what a thought named, are Orion's to choose.
+    assert wired_experience_link("pursuit", "pursuit:1", "caused", "page:x") is None
+    assert wired_experience_link("cites", "prime_thought:1", "cites", "chat_turn:2") is None
+    assert wired_experience_link("chat", "memory_episode:1", "cites", "orion_want:2") is None
+
+
+def test_each_rule_names_a_link_its_writer_really_writes() -> None:
+    """Proof from the writer, not from the names: the SQL of that writer selects this pair and this kind."""
+    text = (ROOT / "services/orion-durable-runs/app/experience_graph.py").read_text(encoding="utf-8")
+    blocks = {m.group(1): m.group(2) for m in re.finditer(r'LinkWriter\("(\w+)", f?"""(.*?)"""', text, re.S)}
+    for writer, a, kind, b in WIRED_EXPERIENCE_LINKS:
+        parts = [p for p in blocks[writer].split("UNION ALL") if f"'{a}:'" in p and f"'{kind}'" in p]
+        assert parts, (writer, a, kind, b)
+        assert b == "*" or any(f"'{b}:'" in p for p in parts), (writer, a, kind, b)
+    held = blocks["held"]
+    assert "'chat_turn:' || w.turn_corr" in held and "unnest(q.seed_refs)" in held and "unnest(d.memory_ids)" in held
+    for (actor, verb, prefix), path in zip(WIRED_ACT_OBJECTS, ("orion/grammar/camera_ask_acts.py", "orion/prime/consent.py", "orion/prime/day_letter.py")):
+        src = (ROOT / path).read_text(encoding="utf-8")
+        assert actor in src and f'"{verb}"' in src and f"{prefix.split(':')[0]}" in src, path
+
+
+def test_an_act_naming_its_own_card_is_wiring_and_an_act_naming_a_topic_is_not() -> None:
+    g = EmergenceGraph()
+    project_grammar_acts(g, [
+        {"act_id": "a1", "actor": "prime", "verb": "infer", "object_ref": "claude_tools:consent:x"},
+        {"act_id": "a2", "actor": "prime", "verb": "look", "object_ref": "curiosity_focus:x"},
+    ])
+    assert {s.path_refs for s in find_topology_divergences(g)} == {("act:a2", "curiosity_focus:x")}
+
+
+def test_leaving_wiring_out_does_not_change_how_rare_the_other_pairs_are() -> None:
+    def graph(writer: str) -> EmergenceGraph:
+        g = EmergenceGraph()
+        project_experience_edges(g, [
+            *(_edge(writer, f"orion_want:e{i}", "cites", f"chat_turn:c{i}") for i in range(30)),
+            _edge("cites", "prime_thought:t", "cites", "dream_day:d"),
+        ])
+        return g
+
+    def rare(g: EmergenceGraph) -> dict[tuple[str, ...], str]:
+        return {s.path_refs: s.surplus_summary for s in find_cross_surface_bridges(g)}
+
+    pair = ("prime_thought:t", "dream_day:d")
+    assert rare(graph("held"))[pair] == rare(graph("cites"))[pair]
+
+
+def test_a_rare_pair_the_house_wrote_is_not_a_rare_find() -> None:
+    def pairs(writer: str) -> set[tuple[str, ...]]:
+        g = EmergenceGraph()
+        project_experience_edges(g, [
+            *(_edge("cites", f"prime_thought:{i}", "cites", f"dream_day:{i}") for i in range(40)),
+            _edge(writer, "orion_want:e", "cites", "chat_turn:c"),
+        ])
+        return {s.path_refs for s in find_cross_surface_bridges(g)}
+
+    assert pairs("cites") == {("orion_want:e", "chat_turn:c")}
+    assert pairs("held") == set()
+
+
+def _pursuit_graph(want_turn: str) -> EmergenceGraph:
+    g = EmergenceGraph()
+    project_wants_and_pursuits(
+        g, wants=[{"want_id": "w1", "action": "spoke", "turn_corr": want_turn}],
+        pursuits=[{"pursuit_id": "p1", "want_id": "w1", "opened_by": "orion", "opened_turn_id": "t1"}],
+        steps=[{"step_id": "s1", "pursuit_id": "p1", "turn_id": "t1"}],
+    )
+    return g
+
+
+def test_a_loop_made_only_of_turn_stamps_is_not_a_loop() -> None:
+    assert find_self_modeling_cycles(_pursuit_graph("t1")) == []
+    # Orion links the turn back to the pursuit by a record of their own: that closes it.
+    g = _pursuit_graph("t0")
+    assert find_self_modeling_cycles(g) == []
+    g.add_node(GraphNode(ref="wiki:p", kind="wiki", surface="wiki"))
+    g.add_edge(GraphEdge(src="turn:t1", dst="wiki:p", rel="AUTHORED_WIKI", layer="observed", source_id="w"))
+    g.add_edge(GraphEdge(src="wiki:p", dst="pursuit:p1", rel="CITES", layer="observed", source_id="c"))
+    assert [set(s.path_refs) for s in find_self_modeling_cycles(g)] == [{"pursuit:p1", "pursuit_step:s1", "turn:t1", "wiki:p"}]
+
+
+def test_a_finding_that_points_back_to_where_it_was_found_does_not_close_a_loop() -> None:
+    def graph(*back: dict[str, str]) -> EmergenceGraph:
+        g = EmergenceGraph()
+        g.add_node(GraphNode(ref="pursuit:p", kind="pursuit", surface="pursuit"))
+        g.add_node(GraphNode(ref="wiki:f", kind="wiki", surface="wiki"))
+        g.add_edge(GraphEdge(src="pursuit:p", dst="wiki:f", rel="CAUSED", layer="observed", source_id="left"))
+        for i, meta in enumerate(back):
+            g.add_edge(GraphEdge(src="wiki:f", dst="pursuit:p", rel="CITES", layer="observed", source_id=f"b{i}", meta=meta))
+        return g
+
+    assert find_self_modeling_cycles(graph({"found_in": "pursuit"})) == []
+    # The page names the pursuit in its own text too: that link still counts.
+    assert len(find_self_modeling_cycles(graph({"found_in": "pursuit"}, {"carried_by": "self"}))) == 1
+
+
+def test_both_readers_of_experience_edge_ask_who_wrote_the_link() -> None:
+    for path in ("services/orion-durable-runs/app/emergence_projector_loop.py", "orion/emergence/replay.py"):
+        text = (ROOT / path).read_text(encoding="utf-8")
+        read = text[: text.index("origin = 'earned'")]
+        assert "written_by" in read[read.rindex("from_ref, "):], path

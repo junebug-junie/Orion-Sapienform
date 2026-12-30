@@ -375,6 +375,7 @@ def project_grammar_acts(graph: EmergenceGraph, acts: Iterable[Mapping[str, Any]
             )
             # Same-surface act -> object_ref output is designed plumbing, not cross-surface surplus.
             edge_layer = "designed" if obj_surface == surface else "observed"
+            names_itself = any((actor, verb) == (a, v) and obj_ref.startswith(p) for a, v, p in WIRED_ACT_OBJECTS)
             graph.add_edge(
                 GraphEdge(
                     src=ref,
@@ -384,6 +385,7 @@ def project_grammar_acts(graph: EmergenceGraph, acts: Iterable[Mapping[str, Any]
                     ts=ts,
                     source_table="orion_scope.grammar_acts",
                     source_id=f"obj:{act_id}",
+                    meta={"wired_by": "act_object"} if names_itself else {},
                 )
             )
 
@@ -420,6 +422,32 @@ def project_act_links(graph: EmergenceGraph, links: Iterable[Mapping[str, Any]])
         )
 
 
+# Links the house writes by itself. Orion did not choose them, so they are wiring and not surplus. Each entry names the
+# code that writes the link. A link of the same shape that Orion chose (writer ``cites``) is not in here and still counts.
+TURN_STAMP = "turn_stamp"  # code wrote down the id of the turn a record was made in
+WIRED_EXPERIENCE_LINKS: dict[tuple[str, str, str, str], str] = {
+    # services/orion-durable-runs/app/experience_graph.py, WRITERS. (written_by, from kind, kind, to kind); "*" = any.
+    ("held", "orion_want", "cites", "chat_turn"): TURN_STAMP,           # orion_want_event.turn_corr
+    ("pursuit", "pursuit", "cites", "chat_turn"): TURN_STAMP,           # orion_pursuit_moment.turn_id
+    ("chat", "memory_episode", "cites", "chat_turn"): "memory_source",  # no memory is stored without a quoted turn
+    ("held", "reverie_question", "about", "*"): "question_seed",        # the seed code picked before the question was asked
+    ("held", "dream_day", "cites", "memory_episode"): "run_output",     # the ids of the memories that dream stored
+}
+# (actor, verb, start of object_ref): an act that names the card, call or letter it is itself about.
+WIRED_ACT_OBJECTS: tuple[tuple[str, str, str], ...] = (
+    ("vision.ask", "ask", "orion_ask:"),             # orion/grammar/camera_ask_acts.py
+    ("prime", "infer", "claude_tools:consent:"),     # orion/prime/consent.py
+    ("prime", "make", "orion_day_letter:"),          # orion/prime/day_letter.py, opened by a daily clock
+)
+
+
+def wired_experience_link(written_by: str, src: str, kind: str, dst: str) -> str | None:
+    """Why the house wrote this link by itself, or None when it did not (or the row does not say who wrote it)."""
+    a, b = src.split(":", 1)[0], dst.split(":", 1)[0]
+    key = (written_by, a, kind.lower())
+    return WIRED_EXPERIENCE_LINKS.get((*key, b)) or WIRED_EXPERIENCE_LINKS.get((*key, "*"))
+
+
 def project_experience_edges(graph: EmergenceGraph, edges: Iterable[Mapping[str, Any]]) -> None:
     """Project ``public.experience_edge`` (distinguishing earned vs. backfill edges)."""
     for row in edges:
@@ -445,7 +473,10 @@ def project_experience_edges(graph: EmergenceGraph, edges: Iterable[Mapping[str,
                 ts=ts,
                 source_table="experience_edge",
                 source_id=f"{src}->{dst}:{kind}:{origin}",
-                meta={"origin": origin, "backfill": is_backfill, "weight": row.get("weight")},
+                meta={
+                    "origin": origin, "backfill": is_backfill, "weight": row.get("weight"),
+                    "wired_by": wired_experience_link(str(row.get("written_by") or ""), src, kind, dst),
+                },
             )
         )
 
@@ -643,7 +674,7 @@ def project_wants_and_pursuits(
                     ts=ts,
                     source_table="orion_want_event",
                     source_id=f"orig:{wid}:{action}",
-                    meta={"carried_by": "self"},
+                    meta={"carried_by": "self", "wired_by": TURN_STAMP},
                 )
             )
         if w.get("supersedes_event_id"):
@@ -709,7 +740,7 @@ def project_wants_and_pursuits(
                     ts=ts,
                     source_table="orion_pursuit",
                     source_id=f"turn2pursuit:{pid}",
-                    meta={"carried_by": carrier},
+                    meta={"carried_by": carrier, "wired_by": TURN_STAMP},
                 )
             )
         about_ref = str(p.get("about_ref") or "").strip()
@@ -769,7 +800,7 @@ def project_wants_and_pursuits(
                     ts=ts,
                     source_table="orion_pursuit_step",
                     source_id=f"sturn:{sid}",
-                    meta={"carried_by": "self"},
+                    meta={"carried_by": "self", "wired_by": TURN_STAMP},
                 )
             )
 

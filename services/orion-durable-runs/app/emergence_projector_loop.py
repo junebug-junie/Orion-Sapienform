@@ -195,7 +195,7 @@ async def load_surface_rows(conn: Any, *, since: datetime, turns_since: datetime
         exp_edges = await _fetch_all(
             conn,
             # An edge can name an act too, so a hidden act must not come back through one.
-            "SELECT e.from_ref, e.to_ref, e.kind, e.weight, e.origin, e.observed_at "
+            "SELECT e.from_ref, e.to_ref, e.kind, e.weight, e.origin, e.written_by, e.observed_at "
             "FROM public.experience_edge e WHERE e.observed_at > %s AND e.origin = 'earned' "
             f"  AND e.from_ref NOT LIKE '{HIDDEN_REF_PREFIX}%%' AND e.to_ref NOT LIKE '{HIDDEN_REF_PREFIX}%%' "
             "  AND NOT EXISTS (SELECT 1 FROM public.grammar_acts h WHERE h.act_id IN "

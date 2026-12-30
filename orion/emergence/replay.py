@@ -127,7 +127,7 @@ def build_replay_graph(*, days: int, falkor_host: str, falkor_port: int, wiki_di
     project_experience_edges(
         g,
         _run_readonly_json(
-            f"SELECT from_ref, to_ref, kind, weight, origin, observed_at "
+            f"SELECT from_ref, to_ref, kind, weight, origin, written_by, observed_at "
             f"FROM experience_edge "
             f"WHERE observed_at > now() - interval '{interval}' AND origin = 'earned' "
             f"ORDER BY observed_at DESC LIMIT 20000"

@@ -2966,3 +2966,9 @@ A run is `ok` only if every read was whole. It is `partial`, with the reason in 
 read, when a read reached its row limit, or when no act was read. Turns are read for the last 2 days only
 (`TURN_WINDOW_DAYS` in `orion/emergence/projector.py`, stored as `turn_window_days`), so `unprompted_drilldown` is a two-day
 count. `read_back_to` on the run row says how far back every read went. Rollback: `ORION_EMERGENCE_PROJECTOR_ENABLED=false` + restart.
+
+A link that code writes by itself is wiring, not a find (2026-12-30). `orion/emergence/projector.py` marks it with `wired_by`,
+from a list tied to the code that writes each one (`WIRED_EXPERIENCE_LINKS`, `WIRED_ACT_OBJECTS`, turn stamps). It never makes a
+`topology_divergence` or a `cross_surface_bridge`, but it still counts in how common a pair is. A `self_modeling_cycle` does not
+count when a turn in it is held only by turn stamps, or when it is closed by a `found_in` link. Counts from before that date are
+not comparable. Old sighting rows stay, and stop being refreshed.

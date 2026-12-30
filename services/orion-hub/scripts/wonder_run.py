@@ -47,8 +47,10 @@ DENVER = ZoneInfo("America/Denver")
 WONDER_MOVE_VERB = "wonder_move"
 GOVERNOR_HEALTH_TIMEOUT_SEC = 2.0
 NOW_READER_ORGAN = "wonder"
-RIVAL_CALL_SEC = 90.0
+RIVAL_CALL_SEC = 90.0  # what the gateway may take
+RIVAL_WAIT_SEC = RIVAL_CALL_SEC + 15.0  # Hub waits longer than that, so a call has ended when Hub stops waiting
 RIVALS_MAX_SEC = 300.0  # all of them together, after a sitting that has ended
+RIVALS_LEASE_MARGIN_SEC = 30.0
 
 
 async def governor_supports_wonder_binding(governor_url: str) -> bool:
@@ -66,6 +68,16 @@ async def governor_supports_wonder_binding(governor_url: str) -> bool:
         return bool(isinstance(data, dict) and data.get("wonder_binding") is True
                     and set(WonderBindingV1.model_fields) <= set(data.get("wonder_binding_fields") or ()))
     except Exception:  # noqa: BLE001
+        return False
+
+
+async def gateway_does_not_embed_wonder(gateway_url: str) -> bool:
+    """An older gateway sends every reply to the vector store Orion's shell can read. No rival is written until it says it does not."""
+    try:
+        async with httpx.AsyncClient(timeout=GOVERNOR_HEALTH_TIMEOUT_SEC) as client:
+            resp = await client.get(f"{gateway_url.strip().rstrip('/')}/health")
+        return resp.status_code == 200 and WONDER_ROUTE in (resp.json().get("not_embedded_routes") or ())
+    except Exception:  # noqa: BLE001 -- unknown is no
         return False
 
 
@@ -173,7 +185,8 @@ async def call_wonder_move(
 
 async def call_wonder_rival(bus: Any, *, prompt: str, **call: Any) -> tuple[str, Optional[str]]:
     """(the reply, the model that gave it) for one rival of test 2. Same verb, so its words stay out of the traces too."""
-    payload = await _wonder_move_payload(bus, task="rival", prompt=prompt, timeout_sec=RIVAL_CALL_SEC, max_tokens=700, **call)
+    payload = await _wonder_move_payload(bus, task="rival", prompt=prompt, timeout_sec=RIVAL_CALL_SEC, wait_sec=RIVAL_WAIT_SEC,
+                                         max_tokens=700, **call)
     if cortex_payload_truncated(payload):
         return "", None
     return str(payload.get("final_text") or "").strip(), (payload.get("metadata") or {}).get("model")
@@ -192,6 +205,7 @@ async def _wonder_move_payload(
     gpu_lease: Optional[GpuLeaseRefV1],
     timeout_sec: float,
     max_tokens: int = 200,
+    wait_sec: Optional[float] = None,
 ) -> dict[str, Any]:
     corr = uuid4()
     reply_channel = f"{cortex_result_prefix}:{corr}"
@@ -243,7 +257,7 @@ async def _wonder_move_payload(
             payload=req.model_dump(mode="json"),
         ),
         reply_channel=reply_channel,
-        timeout_sec=timeout_sec,
+        timeout_sec=wait_sec or timeout_sec,
         require_listener=True,
     )
     decoded = bus.codec.decode(raw.get("data") if isinstance(raw, dict) else raw)
@@ -531,6 +545,7 @@ async def execute_wonder_sitting_run(
     run_id: str,
     timeout_sec: float,
     gpu_lease: Optional[GpuLeaseRefV1],
+    is_idle: Optional[Any] = None,
     **sitting: Any,
 ) -> str:
     """One sitting, then the rivals of test 2 that are still missing, on the same lease. The sitting has ended and is saved by
@@ -538,11 +553,28 @@ async def execute_wonder_sitting_run(
     call = {"cortex_request_channel": cortex_request_channel, "cortex_result_prefix": cortex_result_prefix, "source_ref": source_ref,
             "run_id": run_id, "gpu_lease": gpu_lease}
     started = time.monotonic()
-    ended = await _run_sitting(pool=pool, bus=bus, timeout_sec=timeout_sec, **call, **sitting)
-    left = min(RIVALS_MAX_SEC, timeout_sec - (time.monotonic() - started) - 30.0)
-    if bus is not None and left > 0:
+    ended = await _run_sitting(pool=pool, bus=bus, timeout_sec=timeout_sec, is_idle=is_idle, **call, **sitting)
+    deadline = min(time.monotonic() + RIVALS_MAX_SEC, started + timeout_sec - RIVALS_LEASE_MARGIN_SEC)
+
+    async def may_ask() -> bool:
+        gateway = os.environ.get("HUB_LLM_GATEWAY_HEALTH_URL", "http://127.0.0.1:8210")
+        if is_idle is not None and not await is_idle():
+            why = "not_idle"
+        elif not await gateway_does_not_embed_wonder(gateway):
+            why = "gateway_embeds_wonder"
+        elif time.monotonic() + RIVAL_WAIT_SEC > deadline:  # last: the two reads above take time too
+            why = "no_time_left"
+        else:
+            return True
+        logger.info("wonder_rivals_wait sitting=%s reason=%s", run_id, why)
+        return False
+
+    left = deadline - time.monotonic()
+    if bus is not None and left > RIVAL_WAIT_SEC:
         try:
-            await asyncio.wait_for(write_missing_rivals(pool, ask=lambda prompt: call_wonder_rival(bus, prompt=prompt, **call)), left)
+            # The limit can only cut a database read: no call starts that could still be running then.
+            await asyncio.wait_for(
+                write_missing_rivals(pool, ask=lambda prompt: call_wonder_rival(bus, prompt=prompt, **call), may_ask=may_ask), left)
         except Exception as exc:  # noqa: BLE001 -- the next sitting tries again. The type only: a fault can quote what it was given
             logger.warning("wonder_rivals_stopped sitting=%s err=%s", run_id, type(exc).__name__)
     return ended

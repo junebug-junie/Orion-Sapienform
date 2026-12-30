@@ -307,6 +307,7 @@ NOT_EXPERIMENTS: dict[str, tuple[str, ...]] = {
     ),
     "Spreads load or retries in time, or thins a cleanup.": (
         "orion/gpu_pool/shed_backoff.py:ShedBackoff.__init__",
+        "services/orion-hub/scripts/wonder_rivals.py:<module>",
         "services/orion-substrate-runtime/app/store.py:BiometricsSubstrateStore.save_receipt",
     ),
     "A null, a bootstrap or an interval inside a statistic. It treats nothing.": (

@@ -685,23 +685,92 @@ def test_a_rival_is_asked_like_every_other_wonder_call_and_a_cut_one_is_no_rival
 
 
 def test_a_rival_can_not_fail_or_change_a_sitting(monkeypatch):
+    """Nor start while Juniper talks, while the gateway would embed it, or when it could outlive the sitting's seat."""
     import asyncio
 
     from scripts import wonder_run
 
+    idle, gateway, clock, asked = [True], [True], [0.0], []
+
     async def sitting(**_k):
+        clock[0] += 100.0
         return "stand"
 
-    async def broken(_pool, *, ask):
+    async def is_idle():
+        return idle[0]
+
+    async def gateway_ok(_url):
+        return gateway[0]
+
+    async def rival(_bus, **_k):
+        asked.append(clock[0])
+        clock[0] += 80.0
+        return "HOLD: x", "m"
+
+    async def three(_pool, *, ask, may_ask):
+        for _ in range(3):
+            if not await may_ask():
+                return
+            await ask("p")
+
+    async def broken(_pool, *, ask, may_ask):
         raise RuntimeError("no such table")
 
-    async def slow(_pool, *, ask):
+    async def slow(_pool, *, ask, may_ask):
         await asyncio.sleep(60)
 
-    call = dict(pool=None, bus=object(), source_ref=None, cortex_request_channel="", cortex_result_prefix="", run_id="s", gpu_lease=None)
     monkeypatch.setattr(wonder_run, "_run_sitting", sitting)
-    monkeypatch.setattr(wonder_run, "write_missing_rivals", broken)
-    assert asyncio.run(wonder_run.execute_wonder_sitting_run(timeout_sec=600.0, **call)) == "stand"
-    monkeypatch.setattr(wonder_run, "write_missing_rivals", slow)
+    monkeypatch.setattr(wonder_run, "gateway_does_not_embed_wonder", gateway_ok)
+    monkeypatch.setattr(wonder_run, "call_wonder_rival", rival)
+    monkeypatch.setattr(wonder_run, "time", type("Clock", (), {"monotonic": staticmethod(lambda: clock[0])}))
+
+    def run(writer, timeout_sec=600.0):
+        clock[0] = 0.0
+        asked.clear()
+        monkeypatch.setattr(wonder_run, "write_missing_rivals", writer)
+        ended = asyncio.run(wonder_run.execute_wonder_sitting_run(
+            pool=None, bus=object(), source_ref=None, cortex_request_channel="", cortex_result_prefix="", run_id="s", gpu_lease=None,
+            is_idle=is_idle, timeout_sec=timeout_sec))
+        assert ended == "stand"
+        return list(asked)
+
+    assert run(broken) == []
+    assert run(three) == [100.0, 180.0, 260.0]
+    # The seat ends at 330. A call may take 105 s and 30 s stay free, so one starts at 180 and none at 260.
+    assert run(three, 330.0) == [100.0, 180.0]
+    assert run(three, 230.0) == []
+    idle[0] = False
+    assert run(three) == []
+    idle[0], gateway[0] = True, False
+    assert run(three) == []
+    monkeypatch.setattr(wonder_run, "RIVAL_WAIT_SEC", 0.0)
     monkeypatch.setattr(wonder_run, "RIVALS_MAX_SEC", 0.05)
-    assert asyncio.run(wonder_run.execute_wonder_sitting_run(timeout_sec=600.0, **call)) == "stand"
+    assert run(slow) == []
+
+
+@pytest.mark.parametrize("said,ok", [
+    ({"status": "ok"}, False), ({"not_embedded_routes": []}, False), ({"not_embedded_routes": ["wonder"]}, True), (None, False),
+])
+def test_no_rival_until_the_gateway_says_it_does_not_embed_one(monkeypatch, said, ok):
+    import asyncio
+
+    from scripts import wonder_run
+
+    class Client:
+        def __init__(self, **_k):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_a):
+            return False
+
+        async def get(self, url):
+            assert url == "http://g/health"
+            if said is None:
+                raise OSError("restarting")
+            return type("R", (), {"status_code": 200, "json": staticmethod(lambda: said)})
+
+    monkeypatch.setattr(wonder_run.httpx, "AsyncClient", Client)
+    assert asyncio.run(wonder_run.gateway_does_not_embed_wonder("http://g/")) is ok

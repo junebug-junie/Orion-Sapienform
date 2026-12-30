@@ -1466,6 +1466,9 @@ class Settings(BaseSettings):
         default="http://127.0.0.1:7156",  # Hub is on the host network: container names do not resolve here
         alias="HARNESS_GOVERNOR_HEALTH_URL",
     )
+    HUB_LLM_GATEWAY_HEALTH_URL: str = Field(
+        default="http://127.0.0.1:8210", alias="HUB_LLM_GATEWAY_HEALTH_URL"
+    )
     # Evolving self Patch 2 (docs/superpowers/specs/2026-12-17-orion-evolving-self-design.md, part 4):
     # enables showing.chat and showing.prime sittings, writing self:showing:chat and
     # self:showing:prime (held to 500 chars on write). Off parks both questions.

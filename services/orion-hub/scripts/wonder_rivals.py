@@ -22,6 +22,7 @@ Ask = Callable[[str], Awaitable[tuple[str, Optional[str]]]]
 
 _LENGTH = "coalesce(cardinality(regexp_split_to_array(nullif(btrim(s.{0}), ''), '\\s+')), 0) AS {0}"
 # Only a position that stands: later choices are never set beside one that was changed or let go. The words are counted, not read.
+# The newest first, then a draw: rivals that fail every time can not keep the others from their turn.
 MISSING_SQL = f"""
 SELECT s.stand_id, s.version, s.thread_id, s.sitting_id, t.words AS question,
        {_LENGTH.format("holds")}, {_LENGTH.format("because")}, {_LENGTH.format("so")},
@@ -30,7 +31,7 @@ FROM wonder_stand s JOIN wonder_thread t ON t.thread_id = s.thread_id
 WHERE s.move IN ('first', 'change')
   AND NOT EXISTS (SELECT 1 FROM wonder_stand n WHERE n.stand_id = s.stand_id AND n.version > s.version AND n.move IN ('change', 'let_go'))
   AND (SELECT count(*) FROM wonder_rival r WHERE r.stand_id = s.stand_id AND r.version = s.version) < {len(wr.RIVALS)}
-ORDER BY s.created_at DESC LIMIT 3
+ORDER BY s.created_at = max(s.created_at) OVER () DESC, random() LIMIT 3
 """
 SITTINGS_SQL = """
 SELECT sitting_id, offered, surprise_ref, hands FROM wonder_sitting WHERE thread_id = $1 AND started_at IS NOT NULL
@@ -115,8 +116,9 @@ async def life_material(pool: Any, *, thread_id: str, sitting_id: str) -> tuple[
     return wr.newest_that_fit(lines), refs
 
 
-async def write_missing_rivals(pool: Any, *, ask: Ask) -> int:
-    """Ask for each rival that is not there yet. One that fails is logged by its name and left for the next sitting."""
+async def write_missing_rivals(pool: Any, *, ask: Ask, may_ask: Callable[[], Awaitable[bool]]) -> int:
+    """Ask for each rival that is not there yet. One that fails is logged by its name and left for the next sitting.
+    ``may_ask`` is asked right before every call, and a no ends it."""
     wrote = 0
     for stand in await pool.fetch(MISSING_SQL):
         lengths = {part: int(stand[part]) for part in ("holds", "because", "so")}
@@ -127,6 +129,8 @@ async def write_missing_rivals(pool: Any, *, ask: Ask) -> int:
                 material, refs = ([], {}) if rival == "bare" else await life_material(
                     pool, thread_id=stand["thread_id"], sitting_id=stand["sitting_id"])
                 prompt = wr.rival_prompt(rival, question=stand["question"], lengths=lengths, material=material)
+                if not await may_ask():
+                    return wrote
                 reply, model = await ask(prompt)
                 got = wr.read_rival(reply, lengths=lengths)
                 await pool.execute(INSERT_SQL, stand["stand_id"], stand["version"], rival, got["holds"], got["because"], got["so"],

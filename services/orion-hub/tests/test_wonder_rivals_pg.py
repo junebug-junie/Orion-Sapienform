@@ -16,6 +16,7 @@ import pytest
 from orion.curiosity import wonder_mine
 from orion.curiosity.wonder import WONDER_ASK_KIND
 from scripts import wonder_run
+from scripts.wonder_rivals import write_missing_rivals
 
 DSN = os.getenv("ORION_TEST_PG_URI")
 pytestmark = pytest.mark.skipif(not DSN, reason="ORION_TEST_PG_URI (throwaway database) required")
@@ -61,6 +62,11 @@ def test_rivals_follow_the_sittings(monkeypatch, caplog, positions_open):
     monkeypatch.setattr(wonder_run, "read_wonder_now", empty)
     monkeypatch.setattr(wonder_run, "fetch_prime_holding_words", holding)
     monkeypatch.setattr(wonder_run, "call_wonder_move", small_model)
+
+    async def gateway_ok(_url):
+        return True
+
+    monkeypatch.setattr(wonder_run, "gateway_does_not_embed_wonder", gateway_ok)
 
     async def scenario(pool):
         async def dump():
@@ -146,6 +152,35 @@ def test_rivals_follow_the_sittings(monkeypatch, caplog, positions_open):
         assert [r[:2] for r in await rivals()] == [(1, "bare"), (1, "notes"), (3, "bare"), (3, "notes")]
         assert not any(x in p for p in asked for x in ORIONS)
         assert await close("w6", "LET GO: it does not hold.") == "stand" and asked == [] and len(await rivals()) == 4
+
+        # Positions whose rivals fail every time do not keep an older one from its turn.
+        for i in range(5):
+            await pool.execute("INSERT INTO wonder_thread SELECT (jsonb_populate_record(t, jsonb_build_object('thread_id', $2::text, 'words', "
+                               "$3::text))).* FROM wonder_thread t WHERE thread_id = $1", thread, f"x{i}", f"question {i}")
+            await pool.execute("INSERT INTO wonder_stand (stand_id, version, thread_id, sitting_id, move, holds, created_at) "
+                               "VALUES ($1, 1, $1, 'w1', 'first', 'x', now() - make_interval(days => $2))", f"x{i}", 10 + i)
+
+        async def only_the_oldest(prompt):
+            if "question 4" not in prompt:
+                raise RuntimeError("no")
+            return "HOLD: RIVALWORD.", "m"
+
+        async def yes():
+            return True
+
+        async def no():
+            return False
+
+        # Only `bare` can be written: no sitting on these threads left any material.
+        rows = "SELECT count(*) FROM wonder_rival WHERE stand_id = 'x4'"
+        assert await write_missing_rivals(pool, ask=only_the_oldest, may_ask=no) == 0
+        for _ in range(60):
+            if await pool.fetchval(rows) == 1:
+                break
+            await write_missing_rivals(pool, ask=only_the_oldest, may_ask=yes)
+        assert await pool.fetchval(rows) == 1
+        await pool.execute("DELETE FROM wonder_rival WHERE stand_id LIKE 'x%'")
+        await pool.execute("DELETE FROM wonder_stand WHERE stand_id LIKE 'x%'")
 
         # What the scorer reads is there under the names it uses.
         monkeypatch.syspath_prepend(str(SQL.parents[1] / "scripts/analysis"))

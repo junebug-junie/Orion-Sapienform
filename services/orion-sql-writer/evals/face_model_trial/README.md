@@ -82,8 +82,9 @@ Result of 2026-12-30, live pictures (not saved copies), cameras other than the l
 | Visit, one or two faces under 60 px | 10 | 0 | 3 | 0 | 0 |
 | Visit, three faces or more, or a big one | 7 | 2 | 0 | 2 | 0 |
 
-The laptop does not change (26 of 28 visits right, 0 wrong). Few visits and few people: enough to refuse small lone faces, not enough to
-say what the wrong-name rate is. That is what the sitting measures. Counts: [results/2026-12-30-few-small-faces-v2.json](results/2026-12-30-few-small-faces-v2.json).
+The laptop does not change (26 of 29 visits right, 0 wrong). Left out of the table: four visits with only enlarged small faces (no name in either),
+and saved copies, where 1 of 56 visits with one face of 60 px or more got a wrong name in both. No sitting picks those and no camera speaks from them. Few visits and few people: enough to refuse small lone faces, not enough to
+say what the wrong-name rate is. That is what the sitting measures. Counts: [v1](results/2026-12-30-few-small-faces-v1.json) (`--few 0`), [v2](results/2026-12-30-few-small-faces-v2.json).
 
 ## Result, 2026-12-23 re-run (117 visits every clue could read, 16 people)
 

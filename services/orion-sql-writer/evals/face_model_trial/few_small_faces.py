@@ -1,6 +1,6 @@
 """How often is a name wrong when a visit has few or small faces? Replays the live rule (app/vision_belief.decide) on every labelled face.
 
-    python few_small_faces.py <faces.jsonl> [--json out.json]
+    python few_small_faces.py <faces.jsonl> [--few 0] [--json out.json]
 
 Each row of the file: crop_id, stream_id, observed_at, v (AdaFace vector), px, prob, recipe, ex ([[label, polarity, source, guess], ...]).
 README, "Few and small faces", has the query. The file holds face vectors of real people: keep it on the host. This prints counts only.
@@ -44,7 +44,9 @@ def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("faces", type=Path)
     ap.add_argument("--json", type=Path)
+    ap.add_argument("--few", type=int, default=vb.FEW, help="0: the rule before 2026-12-30 (face-belief-v1)")
     args = ap.parse_args()
+    vb.FEW = args.few
     album_rows, truth, face = [], {}, {}
     for r in load(args.faces):
         f = vb.Face(r["crop_id"], datetime.fromisoformat(r["observed_at"]), vb.unit(np.asarray(r["v"], dtype=np.float32)),
@@ -103,7 +105,7 @@ def main() -> int:
     for r in out:
         print(f"{r['unit']:9} {r['camera']:7} {r['recipe']:9} {r['faces']:5} {r['px']:6} {r['tried']:5} {r['known']:5} {r['right']:5} {r['wrong']:5} {r['stranger_named']:5}")
     if args.json:
-        args.json.write_text(json.dumps({"rows": out, "people_in_album": sum(len(f) >= vb.MIN_ALBUM_FACES for f in full.faces.values())}, indent=1) + "\n")
+        args.json.write_text(json.dumps({"few": args.few, "rows": out, "people_in_album": sum(len(f) >= vb.MIN_ALBUM_FACES for f in full.faces.values())}, indent=1) + "\n")
     return 0
 
 

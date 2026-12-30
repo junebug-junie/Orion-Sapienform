@@ -71,15 +71,18 @@ def gather(
     too_old: Counter[str] = Counter()
     candidates: list[dict[str, Any]] = []
     # A name a camera told Orion that Juniper then called wrong: her correction speaks, the wrong name does not.
-    wrong_names = {str(p["told_event_id"]) for r in allowed if str(r["source_kind"]) == "name_correction"
-                   and (p := event_payload(r)).get("told_event_id") and not p.get("withdrawn_at")}
+    # By visit and name too: a correction stored while the telling turn still ran has no told_event_id.
+    fixes = [p for r in allowed if str(r["source_kind"]) == "name_correction" and not (p := event_payload(r)).get("withdrawn_at")]
+    wrong_ids = {str(p["told_event_id"]) for p in fixes if p.get("told_event_id")}
+    wrong_visits = {(p["visit_id"], p.get("said_label")) for p in fixes if p.get("visit_id")}
     for row in allowed:
         event_id, kind = str(row["event_id"]), str(row["source_kind"])
         if as_of - row["occurred_at"] > EVIDENCE_MAX_AGE:
             too_old[kind] += 1  # a citation of it would be refused later, so it takes no seat now
             continue
         evidence = evidence_text(row, bodies.get(event_id))
-        if not evidence.readable or event_id in wrong_names:
+        if not evidence.readable or event_id in wrong_ids or (
+                kind == "name_told" and (event_payload(row).get("visit_id"), event_payload(row).get("said_label")) in wrong_visits):
             unreadable[kind] += 1
             continue
         texts[event_id] = evidence.text

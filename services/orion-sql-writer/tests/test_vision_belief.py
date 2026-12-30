@@ -222,6 +222,30 @@ def test_a_pass_gets_one_silent_belief_and_is_not_decided_forever(conn):
 
 
 @needs_pg
+def test_a_new_rule_counts_from_zero_and_decides_old_visits_again(conn, monkeypatch):
+    """v1 named from one small face, and 2 of its 18 checked names were wrong: its checks must not count for the rule after it."""
+    from sqlalchemy import text
+
+    assert vb.MODEL_VERSION == "face-belief-v2"
+    label(conn, 1), label(conn, 2)
+    story(conn, "small", [crop(conn, look(1, 1, px=27.0))])
+    story(conn, "checked", [crop(conn, look(2, 1, px=27.0))])
+    monkeypatch.setattr(vb, "MODEL_VERSION", "face-belief-v1"), monkeypatch.setattr(vb, "FEW", 0)
+    vb.run_beliefs(conn, T0 + timedelta(minutes=40), TZ)
+    assert {b.person_label for b in rows(conn).values()} == {"p1", "p2"}
+    for n in range(60):
+        conn.execute(text("INSERT INTO vision_belief_check (check_id, sitting_id, source, belief_id, stream_id, clue, said_label, was_told, "
+                          "model_version, seen_at, picked_at, verdict, answered_at) VALUES (:i, 'sit', 'belief', :b, 'walkway', 'face', :p, false, "
+                          "'face-belief-v1', now(), now(), 'right', now())"), {"i": f"k{n}", "b": "checked#0" if n == 0 else f"old{n}", "p": f"p{n % 8}"})
+    monkeypatch.undo()
+    out = vb.run_beliefs(conn, T0 + timedelta(minutes=50), TZ)
+    got = rows(conn)
+    assert out["beliefs_visits"] == 1 and out["beliefs_may_speak"] == []
+    assert (got["small#0"].answer_kind, got["small#0"].person_label, got["small#0"].model_version) == ("unclear", None, "face-belief-v2")
+    assert (got["checked#0"].person_label, got["checked#0"].model_version) == ("p2", "face-belief-v1"), "she checked that one: it stays"
+
+
+@needs_pg
 def test_a_passed_camera_speaks_and_a_checked_belief_never_changes(conn):
     from sqlalchemy import text
 

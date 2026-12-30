@@ -46,9 +46,9 @@ None. No table, grant, channel or schema change.
 ## Tests run
 
 ```text
-sql-writer, throwaway Postgres 16: test_vision_belief.py, test_vision_body_match.py: 68 passed
+sql-writer, throwaway Postgres 16: test_vision_belief.py, test_vision_body_match.py: 69 passed
 hub, throwaway Postgres 16: test_sitting_routes.py: 65 passed
-orion/understanding, benchmark prompt, choice hold, adaface silent: 424 passed
+orion/understanding, orion/exploration, benchmark prompt, choice hold, adaface silent: 686 passed, 9 skipped
 durable-runs test_understanding_health.py: 31 passed
 ```
 
@@ -63,7 +63,7 @@ Replay of the real rule on every labelled live face from the cameras other than 
 | Whole visits, one or two small faces | 10 | 0 / 3 | 0 / 0 |
 | Whole visits, more or bigger faces | 7 | 2 / 0 | 2 / 0 |
 
-On the 18 names Juniper checked: the new rule refuses the 2 wrong ones and keeps the 16 right ones. The laptop does not change.
+On the 18 names Juniper checked: the new rule refuses the 2 wrong ones and keeps the 16 right ones. The laptop does not change (26 of 29 visits right, 0 wrong). Saved copies of old pictures had 1 wrong name in 56 single-face visits, before and after; no camera speaks from them. Counts of both rules are in `evals/face_model_trial/results/`.
 All 48 live rows of `name_correction` (38) and `who_told` (10) read as evidence. There is no live `name_told` row, because no camera may tell a name.
 
 ## Docker/build/smoke checks
@@ -73,6 +73,20 @@ Not run. No build input changed.
 ## Restart required
 
 After the merge, with Juniper's yes: `orion-athena-sql-writer`, `orion-athena-hub`, `orion-athena-durable-runs` (about 17 minutes down). Order does not matter.
+
+**No sitting may be open at that moment.** Cards already picked keep the old rule's version and would not count. So: check `GET /api/sitting` for `open: null` first, and start no sitting until the writer's first pass is done (a few minutes).
+
+## Review findings fixed
+
+An independent review (no blocker):
+
+- Finding: a name corrected while the telling turn still ran has no link, so the wrong name could still be evidence.
+  - Fix: matched by visit and name too.
+  - Evidence: `test_a_name_juniper_called_wrong_is_no_evidence_and_her_correction_is`
+- Finding: answers in a sitting open at the deploy would be lost to the new count.
+  - Fix: the deploy step above.
+- Finding: a README sentence on who reads the picture was wrong; the old rule's counts were not stored; the replay summary left out groups; no test held the version.
+  - Fix: corrected; `--few 0` and its counts added; summary completed; `test_a_new_rule_counts_from_zero_and_decides_old_visits_again`.
 
 ## Risks / concerns
 

@@ -201,7 +201,9 @@ The motor has no bus. So `app/interject_listener.py` puts her message in a folde
 1. The governor opens the mailbox when a chat turn starts. Before that, Hub is told `not_started` and asks again.
 2. A PostToolUse hook gives the running turn what is there, with the result of the step that just ended.
 3. The Stop hook looks once more when Orion wants to end. If nothing is left it closes the mailbox, and Hub is told `closed`.
-4. `HarnessRunV1.interjections` names the messages that were read. Hub gives those no turn of their own.
+4. `HarnessRunV1.interjections` names the messages that a finished answer had read. Hub gives those no turn of their own.
+   A turn that was cut short or failed names none. If only the part written for a late message failed, the answer from before
+   it goes out (`fcc_late_message_cut`), and the late message gets its own turn.
 
 Taking a message is one rename, so it is read once. A later attempt at the same chat message gets the ones read before again.
 

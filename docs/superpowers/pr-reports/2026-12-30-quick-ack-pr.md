@@ -91,8 +91,8 @@ Hub ran one unified turn per message and lane. A second message waited. The only
 ## Tests run
 
 ```text
-services/orion-hub/tests           7626 passed, 936 skipped, 2 failed (both fail on main); run before the second review's fixes,
-                                   the files those touch were run again after them: 153 passed
+services/orion-hub/tests           7629 passed, 936 skipped, 2 failed (both fail on main); run before the third review's fixes,
+                                   the files those touch were run again after them: 145 passed
 orion/{harness,fcc,hub,cognition,schemas,llm,gpu_pool,temporal_self,bus,thought,mindloop}
                                    4164 passed, 1 failed; that one is fixed (the word "promise" in the motor prompt)
 services/orion-thought             747 passed, 36 skipped
@@ -101,12 +101,12 @@ services/orion-memory-consolidation 360 passed, 26 skipped
 services/orion-recall              822 passed, 14 skipped
 services/orion-harness-governor    191 passed, 1 failed (fails on main: it reads ~/.fcc/.env)
 services/orion-body-runtime        482 passed
-orion/{fcc,harness,cognition,hub}  2105 passed, after all fixes
+orion/{fcc,harness}                1991 passed, after all fixes
 orion/spark/concept_induction      2 failed in test_falkor_materialization.py (both fail on main)
 services/orion-cortex-exec         171 files, one process each: 9 failing tests, the same 9 on main
 tests/                             661 files, one process each: no failure that main does not have
 orion-static-gates.yml             71 steps run by hand: all pass, except the node step, which needs a root folder here
-page tests (node, with jsdom)      879 passed, before the last edit of app.js
+page tests (node, with jsdom)      879 passed, after all fixes
 ```
 
 Skipped tests need a Postgres server. CI runs them.
@@ -114,8 +114,7 @@ Skipped tests need a Postgres server. CI runs them.
 ## Evals run
 
 ```text
-services/orion-hub/evals/continuer_browser.py: all checks pass in Chromium and WebKit. Firefox passed before the last page
-fix (messages that may have been read after a dropped connection) and was not run again.
+services/orion-hub/evals/continuer_browser.py: all checks pass in Chromium, Firefox and WebKit, after all fixes.
 Firefox and WebKit ran in the Playwright image with a silent sound card: this host has no sound output.
 ```
 
@@ -129,7 +128,56 @@ Not built and not deployed.
 
 ## Review findings fixed
 
-REVIEW_PLACEHOLDER
+- Findings 1 to 11: a subagent ran the code review skill on the whole branch. Findings 12 to 17: a second subagent reviewed the commit that fixed the first eleven. Findings 18 to 23: a third one reviewed the commit that fixed those.
+
+- Finding 1: her mid-turn words were unknown to the check that keeps private words off public GitHub.
+  - Fix: the check also gets the messages of the mailbox. If they can not be read, the post is held.
+- Finding 2: a message was marked answered when the turn was cut short or failed.
+  - Fix: only messages that a finished answer had read are handed back.
+- Finding 3: a model error after a late message could go out as Orion's words.
+  - Fix: what is written after the hold is checked on its own. On an error the first answer goes out and the late message gets its own turn.
+- Finding 4: the end of a message over 8000 characters was lost without a sign.
+  - Fix: such a message is not offered. It runs as its own turn.
+- Finding 5: autopilot lines were stored as Orion's reasoning.
+  - Fix: the metacognitive trace, the trace cache and concept induction skip both verbs.
+- Finding 6: after a dropped page she was told "not answered" about a message Orion then answered.
+  - Fix: offered messages are taken back first. She is told only about those taken back in time.
+- Finding 7: a durable reply could lose the list of messages it answered.
+  - Fix: the final frame takes them from the attempt's own record.
+- Finding 8: her answer to something Orion sent unprompted could go uncounted.
+  - Fix: a message is not offered when something unprompted came after the turn began.
+- Finding 9: the car played old quick lines.
+  - Fix: they expire and give way to speech. The car's own program must be updated for it.
+- Finding 10: Stop could miss a message that was just offered.
+  - Fix: the target is written down before the offer is sent.
+- Finding 11: a quick line could play into the open microphone.
+  - Fix: the page looks at the microphone again after it decoded the sound.
+- Finding 12: after a reconnect the page said "send it again" about a message the running turn may have read.
+  - Fix: it says "maybe read", then "answered below" or "not answered".
+- Finding 13: a late message could hide that the first one had no answer yet.
+  - Fix: at an empty end, or a tool call that never ran, the mailbox closes and nothing is taken from it.
+- Finding 14: a finished answer was dropped when the process was killed while Orion wrote to a late message.
+  - Fix: the governor delivers it and does not run the turn again.
+- Finding 15: a message that was taken back could still be read by a later attempt.
+  - Fix: taking back also looks in a closed mailbox.
+- Finding 16: a turn that had the message and was over counted as "not read".
+  - Fix: Hub waits for that turn's reply before it says so.
+- Finding 17: a CLI that hung after its result turned an error line into an answer.
+  - Fix: the error check runs there too.
+- Finding 18: when Orion wrote nothing at all, the late message was still taken. Claude Code leaves the field out then; the test had used an empty text.
+  - Fix: a missing field counts as no answer. After a hold, so does the text from before the hold, which Claude Code hands over again.
+  - Evidence: run with the real Claude Code 2.1.358 and this hook against a fake model.
+- Finding 19: the turn-end review made the first answer cover a late message that got no answer.
+  - Fix: no review is asked for then, and the motor drops one that comes anyway. The late message gets its own turn.
+- Finding 20: a message could be called "maybe read" by a turn that was already over.
+  - Fix: only the turn that runs now counts.
+- Finding 21: the page said "not answered: send it again" while Hub still had the message waiting on the old connection.
+  - Fix: Hub says which ones wait, and the page says "not answered yet".
+- Finding 22: when the governor's answer got lost, Hub forgot that the turn may have the message.
+  - Fix: it counts as offered until the turn's reply says otherwise.
+- Finding 23: her Stop during a late answer still delivered the first answer. The review had left this open.
+  - Fix: her Stop ends the whole turn, like every other stopped one.
+- Evidence: each new test for findings 1 to 23 that runs in Python and could load on the old code failed there. For finding 11 the browser check fails without the fix. The new mailbox and governor tests of the first eleven do not load on the old code, and most of Hub's `test_interjections.py` fails there on a new parameter, so those prove less.
 
 ## Restart required
 

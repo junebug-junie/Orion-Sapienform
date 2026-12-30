@@ -114,6 +114,8 @@ async def offer(message: LaneMessage, words: str, *, lane_of: Callable[[LaneMess
                     held.discard(chat_id)
                 # A turn that had it and is over (not_started) may have read it: its reply, still on its way, says so.
                 message.asked_to = chat_id if chat_id in held else None
+            else:
+                held.add(chat_id)    # the answer got lost, so it may be in there
             if message.stopped or message.closed:    # Stop came, or the page went, while this was on its way
                 await withdraw(message, bus=bus, settings=settings)
                 return

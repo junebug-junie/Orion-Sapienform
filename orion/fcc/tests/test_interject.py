@@ -1,6 +1,7 @@
 """A message Juniper sends during a turn is read once by that turn, or refused. Never both, never neither."""
 from __future__ import annotations
 
+import itertools
 import json
 
 import pytest
@@ -28,8 +29,13 @@ def step(root, capsys, **event):
     return json.loads(out)["hookSpecificOutput"]["additionalContext"] if out else ""
 
 
+_stops = itertools.count(1)
+
+
 def stop(root, capsys, **event):
-    stop_hook.main(json.dumps(event), ["--state-dir", str(root)])
+    """``last_assistant_message=None``: the CLI leaves the field out, as it does when Orion wrote nothing."""
+    event = {"last_assistant_message": f"An answer, number {next(_stops)}.", **event}
+    stop_hook.main(json.dumps({k: v for k, v in event.items() if v is not None}), ["--state-dir", str(root)])
     out = capsys.readouterr().out
     return json.loads(out) if out else None
 
@@ -185,12 +191,26 @@ def test_every_turn_hears_her_beside_the_map_reminder(monkeypatch, reminder):
                      "PostToolUseFailure": ["interject.py"]}
 
 
-@pytest.mark.parametrize("last", ["", "Let me check.\n<tool_call>\n<function=Bash>\n</function>\n</tool_call>"])
+@pytest.mark.parametrize("last", [None, "", "Let me check.\n<tool_call>\n<function=Bash>\n</function>\n</tool_call>"])
 def test_a_late_message_does_not_hide_that_her_first_one_has_no_answer(root, capsys, last):
     """Orion would answer the late one, and the turn would count as finished."""
     mailbox.put(CHAT, message(1), root=root)
     assert stop(root, capsys, last_assistant_message=last) is None
     assert mailbox.status(CHAT, "m1", root=root) == "closed", "unread: it gets its own turn"
+
+
+@pytest.mark.parametrize("last", [None, "First answer.", "<tool_call>\n<function=Bash>\n</function>\n</tool_call>"])
+def test_a_late_message_that_got_no_answer_is_not_covered_by_the_review(root, capsys, last):
+    """Without an answer the CLI leaves the field out, or hands over the text from before the hold (probed on 2.1.358)."""
+    stop_hook.write_turn_record(stop_hook.build_turn_record(
+        correlation_id=TURN, turn_kind="chat", juniper_text="invented", budget_sec=600, cwd=None, shared_checkout=False), root=root)
+    mailbox.put(CHAT, message(1), root=root)
+    assert stop(root, capsys, last_assistant_message="First answer.")["reason"].startswith(mailbox.LATE_MARKER)
+    mailbox.put(CHAT, message(2), root=root)
+    assert stop(root, capsys, stop_hook_active=True, last_assistant_message=last) is None
+    assert mailbox.status(CHAT, "m2", root=root) == "closed"
+    assert json.loads((root / stop_hook.DECISIONS_FILE).read_text().splitlines()[-1])["skipped"] == "late_message_unanswered"
+    assert mailbox.settle(TURN, CHAT, mailbox.BEFORE_THE_HOLD, root=root) == [], "both get a turn of their own"
 
 
 def test_what_is_taken_back_from_a_closed_mailbox_is_not_read_by_a_later_attempt(root):

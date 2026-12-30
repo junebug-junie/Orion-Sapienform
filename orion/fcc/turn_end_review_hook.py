@@ -614,6 +614,9 @@ def decide(
     second_stop = bool(record.block or (hook_input.get("stop_hook_active") and not held_for_juniper(env, root)))
     if not second_stop and record.turn_kind not in REVIEWED_KINDS:
         return None, {**line, "skipped": "kind"}   # before the transcript read: other kinds can be large
+    if not second_stop and held_for_juniper(env, root) and not came_to_an_end(hook_input, env, root):
+        # A review would keep the answer from before the hold, and the late message would count as answered by it.
+        return None, {**line, "skipped": "late_message_unanswered"}
     entries = read_transcript(hook_input.get("transcript_path"))
 
     if second_stop:
@@ -732,22 +735,27 @@ def held_for_juniper(env: dict, root: Path) -> bool:
     return bool(chat_id) and interject.was_late(chat_id, root=root)
 
 
-def came_to_an_end(hook_input: dict) -> bool:
-    """False when what Orion wrote last is no answer: nothing at all, or a tool call that came out as text and never ran."""
-    last = hook_input.get("last_assistant_message")
-    return last is None or bool(str(last).strip()) and not str(last).rstrip().endswith("</tool_call>")
+def came_to_an_end(hook_input: dict, env: dict, root: Path) -> bool:
+    """False when what Orion wrote last is no answer: nothing at all, or a tool call that came out as text and never ran.
+    Claude Code (probed on 2.1.358) says "nothing" in two ways: it leaves the field out, or, after a hold, it hands over the
+    text from before the hold once more."""
+    last = str(hook_input.get("last_assistant_message") or "").strip()
+    if not last or last.endswith("</tool_call>"):
+        return False
+    chat_id = interject.chat_of_turn(env, root=root)
+    return not (chat_id and interject.said_at_the_hold(chat_id, last, root=root))
 
 
-def hold_for_juniper(env: dict, root: Path, *, now: float, finished: bool = True) -> dict | None:
+def hold_for_juniper(hook_input: dict, env: dict, root: Path, *, now: float) -> dict | None:
     """She spoke since the last step: Orion reads it before the turn ends. With nothing to read the mailbox closes, so
-    what she says from here on runs as its own turn (orion/fcc/interject.py). So it does when her first message has no
-    answer yet (``finished``): the motor deals with that, and an answer to the late one would hide it."""
+    what she says from here on runs as its own turn (orion/fcc/interject.py). So it does when the message before has no
+    answer yet (``came_to_an_end``): the motor deals with that, and an answer to the late one would hide it."""
     chat_id = interject.chat_of_turn(env, root=root)
     if not chat_id:
         return None
     _budget, deadline = turn_clock(env)
-    if finished and (deadline is None or deadline - now >= MIN_SEC_FOR_A_LATE_MESSAGE):
-        messages = interject.take(chat_id, root=root, late=True)
+    if came_to_an_end(hook_input, env, root) and (deadline is None or deadline - now >= MIN_SEC_FOR_A_LATE_MESSAGE):
+        messages = interject.take(chat_id, root=root, late=True, said=str(hook_input["last_assistant_message"]))
         if messages:
             return {"decision": "block", "reason": interject.late_words(messages)}
     interject.close(chat_id, root=root)
@@ -761,8 +769,7 @@ def main(stdin_text: str | None = None, argv: list[str] | None = None) -> int:
     raw = sys.stdin.read() if stdin_text is None else stdin_text
     try:
         event = json.loads(raw or "{}")
-        held = hold_for_juniper(dict(os.environ), root, now=time.time(),
-                                finished=came_to_an_end(event if isinstance(event, dict) else {}))
+        held = hold_for_juniper(event if isinstance(event, dict) else {}, dict(os.environ), root, now=time.time())
     except Exception as exc:  # noqa: BLE001 -- as below
         sys.stderr.write(f"interject at stop: {type(exc).__name__}\n")
         held = None

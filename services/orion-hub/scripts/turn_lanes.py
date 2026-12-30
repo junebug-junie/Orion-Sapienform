@@ -169,10 +169,16 @@ class ConnectionLanes:
                 if m.history_item is not None and m.history_item.get(STILL_ANSWERING_KEY) and m.data.get("session_id") == session_id]
 
     def maybe_read(self, session_id: Any) -> List[Dict[str, Any]]:
-        """Her messages in this thread that a running turn was offered and may have read: that turn's reply says so."""
-        return [{"client_turn_id": m.client_turn_id, "correlation_id": m.turn_id, "running": m.asked_to}
-                for lane in self.lanes.values() for m in [*lane.waiting, *lane.gone]
-                if m.asked_to and not m.answered_in and m.data.get("session_id") == session_id]
+        """Her messages in this thread that a running turn was offered and may have read: that turn's reply says so.
+        ``waiting``: Hub has not seen yet that its page went, so it can still get a turn of its own."""
+        return [{"client_turn_id": m.client_turn_id, "correlation_id": m.turn_id, "running": m.asked_to, "waiting": waits}
+                for lane in self.lanes.values() for messages, waits in ((lane.waiting, True), (lane.gone, False)) for m in messages
+                if self._running_may_answer(lane, m) and not m.answered_in and m.data.get("session_id") == session_id]
+
+    @staticmethod
+    def _running_may_answer(lane: Lane, message: LaneMessage) -> bool:
+        """The turn it was offered to is the one that runs. Of one that is over, everybody knows what it answered."""
+        return bool(message.asked_to and lane.current is not None and lane.current.correlation_id == message.asked_to)
 
     @staticmethod
     def _stop_writing_out(message: LaneMessage) -> None:
@@ -335,7 +341,7 @@ class ConnectionLanes:
                 continue    # its run goes on without this page
             message.closed = True  # its words may still be on their way: nothing is to be confirmed now
             self._stop_writing_out(message)
-            if running_may_answer and message.asked_to and lane.current is not None:
+            if running_may_answer and self._running_may_answer(lane, message):
                 lane.gone.append(message)
             else:
                 self._tell_dropped(message)

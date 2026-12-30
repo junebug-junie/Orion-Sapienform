@@ -2470,6 +2470,13 @@ async def _drive_fcc_turn(
                 said_before, accumulated = interject.join_answers(said_before, accumulated), ""
                 logger.info("interject_late_seen corr=%s answer_chars=%s", correlation_id, len(said_before))
             if ptype == "user" and turn_end_review.is_review_feedback(parsed):
+                if said_before and no_answer(accumulated):
+                    # The review would keep the first answer, and the late message would count as answered by it.
+                    io.kill()
+                    yield late_message_cut("no answer to it when the review began", _stamp_continuation({
+                        "fcc_served_model": served_model, "fcc_compactions": compactions,
+                        "fcc_degenerate_compactions": degenerate_compactions, "fcc_result_seen": False}))
+                    return
                 said_before, accumulated = "", interject.join_answers(said_before, accumulated)
                 pre_block_answer = accumulated
                 if review_deadline is None:
@@ -2602,7 +2609,8 @@ async def _drive_fcc_turn(
         "fcc_first_event_ms": first_event_ms,
     })
 
-    if said_before and (exit_code != 0 or no_answer(accumulated)):
+    # Her Stop ends all of it: that turn goes the way of every stopped one.
+    if said_before and cancel_reason != "user_stop" and (exit_code != 0 or no_answer(accumulated)):
         # Looked at on its own: under the first answer an error line would pass every check below, and be Orion's words.
         if cancel_reason is not None:
             metadata["cancel_reason"] = cancel_reason

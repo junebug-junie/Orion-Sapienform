@@ -177,6 +177,7 @@ async def test_when_the_page_goes_she_is_told_only_what_nobody_answers(given_bac
                             on_drop=lambda m: dropped.append(m.turn_id), take_back=take_back)
     lanes.submit("chat", {})
     await asyncio.sleep(0.01)
+    lanes.lanes["chat"].current.correlation_id = "first"
     second = lanes.submit("chat", {})
     second.turn_id, second.asked_to = "second", "first"
     closing = asyncio.create_task(lanes.close())
@@ -215,3 +216,58 @@ async def test_a_turn_that_had_it_and_is_over_may_have_read_it(world, had_it, as
     await _until(lambda: len(world.asked) >= 4)
     assert (second.asked_to, second.offered_to) == (asked_to, None)
     task.cancel()
+
+
+@pytest.mark.asyncio
+async def test_a_put_whose_answer_was_lost_may_have_been_read(world, monkeypatch):
+    replies = [None, HarnessRunInterjectResultV1(chat_correlation_id="first", message_id="second", accepted=False,
+                                                 reason="not_started")]
+    asked = []
+
+    async def ask(_bus, _settings, request):
+        asked.append(request)
+        return replies.pop(0) if len(replies) > 1 else replies[0]
+
+    monkeypatch.setattr(interjections, "_ask", ask)
+    second = _message("second")
+    world.lane.waiting.append(second)
+    task = world.offer(second)
+    await _until(lambda: len(asked) >= 4)
+    assert (second.asked_to, second.offered_to) == ("first", None)
+    task.cancel()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("running, maybe", [("first", True), ("next", False)])
+async def test_only_the_turn_that_runs_may_still_have_read_it(running, maybe):
+    """"next" began after the turn that was offered the message ended without naming it: nobody answers it any more."""
+    from scripts.turn_lanes import ConnectionLanes
+
+    dropped, end = [], asyncio.Event()
+
+    async def run_lane(lane):
+        async for _message_ in lanes.messages(lane):
+            await end.wait()
+
+    async def nothing(*_a):
+        return None
+
+    async def not_given_back(_message):
+        return False
+
+    lanes = ConnectionLanes(run_lane=run_lane, send=nothing, on_crash=nothing, on_idle=lambda: None,
+                            on_drop=lambda m: dropped.append(m.turn_id), take_back=not_given_back)
+    lanes.submit("chat", {"session_id": "s"})
+    await asyncio.sleep(0.01)
+    lanes.lanes["chat"].current.correlation_id = running
+    second = lanes.submit("chat", {"session_id": "s", "client_turn_id": "c2"})
+    second.turn_id, second.asked_to = "second", "first"
+    item = {"client_turn_id": "c2", "correlation_id": "second", "running": "first"}
+    assert lanes.maybe_read("s") == ([{**item, "waiting": True}] if maybe else [])
+    closing = asyncio.create_task(lanes.close())
+    await asyncio.sleep(0.01)
+    assert lanes.maybe_read("s") == ([{**item, "waiting": False}] if maybe else [])
+    assert dropped == ([] if maybe else ["second"])
+    end.set()
+    await asyncio.wait_for(closing, 1)
+    assert dropped == ["second"]

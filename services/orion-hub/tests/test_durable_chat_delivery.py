@@ -1017,7 +1017,8 @@ def test_a_page_that_reconnects_hears_which_waiting_message_may_have_been_read(d
         async with _tab(chat_id) as back:
             (frame,) = [f for f in back.frames if f.get("kind") == "turns_resumed"]
             assert [t["correlation_id"] for t in frame["turns"]] == [chat_id]
-            assert frame["maybe_read"] == [{"client_turn_id": "second", "correlation_id": second.turn_id, "running": chat_id}]
+            assert frame["maybe_read"] == [{"client_turn_id": "second", "correlation_id": second.turn_id, "running": chat_id,
+                                            "waiting": False}]
             await world.attempt(1, FINAL)
             await _until(lambda: _ended(back) == [(chat_id, False)])
         async with _tab(session="sid-other") as stranger:

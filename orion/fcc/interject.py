@@ -177,8 +177,8 @@ def answered_messages(turn_id: str, chat_id: str, *, root: Optional[Path] = None
 
 def _read_before_the_hold(box: Path) -> set[str]:
     try:
-        return {str(i) for i in json.loads((box / "late").read_text(encoding="utf-8"))}
-    except (OSError, ValueError, TypeError):
+        return {str(i) for i in json.loads((box / "late").read_text(encoding="utf-8"))["read"]}
+    except (OSError, ValueError, TypeError, KeyError):
         return set()
 
 
@@ -281,8 +281,9 @@ def said_during_turn(turn_id: str, *, root: Optional[Path] = None) -> list[str]:
     return list(words.values())
 
 
-def take(chat_id: str, *, root: Optional[Path] = None, late: bool = False) -> list[dict[str, Any]]:
-    """What she said since the last step. Each message is given out once."""
+def take(chat_id: str, *, root: Optional[Path] = None, late: bool = False, said: str = "") -> list[dict[str, Any]]:
+    """What she said since the last step. Each message is given out once. ``late``: the turn wanted to end, after Orion
+    wrote ``said``."""
     box = _chat_dir(chat_id, root)
     out: list[dict[str, Any]] = []
     before = [str(m.get("id")) for m in taken_messages(chat_id, root=root)] if late else []
@@ -295,7 +296,7 @@ def take(chat_id: str, *, root: Optional[Path] = None, late: bool = False) -> li
         out.append(message)
     if late and out:
         try:    # the answer Orion just wrote is to these, and not to what holds the turn now
-            _write(box / "late", json.dumps(before))
+            _write(box / "late", json.dumps({"read": before, "said": _mark(said)}))
         except OSError:
             pass
     return out
@@ -307,6 +308,21 @@ def was_late(chat_id: str, *, root: Optional[Path] = None) -> bool:
         return (_chat_dir(chat_id, root) / "late").exists()
     except ValueError:
         return False
+
+
+def said_at_the_hold(chat_id: str, text: str, *, root: Optional[Path] = None) -> bool:
+    """``text`` is what Orion had written when the turn was held. The CLI hands a Stop hook that one again when they wrote
+    nothing after it."""
+    try:
+        return json.loads((_chat_dir(chat_id, root) / "late").read_text(encoding="utf-8"))["said"] == _mark(text)
+    except (OSError, ValueError, TypeError, KeyError):
+        return False
+
+
+def _mark(text: str) -> str:
+    import hashlib    # here: this file starts once for every step of a turn
+
+    return hashlib.sha256(text.strip().encode("utf-8", "replace")).hexdigest()
 
 
 def join_answers(first: Optional[str], second: Optional[str]) -> str:

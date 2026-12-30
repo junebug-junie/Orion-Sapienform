@@ -467,21 +467,21 @@ def run(p, engine: str) -> list:
     close(third, "corr-q3")
 
     # 15
-    fifth, sixth, seventh = typed("Fifth question"), typed("Sixth question"), typed("Seventh question")
+    fifth, sixth, seventh, eighth = (typed(f"{n} question") for n in ("Fifth", "Sixth", "Seventh", "Eighth"))
     frame({"kind": "turn_started", "correlation_id": "corr-q5", "client_turn_id": fifth["client_turn_id"], "mode": "orion"})
     page.wait_for_timeout(100)
-    maybe_read += [{"client_turn_id": t["client_turn_id"], "correlation_id": c, "running": "corr-q5"}
-                   for t, c in ((sixth, "corr-q6"), (seventh, "corr-q7"))]
+    maybe_read += [{"client_turn_id": t["client_turn_id"], "correlation_id": c, "running": "corr-q5", "waiting": w}
+                   for t, c, w in ((sixth, "corr-q6", False), (seventh, "corr-q7", False), (eighth, "corr-q8", True))]
     count = len(sockets)
     sockets[-1].close()
     until(lambda: len(sockets) > count, 6)
     until(lambda: "maybe read" in clock("Sixth question"))
-    check([clock(f"{n} question").split(" · ")[-1] for n in ("Sixth", "Seventh")] == ["maybe read"] * 2, "it is not called lost")
+    check([clock(f"{n} question").split(" · ")[-1] for n in ("Sixth", "Seventh", "Eighth")] == ["maybe read"] * 3, "it is not called lost")
     frame({"type": "final", "correlation_id": "corr-q5", "llm_response": "Five and six.", "mode": "orion",
            "interjections": [{"id": "corr-q6", "text": "Sixth question"}]})
     close(fifth, "corr-q5")
-    ends = [clock(f"{n} question").split(" · ")[-1] for n in ("Sixth", "Seventh")]
-    check(ends == ["answered below", "not answered"], f"the reply says which was read {ends}")
+    ends = [clock(f"{n} question").split(" · ")[-1] for n in ("Sixth", "Seventh", "Eighth")]
+    check(ends == ["answered below", "not answered", "not answered yet"], f"the reply says which was read {ends}")
     check(not errors, f"no page errors {errors}")
     browser.close()
     return failures

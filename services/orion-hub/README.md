@@ -2860,7 +2860,11 @@ every clip, and `{"kind": "tts_finished"}` when no more clips will come, also af
 - A message she sends in the same thread while her turn runs is offered to that turn (`HUB_INTERJECT_ENABLED`). The final
   frame names the ones Orion read, in `interjections`; those get no turn of their own and end with `answered_in`. Any other
   runs as its own turn. Both messages are saved in one row, under each other, and as two lines in the message log.
-  A message with pictures, from another connection or in another mode waits for its own turn.
+  A message with pictures, over 8000 characters, from another connection or in another mode waits for its own turn. So does
+  one sent after Orion wrote something unprompted during the turn.
+- When the page drops, Hub takes offered messages back. One it could not take back is reported on reconnect in `maybe_read`
+  of `turns_resumed`: the page says "maybe read", then "answered below" or "not answered" when the turn ends. When Hub had not
+  seen the old connection go (`waiting`), it says "not answered yet": the message can still get its own turn there.
 - Off switches: `HUB_QUICK_ACK_ENABLED` (also ends the mutters) and `HUB_INTERJECT_ENABLED`.
 
   ```bash

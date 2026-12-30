@@ -3382,7 +3382,7 @@ document.addEventListener("DOMContentLoaded", () => {
   const turnsOnPage = new Set();    // lost turns whose words are on this page already
   const unansweredShown = new Set();
   const turnsLost = new Map();    // turns given up with a socket, by the page's own id
-  const turnsMaybeRead = new Map();    // turn -> the message whose running turn may have read it
+  const turnsMaybeRead = new Map();    // turn -> { running: the message whose turn may have read it, waiting: Hub may still run it }
   function showUnansweredVoice(messages) {
     const items = messages || [];
     items.filter((item) => !unansweredShown.has(item.id)).forEach((item) => {
@@ -3441,7 +3441,7 @@ document.addEventListener("DOMContentLoaded", () => {
       if (!turn) return;
       const back = (items || []).some((other) => other.correlation_id === item.running);
       ackedTurns.set(item.correlation_id, turn);
-      if (back) turnsMaybeRead.set(turn, item.running);
+      if (back) turnsMaybeRead.set(turn, item);
       noteOnClock(turn, back ? 'maybe read' : 'connection lost', back
         ? 'The connection dropped while this waited. Orion may have read it while working on your message before it. The reply to that one tells: wait for it before you send this again.'
         : 'The connection dropped. Orion may have read this while working on your message before it. That reply is saved, but it will not show up here.');
@@ -13397,10 +13397,12 @@ document.addEventListener("DOMContentLoaded", () => {
 
   // The turn that may have read them is over, and its reply did not name them.
   function noteNotRead(running) {
-    turnsMaybeRead.forEach((id, turn) => {
-      if (id !== running) return;
+    turnsMaybeRead.forEach((item, turn) => {
+      if (item.running !== running) return;
       turnsMaybeRead.delete(turn);
-      noteOnClock(turn, 'not answered', 'The connection dropped before Orion read this. It was not answered: send it again.');
+      // Hub had not seen the old connection go: this can have its own turn there, and no frame of it comes to this page.
+      if (item.waiting) noteOnClock(turn, 'not answered yet', 'That reply does not answer this. Orion may still answer it on its own, and that reply will not show up here. Reload the page in a few minutes to look, before you send it again.');
+      else noteOnClock(turn, 'not answered', 'The connection dropped before Orion read this. It was not answered: send it again.');
     });
   }
 

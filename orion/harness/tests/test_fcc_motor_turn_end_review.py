@@ -218,3 +218,26 @@ def test_a_cli_that_hangs_after_its_result_does_not_make_an_error_line_an_answer
         assert final["llm_response"] == ANSWER + "\n\n" + said and final["error_code"] == "fcc_stream_stalled"
     else:
         assert (final["llm_response"], final["error_code"]) == (ANSWER, interject.LATE_CUT_ERROR_CODE)
+
+
+@pytest.mark.parametrize("tail", [[], ["<tool_call>\n<function=Bash>\n</function>\n</tool_call>"]])
+def test_a_review_does_not_make_the_first_answer_cover_a_late_message(monkeypatch, tail):
+    lines = [_assistant(ANSWER), _feedback(LATE), *[_assistant(t) for t in tail], _feedback(PUSH),
+             _assistant(KEEP_ANSWER_TOKEN), _result(KEEP_ANSWER_TOKEN)]
+    final = _final(asyncio.run(_frames(monkeypatch, lines)))
+    assert (final["llm_response"], final["error_code"]) == (ANSWER, interject.LATE_CUT_ERROR_CODE)
+
+
+def test_a_review_after_both_answers_keeps_both(monkeypatch):
+    lines = [_assistant(ANSWER), _feedback(LATE), _assistant("And blue too."), _feedback(PUSH),
+             _assistant(KEEP_ANSWER_TOKEN), _result(KEEP_ANSWER_TOKEN)]
+    final = _final(asyncio.run(_frames(monkeypatch, lines)))
+    assert (final["type"], final["llm_response"]) == ("final", ANSWER + "\n\nAnd blue too.")
+
+
+@pytest.mark.parametrize("reason, code", [("user_stop", "fcc_nonzero_exit"), ("governor_restart", interject.LATE_CUT_ERROR_CODE)])
+def test_her_stop_during_a_late_answer_ends_the_whole_turn(monkeypatch, reason, code):
+    monkeypatch.setattr(motor, "_take_cancel_reason", lambda _corr: reason)
+    lines = [_assistant(ANSWER), _feedback(LATE), _assistant("Let me look at")]
+    final = _final(asyncio.run(_frames(monkeypatch, lines, returncode=-9)))
+    assert (final["error_code"], final["metadata"]["cancel_reason"]) == (code, reason)

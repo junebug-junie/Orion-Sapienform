@@ -23,10 +23,12 @@ def _batch_delete_sql(table: str, id_column: str) -> Any:
     # input -- an f-string here is not a SQL-injection surface.
     #
     # Rows are deleted by their address (ctid), not by looking each id up again. The ids are
-    # random, so a second lookup reads about one cold page of the id index per row. Measured
-    # live 2026-12-30 on 1,000 rows of grammar_events whose own pages were already in memory:
-    # 6.3 s and 12.4 s through the id index, against a 10 s statement timeout, and 5 ms through
-    # the created_at index. An address is safe here because it is read and used in one statement.
+    # random, so a second lookup reads about one cold page of the id index per row. Timed live
+    # 2026-12-30 as SELECTs, never as a delete, on 1,000 rows of grammar_events whose own pages
+    # were already in memory: finding them by created_at took 5 ms; finding the same rows again
+    # by id took 6.3 s and 12.4 s, against a 10 s statement timeout. A row page that is not in
+    # memory still has to be read either way. An address is safe here because it is read and
+    # used in one statement.
     return text(
         f"""
         DELETE FROM {table}

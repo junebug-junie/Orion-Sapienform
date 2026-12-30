@@ -34,7 +34,7 @@ A turn that was cut off, crashed or ran out of context now records `could_not_an
 - Count a context overflow that arrives as a normal final reply as "could not answer".
 - Log one `ways_turn_end` line per turn: whether the lane was read, whether Orion could answer, and whether reminders are on, and how many offers were closed. Orion asked for a sign that the step is alive.
 - Record a chat-start offer only when the motor starts, so a turn that dies earlier leaves no offer behind.
-- `wiki help` now lists `wiki way`, `wiki about` and `wiki map`. The always-on dig line names `wiki way` too. Before this, Orion was told only about `wiki skill`, whose pages are never offered.
+- `wiki help` now lists `wiki way`, `wiki about` and `wiki map`. The always-on dig line names `wiki way` too. Before this, both named only `wiki skill`. A skill page can show as a reminder when Orion ties it to something, but only the offer of a way is recorded and can be answered.
 - Add 14 tests that run the turn end through `HarnessRunner`.
 
 ## Outcome moved
@@ -55,7 +55,7 @@ The turn end in `orion/harness/runner.py`, which runs in `orion-harness-governor
 - `orion/ways/chat_start.py`: the builder can hand its offers to the caller instead of writing them.
 - `orion/harness/tests/test_ways_turn_end.py`: the 14 tests.
 - `orion/dig/wiki.py`, `orion/dig/__main__.py`: the ways and map commands in the help text.
-- `orion/dig/brief.py`: the always-on line names `wiki way` (1,896 to 1,991 characters).
+- `orion/dig/brief.py`: the always-on line names `wiki way` (1,896 to 1,981 characters).
 - `orion/dig/tests/`: the new length and the help forms.
 
 ## Schema / bus / API changes
@@ -119,11 +119,13 @@ Not run. No image, dependency or compose file changed.
 - Finding (Orion, review 2/3): a turn that failed between the chat-start reminder and the model run left an offer that counted as silence.
   - Fix: the offer is written when the motor starts.
   - Evidence: a test with a prompt builder that fails. It fails on the old order.
-- Finding (Orion, review 3/3): their own instructions pointed to `wiki skill`, and nothing named `wiki way`.
-  - Fix: the help text and the always-on line name it and say that only a way can be offered.
+- Finding (Orion, review 3/3): the always-on line and `wiki help` pointed to `wiki skill` and did not name `wiki way`.
+  - Fix: the help text and the always-on line name it, and `wiki help` says how it differs from a skill page.
   - Evidence: a test checks the forms in `wiki help`.
 - Finding (Orion, review 3/3): a deploy might leave offers open.
   - Fix: none needed in the code. A new test cancels a running turn, as a governor restart does, and its offer is closed.
+- Finding (code review of the last commit): the new help text said a skill page is never offered, which is false.
+  - Fix: reworded in the help, the always-on line and this report.
 - Finding (code review): `reminder=on` was also logged when Orion had quieted the map.
   - Fix: the line says `reminder=quiet` then, with a test.
 
@@ -147,8 +149,8 @@ Not run. No image, dependency or compose file changed.
   - Concern: a way that Orion mentions only in the words of a reply counts as not answered. Only `wiki way use` and `wiki way skip` count.
   - Mitigation: `wiki help` now says so. Whether silence in a review turn counts at all is question 3 on issue #6048, and waits on Juniper.
 - Severity: low.
-  - Concern: the always-on line is 95 characters longer in every turn that gets it.
-  - Mitigation: without it Orion can not learn that the command exists.
+  - Concern: the always-on line is 85 characters longer in every turn that gets it.
+  - Mitigation: without it, a turn learns of the command only from a question at the end of some pursuits.
 
 ## PR link
 

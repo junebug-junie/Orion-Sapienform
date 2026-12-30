@@ -7,7 +7,6 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-from contextlib import suppress
 from dataclasses import asdict
 from datetime import datetime, timedelta, timezone
 from typing import Any, Awaitable, Callable, NamedTuple, Optional
@@ -102,30 +101,28 @@ async def say_yes(pool: Any, test_id: str) -> bool:
 async def draw_start(pool: Any, run_id: str, facts: RunFacts, *, pinned: bool = False, now: Optional[datetime] = None) -> Draw:
     """What this run draws. The draw is stored before it is returned. ``pinned``: its list would have shown a question of never_touch.py.
 
-    Any failure, and a wait of more than WAIT_SEC, gives a usual run. It leaves no record, except when the connection is lost while the
-    record is being stored: then nobody knows, and the answer counts a run that had its feed all the same. The same run asked twice gets its
+    Any failure, and a wait of more than WAIT_SEC, gives a usual run. It leaves no record, except when the connection is lost or
+    too slow while the record is being stored: then nobody knows, and the answer counts a run that had its feed all the same. The same run asked twice gets its
     first draw, until its test is stopped: from then on nothing is left out."""
+    drawn = USUAL
     try:
         conn = await pool.acquire(timeout=WAIT_SEC)
         try:
             tx = conn.transaction()
-            try:
-                async with asyncio.timeout(WAIT_SEC):
-                    await tx.start()
-                    drawn = await _draw(conn, run_id, facts, pinned, now or datetime.now(timezone.utc))
-            except BaseException:
-                with suppress(Exception):
-                    await asyncio.wait_for(tx.rollback(), WAIT_SEC)
-                raise
+            async with asyncio.timeout(WAIT_SEC):
+                await tx.start()
+                found = await _draw(conn, run_id, facts, pinned, now or datetime.now(timezone.utc))
             await asyncio.wait_for(tx.commit(), WAIT_SEC)
-            return drawn
+            drawn = found       # stored: from here on it holds, however slowly the connection goes back
         finally:
-            with suppress(Exception):       # what is stored holds, however slowly the connection goes back
-                await pool.release(conn, timeout=WAIT_SEC)
-    except Exception as exc:  # noqa: BLE001 -- a test must never cost Orion a run
+            await pool.release(conn, timeout=WAIT_SEC)      # also undoes what was not stored
+    except (Exception, asyncio.CancelledError) as exc:  # noqa: BLE001 -- a test must never cost Orion a run
+        task = asyncio.current_task()
+        if task is not None and task.cancelling():
+            raise asyncio.CancelledError from exc       # the run itself was stopped. asyncpg also raises this when its connection hangs
         # No run id and no draw here: Orion can read the logs.
         logger.warning("orion_self_test_draw_failed %s", type(exc).__name__)
-        return USUAL
+    return drawn
 
 
 async def _draw(conn: Any, run_id: str, facts: RunFacts, pinned: bool, now: datetime) -> Draw:

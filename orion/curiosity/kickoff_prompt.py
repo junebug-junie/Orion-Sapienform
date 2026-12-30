@@ -1644,7 +1644,7 @@ def build_kickoff_prompt(
 ) -> str:
     """Assemble the whole invitation.
 
-    ``self_test_answer``: the answer to a test on Orion's own mind, in the first run after it (Hub self_test_desk). Lines, or nothing.
+    ``self_test_answer``: the answer to a test on Orion's own mind, until one run has finished with it (Hub self_test_desk). Lines, or nothing.
 
     ``shown`` (orion.curiosity.shown.RunShown): what Orion set to short or off for the start of their own runs, and the
     section that says so. None (nothing ever changed, the switch off, or unreadable) is the usual prompt.

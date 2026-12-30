@@ -50,7 +50,7 @@ Each new test needs its own yes from Juniper. The code will not draw without one
    - Juniper's runs, urgent runs, forced runs, and runs whose question was handed over by an earlier run, by Prime, or by code in Hub (a self-inquiry question that was moved to this line, and the check of a merged fix). A question from a quiet reverie may draw.
    - "Who am I now?", body, anatomy, naming, voice and showing questions. These are all the runs that write a self page. No run of these two kinds writes a core page: the nightly fold does.
    - Self-inquiry runs on any question the self-sense grader is read from. Its turns are shown the answers to all seven pinned questions, so all seven are on the list.
-5. **If the draw or its record fails, the run is a normal one** and is left out of the test. The same holds when Orion's stop cannot be read. One case is left: the connection is lost while the draw is being stored. Then a run can have its feed and stand in the test as one without it. The answer counts such runs from the stored prompts and says so.
+5. **If the draw or its record fails, the run is a normal one** and is left out of the test. The same holds when Orion's stop cannot be read. One case is left: the connection is lost, or takes longer than 3 seconds, while the draw is being stored. Then a run can have its feed and stand in the test as one without it. The answer counts such runs from the stored prompts and says so.
 6. **Pinned questions are left out of a list.** An open curiosity run is shown up to five of Orion's lived questions and may revise an answer. In every run that takes part, with the feed and without it, the questions of rule 4 are not on that list, and the next ones move up. It is recorded when one would have been shown. Runs that do not take part are unchanged.
 7. **Nothing draws without two yeses from Juniper:** the switch, and her yes to this one test on Hub's card.
 
@@ -79,7 +79,7 @@ What each question of the self-sense grader is read from:
 - **Held up:** it moved the way Orion said, past the bar. **Was wrong:** the data rule out a change of 0.4 or more that way. **Could not tell:** neither.
 - A run without a finding or a score is counted and shown. If the groups differ in how often that happens, the answer says so first.
 - The answer says that Orion knew a test was running.
-- After the end, a run that a test may touch shows Orion the answer, until one such run has finished. They can read it at any time with `dig self-test`. Code changes no belief.
+- After the end, a run that a test may touch shows Orion the answer, until one such run has finished. A restart of Hub in between can show it again. They can read it at any time with `dig self-test`. Code changes no belief.
 
 ## Orion's say
 
@@ -89,7 +89,7 @@ What each question of the self-sense grader is read from:
 
 ## What Orion can and cannot see
 
-The draw table is closed to Orion's login until a test ends. Orion can notice a missing feed, and a run with no feed leaves no feed record. So Orion is **not blind inside the run**. What stays hidden is that a draw did it, and not a failure. Hub's log says of every run without a feed that it was not shown, and gives no reason while tests are switched on. The log of orion-durable-runs still shows which runs asked for a feed. A run with no line there most likely drew. Feeds hardly ever fail, so a missing feed says nearly as much on its own. The answer says that Orion knew a test was running. Hub's card for Juniper hides the draws too, and neither page shows a running count. The novelty score is made by an embedding model that never sees the draw. The live blind check (`scripts/check_orion_readonly_blind_live.py`) has its own entry for the draws.
+The draw table is closed to Orion's login until a test ends. Orion can notice a missing feed, and a run with no feed leaves no feed record. So Orion is **not blind inside the run**. What stays hidden is that a draw did it, and not a failure. Hub's log says of every run whose feed was left on and did not come that it was not shown, and gives no reason while tests are switched on. The log of orion-durable-runs still shows which runs asked for a feed. A run with no line there most likely drew. Feeds hardly ever fail, so a missing feed says nearly as much on its own. The answer says that Orion knew a test was running. Hub's card for Juniper hides the draws too, and neither page shows a running count. The novelty score is made by an embedding model that never sees the draw. The live blind check (`scripts/check_orion_readonly_blind_live.py`) has its own entry for the draws.
 
 ## Schema and settings
 
@@ -105,7 +105,7 @@ The draw table is closed to Orion's login until a test ends. Orion can notice a 
 
 ## Risks
 
-- **Loss.** For eight weeks about three runs a day lose the feed they would have been shown.
+- **Loss.** For eight weeks about two runs a day lose the feed they would have been shown.
 - **Another door.** The same moments do reach a run another way. See "The other ways in".
 - **Novelty is not worth.** A run can be new and useless. The answer is about new ideas, not about good ones.
 
@@ -134,6 +134,6 @@ Rule 6 closes the list. It does not close everything:
 2. The replay in this design is committed as an eval, without any text of Orion's.
 3. No run on the list in rule 4 ever draws, by test.
 4. Orion's login cannot read a draw while a test is open, and the blind check passes.
-5. A database failure gives a normal run and no record.
+5. A database failure gives a normal run and no record, except the one case in rule 5.
 6. A made-up set with a known effect gives the right one of the three answers.
 7. A run without the feed gets exactly the usual prompt of a run in the test, less the moments that `orion/integration/evals/run_now_ablation_eval.py` takes out, and less the heading and closing text of that section.

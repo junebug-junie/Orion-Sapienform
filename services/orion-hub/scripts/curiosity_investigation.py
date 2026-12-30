@@ -1506,7 +1506,8 @@ class CuriosityInvestigation:
                                  pool_provider=pool_provider)
         self._shown_desk = shown_desk
         self._self_test_desk = self_test_desk
-        self._now_reader.hide_why = self_test_desk is not None
+        if self_test_desk is not None:
+            self._now_reader.hide_reasons()
         self.orion_day_corrections_enabled = bool(orion_day_corrections_enabled)
         self.focus_enabled = bool(focus_enabled)
         self.ask_juniper_enabled = bool(ask_juniper_enabled)
@@ -2109,14 +2110,18 @@ class CuriosityInvestigation:
             return shown
         return shown.fell_back("now")
 
-    async def _read_now(self, run_id: str, shown: Optional[RunShown] = None, *, lost: bool = False):
+    async def _read_feed(self, run_id: str, shown: Optional[RunShown], *, lost: bool):
+        """Orion's now for this run's kickoff. ``lost``: a test on Orion's own mind left it out. Then it is not asked for, so its moments stay unread."""
+        if not lost:
+            return await self._read_now(run_id, shown)
+        self._now_reader.log_not_shown(run_id, "")
+        return None
+
+    async def _read_now(self, run_id: str, shown: Optional[RunShown] = None):
         """Orion's now for this run's kickoff, or None. Never raises, bounded by the reader's timeout.
-        Not asked for at all when Orion set the feed to off, or when this run drew to go without it (``lost``), so nothing is stored as shown."""
+        Not asked for at all when Orion set the feed to off, so nothing is stored as shown."""
         reader = self._now_reader
         if reader is None or (shown is not None and shown.level("now") == SHOWN_OFF):
-            return None
-        if lost:
-            reader.log_not_shown(run_id, "")
             return None
         limit = shown.limit("now", "items") if shown is not None else None
         try:
@@ -3770,7 +3775,7 @@ class CuriosityInvestigation:
             open_lived_questions = [q for q in lived_ranked if q.question_id not in NEVER_TOUCHED][:LIVED_OPEN_QUESTIONS_CAP]
         today_fact, personality_cue, now_read = await asyncio.gather(
             self._read_today_fact(view_shown, now), self._read_personality_cue(now),
-            self._read_now(run_id, shown, lost=self_test.lost),
+            self._read_feed(run_id, shown, lost=self_test.lost),
         )
         shown = self._shown_after_now(shown, now_read)
         prompt = build_kickoff_prompt(
@@ -5815,7 +5820,7 @@ class CuriosityInvestigation:
             from_juniper="juniper" in (picked.minted_by, picked.words_by), carried_over=False,
         )
         self_test = await self._draw_self_test(run_id, self_test_facts)
-        now_task = asyncio.create_task(self._read_now(run_id, shown, lost=self_test.lost))
+        now_task = asyncio.create_task(self._read_feed(run_id, shown, lost=self_test.lost))
 
         logger.info(
             "curiosity_self_inquiry_starting run=%s definitions=%s self_priors=%s/%s "

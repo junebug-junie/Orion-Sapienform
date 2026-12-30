@@ -115,7 +115,7 @@ class SelfTestDesk:
             return []
         self._told[run_id] = test_id
         return [f"THE TEST ON YOUR OWN MIND HAS ENDED ({test_id}). Code worked this out, and it changed none of your beliefs.", "",
-                *(f"  - {w}" for w in words), "", f"  This is shown until one run has finished with it. To read it again, run by run: python -P -m orion.dig self-test {test_id}", ""]
+                *(f"  - {w}" for w in words), "", f"  You may meet this again in another run. To read it at any time, run by run: python -P -m orion.dig self-test {test_id}", ""]
 
     # --- Juniper's card -----------------------------------------------------------------------------
     async def card(self) -> dict[str, Any]:

@@ -337,6 +337,53 @@ def test_a_slow_end_of_a_stored_draw_does_not_turn_it_into_a_usual_run(monkeypat
     run(body)
 
 
+def test_a_connection_that_hangs_gives_a_usual_run_and_a_stopped_run_stays_stopped(monkeypatch):
+    """asyncpg raised CancelledError here, which would have ended Hub's curiosity loop (second review of 2026-12-30)."""
+    import asyncpg
+    from urllib.parse import urlparse
+
+    monkeypatch.setattr(store, "WAIT_SEC", 0.3)
+
+    async def body(pool):
+        await open_test(pool)
+        name = await pool.fetchval("SELECT current_database()")
+        at, hang, links = urlparse(ADMIN_DSN), asyncio.Event(), []
+
+        async def pipe(reader, writer, hangs):
+            while data := await reader.read(65536):
+                while hangs and hang.is_set():
+                    await asyncio.sleep(0.05)
+                writer.write(data)
+            writer.close()
+
+        async def link(reader, writer):
+            up_r, up_w = await asyncio.open_connection(at.hostname, at.port or 5432)
+            hangs = not hang.is_set()       # asyncpg asks for the cancel on a new connection, and that one gets through
+            links.extend([asyncio.create_task(pipe(reader, up_w, hangs)), asyncio.create_task(pipe(up_r, writer, hangs))])
+
+        server = await asyncio.start_server(link, "127.0.0.1", 0)
+        slow = await asyncpg.create_pool(host="127.0.0.1", port=server.sockets[0].getsockname()[1], user=at.username, password=at.password,
+                                         database=name, ssl=False, min_size=2, max_size=2)
+        try:
+            assert (await store.draw_start(slow, "ok", PLAIN, now=T0)).takes_part
+            async with pool.acquire() as other, other.transaction():      # so that it hangs in the middle of its draw
+                await other.execute("SELECT pg_advisory_xact_lock($1)", store.LOCK)
+                asyncio.get_running_loop().call_later(0.1, hang.set)
+                assert await asyncio.wait_for(store.draw_start(slow, "r", PLAIN, now=T0), 5) == store.USUAL
+                waiting = asyncio.create_task(store.draw_start(slow, "s", PLAIN, now=T0))
+                await asyncio.sleep(0.1)
+                waiting.cancel()
+                with pytest.raises(asyncio.CancelledError):
+                    await waiting
+        finally:
+            hang.clear()
+            slow.terminate()
+            server.close()
+            for t in links:
+                t.cancel()
+    run(body)
+
+
 def test_a_run_that_drew_to_go_without_and_had_the_feed_is_said():
     async def body(pool):
         await open_test(pool)

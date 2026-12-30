@@ -127,6 +127,8 @@ def test_the_loops_now_seams_take_only_the_run_and_its_text():
     # ``shown`` is Orion's own choice of what these runs start with (orion/curiosity/shown.py), never a drawn arm:
     # it carries the choice, its text, the settings file, and for "more" earlier runs and what came of them. Nothing else.
     assert set(inspect.signature(CuriosityInvestigation._read_now).parameters) == {"self", "run_id", "shown"}
+    # The one caller also knows whether a test on Orion's own mind left the feed out. That says nothing of a shuffle: there is no feed then.
+    assert set(inspect.signature(CuriosityInvestigation._read_feed).parameters) == {"self", "run_id", "shown", "lost"}
     assert set(RunShown.__dataclass_fields__) == {"levels", "choices", "since", "settings", "as_usual",
                                                     "runs", "outcomes", "not_here"}
     assert set(inspect.signature(CuriosityInvestigation._schedule_now_cites).parameters) == {

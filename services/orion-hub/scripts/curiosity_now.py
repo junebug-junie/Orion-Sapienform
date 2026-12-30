@@ -55,6 +55,10 @@ LOAD_SQL = ("SELECT constants->>'now_shown_id' AS shown_id, constants->'now_even
             "FROM curiosity_offer_decisions WHERE run_id = $1")
 
 
+def _not_a_feed_request(record: logging.LogRecord) -> bool:
+    return f"{NOW_ROUTE}?" not in record.getMessage()
+
+
 def citing_ref(run_id: str) -> str:
     return f"{CITING_PREFIX}:{run_id}"
 
@@ -113,6 +117,13 @@ class CuriosityNow:
             except ValueError:
                 ids = []
         return str(row["shown_id"]), [str(i) for i in ids] if isinstance(ids, list) else []
+
+    def hide_reasons(self) -> None:
+        """A test can be on: from now on this process also does not log the request itself, whose line holds the run id."""
+        self.hide_why = True
+        requests = logging.getLogger("httpx")
+        if _not_a_feed_request not in requests.filters:
+            requests.addFilter(_not_a_feed_request)
 
     def log_not_shown(self, run_id: str, why: str) -> None:
         """This run goes without the feed. ``why`` is written only while no test can be on."""

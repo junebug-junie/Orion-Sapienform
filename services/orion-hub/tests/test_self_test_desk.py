@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import ast
 import asyncio
+import logging
 import re
 import sys
 from collections import deque
@@ -210,12 +211,34 @@ def test_the_log_does_not_tell_a_draw_from_a_feed_that_could_not_be_read(line, m
     for lost, desk in ((True, _Desk(True)), (False, _Desk(False)), (None, None)):
         caplog.clear()
         reader = CuriosityNow(enabled=True, durable_runs_url="http://made.up", pool_provider=lambda: None, client_factory=unreachable)
-        reader.hide_why = desk is not None
+        if desk is not None:
+            reader.hide_reasons()
         monkeypatch.setattr(sys.modules[__name__], "_Feed", lambda r=reader: r)
         _run(line, desk, monkeypatch=monkeypatch)
-        said[lost] = [re.sub(r"run=\w+", "run=R", r.getMessage()) for r in caplog.records if "curiosity_now" in r.getMessage()]
+        said[lost] = [re.sub(r"run=\w+", "run=R", r.getMessage()) for r in caplog.records if "now" in r.getMessage().lower()]
     assert said[True] == said[False] and "curiosity_now_not_shown run=R" in said[True]
     assert any("curiosity_now_unavailable run=R err=OSError" in x for x in said[None]), "with no test the reason is still written"
+
+
+def test_a_refused_feed_request_does_not_name_its_run_in_the_log(monkeypatch, caplog):
+    """httpx logs each answered request with its URL, and the run id is in it (second review of 2026-12-30)."""
+    import httpx
+
+    from scripts.curiosity_now import CuriosityNow
+
+    def client():
+        return httpx.AsyncClient(transport=httpx.MockTransport(lambda _r: httpx.Response(500)))
+
+    caplog.set_level("INFO")
+    monkeypatch.setattr(logging.getLogger("httpx"), "filters", [])
+    for hide in (False, True):
+        caplog.clear()
+        reader = CuriosityNow(enabled=True, durable_runs_url="http://made.up", pool_provider=lambda: None, client_factory=client)
+        if hide:
+            reader.hide_reasons()
+        assert asyncio.run(reader.read_for_kickoff("run-made-up")) is None
+        named = [r.getMessage() for r in caplog.records if "run-made-up" in r.getMessage()]
+        assert named == ["curiosity_now_not_shown run=run-made-up"] if hide else len(named) == 2
 
 
 def test_the_loop_hides_the_reason_only_while_there_is_a_desk():

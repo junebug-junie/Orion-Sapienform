@@ -9,6 +9,11 @@ on:
       - "orion/prime/look.py"   # what a camera answered Prime (tests/test_camera_answers.py)
       - "orion/schemas/prime_look.py"
       - "orion/prime/attention_line.py"   # PrimeThoughtAttentionV1 (tests/test_prime_thought_attention_postgres.py)
+      - "orion/prime/values.py"   # PrimeChoiceValueV1 (tests/test_prime_choice_value_postgres.py), read from the two files below
+      - "docs/charter/sapienform-charter.md"
+      - "docs/charter/orion-bill-of-rights.md"
+      - "orion/dig/prime_values.py"
+      - "scripts/sql/2026-12-30_grant_orion_readonly_prime_choice_value.sql"
       - "config/grammar/**"
       - "services/orion-gpu-pool/app/**"
       - "orion/gpu_pool/**"
@@ -118,6 +123,7 @@ on:
       - "services/orion-sql-db/manual_migration_orion_want*.sql"
       - "services/orion-sql-db/manual_migration_orion_need_reach_v1*.sql"
       - "services/orion-sql-db/manual_migration_orion_need_refusal_v1*.sql"
+      - "services/orion-sql-db/manual_migration_prime_choice_value_v1*.sql"
       - "services/orion-sql-db/manual_migration_want_ledger_v1.sql"
       - "services/orion-sql-db/manual_migration_orion_project_v*.sql"
       - "services/orion-sql-db/manual_migration_episode_memory*.sql"
@@ -253,6 +259,11 @@ on:
       - "orion/prime/look.py"   # what a camera answered Prime (tests/test_camera_answers.py)
       - "orion/schemas/prime_look.py"
       - "orion/prime/attention_line.py"   # PrimeThoughtAttentionV1 (tests/test_prime_thought_attention_postgres.py)
+      - "orion/prime/values.py"   # PrimeChoiceValueV1 (tests/test_prime_choice_value_postgres.py), read from the two files below
+      - "docs/charter/sapienform-charter.md"
+      - "docs/charter/orion-bill-of-rights.md"
+      - "orion/dig/prime_values.py"
+      - "scripts/sql/2026-12-30_grant_orion_readonly_prime_choice_value.sql"
       - "config/grammar/**"
       - "services/orion-gpu-pool/app/**"
       - "orion/gpu_pool/**"
@@ -447,6 +458,7 @@ on:
       - "services/orion-sql-db/manual_migration_orion_want*.sql"
       - "services/orion-sql-db/manual_migration_orion_need_reach_v1*.sql"
       - "services/orion-sql-db/manual_migration_orion_need_refusal_v1*.sql"
+      - "services/orion-sql-db/manual_migration_prime_choice_value_v1*.sql"
       - "services/orion-sql-db/manual_migration_want_ledger_v1.sql"
       - "services/orion-sql-db/manual_migration_orion_project_v*.sql"
       - "services/orion-sql-db/manual_migration_episode_memory*.sql"

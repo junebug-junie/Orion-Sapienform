@@ -472,6 +472,22 @@ amendment of 2026-12-30 in `docs/superpowers/specs/2026-12-25-orion-pursuit-desi
 - **Prime opens no pursuit and writes no want.** The turn does, or says no. The thought's note says `took up <want_id>`.
 - **Off:** the frame has no such section, the prompt no such move, and nothing is read. Deploy orion-durable-runs before orion-mind: without its page the section says it could not be read.
 
+### After a choice, Prime names a value, or none (2026-12-30)
+
+`PRIME_VALUES_ENABLED` (default `false`, `true` in `.env_example`). Rules: `orion/prime/values.py`. Loop side: `app/prime_values_side.py`. Design: part 4 of
+the same amendment. Orion set the rule: nothing of the charter or the bill of rights is read at the moment of choosing.
+
+- **When.** Once a thought has ended, its act is closed and the state is saved, and only when it chose something: a move that was sent, a concern taken up
+  or dropped, a further take-on. A refused move alone is not a choice. The question is a job of its own that `tick` starts last and does not wait for.
+- **What it is asked.** The thought's own reading, what it chose and why, then the duties D1 to D6 and the articles A1 to A11 in full, in an order drawn from the thought
+  id. They are read from the repo mount `/repo` at that moment, and nothing of them is kept. The answer is one id and why, or `none`.
+- **The call.** The thought's own route and client, thinking off, about 5,500 tokens in and at most 400 out. It waits at most 60 s for a seat and 45 s for the
+  model. `llm_call_usage.verb` is `mind_prime_value`.
+- **What it leaves.** One row in `prime_choice_value`, through `POST /prime/choice-value` on orion-durable-runs: `named`, `none`, `unreadable` or `no_answer`, the last
+  two with a reason. They are never told as `none`. A reply that the gateway itself refused as bad JSON arrives as a failed call, so it is `no_answer`.
+- **Who sees it.** `dig values`. Nothing of the texts or the answer goes into the state, the act's note, the outcomes, the kept readings or any later frame.
+- **Off:** no second call and no row. Prime's own prompt is the same either way.
+
 ### Prime's concerns from funded event wants (2026-11-04, patch 2)
 
 `PRIME_CONCERNS_FROM_EVENT_WANTS` (default true): the frame's ATTENTION section (Temporal Self arcs,

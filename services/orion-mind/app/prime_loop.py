@@ -349,6 +349,8 @@ from .prime_decide_side import DecideSide
 from .prime_gate_side import GateSide
 from .prime_look_side import LookSide
 from .prime_pursuit_side import PursuitSide
+from .prime_values_side import POST_TIMEOUT_SEC as VALUE_POST_TIMEOUT_SEC
+from .prime_values_side import ValuesSide
 from .prime_wants_side import WantsSide
 from .prime_run_now_side import RunNowSide
 
@@ -587,7 +589,7 @@ def _with_outcome_line(state: PrimeStateV1, text: str) -> PrimeStateV1:
 ACT_NOTE_WITH_FOUND = 500 + 700
 
 
-class PrimeRuntime(DecideSide, GateSide, RunNowSide, LookSide, PursuitSide, WantsSide, AgendaSide, MindLoopRuntime):
+class PrimeRuntime(DecideSide, GateSide, RunNowSide, LookSide, PursuitSide, WantsSide, ValuesSide, AgendaSide, MindLoopRuntime):
     identity = PRIME_IDENTITY
     state_model = PrimeStateV1
     # The parts ``_thought_close_note`` joins: the note's 500, " | ", ``directions:``, " | ", ``shown_episodes:``, and last the wake as data
@@ -631,6 +633,8 @@ class PrimeRuntime(DecideSide, GateSide, RunNowSide, LookSide, PursuitSide, Want
                              if post_json is _post_json else post_json)
         # A camera's answer (app/prime_look_side.py): short, because it runs inside the tick. One not stored is offered again.
         self._post_look = functools.partial(_post_json, timeout=LOOK_STORE_TIMEOUT_SEC) if post_json is _post_json else post_json
+        # The value named after a choice (app/prime_values_side.py). It runs beside the tick, never in it.
+        self._post_value = functools.partial(_post_json, timeout=VALUE_POST_TIMEOUT_SEC) if post_json is _post_json else post_json
         self._ask_picture = functools.partial(_post_json, timeout=PICTURE_TIMEOUT_SEC) if post_json is _post_json else post_json
         self._ask_self = functools.partial(_post_json, timeout=SELF_TIMEOUT_SEC) if post_json is _post_json else post_json
         # The day letter (Part 3): its own record, saved under dl.DAY_LETTER_KEY.
@@ -647,6 +651,7 @@ class PrimeRuntime(DecideSide, GateSide, RunNowSide, LookSide, PursuitSide, Want
         self._init_look()
         self._init_pursuits()
         self._init_wants()
+        self._init_values()
         self._intention_checked_at: dict[str, datetime] = {}
         # One look at the chore board per CHECK_SEC. A lived POST that failed is tried again without that wait.
         # The list keeps an unstored offer and an unstored refusal. One slot would let the no drop the offer.
@@ -778,6 +783,7 @@ class PrimeRuntime(DecideSide, GateSide, RunNowSide, LookSide, PursuitSide, Want
             await asyncio.gather(self._findings_listener, return_exceptions=True)
             self._findings_listener = None
         await super().stop()
+        await self._stop_values()
         if self.agenda is not None:
             await self._save_agenda()
         if listening and self._turn_inbox:
@@ -1000,6 +1006,11 @@ class PrimeRuntime(DecideSide, GateSide, RunNowSide, LookSide, PursuitSide, Want
     async def tick(self) -> None:
         """OFF: no thought starts and nothing is ordered, opened or let go. A cancel still owed is asked again. Turns are still
         heard, and are folded when presence is back. A thought under way when the switch is thrown finishes."""
+        self._value_choice = None
+        await self._tick_once()
+        self._start_value_question()    # last, when the thought is over and saved, and beside the loop (app/prime_values_side.py)
+
+    async def _tick_once(self) -> None:
         if not self._presence_on():
             return await super().tick()
         if self.presence is None:
@@ -1090,6 +1101,8 @@ class PrimeRuntime(DecideSide, GateSide, RunNowSide, LookSide, PursuitSide, Want
                 break
             await asyncio.sleep(wait)
             done = await super()._close(act, component, produced=produced, note=note, at=at)
+        if component == THOUGHT_COMPONENT:
+            self._note_thought_closed(done)
         return done
 
     def _fold_turns(self, now: datetime) -> None:
@@ -3347,6 +3360,7 @@ class PrimeRuntime(DecideSide, GateSide, RunNowSide, LookSide, PursuitSide, Want
                     logger.info("prime_concern_added concern=%s event_ref=%s", c.concern_id, c.event_ref)
         slots_seen = (len(self.state.concerns), len(self.state.waiting))  # as this thought found them, before its own edits
         held_before, in_view = {c.concern_id: c.text for c in self.state.concerns}, test_in_view(self.state)
+        waiting_before = {c.concern_id for c in self.state.waiting}
         promises = {c.concern_id: c.promise_text for c in (*self.state.concerns, *applied.state.concerns) if c.promise_text}
         self.state = applied.state.model_copy(update={"last_thought_id": thought_id})
         async def keep_reading() -> None:
@@ -3474,6 +3488,8 @@ class PrimeRuntime(DecideSide, GateSide, RunNowSide, LookSide, PursuitSide, Want
         need = self._thought_need
         logger.info("prime_thought thought=%s route=%s need=%s choice=%s now_use=%s %s reading=%r", thought_id,
                     reply.route, f"{need.name}:{need.ref}" if need else "-", choice, use, note, answer.reading[:200])
+        self._note_choice(applied, answer, thought_id=thought_id, now=now, route=reply.route, not_sent=not_sent,
+                          held_before=held_before, waiting_before=waiting_before)
         return True, note
 
     async def _keep_reading(self, record: PrimeReadingV1) -> None:

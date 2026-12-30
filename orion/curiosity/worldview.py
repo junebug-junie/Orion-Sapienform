@@ -391,6 +391,7 @@ class RecentRun:
     run_id: str
     claims: list[str] = field(default_factory=list)
     written_at: Optional[int] = None
+    from_note: bool = False                 # it wrote no claim; what stands in ``claims`` is its continue note
 
 
 @dataclass(frozen=True)
@@ -1345,13 +1346,14 @@ def build_recent_runs(
     built: list[RecentRun] = []
     for run_id, slot in grouped.items():
         claims = slot["claims"]
-        if not claims and slot["note"]:
+        from_note = not claims and bool(slot["note"])
+        if from_note:
             # A run that wrote no prior still had a subject; its own note is the
             # honest stand-in, and showing nothing would make the thread look
             # shorter than it was.
             claims = [slot["note"]]
         built.append(
-            RecentRun(run_id=run_id, claims=claims, written_at=slot["written_at"])
+            RecentRun(run_id=run_id, claims=claims, written_at=slot["written_at"], from_note=from_note)
         )
     built.sort(
         key=lambda r: (r.written_at is not None, r.written_at or 0), reverse=True

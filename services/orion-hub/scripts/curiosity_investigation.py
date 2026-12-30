@@ -5769,6 +5769,8 @@ class CuriosityInvestigation:
                 checks = await read_answer_checks(self._pool_provider(), picked.question_id)
                 previous_lived = replace(previous_lived, checks=checks)
                 shown = await self._read_more(shown, previous_run_id=previous_lived.run_id)
+        elif shown is not None:
+            shown = shown.without_answer()
         now_read = await now_task
         shown = self._shown_after_now(shown, now_read)
         await mark_returned(self._pool_provider(), run_id, view)

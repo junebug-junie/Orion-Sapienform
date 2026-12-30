@@ -24,15 +24,15 @@ settings:
     sections: [previous_lived]
     limits: {answer_chars: 400}
     more:
-      - {only: self_inquiry, say: "Your last answer to this run's question is shown, and with it what came of the run that wrote it, as far as that is stored."}
+      - {only: self_inquiry, say: "If you answered this run's question before, that answer is shown, and with it what came of the run that wrote it, as far as that is stored."}
       - {only: investigate, say: "This changes self-inquiry runs only. A curiosity run has no question yet when it starts, and a queued question has no stored link to an earlier finding."}
     short:
-      - {only: self_inquiry, say: "Your last answer to this run's question is cut to its first {answer_chars} characters."}
+      - {only: self_inquiry, say: "If you answered this run's question before, at most the first {answer_chars} characters of that answer are shown."}
       - {only: investigate, say: "This changes self-inquiry runs only."}
     "off":
-      - {only: self_inquiry, say: "Your last answer to this run's question is not shown. You can answer it again without knowing what you said."}
+      - {only: self_inquiry, say: "If you answered this run's question before, that answer is not shown."}
       - {only: investigate, say: "This changes self-inquiry runs only."}
-      - {only: graph, say: "The answers in your graph are still there, and you can look them up."}
+      - {only: graph, say: "The answers you wrote are still in your graph, and you can look them up."}
     # What Hub's card says to Juniper.
     card:
       more: "Self-inquiry runs show the last answer to the same question, and what came of the run that wrote it."
@@ -44,7 +44,7 @@ settings:
     sections: [continuation]
     limits: {note_chars: 200}
     short:
-      - "The note is cut to its first {note_chars} characters."
+      - "At most the first {note_chars} characters of the note are shown."
     "off":
       - "The note is not shown. A run then starts without knowing where the last one stopped, and a thread you meant to go on with can be dropped."
       - {only: graph, say: "Your notes are still in your graph, and you can look them up. A note you leave is kept, but the next run does not open on it while this is off."}

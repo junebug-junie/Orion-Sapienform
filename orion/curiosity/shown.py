@@ -279,7 +279,7 @@ def what_happened_since(rows: Iterable[Mapping[str, Any]], settings: Optional[Se
         after, before = (line, "after"), (line, "before")
         if not ran.get(after):
             continue
-        out.append(f"Since then: {_count(ran[after], name)}. Before: the {days} days before it, runs with this at normal.")
+        out.append(f"Since then: {_count(ran[after], name)}. Before: the runs with a stored finding record in the {days} days before it, with this at normal.")
         own, known = {}, {}
         for side in (after, before):
             found = nearest.get(side, [])
@@ -310,10 +310,11 @@ def what_happened_since(rows: Iterable[Mapping[str, Any]], settings: Optional[Se
 # Exact links only: every row is found by the run's id. The outcomes come from the view that hides what is covered while Orion
 # looks back at an act (scripts/sql/2026-12-29_orion_scope_marks_covered_while_looking_back.sql).
 OUTCOMES_SQL = """
-SELECT ids.run_id, f.question AS focus_question, g.question_ref, q.text AS self_question, g.register,
-       o.turn_ok, o.n_tested, o.n_moved, o.n_formed, b.status AS bet, s.status AS bet_result
+SELECT ids.run_id, f.question AS focus_question, f.disposition AS focus_end, g.question_ref, q.text AS self_question, g.register,
+       o.turn_ok, o.unknown_reason, o.n_tested, o.n_moved, o.n_formed, o.n_moved_untested, b.status AS bet, s.status AS bet_result
 FROM unnest($1::text[]) AS ids(run_id)
-LEFT JOIN curiosity_focus_request f ON f.offered_run_id = ids.run_id
+LEFT JOIN LATERAL (SELECT r.question, r.disposition FROM curiosity_focus_request r WHERE r.offered_run_id = ids.run_id
+                   ORDER BY r.offered_at DESC NULLS LAST LIMIT 1) f ON true
 LEFT JOIN curiosity_finding_register g ON g.run_id = ids.run_id
 LEFT JOIN curiosity_self_questions q ON 'self_question:' || q.question_id = g.question_ref
 LEFT JOIN orion_scope.curiosity_run_outcomes o ON o.run_id = ids.run_id
@@ -327,16 +328,26 @@ _BET = {"happened": "its bet held", "not_happened": "its bet missed", "void": "i
 def run_outcome(row: Mapping[str, Any]) -> tuple[str, str]:
     """(question, what came of it) of one earlier run, from an ``OUTCOMES_SQL`` row. Only what is stored; nothing is inferred."""
     ref = str(row.get("question_ref") or "")
-    question = " ".join(str(row.get("focus_question") or row.get("self_question") or "").split())
-    if not question and ref.startswith("prior:"):
-        question = f"a test of the belief {ref.partition(':')[2]}"
+    focus, end = " ".join(str(row.get("focus_question") or "").split()), str(row.get("focus_end") or "")
+    question = focus if end == "explored" else " ".join(str(row.get("self_question") or "").split())
+    if not question and ref.startswith("prior:"):      # picked after the run, from the belief it tested, moved or formed
+        question = f"none stored; it was about the belief {ref.partition(':')[2]}"
+    if focus and end != "explored":                    # Orion was offered it, which is not the same as looking into it
+        offered = f"offered{' and set aside' if end.startswith('set_aside') else ''}: {focus}"
+        question = f"{question} ({offered})" if question else offered
     parts = []
     if row.get("turn_ok") is False:
         parts.append("the run failed")
     elif row.get("turn_ok"):
         tested, moved, formed = (int(row.get(k) or 0) for k in ("n_tested", "n_moved", "n_formed"))
-        parts.append(f"{_count(tested, 'beliefs')} tested, {moved} moved, {formed} new" if tested or moved or formed
-                     else "no belief tested or changed")
+        loose, unknown = int(row.get("n_moved_untested") or 0), str(row.get("unknown_reason") or "")
+        if tested or moved or formed or loose:
+            parts.append(f"{_count(tested, 'beliefs')} tested, {moved} moved, {formed} new"
+                         + (f", {loose} changed without a test" if loose else ""))
+        elif unknown:                                  # never told as zero (orion/curiosity/value.py)
+            parts.append("what it changed in your beliefs is not known")
+        else:
+            parts.append("no belief tested or changed")
     if row.get("register") == "no_finding":
         parts.append("no finding")
     if row.get("bet") == "placed":
@@ -358,8 +369,10 @@ class RunShown:
     as_usual: tuple[str, ...] = ()
     # Read only for "more". runs: the longer list (orion.curiosity.worldview.RecentRun). outcomes: run id -> (question, outcome).
     # None: not read.
+    # not_here: settings this run's question has nothing for.
     runs: Optional[tuple[Any, ...]] = None
     outcomes: Optional[Mapping[str, tuple[str, str]]] = None
+    not_here: tuple[str, ...] = ()
 
     def _setting(self, section: str) -> Optional[Setting]:
         return (self.settings or load_settings()).of_section(section)
@@ -373,6 +386,14 @@ class RunShown:
         setting = self._setting(section)
         level = self.level(section)
         return setting.limits.get(name) if setting and level == (MORE if name.startswith("more_") else SHORT) else None
+
+    def without_answer(self) -> "RunShown":
+        """For a self-inquiry question that is not a lived one: its prompt has no section with the last answer."""
+        setting = self._setting("previous_lived")
+        if setting is None or setting.setting_id not in self.levels:
+            return self
+        return replace(self, levels={k: v for k, v in self.levels.items() if k != setting.setting_id},
+                       not_here=(*self.not_here, setting.setting_id))
 
     def outcome(self, section: str, run_id: str) -> Optional[tuple[str, str]]:
         """(question, what came of it) for a section set to more. None when it is not, or when nothing could be read."""
@@ -391,7 +412,8 @@ class RunShown:
     def section(self, line: str, *, graph: bool, missing: Optional[Mapping[str, Sequence[str]]] = None) -> list[str]:
         """Part A for one run. ``line``: investigate or self_inquiry. ``graph``: Orion's own graph can be written in it.
         ``missing``: ``what_is_missing``."""
-        return section_lines(self.choices, self.since, self.settings, line=line, graph=graph, as_usual=self.as_usual, missing=missing)
+        return section_lines(self.choices, self.since, self.settings, line=line, graph=graph, as_usual=self.as_usual, missing=missing,
+                             not_here=self.not_here)
 
     def what_is_missing(self, line: str, *, view: Any, now: Any, graph_enabled: bool) -> dict[str, list[str]]:
         """For each setting this run should show something of, and has nothing or not all of: which it is, nothing stored or not
@@ -448,7 +470,7 @@ def reason_words(choice: Choice) -> str:
 
 def section_lines(choices: Mapping[str, Choice], since: Mapping[str, Sequence[str]], settings: Optional[Settings] = None, *,
                   line: str, graph: bool, as_usual: Sequence[str] = (),
-                  missing: Optional[Mapping[str, Sequence[str]]] = None) -> list[str]:
+                  missing: Optional[Mapping[str, Sequence[str]]] = None, not_here: Sequence[str] = ()) -> list[str]:
     """Part A: each choice, since when, Orion's reason, what it hides and what happened since. [] when nothing was ever
     changed. A section that is empty is said to be empty, with which it is: nothing stored, or not read."""
     settings = settings or load_settings()
@@ -459,6 +481,8 @@ def section_lines(choices: Mapping[str, Choice], since: Mapping[str, Sequence[st
         lines.append(f"  - {settings.settings[sid].label} ({sid}): {c.level} since {_when(c.since)}. {reason_words(c)}")
         if sid in as_usual:
             lines.append("      In this run it could not be made shorter, so it is as usual.")
+        elif sid in not_here:
+            lines.append("      It is for lived questions. This run's question is not one, so it changes nothing here.")
         elif c.changed:
             lines += [f"      {s.text}" for s in settings.settings[sid].text[c.level] if s.fits(line, graph)]
         if c.changed:
@@ -477,6 +501,10 @@ def run_shown(choices: Mapping[str, Choice], since: Mapping[str, Sequence[str]],
                     choices=dict(choices), since=dict(since), settings=settings)
 
 
+def _without_note(run: Any) -> Any:
+    return replace(run, claims=[], from_note=False) if run.from_note else run
+
+
 def shown_view(view: Any, shown: Optional[RunShown]) -> Any:
     """The worldview with the note and the list of last runs as this run is shown them. Everything else is untouched.
     Hub uses the same view for the search text of recall, so a note that is off does not come back that way."""
@@ -491,6 +519,11 @@ def shown_view(view: Any, shown: Optional[RunShown]) -> Any:
     elif note == SHORT and view.continuation is not None and view.continuation.continue_note:
         cap = shown.limit("continuation", "note_chars")
         changes["continuation"] = replace(view.continuation, continue_note=_clip(view.continuation.continue_note, cap))
+    if note == OFF and any(r.from_note for r in (shown.runs or view.recent_runs)):
+        # a run that wrote no claim is listed by its note: off means off there too
+        shown = replace(shown, runs=None if shown.runs is None else tuple(_without_note(r) for r in shown.runs))
+        view = replace(view, recent_runs=[_without_note(r) for r in view.recent_runs])
+        changes["recent_runs"] = view.recent_runs
     if runs == MORE and shown.runs is not None:
         changes["recent_runs"] = list(shown.runs)
     elif runs in (SHORT, OFF):

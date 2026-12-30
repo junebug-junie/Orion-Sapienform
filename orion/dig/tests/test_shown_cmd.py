@@ -2,7 +2,7 @@
 Made-up words only."""
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 import pytest
 
@@ -39,7 +39,7 @@ def test_a_choice_that_did_not_reach_the_ledger_is_an_error_not_a_choice():
 
 
 def test_what_is_refused():
-    for args in (["set", "feed"], ["set", "feed", "loud"], ["feed", "off"], ["undo"], ["--why", "x"], ["set", "feed", "off", "extra"]):
+    for args in (["set", "feed"], ["set", "feed", "loud"], ["feed", "off"], ["set"], ["undo"], ["--why", "x"], ["set", "feed", "off", "extra"]):
         with pytest.raises(sh.ShownError):
             sh.parse(args)
     for setting, level, why in (("beliefs", "off", "made up"), ("promises", "off", "made up"), ("feed", "off", None), ("feed", "off", "ab"),
@@ -106,7 +106,7 @@ def test_status_says_what_holds_and_what_hub_has_not_copied():
                "session_id": "c", "set_at": T}
     text = "\n".join(sh.status(rows=_rows([ROW], [waiting]))[0])
     assert "feed (the feed of what the other organs lived): off since 2026-12-30 12:00. Your reason: \"made-up reason\"" in text
-    assert "last_runs (the list of your last runs): normal, never changed" in text
+    assert "last_runs (the list of your last runs): normal, never changed. Can be normal, more, short, off" in text
     assert "not in force yet: last_runs short" in text and "no run has started with it yet" in text
 
 
@@ -126,9 +126,23 @@ def test_status_with_an_unread_table_never_says_normal():
     assert "off since" in text and "What happened since could not be read" in text
 
 
-def test_with_many_changes_only_the_list_of_changes_is_cut():
-    many = [{**ROW, "choice_id": f"act:{i}", "setting": s, "level": lv, "why": "made up " * 24} for i in range(6)
-            for s in ("feed", "last_runs") for lv in ("short", "off")]
-    lines, _ = sh.status(rows=_rows(many))
+def test_one_setting_says_what_each_of_its_levels_does():
+    assert sh.parse(["feed"]) == {"action": "describe", "setting": "feed"}
+    text = "\n".join(sh.describe("feed")[0])
+    assert "feed (the feed of what the other organs lived): normal, short, off" in text and "  off: The feed is not read" in text
+    with pytest.raises(sh.ShownError, match="no setting"):
+        sh.describe("beliefs")
+
+
+def test_with_every_setting_changed_what_holds_is_never_cut():
+    many = [{**ROW, "choice_id": f"act:{i}", "setting": s, "level": lv, "why": "made up " * 24, "set_at": T + timedelta(minutes=i)} for i in range(6)
+            for s in S.load_settings().settings for lv in ("short", "off")]
+    since = [{"side": side, "line": line, "question_ref": "self_question:lived.care", "novelty": 0.5, "nearest": n} for side in ("after", "before")
+             for line in ("investigate", "self_inquiry") for n in ("own_recent", None) for _ in range(12)]
+    lines, payload = sh.status(rows=_rows(many, since=since))
     text = dig.capped(lines, tail="full result: x")
-    assert "Always there, whatever you set" in text and "Change it: shown set" in text and "Runs that never change" in text
+    assert "shown set <setting> more|short|off" in text and "Back to normal: shown undo" in text
+    for sid in S.load_settings().settings:
+        assert f"  {sid} (" in text
+    assert "Always there, whatever you set" in text and "Runs that never change" in text
+    assert payload["settings"]["feed"]["off"] and any("Your changes, newest" in t for t in payload["lines"])   # what is cut is in the file

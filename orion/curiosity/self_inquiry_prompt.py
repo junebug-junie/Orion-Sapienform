@@ -60,7 +60,7 @@ from orion.curiosity.self_inquiry import (
 from orion.curiosity.worldview import WorldviewSnapshot, _clip
 from orion.personality.voice_habits import HABITS_BY_NAME, MIN_REPLY_CHARS
 from orion.curiosity.answer_check import shown_lines, takes_checks, write_lines
-from orion.curiosity.shown import MORE, NO_OUTCOME, NO_QUESTION, OFF, RunShown, shown_view, untouched_question
+from orion.curiosity.shown import MORE, OFF, RunShown, shown_view, untouched_question
 from orion.personality.voice_mirror import CHOICE_VALUES, MIN_RATE_N, NO_CHOICE, VoiceReadout, habit_property
 from orion.text_fit import fit_to_budget
 from orion.harness.task_anchor import render_task_header
@@ -410,8 +410,9 @@ def _previous_lived_section(previous: Optional[PreviousLivedAnswer], shown: Opti
         lines.append("")
         lines.append(_cited_line(previous.evidence))
     if shown is not None and shown.level("previous_lived") == MORE:
-        came = shown.outcome("previous_lived", previous.run_id) if previous.run_id else (NO_QUESTION, NO_OUTCOME)
-        lines += ["", f"  What came of that run: {came[1] if came else 'could not be read this time'}."]
+        came = shown.outcome("previous_lived", previous.run_id)
+        lines += ["", "  Which run wrote it is not stored, so what came of that run is not known." if not previous.run_id else
+                  f"  What came of that run: {came[1] if came else 'could not be read this time'}."]
     lines += [
         "",
         "This is yours to revise, extend, or contradict. Reaffirming it "
@@ -868,6 +869,8 @@ def build_self_inquiry_prompt(
             habits=habits,
         )
 
+    if shown is not None and family != "lived":
+        shown = shown.without_answer()
     if shown is not None:
         lines += shown.section("self_inquiry", graph=writable, missing=shown.what_is_missing(
             "self_inquiry", view=as_read, now=now, graph_enabled=graph_enabled))

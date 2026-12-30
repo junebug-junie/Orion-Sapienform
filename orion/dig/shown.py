@@ -30,7 +30,7 @@ ACT_HORIZON_SEC = 60.0
 ACT_BASIS = ("artifact_produced = Orion's choice about the start of their own runs reached the act ledger; Hub copies it "
              "into orion_shown_choice before their next run")
 HISTORY_SHOWN = 10
-USAGE = ('usage: shown | shown set <setting> more|short|off --why "<words>" | shown undo <setting> [--why "<words>"]')
+USAGE = ('usage: shown [<setting>] | shown set <setting> more|short|off --why "<words>" | shown undo <setting> [--why "<words>"]')
 
 Rows = Callable[[str], list[dict]]
 
@@ -122,11 +122,24 @@ def _at(value: Any) -> str:
     return str(value)[:16].replace("T", " ")
 
 
+def describe(setting: str) -> tuple[list[str], dict]:
+    """One setting: what each of its levels does. The words are the ones the runs read."""
+    s = S.load_settings().settings.get(setting)
+    if s is None:
+        raise ShownError(f"no setting {setting!r}; there is: {', '.join(S.load_settings().settings)}")
+    lines = [f"{setting} ({s.label}): {', '.join(s.levels)}"]
+    lines += [f"  {lv}: {' '.join(t.text for t in s.text[lv])}" for lv in s.text]
+    lines.append(f'  Change it: shown set {setting} <level> --why "<your words>"  |  shown undo {setting}')
+    return lines, {"setting": setting, "levels": {lv: [t.text for t in s.text[lv]] for lv in s.text}}
+
+
 def status(*, rows: Rows) -> tuple[list[str], dict]:
     """The settings, the choices in force, what happened since, the newest changes, and what always stays."""
     settings = S.load_settings()
-    payload: dict[str, Any] = {}
-    lines: list[str] = ["What you can set for the start of your own curiosity and self-inquiry runs:"]
+    payload: dict[str, Any] = {"settings": {sid: describe(sid)[1]["levels"] for sid in settings.settings}}
+    change = ('What each level does: shown <setting>  |  Change it: shown set <setting> more|short|off --why "<your words>"  |  '
+              "Back to normal: shown undo <setting>")
+    lines: list[str] = ["What you can set for the start of your own curiosity and self-inquiry runs:", f"  {change}"]
     reading = payload["hub_reading"] = hub_reads(rows)
     if reading is not True:
         lines.insert(0, NOT_READING if reading is False else "Whether Hub is reading these choices could not be checked: UNREAD.")
@@ -138,12 +151,13 @@ def status(*, rows: Rows) -> tuple[list[str], dict]:
         payload["choices_error"] = str(exc)[:300]
         lines.append(f"  your choices: UNREAD ({str(exc)[:200]}), so this cannot say what is in force")
     force = S.choices_in_force(stored or [], settings)
+    after: list[str] = []
     for sid, setting in settings.settings.items():
-        c = force.get(sid)
+        c, levels = force.get(sid), ", ".join(setting.levels)
         if stored is None:
-            lines.append(f"  {sid} ({setting.label})")
+            lines.append(f"  {sid} ({setting.label}): can be {levels}")
         elif c is None:
-            lines.append(f"  {sid} ({setting.label}): normal, never changed")
+            lines.append(f"  {sid} ({setting.label}): normal, never changed. Can be {levels}")
         else:
             lines.append(f"  {sid} ({setting.label}): {c.level} since {_at(c.since.isoformat())}"
                          + f". {S.reason_words(c)}")
@@ -154,8 +168,8 @@ def status(*, rows: Rows) -> tuple[list[str], dict]:
                     payload[f"since_{sid}_error"] = str(exc)[:300]
                     since = ["What happened since could not be read this time."]
                 payload[f"since_{sid}"] = since
-                lines += [f"      {t}" for t in since]
-        lines += [f"      {lv}: {' '.join(s.text for s in setting.text[lv])}" for lv in setting.text]
+                after += [f"  {sid}:", *(f"      {t}" for t in since)]
+            lines.append(f"      Can be {levels}.")
     if stored is not None:
         try:
             waiting = [w for a in rows(WAITING_SQL) if (w := S.choice_from_act(a))]
@@ -169,8 +183,11 @@ def status(*, rows: Rows) -> tuple[list[str], dict]:
     lines.append("Always there, whatever you set: " + "; ".join(settings.always_stay) + ".")
     lines.append("Runs that never change: " + ", ".join(settings.untouched_questions)
                  + ", and the voice, showing, naming and urgent ones.")
-    lines.append('Change it: shown set <setting> more|short|off --why "<your words>"  |  shown undo <setting>')
-    if stored:                       # last: a command prints at most 4,000 characters, and this is the part that can grow
+    # Last what can grow: a command prints at most 4,000 characters. The whole of it is in the file.
+    if after:
+        lines += ["What happened since you set them:", *after]
+    payload["lines"] = lines
+    if stored:
         lines.append("Your changes, newest first:")
         lines += [f"  {_at(r.get('set_at'))} {r.get('setting')} {r.get('level')}" + (f": {r['why']}" if r.get("why") else "")
                   for r in list(reversed(stored))[:HISTORY_SHOWN]]
@@ -185,6 +202,8 @@ def parse(args: Sequence[str]) -> dict:
         why, a = " ".join(a[i + 1:]), a[:i]
     if not a and why is None:
         return {"action": "status"}
+    if len(a) == 1 and a[0] not in ("set", "undo") and why is None:
+        return {"action": "describe", "setting": a[0]}
     if len(a) == 3 and a[0] == "set" and a[2] in S.LEVELS:
         return {"action": "set", "setting": a[1], "level": a[2], "why": why}
     if len(a) == 2 and a[0] == "undo":
@@ -192,4 +211,4 @@ def parse(args: Sequence[str]) -> dict:
     raise ShownError(USAGE)
 
 
-__all__ = ["ShownError", "USAGE", "WAITING_SQL", "choice_act_events", "parse", "set_choice", "status"]
+__all__ = ["ShownError", "USAGE", "WAITING_SQL", "choice_act_events", "describe", "parse", "set_choice", "status"]

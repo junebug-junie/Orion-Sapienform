@@ -152,11 +152,14 @@ def _thread_section(view: WorldviewSnapshot, shown: Optional[RunShown] = None) -
         came = shown.outcome("thread", run.run_id) if shown is not None else None
         if came is not None:
             lines += [f"       question: {_clip(came[0], 200)}", f"       what came of it: {came[1]}"]
+    if shown is not None and not shown.opens_on_note:
+        where = "This tells you where you have BEEN, which you cannot "
+    else:
+        where = ("Your continuation note tells you where you stopped. This tells you "
+                 "where you have BEEN, which is a different thing and the one you cannot ")
     lines += [
         "",
-        "Your continuation note tells you where you stopped. This tells you "
-        "where you have BEEN, which is a different thing and the one you cannot "
-        "reconstruct from inside a single run. If these are all the same "
+        where + "reconstruct from inside a single run. If these are all the same "
         "subject, that is worth knowing before you pick -- it might mean you are "
         "onto something, and it might mean you have stopped looking around.",
         "",

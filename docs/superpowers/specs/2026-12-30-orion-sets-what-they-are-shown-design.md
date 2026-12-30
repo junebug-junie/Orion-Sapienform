@@ -29,7 +29,7 @@ Checked for overlap:
 
 **A. A short section in those two prompts.** For each thing Orion ever changed: the choice now, since when, their reason, what is not shown because of it, and what happened since. If nothing was ever changed there is no section.
 
-**B. `dig shown`.** `dig shown` prints the settings, the choices, the past changes and what always stays. `dig shown set <setting> more|short|off --why "<words>"` sets one. `dig shown undo <setting>` puts it back to normal; a reason is welcome there and not required.
+**B. `dig shown`.** `dig shown <setting>` says what each level does. `dig shown` prints the settings, the choices, the past changes and what always stays. `dig shown set <setting> more|short|off --why "<words>"` sets one. `dig shown undo <setting>` puts it back to normal; a reason is welcome there and not required.
 
 **C. One line in the stance prompt,** only on Juniper's own turns and only while something is changed. It states the choice as a record. It does not say to bring it up. Runs are left out, because the stance step also runs before the sittings of the issue #5679 trial.
 
@@ -63,7 +63,7 @@ The text says these things when they apply:
 
 ### What happened since
 
-First Orion's own aim: they look again into questions they already looked into. For each kind of run, it counts the runs whose nearest earlier writing (`curiosity_finding_register.nearest_ref`) was a finding or answer of Orion's from the 14 days before that run. It gives the count and what it is out of, since the choice and in the 30 days before it. A finding's key is its own id, so its run comes from `curiosity_novelty_corpus` and the date from that run's own row. Runs with no nearest writing, or one with no date, are left out and counted. So are the runs before the choice whose question is never changed or not stored.
+First Orion's own aim: they look again into questions they already looked into. For each kind of run, it counts the runs with a stored finding record whose nearest earlier writing (`curiosity_finding_register.nearest_ref`) was a finding or answer of Orion's from the 14 days before that run. It gives the count and what it is out of, since the choice and in the 30 days before it. A finding's key is its own id, so its run comes from `curiosity_novelty_corpus` and the date from that run's own row. Runs with no nearest writing, or one with no date, are left out and counted. So are the runs before the choice whose question is never changed or not stored.
 
 This measure is near in meaning, not the same question. It cannot tell a wasted repeat from a thread that Orion went on with on purpose.
 

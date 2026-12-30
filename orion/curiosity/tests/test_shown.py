@@ -207,7 +207,7 @@ def test_every_sentence_is_said_only_where_it_is_true():
     shown = _shown(NOTES_OFF)
     kick, own = _kickoff(shown), _self(shown)
     assert "repeating yourself" in kick and "repeating yourself" not in own     # only a curiosity run has that list
-    assert "Your last answer to this run's question" in own and "Your last answer to this run's question" not in kick
+    assert "If you answered this run's question before" in own and "If you answered this run's question before" not in kick
     for text in (kick, own):
         assert "Your notes are still in your graph" in text and not any(usual in text for usual in NEXT_RUN)
     unread = WorldviewSnapshot(unavailable_reason="made up")
@@ -276,7 +276,7 @@ def test_the_aim_comes_first_as_counts_with_what_they_are_out_of():
     rows = (_scored("after", 3, 0.4, nearest="own_recent") + _scored("after", 9, 0.4) + _scored("after", 2, 0.4, nearest="undated")
             + _scored("before", 6, 0.6, nearest="own_recent") + _scored("before", 14, 0.6) + _scored("before", 1, None, nearest=None))
     lines = S.what_happened_since(rows)
-    assert lines[0].startswith("Since then: 14 curiosity runs. Before: the 30 days before it")
+    assert lines[0].startswith("Since then: 14 curiosity runs. Before: the runs with a stored finding record in the 30 days before it")
     assert "from the 14 days before the run: 3 of 12 since, 6 of 20 before." in lines[1]
     assert "Left out of these counts: 2 since and 1 before with no nearest writing stored" in lines[2]
     assert "0.40 over 14 runs since, 0.60 over 20 before" in lines[3] and "does not show the cause" in lines[-1]
@@ -314,9 +314,19 @@ STORED = {"run_id": "r0", "focus_question": None, "question_ref": "self_question
 def test_what_came_of_a_run_is_only_what_is_stored():
     assert S.run_outcome(STORED) == ("made-up question?", "2 beliefs tested, 1 moved, 0 new; its bet missed")
     assert S.run_outcome({"run_id": "r1"}) == (S.NO_QUESTION, S.NO_OUTCOME)
-    assert S.run_outcome({"question_ref": "prior:p1", "turn_ok": False, "register": "no_finding"}) == ("a test of the belief p1", "the run failed; no finding")
-    assert S.run_outcome({"focus_question": "made-up focus?", "turn_ok": True, "bet": "placed"}) == (
-        "made-up focus?", "no belief tested or changed; its bet is not settled")
+    assert S.run_outcome({"question_ref": "prior:p1", "turn_ok": False, "register": "no_finding"}) == (
+        "none stored; it was about the belief p1", "the run failed; no finding")
+    focus = {"focus_question": "made-up focus?", "turn_ok": True, "bet": "placed"}
+    assert S.run_outcome({**focus, "focus_end": "explored"}) == ("made-up focus?", "no belief tested or changed; its bet is not settled")
+    # offered is not looked into
+    assert S.run_outcome(focus)[0] == "offered: made-up focus?"
+    assert S.run_outcome({**focus, "focus_end": "set_aside:made up"})[0] == "offered and set aside: made-up focus?"
+    assert S.run_outcome({**focus, "focus_end": "set_aside:x", "question_ref": "prior:p1"})[0] == (
+        "none stored; it was about the belief p1 (offered and set aside: made-up focus?)")
+    # not known is never told as nothing
+    for reason in ("no_start_snapshot", "covered_while_looking_back"):
+        assert S.run_outcome({"turn_ok": True, "unknown_reason": reason})[1] == "what it changed in your beliefs is not known"
+    assert S.run_outcome({"turn_ok": True, "n_moved_untested": 1})[1] == "0 beliefs tested, 0 moved, 0 new, 1 changed without a test"
     assert S.run_outcome({"register": "operational", "bet": "no_bet"})[1] == S.NO_OUTCOME
 
 
@@ -351,6 +361,32 @@ def test_more_of_the_earlier_answer_adds_what_came_of_that_run_and_nothing_else(
     assert f"What came of that run: {S.NO_OUTCOME}." in _self(replace(shown, outcomes={}))
     assert "What came of that run" not in _self(None) + _self(_shown({"previous_answer": "short"}))
     assert "A curiosity run has no question yet" in _kickoff(shown)
+
+
+def test_an_answer_whose_run_is_not_stored_says_that_and_not_no_outcome():
+    text = _self(_shown({"previous_answer": "more"}), previous_lived=PreviousLivedAnswer(content=ANSWER, evidence=[], run_id=""))
+    assert "Which run wrote it is not stored, so what came of that run is not known." in text and S.NO_OUTCOME not in text
+
+
+def test_a_question_that_is_not_a_lived_one_says_the_earlier_answer_setting_changes_nothing():
+    q = replace(LIVED, family="anatomy") if hasattr(LIVED, "__dataclass_fields__") else LIVED.model_copy(update={"family": "anatomy"})
+    for level in ("more", "short", "off"):
+        text = _self(_shown({"previous_answer": level}), question=q)
+        assert "This run's question is not one, so it changes nothing here." in text and "If you answered this run's question" not in text
+
+
+def test_with_the_note_off_the_list_of_runs_does_not_bring_it_back():
+    from orion.curiosity.worldview import build_recent_runs
+
+    rows = [{"run_id": "r0", "continue_note": "made-up note text", "written_at": 2}, {"run_id": "r1", "claim": "made-up claim", "written_at": 1}]
+    view = replace(_view(), recent_runs=build_recent_runs(rows, limit=4))
+    assert "1. made-up note text" in _kickoff(None, view=view)
+    more = replace(_shown({"continue_note": "off", "last_runs": "more"}), runs=tuple(view.recent_runs), outcomes={})
+    for shown in (_shown({"continue_note": "off"}), more):
+        text = _kickoff(shown, view=view)
+        assert "made-up note text" not in text and "made-up claim" in text and "1. (wrote nothing about a claim)" in text
+        assert "Your continuation note tells you where you stopped" not in text and "This tells you where you have BEEN, which you cannot reconstruct" in text
+    assert "Your continuation note tells you where you stopped" in _kickoff(_shown({"last_runs": "short"}), view=view)
 
 
 # --- a section that is empty ----------------------------------------------------------------------

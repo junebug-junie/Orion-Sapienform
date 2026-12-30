@@ -298,12 +298,21 @@ Honest edges:
 
 - `partial = true` marks a bucket the mirror did not hear in full: the bucket the process
   started in, and the buckets on both sides of a gap. A gap is any failed subscription,
-  however short, or any silence longer than 5 s (the longest healthy silence measured on
+  however short, or any silence longer than `MIRROR_SILENCE_GAP_SEC` (5 s; the longest healthy silence measured on
   2026-12-30 was 2.1 s). Its counts are an undercount, not a traffic dip. Rows from before
   this rule used 30 s and counted messages late whenever a store was slow (issue #5940), so
   an old row with `partial = false` can still be wrong. Readers exclude partial rows. Buckets wholly inside a
   gap get no row. The open bucket at shutdown is lost.
-- A bucket is published 5 s after it ends, so a message stamped just before the
+- `writes_dropped` counts the raw-log rows and graph writes the mirror gave up in these five
+  minutes because that store's queue was full, both stores together: one message can count
+  twice. The message itself is still in `message_count`, so a drop does not make a bucket
+  partial. It is a floor. Not in it: what was still waiting when the mirror stopped or
+  crashed, the drops of the five minutes a stop falls in (that bucket is never sent), and
+  everything before PR #6075, where the column reads 0. So after a restart, a partial or
+  missing row next to a 0 means "not known".
+- Every silence over the limit is one log line, `heard nothing for N s; the message that ended it was M s old`.
+  M close to N: messages were waiting and the mirror was deaf. M close to 0: the bus was quiet.
+- A bucket is published 5 s after it ends (or `MIRROR_SILENCE_GAP_SEC`, if that is longer), so a message stamped just before the
   boundary still lands in it. A message observed after its bucket was published is
   counted in the next open bucket, never re-publishing the old one.
 - Publishing is fail-open: a failed publish logs `bus traffic rollup publish failed`
@@ -333,7 +342,28 @@ Honest edges:
   is full, then commits fail and the mirror restarts again and again, which costs counts too.
   There is no switch that turns off the raw log alone.
 
-Config: `MIRROR_TRAFFIC_ROLLUP_ENABLED` (default `true`). Table:
+**Is the prune keeping up?** Each prune ends with one log line, and a long one writes
+`still pruning, ...` every 10 minutes:
+
+```text
+bus_mirror sqlite retention: pruned 558858 rows in 6021 s, 1118 DELETEs, longest 4.10 s, oldest row 25.7 h, file 19.65 GB of which 0.40 GB free
+```
+
+(The numbers are made up to show the shape.) A DELETE here is one batch of 500 with its commit.
+
+- **Behind: `oldest row` over 30 h in any line.** A prune can only leave a row that old if it ran for 6 h,
+  and with the one-hour pause that means deletes run less than 1.17 times as fast as rows arrive. Prunes of
+  1.7 to 2.8 h, as on 2026-12-30, leave 25.7 to 26.8 h.
+- **Too slow for the queue: `longest` over 100 s.** That fills half of the row queue. At about 200 s rows are
+  dropped, and `writes_dropped` says so.
+
+```bash
+docker logs --since 24h orion-athena-bus-mirror 2>&1 | grep -E "retention: (pruned|still)|heard nothing|queue full"
+```
+
+Config: `MIRROR_TRAFFIC_ROLLUP_ENABLED` (default `true`), `MIRROR_SILENCE_GAP_SEC` (default 5). Deploy order for a new
+field: the column, then `orion-sql-writer`, then the mirror. `start_before` in `scripts/service_rebuild_paths.yaml` keeps it. An older
+writer refuses the row and puts it in `bus_fallback_log`, which nothing replays. Table:
 `services/orion-sql-db/manual_migration_bus_traffic_rollup_5m_v1.sql` (also created by
 the sql-writer's boot `create_all`).
 
@@ -379,7 +409,7 @@ BUS=redis://100.92.216.81:6379/0
 ### Run the service
 ```bash
 docker compose up -d orion-bus-mirror
-docker logs -f orion-bus-mirror
+docker logs -f orion-athena-bus-mirror   # the container; orion-bus-mirror is the compose service
 ```
 
 ### Prove it’s mirroring
@@ -431,7 +461,7 @@ Use container logs as the first-line tool:
 
 ```bash
 docker compose up -d orion-bus-mirror
-docker logs -f orion-bus-mirror
+docker logs -f orion-athena-bus-mirror   # the container; orion-bus-mirror is the compose service
 ```
 
 The mirror should log:

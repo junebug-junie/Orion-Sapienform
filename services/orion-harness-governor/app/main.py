@@ -14,6 +14,7 @@ from orion.core.bus.rpc_health_publish import RpcHealthPublisher
 
 from orion.harness.fcc_warm_pool import WarmPoolConfig, get_warm_pool, start_warm_pool, stop_warm_pool
 from orion.schemas.harness_finalize import HARNESS_RECENT_TURNS_MAX
+from orion.schemas.wonder import WonderBindingV1
 
 from .bus_listener import run_bus_worker
 from .cancel_listener import run_cancel_worker
@@ -302,6 +303,8 @@ async def health() -> JSONResponse:
             "claude_tools_enabled": settings.claude_tools_enabled,
             # Wonder sittings (design section 13): Hub refuses to start a sitting until this is true.
             "wonder_binding": True,
+            # And until this side knows every field Hub sends: the binding drops a field it does not know without a word.
+            "wonder_binding_fields": sorted(WonderBindingV1.model_fields),
         }
     )
 

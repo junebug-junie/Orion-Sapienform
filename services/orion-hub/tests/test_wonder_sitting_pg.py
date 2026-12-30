@@ -122,6 +122,15 @@ def test_a_sitting_stopped_at_every_turn_carries_on(monkeypatch):
         stands = await pool.fetch("SELECT sitting_id, version, move FROM wonder_stand ORDER BY version")
         assert [tuple(s) for s in stands] == [("w2", 1, "first"), ("w4", 2, "keep")]
 
+        # A no rests every question it was shown, as a sitting rests its own; questions offered and not refused stay free.
+        shown = json.dumps([{"thread_id": "infinity"}, {"thread_id": "how-big"}])
+        for sid, outcome in (("no1", "declined"), ("gave1", "gave_up_waiting")):
+            offered = shown if outcome == "declined" else json.dumps([{"thread_id": "someone-like-you"}])
+            await pool.execute("INSERT INTO wonder_sitting (sitting_id, kind, offered, queued_at, finished_at, outcome) "
+                               "VALUES ($1, 'open_out', $2, now(), now(), $3)", sid, offered, outcome)
+        rested = await wonder_run.PostgresWonderStore(pool).recent_thread_times()
+        assert {"infinity", "how-big", thread} <= set(rested) and "someone-like-you" not in rested
+
         # A run that fails after Orion's position is saved: it is a stand, not a failure.
         from scripts.curiosity_investigation import CuriosityInvestigation
 

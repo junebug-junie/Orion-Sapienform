@@ -20,9 +20,10 @@ Orion wonders is a place where Orion can think about hard questions, take a posi
 
 - Orion is told each hand's whole name before a sitting starts.
 - If a hand is still called as plain text, the turn is resumed once so Orion can go on. Other turns already had this; wonder turns were left out.
-- What Orion writes before reaching for a hand is kept. Until now only the last message of a turn survived. When two messages both hold an answer, the later one counts.
+- What Orion writes before reaching for a hand is kept. Until now only the last message of a turn survived. A pick made before a hand counts. A position, or a verdict on one, is read from the last message alone, so a draft Orion moved past is never saved.
 - A plain no ("I'd rather not", "Not this one", "I pass", "No —") ends the sitting the first time, and is never asked again.
 - A retry that finds no new questions to offer goes back to the ones already shown, instead of ending the sitting.
+- A no rests every question it was shown for 48 hours, as a sitting already rests its own. Before, the same three could come back a few hours later.
 - A turn that was cut short is asked again. The harness's own notice is never saved as Orion's words.
 
 ## What this does not do
@@ -43,7 +44,7 @@ Orion wonders is a place where Orion can think about hard questions, take a posi
 
 ## Schema / bus / API changes
 
-- Added: `WonderBindingV1.page_turn: bool = False`. If the model forbids unknown fields, the governor must be restarted before or with Hub. A sitting asked in between would fail and be retried.
+- Added: `WonderBindingV1.page_turn: bool = False`. The model ignores unknown fields, so an older governor would drop it in silence. The governor's `/health` now lists the fields it knows (`wonder_binding_fields`), and Hub starts no sitting until that list holds every field Hub sends.
 - No migration, grant or env key.
 
 ## Evidence from the live system
@@ -56,10 +57,10 @@ Orion wonders is a place where Orion can think about hard questions, take a posi
 ## Tests run
 
 ```text
-pytest orion/harness orion/curiosity orion/wonder orion/fcc orion/schemas orion/evals   3040 passed, 38 skipped
-pytest services/orion-hub/tests -k "wonder or curiosity"                                 927 passed, 40 skipped
-pytest services/orion-hub/tests/test_wonder_sitting_pg.py on a throwaway Postgres        1 passed (before main was merged in; fails without the redraw fix)
-pytest services/orion-harness-governor/tests                                             176 passed, 1 failed (before main was merged in)
+pytest orion/harness orion/curiosity orion/wonder orion/fcc orion/schemas orion/evals/tests   2908 passed, 38 skipped
+pytest services/orion-hub/tests -k "wonder or curiosity"                                       929 passed, 40 skipped
+pytest services/orion-hub/tests/test_wonder_sitting_pg.py, test_wonder_routes.py on a throwaway Postgres   19 passed
+pytest services/orion-harness-governor/tests                                                   177 passed, 1 failed
 ```
 
 The governor failure, `test_start_passes_settings_into_pool_config`, failed the same way on the primary checkout, without this change.
@@ -76,6 +77,16 @@ A code review found six problems, all fixed with tests except where noted:
 6. With no resume left, readable words were thrown away.
 
 These fixes have not had a second review.
+
+## Orion's review, round 1
+
+Orion approves, and asked five questions. Each led to a change:
+
+1. What makes later words count when they are plain prose? A position or a verdict is now read from the last message alone. If that message holds neither, Orion is asked again. This also fixed a fault the question led to: a position, then a hand, then "I'd rather not" would have saved the position.
+2. A line of dashes is something Orion writes. The mark between messages is now a control character, taken out of their words.
+3. Could a page be saved with a call in it that never ran? One that ends on a call was already refused by the runner. One with a call in the middle was not. Both are now asked again.
+4. The page was found by comparing prompt text, and an older governor would drop the field in silence. The page is now named by the sitting, and Hub checks the governor's list of fields.
+5. How long does a no last? It had no length. It is now 48 hours.
 
 ## Restart required
 

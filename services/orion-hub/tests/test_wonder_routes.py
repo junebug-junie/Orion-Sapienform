@@ -1,6 +1,8 @@
 """Hub /wonder page, /api/wonder, /api/wonder/sittings/{id}, internal hand auth, and withdraw/close routes."""
 from __future__ import annotations
 
+import asyncio
+import pytest
 from datetime import datetime, timezone
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
@@ -195,6 +197,56 @@ def test_run_wonder_grounded_turn_and_hand_concern_schema_contracts(monkeypatch)
     # Second hand_concern in the same sitting is refused (once only).
     res2 = asyncio.run(execute_wonder_hand(req, pool=pool, bus=_FakeBus(), source_ref=ServiceRef(name="orion-hub", version="1", node="athena"), now=T0))
     assert res2.refused is True
+
+
+def test_no_sitting_starts_on_a_governor_that_would_drop_a_field_in_silence(monkeypatch):
+    from orion.schemas.wonder import WonderBindingV1
+    from scripts import wonder_run
+
+    said = {}
+
+    class _Client:
+        def __init__(self, **_k):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_a):
+            return None
+
+        async def get(self, _url):
+            return type("R", (), {"status_code": 200, "json": staticmethod(lambda: said)})()
+
+    monkeypatch.setattr(wonder_run.httpx, "AsyncClient", _Client)
+    fields = sorted(WonderBindingV1.model_fields)
+    for known, ok in ((None, False), ([f for f in fields if f != "page_turn"], False), (fields, True), (fields + ["newer"], True)):
+        said.clear()
+        said.update({"wonder_binding": True, **({"wonder_binding_fields": known} if known is not None else {})})
+        assert asyncio.run(wonder_run.governor_supports_wonder_binding("http://g")) is ok, known
+
+
+def test_the_harness_own_notice_is_never_taken_as_orions_words(monkeypatch):
+    from orion.harness.cut_short import CUT_SHORT_MARKER, TEXT_TOOL_CALL_CODE
+    from orion.schemas.harness_finalize import HarnessRunV1
+    from scripts import wonder_run
+
+    class _Gov:
+        def __init__(self, _bus):
+            pass
+
+        async def run(self, req, *, timeout_sec=None):
+            asked.append(req.wonder_binding["page_turn"])
+            return HarnessRunV1(correlation_id=req.correlation_id, final_text=f"{CUT_SHORT_MARKER} I reached for a memory.",
+                                finalize_ran=False, step_count=1, compliance_verdict="failed", grounding_status=TEXT_TOOL_CALL_CODE)
+
+    asked = []
+    monkeypatch.setattr(wonder_run, "HarnessGovernorClient", _Gov)
+    with pytest.raises(RuntimeError, match="wonder_turn_cut_short"):
+        asyncio.run(wonder_run.run_wonder_grounded_turn(
+            object(), sitting_id="s1", turn_n=3, prompt="Write a page.", token="t", hub_url="http://h", holding="", kind="open_out",
+            allow_living_it=False, gpu_lease=None, timeout_sec=60.0, now=T0, page_turn=True))
+    assert asked == [True]
 
 
 def test_docker_caller_cannot_read_wonder_routes_and_withdraw_requires_live_turn(monkeypatch):

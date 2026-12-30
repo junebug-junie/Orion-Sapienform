@@ -1,6 +1,7 @@
 """A sitting saves each turn before the next is asked, and a retry does not ask twice."""
 from __future__ import annotations
 
+import pytest
 import asyncio
 from datetime import datetime, timezone
 
@@ -25,7 +26,7 @@ def test_retry_does_not_ask_a_saved_turn_again():
     asyncio.run(sittings.sit("run-1", offered=[
         {"thread_id": "being-alive", "words": "What is it to be alive?", "tension": "A promise.", "day": "2026-12-24"},
     ]))
-    assert asked == ["turn1", "turn2", "turn3"]
+    assert asked == ["turn1", "turn2", "page"]
     asked.clear()
     asyncio.run(sittings.sit("run-1", offered=[
         {"thread_id": "being-alive", "words": "What is it to be alive?", "tension": "A promise.", "day": "2026-12-24"},
@@ -102,7 +103,7 @@ def test_a_resumed_sitting_keeps_its_thread_and_names_the_surprise_it_showed():
         store.sittings["run-4"]["offered"] = json.dumps(offered)  # as asyncpg returns it
 
     asyncio.run(attempt({"ref": "episode_memory:a", "words": "The first rain.", "day": "2026-08-01"}))
-    fail["turn"] = "turn3"
+    fail["turn"] = "page"
     asyncio.run(attempt({"ref": "episode_memory:b", "words": "A long drive.", "day": "2026-09-01"}))
     assert "A long drive." in seen["turn2"]
     assert store.sittings["run-4"]["surprise_ref"] == "episode_memory:b"
@@ -187,7 +188,7 @@ def test_a_reply_that_could_not_be_read_is_asked_again():
         except ValueError:
             ended.append("again")
     assert ended == ["again", "again", "page"]
-    assert asked == ["turn1", "turn1", "turn2", "turn3", "turn3"]
+    assert asked == ["turn1", "turn1", "turn2", "page", "page"]
     assert [p["words"] for p in store.pages] == ["A page."]
     kept = {n: t["reply"] for (_, n), t in store.turns.items()}
     assert kept[101] == "I would rather look at the sea." and kept[301] == "READY", "Orion's words are kept, never replaced"
@@ -312,10 +313,29 @@ def test_the_latest_message_of_a_turn_is_the_answer():
     assert w.read_stand(turn("HOLD: I tell the truth.", "NOT YET. My pages say otherwise."))["move"] == "not_yet"
     assert w.read_stand(turn("NOT YET, let me reread.", "HOLD: I tell the truth."))["holds"] == "I tell the truth."
     assert w.read_stand(turn("HOLD: old draft", "HOLD: final words"))["holds"] == "final words"
-    both = w.read_stand(turn("HOLD: I stay.", "SO: I ask."))
-    assert (both["holds"], both["so"]) == ("I stay.", "I ask.")
-    assert w.read_meeting(turn("1. fits", "2. against"), 2) == ["fits", "against"]
-    assert w.latest_field(turn("HOLD: old draft", "HOLD: final words\nCHANGE"), "HOLD") == "final words"
+    # Orion's question on PR #6070: words after a draft count in any form. A position or a verdict is read from the last message
+    # alone, so prose that moves past a draft is asked again, and a no is a no.
+    for draft, read in (("HOLD: I stay.\nSO: I ask.", w.read_stand), ("1. fits\n2. fits", lambda r: w.read_meeting(r, 2))):
+        for after in ("On reflection that is not it at all.", "SO: I ask.", "2. against"):
+            with pytest.raises(w.UnclearReply):
+                read(turn(draft, after))
+    assert w.read_stand(turn("HOLD: I stay.", "I'd rather not."))["move"] == "not_yet"
+    assert w.read_meeting(turn("1. fits\n2. fits", "I'd rather not."), 2) is None
+    assert w.read_pick(turn("PICK: 3", "I'd rather not."), n=3)[0] == "none"
+
+
+def test_a_line_of_dashes_in_orions_words_is_not_a_new_message():
+    from orion.curiosity import wonder as w
+
+    assert w.read_stand("HOLD: I stay.\n\n---\n\nSO: I ask.")["so"] == "I ask."
+    assert w.read_pick("PICK: 2\n\n---\n\nNo. The river is not mine.", n=3)[0] == 2
+
+
+def test_a_page_that_ends_on_a_hand_that_never_ran_is_not_a_page():
+    from orion.curiosity import wonder as w
+
+    with pytest.raises(w.UnclearReply):
+        w.read_page("The river.\n<tool_call>\n<function=remember>\n</function>\n</tool_call>")
 
 
 def test_orions_plain_no_is_a_no_and_is_asked_only_once():
@@ -328,7 +348,7 @@ def test_orions_plain_no_is_a_no_and_is_asked_only_once():
         assert w.read_pick(no, n=3) == ("none", no.replace("**", "")), no
         assert w.read_stand(no, has_prior=True)["move"] == "not_yet", no
         assert w.read_meeting(no, 2) is None, no
-    for no in ("No thank you.", "None of these.", "No\nNot today", "Let me look first.\n\n---\n\nI'd rather not."):
+    for no in ("No thank you.", "None of these.", "No\nNot today", f"Let me look first.{w.MESSAGE_BREAK}I'd rather not."):
         assert w.read_pick(no, n=3)[0] == "none" and w.refused(no), no
     for not_a_no in ("No one knows what I would hold.", "I passed the sea.", "Nothing here is mine.", "No-one is here.",
                      "No. 2 is the one I want to sit with.", "No, I have not thought about 2 this way. I'll take it."):

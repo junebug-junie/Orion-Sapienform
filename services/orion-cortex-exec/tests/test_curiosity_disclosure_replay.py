@@ -1,7 +1,7 @@
 """Replay of corr beab81a3 through probe -> attention frame -> stance_react.j2.
 
-Live turn: "so far so good. I'll be pretty busy the next few days with work
-travel, so won't have much time to do dev on you." Orion replied "Safe travels
+Live turn: Juniper said [she would be away for a few days, with little time to work on Orion]
+(described; the messages in the tests are example text). Orion replied "Safe travels
 ... Catch you on the other side." with no curiosity. On that turn the probe
 returned [], the only open loop was Orion's own "Biometrics prediction error"
 thread, and the stance emitted avoid_open_ended_questions.
@@ -27,8 +27,8 @@ from orion.schemas.chat_stance import ChatStanceBrief
 from orion.substrate.attention.policy import BACKGROUND_THREADS_REF
 
 _USER_TEXT = (
-    "so far so good. I'll be pretty busy the next few days with work travel, "
-    "so won't have much time to do dev on you."
+    "all quiet here. I'll be tied up most of this week with a choir tour, "
+    "so there won't be many evenings left to work on you."
 )
 _PROMPTS = Path(__file__).resolve().parents[3] / "orion" / "cognition" / "prompts"
 _PROMPT = _PROMPTS / "stance_react.j2"
@@ -107,7 +107,7 @@ async def test_travel_disclosure_reaches_the_stance_prompt_as_orions_own_questio
             {
                 "wants_direct_answer": False,
                 "items": [
-                    {"phrase": "work travel the next few days", "type": "plan", "question": "Where are you headed?"}
+                    {"phrase": "choir tour most of this week", "type": "plan", "question": "Where are you headed?"}
                 ],
             }
         ),
@@ -144,7 +144,7 @@ def _instrumental_brief(priorities: list[str]) -> ChatStanceBrief:
         conversation_frame="mixed",
         task_mode="direct_response",
         identity_salience="low",
-        user_intent="Juniper is sharing that they will be traveling for work.",
+        user_intent="Juniper is sharing that she will be away on a choir tour.",
         self_relevance="I want to know where they are going.",
         juniper_relevance="Juniper is letting me into their week.",
         response_priorities=priorities,
@@ -180,7 +180,7 @@ async def test_speech_path_keeps_the_question_on_an_instrumental_turn(monkeypatc
         json.dumps(
             {
                 "wants_direct_answer": False,
-                "items": [{"phrase": "work travel", "type": "plan", "question": "Where are you headed?"}],
+                "items": [{"phrase": "choir tour", "type": "plan", "question": "Where are you headed?"}],
             }
         ),
     )

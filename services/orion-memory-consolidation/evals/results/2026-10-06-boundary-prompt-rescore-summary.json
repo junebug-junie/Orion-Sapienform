@@ -115,7 +115,7 @@
    "2026-10-05": 1
   },
   "sessions": {
-   "chicago_2026_10_05": {
+   "second_trip_2026_10_05": {
     "episodes": 2,
     "turns_in_window": 12,
     "episode_sizes_in_window": [
@@ -185,7 +185,7 @@
      }
     ]
    },
-   "austin_2026_09_28": {
+   "worked_example_2026_09_28": {
     "episodes": 3,
     "turns_in_window": 11,
     "episode_sizes_in_window": [
@@ -370,7 +370,7 @@
    "2026-10-05": 1
   },
   "sessions": {
-   "chicago_2026_10_05": {
+   "second_trip_2026_10_05": {
     "episodes": 1,
     "turns_in_window": 12,
     "episode_sizes_in_window": [
@@ -439,7 +439,7 @@
      }
     ]
    },
-   "austin_2026_09_28": {
+   "worked_example_2026_09_28": {
     "episodes": 2,
     "turns_in_window": 11,
     "episode_sizes_in_window": [

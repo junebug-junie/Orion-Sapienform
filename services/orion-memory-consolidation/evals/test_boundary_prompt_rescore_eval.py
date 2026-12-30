@@ -33,7 +33,7 @@ def test_rule3_replay_matches_boundary_rules():
     assert len(ev.split(turns, "after")) == 1
     r = ev.report(turns)
     assert r["before"]["resumed_thread_ge_0_92"] == 1 and r["after"]["resumed_thread_ge_0_92"] == 0
-    assert r["after"]["sessions"]["chicago_2026_10_05"]["episodes"] == 1
+    assert r["after"]["sessions"]["second_trip_2026_10_05"]["episodes"] == 1
 
 
 def _t(at, **kw):

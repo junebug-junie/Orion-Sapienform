@@ -592,7 +592,7 @@ def test_exact_word_only_hit_is_in_the_first_chunk(monkeypatch):
     """Meaning hits and exact-word hits take turns in the rerank order, so a name-only hit is not
     left for the last chunk past a short deadline."""
     near = [_row(f"n{i}", f"Something about the weather number {i}.") for i in range(12)]
-    biscuit = _row("b1", "Biscuit the cat came home from the vet with stitches.")
+    biscuit = _row("b1", "Biscuit the cat came home from the show with a ribbon.")
 
     async def embed(*_a, **_k):
         return [0.0], "m"
@@ -604,7 +604,7 @@ def test_exact_word_only_hit_is_in_the_first_chunk(monkeypatch):
     monkeypatch.setattr(lm, "nearest", nearest)
     reader = LivedMemoryRecall(Pool({"episode_memory": near + [biscuit]}), _cfg(timeout_sec=0.8, link_top_k=0),
                                reranker=_chunked(1), clock=lambda: NOW)
-    out = asyncio.run(reader.recall("did Biscuit come home with stitches from the vet visit"))
+    out = asyncio.run(reader.recall("did Biscuit come home with a ribbon from the show visit"))
     assert out.debug["rerank_partial"]["scored"] == lm.RERANK_CHUNK
     assert "episode_memory:b1" in {r.doc_id for r, _l in out.reranked}
     assert [s.rec.record_id for s in out.chosen][:1] == ["b1"]

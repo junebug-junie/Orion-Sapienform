@@ -1,7 +1,7 @@
 """Gate over the checked-in 30-day boundary replay (run_episode_boundary_replay_eval.py).
 
 Pins what the real data says, including the result the spec did not expect:
-Rule 3 keeps the Austin morning as one episode only with the self-comparison
+Rule 3 keeps the worked example as one episode only with the self-comparison
 artifact scores. With the judge's real scores it splits it in three, because
 the classify prompt never defines BOUNDARY and the judge says YES (>=0.97) to
 both resumed_thread turns that morning.
@@ -42,11 +42,11 @@ def test_rule3_makes_fewer_longer_episodes_than_the_live_windows():
     assert r["v2_chat_log"]["episodes"] < r["legacy_actual"]["windows"]
 
 
-def test_austin_morning_one_episode_only_with_artifact_scores():
-    austin = _report()["austin"]
-    assert austin["legacy_actual_windows"] >= 9
-    artifact = austin["v2_chat_log"]
+def test_worked_example_is_one_episode_only_with_artifact_scores():
+    example = _report()["worked_example"]
+    assert example["legacy_actual_windows"] >= 9
+    artifact = example["v2_chat_log"]
     assert len(artifact) == 1 and artifact[0]["start_utc"] == "09-28 06:26" and artifact[0]["end_utc"] == "09-28 09:54"
-    real = austin["v2_first_pass"]
+    real = example["v2_first_pass"]
     assert len(real) == 3
     assert [e["closed_by_phase"] for e in real[:2]] == ["resumed_thread", "resumed_thread"]

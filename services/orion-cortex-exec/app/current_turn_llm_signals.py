@@ -212,7 +212,7 @@ def build_current_turn_llm_prompt(user_text: str) -> str:
     The previous contract ("a real person's name, a real place, a concrete plan,
     or a specific belief/claim") was entity-shaped: vague life news carried no
     name or specifics, so it was dropped -- confirmed live on corr beab81a3
-    ("busy the next few days with work travel" -> []), and measured at 1/10 on
+    (a line about a busy week away from home -> []), and measured at 1/10 on
     the quick lane. Vagueness is the reason to ask, not a reason to skip. No
     topical vocabulary here on purpose: the eval
     (evals/run_current_turn_disclosure_live_eval.py) checks unrelated kinds of

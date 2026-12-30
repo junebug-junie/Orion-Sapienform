@@ -1067,7 +1067,7 @@ runs while the other backends fetch.
 
 Replay 2026-11-17 (11 real referring messages, Juniper's last 150 messages; reranker
 bge-reranker-v2-m3 on the P4, bar 0.004, floor 5 content words): 9/11 targets injected (the
-2026-11-14 el Coco miss included), 3 of 23 small-talk messages inject anything, 1.9 lines per
+2026-11-14 [dog] miss included), 3 of 23 small-talk messages inject anything, 1.9 lines per
 message on average, lived-memory time p50 1.4 s / p90 2.5 s (overlapped with the fetch). Before:
 0 of 11 (no chat reader of these stores existed).
 

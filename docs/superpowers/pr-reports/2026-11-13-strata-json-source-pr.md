@@ -9,7 +9,7 @@
 
 ## Outcome moved
 
-Juniper's chat turn (2026-11-13 23:01Z, "el Coco just had his butt stitches removed") was deferred and never answered. Its stance step got this 502. Over 15 hours there were 21 of them, all on the Strata lanes: agent 11, Prime 7, judge 2, chat 1.
+Juniper's chat turn (2026-11-13 23:01Z) was deferred and never answered. Its stance step got this 502. Over 15 hours there were 21 of them, all on the Strata lanes: agent 11, Prime 7, judge 2, chat 1.
 
 - **6 single quotes:** Python-style dicts. Now repaired with no extra call.
 - **13 bare quotes:** a quote inside text. Now get one corrective retry.

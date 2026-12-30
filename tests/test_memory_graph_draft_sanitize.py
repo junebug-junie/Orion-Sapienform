@@ -123,28 +123,28 @@ def test_sanitize_repairs_malformed_sequential_urn_uuid_suffixes() -> None:
             },
             {
                 "id": "urn:uuid:12345678-1234-1234-1234-1234567890ad",
-                "label": "Mom",
+                "label": "Neighbor",
                 "entityKind": "person",
-                "surfaceForms": ["mom", "my mom"],
+                "surfaceForms": ["neighbor", "my neighbor"],
             },
             {
                 "id": "urn:uuid:12345678-1234-1234-1234-1234567890ae",
-                "label": "Naturalization Ceremony",
+                "label": "Pottery Show",
                 "entityKind": "abstract",
-                "surfaceForms": ["naturalization ceremony"],
+                "surfaceForms": ["pottery show"],
             },
             {
                 "id": "urn:uuid:12345678-1234-1234-1234-1234567890af",
-                "label": "US Citizen",
+                "label": "Show Ribbon",
                 "entityKind": "abstract",
-                "surfaceForms": ["US citizen"],
+                "surfaceForms": ["show ribbon"],
             },
         ],
         "situations": [
             {
                 "id": bad_situation_id,
                 "utterance_ids": ["u1"],
-                "label": "User shares news about mom's naturalization ceremony",
+                "label": "User shares news about neighbor's pottery show",
                 "stimulus_entity_id": "urn:uuid:12345678-1234-1234-1234-1234567890ae",
                 "about_entity_ids": [
                     "urn:uuid:12345678-1234-1234-1234-1234567890ad",
@@ -158,7 +158,7 @@ def test_sanitize_repairs_malformed_sequential_urn_uuid_suffixes() -> None:
             {
                 "id": "urn:uuid:12345678-1234-1234-1234-1234567890ah",
                 "utterance_ids": ["a1"],
-                "label": "Orion acknowledges the ceremony and asks about next steps",
+                "label": "Orion acknowledges the show and asks about next steps",
                 "stimulus_entity_id": "urn:uuid:12345678-1234-1234-1234-1234567890ab",
                 "about_entity_ids": ["urn:uuid:12345678-1234-1234-1234-1234567890ae"],
                 "target_entity_ids": [],
@@ -170,8 +170,8 @@ def test_sanitize_repairs_malformed_sequential_urn_uuid_suffixes() -> None:
         "edges": [],
         "dispositions": [],
         "utterance_text_by_id": {
-            "u1": "My mom had her naturalization ceremony today!",
-            "a1": "That's wonderful — what happens next for her as a new US citizen?",
+            "u1": "My neighbor had her pottery show today!",
+            "a1": "That's wonderful — what happens next for her with that show ribbon?",
         },
     }
     cleaned = sanitize_suggest_draft_dict(data)

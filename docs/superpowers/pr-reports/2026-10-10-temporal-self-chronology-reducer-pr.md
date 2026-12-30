@@ -19,7 +19,7 @@ Orion's day on 10-09 looked like this:
 - **00:33** — Orion slept for 6 seconds and proposed 4 hypotheses. This was the first sleep driven by pressure rather than the clock (after #2557).
 - **08:04–10:41** — Orion reached out four times on one chat session and got no reply. The reducer files these as Orion's own rows (context), not as a conversation.
 - **08:05–16:04** — seven curiosity runs, back to back, each 28 to 67 minutes long. An eighth run had started at 13:56 the day before and finished at 10:31. Its 20.6-hour span is real in the source rows, and the reducer flags it.
-- **15:00 and 18:08** — Juniper spoke twice ("howdy friend, and a Happy Friday to you"). These are two separate conversation arcs, because the turns were 3 h 8 min apart.
+- **15:00 and 18:08** — Juniper spoke twice (one was a short greeting). These are two separate conversation arcs, because the turns were 3 h 8 min apart.
 - **Workspace attention** (what the broadcast picked) moved between internal subjects:
   - `harness_closure`: 2.3 h in total, over 22 stretches;
   - `execution`: 2.2 h;

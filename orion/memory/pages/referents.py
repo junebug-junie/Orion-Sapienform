@@ -47,8 +47,8 @@ def prompt_current(current: Optional[CurrentPage], aliases: Sequence[NameAlias],
 
     A stored sentence is dropped when the output check would refuse it, read the same way: its stored
     cites are looked up among this fold's ``sources``, so a rename sentence that cites the rename
-    record ("el Coco, who was named Arturo Sol, ..." citing "Arturo Sol and el Coco are the same dog")
-    stays. "el Coco (formerly Arturo Sol)" is one mention and always stays. A cite whose record is not
+    record ("[dog], who was named [old name], ..." citing "[old name] and [dog] are the same dog")
+    stays. "[dog] (formerly [old name])" is one mention and always stays. A cite whose record is not
     in this fold's sources counts as no cite."""
     if current is None or not aliases:
         return current, 0

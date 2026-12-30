@@ -12,7 +12,7 @@ Before: corrections sat next to the errors they corrected, and recall could serv
 
 The two contradictions the spec names are not proposed, and this is correct by the check's definition:
 - The trip rows say Juniper was staying in a city for a work trip. They were true at their date. The home correction ("she lives elsewhere, not there") does not make them false. The model said so on both trip rows, in both questions. The wrong "home" claim the spec describes was never stored as its own `episode_memory` row; only its correction was.
-- The pet-species correction has no wrong row to retire either: no stored memory calls the pet a cat. The two pet rows near it are about surgery and recovery, and they are still waiting for Juniper's confirmation answer, so they are protected anyway.
+- The pet-species correction has no wrong row to retire either: no stored memory calls the pet a cat. The two pet rows near it are about [a private matter], and they are still waiting for Juniper's confirmation answer, so they are protected anyway.
 
 ## Current architecture
 
@@ -70,6 +70,8 @@ git diff --check                        clean
 
 ## Evals run
 
+> Redacted: one word of the last hand control is in brackets. The counts are as measured.
+
 ```text
 Live dry run (read-only, backfill protocol), 2026-11-17:
   active rows snapshotted 488; candidate pairs 740; model-call errors 0
@@ -79,7 +81,7 @@ Hand controls on the gateway (made-up statements):
   "pet is a cat" -> "pet is a dog, not a cat"            linked
   "has four GPUs" -> "corrected: eight, not four"          linked
   "in a city for a meeting" -> "lives in a small town"    not linked
-  "lives in a lake-front hotel" -> "the hotel was a trip; lives elsewhere"   not linked (conservative miss)
+  "lives in a [kind of] hotel" -> "the hotel was a trip; lives elsewhere"   not linked (conservative miss)
 ```
 
 ## Docker/build/smoke checks

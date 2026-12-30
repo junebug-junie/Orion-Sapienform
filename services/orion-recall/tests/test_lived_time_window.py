@@ -34,7 +34,7 @@ def _dates(text: str, now: datetime = NOW):
 # --- the date grammar ----------------------------------------------------------------------
 
 @pytest.mark.parametrize("text,expected", [
-    ("What has happened with Robin's health over the last month or so?", ("2026-10-10", "2026-11-25", "rolling")),
+    ("What has happened with Robin's garden over the last month or so?", ("2026-10-10", "2026-11-25", "rolling")),
     ("the past few days", ("2026-11-22", "2026-11-25", "rolling")),
     ("in the last 2 weeks", ("2026-11-11", "2026-11-25", "rolling")),
     ("Last week, which game kept crashing?", ("2026-11-16", "2026-11-25", "calendar")),
@@ -57,7 +57,7 @@ def _dates(text: str, now: datetime = NOW):
     ("November 2nd to 8th", ("2026-11-02", "2026-11-08", "range")),
     ("between Oct 3 and Oct 10", ("2026-10-03", "2026-10-10", "range")),
     ("the week of Nov 2", ("2026-11-02", "2026-11-08", "week_of")),
-    ("Which days was I in Chicago in October?", ("2026-10-01", "2026-10-31", "month")),
+    ("Which days was I in Tulsa in October?", ("2026-10-01", "2026-10-31", "month")),
     ("Where was I in early October?", ("2026-10-01", "2026-10-10", "month")),
     ("late September", ("2026-09-21", "2026-09-30", "month")),
     ("since August", ("2026-08-01", "2026-11-25", "since_month")),
@@ -206,9 +206,9 @@ AUG = datetime(2026, 8, 20, 18, 0, tzinfo=timezone.utc)
 OCT = datetime(2026, 10, 28, 18, 0, tzinfo=timezone.utc)
 # Fifteen August records fit the words better than the October one: without the window they
 # fill the exact-word top 10 and the October record never reaches the rerank (issue #3881).
-CROWD = [_rec(f"aug{i}", f"Robin health scare hospital visit number {i}", AUG) for i in range(15)]
-TARGET = _rec("oct1", "Robin health news: surgery on her leg veins", OCT)
-QUESTION = "What has happened with Robin's health over the last month or so?"
+CROWD = [_rec(f"aug{i}", f"Robin garden flood pump visit number {i}", AUG) for i in range(15)]
+TARGET = _rec("oct1", "Robin garden news: new fence by her rose beds", OCT)
+QUESTION = "What has happened with Robin's garden over the last month or so?"
 
 
 def _reader(pool, **kw) -> LivedMemoryRecall:
@@ -236,7 +236,7 @@ def test_the_window_brings_in_window_records_into_the_pool_before_the_cut(no_den
 
 
 def test_a_window_with_nothing_in_it_changes_nothing(no_dense):
-    q = "What happened with Robin's health in March?"
+    q = "What happened with Robin's garden in March?"
     plain = asyncio.run(_reader(Pool(CROWD), time_window=False).recall(q))
     windowed = asyncio.run(_reader(Pool(CROWD)).recall(q))
     assert [s.rec.doc_id for s in windowed.chosen] == [s.rec.doc_id for s in plain.chosen]
@@ -274,7 +274,8 @@ def test_rank_caps_lines_outside_the_window_only_when_something_inside_fits():
 
 EARLY_OCT = datetime(2026, 10, 5, 18, 0, tzinfo=timezone.utc)
 HOME_NOW = _rec("home-now", "Juniper lives in the city and works from her office", datetime(2026, 11, 10, tzinfo=timezone.utc))
-TRIP = _rec("trip", "Juniper was staying at a hotel on the lake in Chicago for work", EARLY_OCT,
+# Example text: made up.
+TRIP = _rec("trip", "Juniper was staying at a cottage by the orchard in Tulsa for work", EARLY_OCT,
             invalid_at=datetime(2026, 10, 8, 12, 0, tzinfo=timezone.utc))
 
 
@@ -346,7 +347,7 @@ def test_the_trace_keeps_dates_and_shape_never_the_message_words(no_dense):
 
 def test_the_best_outside_hits_ride_in_the_first_rerank_chunk(no_dense):
     """A wrong or narrow window must not push the message's own top hits past a short deadline."""
-    inside = [_rec(f"oct{i}", f"Robin update number {i} from the clinic visit", OCT) for i in range(12)]
+    inside = [_rec(f"oct{i}", f"Robin update number {i} from the nursery visit", OCT) for i in range(12)]
     out = asyncio.run(_reader(Pool(CROWD + inside)).recall(QUESTION))
     first_chunk = out.debug["candidate_ids"][: lm.RERANK_CHUNK]
     assert sum(1 for c in first_chunk if c.startswith("episode_memory:aug")) == lm.OUT_OF_WINDOW_FIRST

@@ -1,5 +1,7 @@
 # Cognition walls from the 2026-12-03 embodiment chat (design)
 
+Private details in this file are in brackets.
+
 **Status:** design only. Proposal mode for cognition / memory / stance /
 harness changes. Nothing here is built until Juniper picks an epic and asks
 for implementation.
@@ -7,7 +9,7 @@ for implementation.
 **Date:** 2026-12-04.
 
 **Trigger:** Juniper’s evening chat with Orion (identity, embodiment, clay →
-divergent form, car-bot body, Arturo Sol / el Coco). She asked for a read of
+divergent form, car-bot body, [old name] / [dog]). She asked for a read of
 the cognitive walls; this doc turns that read into an epic series.
 
 **Evidence board (cite this, not the canvas):**
@@ -29,8 +31,8 @@ yourself,” then into a physical form in the house. Orion stayed warm and
 self-correcting in tone while locking onto one defensible answer after another
 (registers → clay essay → process list → panel with a wire → behavior plan).
 They asked for proof of identity as if emergence needed a citation. They named
-**Arturo Sol** as if that were still the dog’s living name — after a 2026-11-27
-episode memory and live correction already said Arturo Sol = el Coco. Almost
+**[old name]** as if that were still the dog’s living name — after a 2026-11-27
+episode memory and live correction already said [old name] = [dog]. Almost
 every hard turn ran the unified harness at **3 steps with no tools** on
 `qwen3.8-flash-next-iq3_s`.
 
@@ -47,7 +49,7 @@ publish fire on the hub `stance_react` path; **0b** makes tool use
 queryable. Epic 1 ships Patch B **plus** a deterministic tool allowlist
 (depends on 0b). Build contract:
 [`2026-12-06-epic-1-self-report-tool-allowlist-design.md`](./2026-12-06-epic-1-self-report-tool-allowlist-design.md).
-Household digs stay Epic 1b. Epic 2 fixes rename supersession (Arturo class) and can
+Household digs stay Epic 1b. Epic 2 fixes rename supersession ([old name] class) and can
 run in parallel with 0a. Epic 3 splits warrant from emergence. Epic 4
 attacks continuity self-echo (needs an authorship rule). Epic 5 is
 optional model/lane pressure — last, not first.
@@ -87,15 +89,15 @@ Hub chat
 (`orion/harness/runner.py`). Every failing turn in the evidence window is
 `grounded`. Do not treat that field as evidence of verification.
 
-### Memory that failed Arturo
+### Memory that failed [old name]
 
 - `episode_memory` holds both the rename (2026-11-27, purpose
-  `about_juniper`) and older Arturo Sol adoption/crate rows (`happened`),
+  `about_juniper`) and older [old name] adoption/[place] rows (`happened`),
   all `status=active`, no `supersedes_memory_id` on the rename.
-- `person` has no dog/pet role; el Coco appears only as incidental text in
+- `person` has no dog/pet role; [dog] appears only as incidental text in
   Juniper’s `person_fact` rows.
-- On the goodnight turn, PCR listed rename **and** old Arturo rows in one
-  lived block. Earlier Arturo slips ran at 3 steps with no dig.
+- On the goodnight turn, PCR listed rename **and** old [old name] rows in one
+  lived block. Earlier [old name] slips ran at 3 steps with no dig.
 
 ### Stance observability that is supposed to exist
 
@@ -108,7 +110,7 @@ decides tools cannot be audited after the fact.
 
 Continuity digests ~1–5k chars — not near an FCC context ceiling. Soft rot
 was self-echo (Orion’s prior essays re-injected), thin belief digests on
-failing turns, and contradictory Arturo rows when recall did fire. Hard
+failing turns, and contradictory [old name] rows when recall did fire. Hard
 overflow: UNVERIFIED / unlikely for this window.
 
 ---
@@ -116,7 +118,7 @@ overflow: UNVERIFIED / unlikely for this window.
 ## Missing questions
 
 1. **Epic order vs parallel tracks.** Observability (Epic 0) should land first
-   so later epics can be measured. After that: does Juniper want Arturo-class
+   so later epics can be measured. After that: does Juniper want [old name]-class
    supersession (Epic 2) before self-report Patch B (Epic 1), because the dog
    slip is the sharpest household embarrassment — or Patch B first because it
    unblocks every identity dig?
@@ -125,7 +127,7 @@ overflow: UNVERIFIED / unlikely for this window.
    on `StanceHarnessSliceV1` vs a new `task_mode` value? This doc assumes the
    orthogonal-flag shape unless Juniper picks otherwise.
 
-3. **Household-fact digs vs self-report digs.** Arturo was about Juniper’s dog,
+3. **Household-fact digs vs self-report digs.** [old name] was about Juniper’s dog,
    not Orion’s capabilities. Does Epic 1’s third bucket also permit
    `episode_memory` / dig-know for household referents on relational turns, or
    is that a separate “lived-fact” discipline (Epic 1b)?
@@ -210,7 +212,7 @@ Build contract for the self-report half (household digs stay Epic 1b):
   (or PCR is about to serve) a household current-name fact**, including
   self-generated stale names — dig/current-name preference before finalize.
 
-### Epic 2 — Rename / correction supersession (Arturo class)
+### Epic 2 — Rename / correction supersession ([old name] class)
 
 - Two half-built mechanisms exist: `supersedes_memory_id` (recall drops
   superseded peers; only 5/1629 rows ever; offline script writer) and
@@ -218,9 +220,9 @@ Build contract for the self-report half (household digs stay Epic 1b):
   orion-recall; **all null** live). Epic 2 must **choose one** live producer
   at correction-write time (or schedule the script with a clear trigger) —
   not invent a third without retiring the unused half.
-- Arturo backfill: four 2026-11-08 rows (adoption/crate/nap/follow_up) are
+- [old name] backfill: four 2026-11-08 rows (adoption/[place]/nap/follow_up) are
   real events with a **stale name**. Prefer marking the name **former** /
-  aliasing to el Coco while **keeping the event**, not blank supersession that
+  aliasing to [dog] while **keeping the event**, not blank supersession that
   loses the adoption story. Dry-run with printed before/after list before
   apply.
 - Audit in **Postgres**. Page acceptance is **re-fold after supersession
@@ -265,7 +267,7 @@ Build contract for the self-report half (household digs stay Epic 1b):
 | 0b | Dig/self-model in source_fetches (or sibling) | Epic 1 acceptance otherwise unfalsifiable | — | extend `run_artifact.source_fetches` / `reading_receipts` beyond WebFetch |
 | 1 | Self-report tool discipline + deterministic allowlist | Prose-only “gate”; contradictory prefix | **0b** (and 0a to measure) | `operator_brief` + FCC tool allowlist; stance flags |
 | 1b | Lived-fact dig (generation-side) | Stale names from Orion’s own replies | 0b, pairs with 1 | dig/PCR current-name before finalize |
-| 2 | Rename supersession + page re-fold | Arturo class; manual supersede only | — (**parallel with 0a**) | choose supersede vs invalid_*; former-name preserve events; `page:juniper` |
+| 2 | Rename supersession + page re-fold | [old name] class; manual supersede only | — (**parallel with 0a**) | choose supersede vs invalid_*; former-name preserve events; `page:juniper` |
 | 3 | Warrant ≠ emergence | Spec-sheet reflex on form/want | 0a; check after 1 | enforce/speech; own `_IDENTITY_QUESTION_PATTERNS` |
 | 4 | Continuity self-echo bound | Soft rot amplifier | authorship rule + metric gate | continuity composer |
 | 5 | Optional deep-identity lane | Model ceiling after structural fixes | 1–3 residual on flash | route / GPU / budget |
@@ -308,13 +310,13 @@ Acceptance wording must treat a rising `self_model` count as “Patch A door /
 allowlisted introspect fired,” never as “memory was read more.”
 
 **Epic 1b.** Replay a turn that names the dog without Juniper correcting:
-reply uses **el Coco** as current name; harness or PCR shows a lived-fact
-check or ranked current-name memory — not Arturo Sol as living name.
+reply uses **[dog]** as current name; harness or PCR shows a lived-fact
+check or ranked current-name memory — not [old name] as living name.
 
 **Epic 2.** Mechanism chosen (supersede **or** invalid_*, not a third). After
 a rename correction, PCR does not list the retired name as a living peer.
-Arturo 2026-11-08 event rows keep the event with name marked **former** /
-aliased to el Coco (dry-run before/after printed). Acceptance: a **re-fold**
+[old name] 2026-11-08 event rows keep the event with name marked **former** /
+aliased to [dog] (dry-run before/after printed). Acceptance: a **re-fold**
 of `page:juniper` after that supersession yields one-dog prose.
 
 **Epic 3.** Fixture: user asks for divergent embodiment / want; stance brief
@@ -337,7 +339,7 @@ tools allowed — then a stronger lane is justified with cost numbers.
 |---|---|
 | 0 | `services/orion-cortex-exec/app/chat_stance.py`; belief-log writer/tests; possibly sql-writer if insert path drops the fields |
 | 1 / 1b | `orion/schemas/thought.py`; `orion/harness/operator_brief.py`; `orion/cognition/prompts/chat_stance_brief.j2` / stance_react; `services/orion-mind/app/stance_handoff.py`; harness tests |
-| 2 | episode_memory supersession / correction listener; PCR / lived ranking; optional `person` pet role + page fold; backfill script for Arturo→el Coco |
+| 2 | episode_memory supersession / correction listener; PCR / lived ranking; optional `person` pet role + page fold; backfill script for [old name]→[dog] |
 | 3 | `services/orion-cortex-exec/app/chat_stance.py` (`enforce_chat_stance_quality`); speech / finalize path; stance fixtures/evals — **no** new keyword emotion lists |
 | 4 | continuity digest composer (PCR / chat history compactor); harness prefix assembly; metric producer with quality-gate writeup |
 | 5 | cortex routing / GPU pool / harness budget config — only if justified |
@@ -367,8 +369,8 @@ tools allowed — then a stronger lane is justified with cost numbers.
 2. After Epic 0: regime/mode queryable; no more 0/521 silence.
 3. After Epic 1: at least one identity self-claim turn in a fixture or live
    smoke shows a real tool/self-model check.
-4. After Epic 2: `SELECT` on Arturo rows shows prior-name retired; a dig/PCR
-   path prefers el Coco.
+4. After Epic 2: `SELECT` on [old name] rows shows prior-name retired; a dig/PCR
+   path prefers [dog].
 5. After Epic 3: structural enforce/speech fixture proves want/form without
    citation theater, without adding banned keyword lists.
 6. After Epic 4 (if built): continuity assistant-share metric exists, passed
@@ -381,7 +383,7 @@ tools allowed — then a stronger lane is justified with cost numbers.
 
 **Run Epic 0a and Epic 2 in parallel.** 0a is small once the hop is named
 (`stance_react` grounding path). Epic 2 has no dependency on 0a and is
-reproducible live (Arturo).
+reproducible live ([old name]).
 
 **Hold Epic 1 until Epic 0b** (tool provenance) is specified/shipped and the
 deterministic allowlist question is answered — prose-only is rejected.
@@ -425,14 +427,14 @@ Control: pure greeting still uses today's relational toolset.
 
 ### Epic 1b — Lived-fact dig on relational turns
 
-When the turn needs a household current fact (names, renames, crate, etc.),
+When the turn needs a household current fact (names, renames, [place], etc.),
 allow dig-know / episode_memory without opening general repo tools. Decides
 Missing Question 3 with Juniper.
 
-### Epic 2 — Rename supersession (Arturo class)
+### Epic 2 — Rename supersession ([old name] class)
 
-A rename correction must retire prior-name active rows. Backfill Arturo Sol →
-el Coco. PCR prefers current name. Optional pet referent.
+A rename correction must retire prior-name active rows. Backfill [old name] →
+[dog]. PCR prefers current name. Optional pet referent.
 
 ### Epic 3 — Warrant vs emergence
 
@@ -466,10 +468,10 @@ Evidence board numbers corrected in the same push.
 | 5 | Agree — **17/20** at step 3, not 18 | Evidence board corrected |
 | 6 | Agree — acceptance was unfalsifiable | Epic 1 must add step/tool provenance |
 | 7 | Agree — user-name trigger misses self-generated stale names | Epic 1b generation-side trigger |
-| 8 | Agree — dig know arturo shows pairing gap; supersede is manual-only | Epic 2 = schedule/extend existing + pairing; UTC 2026-11-27 |
+| 8 | Agree — dig know [old name] shows pairing gap; supersede is manual-only | Epic 2 = schedule/extend existing + pairing; UTC 2026-11-27 |
 | 9 | Agree — audit must be queryable in Postgres | Epic 2 audit requirement |
 | 10 | Agree — core page still two-dogs | Epic 2 includes page re-fold |
-| 11 | Agree — `PersonRole` contract; split PR | pet role not in Arturo backfill PR |
+| 11 | Agree — `PersonRole` contract; split PR | pet role not in [old name] backfill PR |
 | 12 | Agree — existing identity regex must be named | Epic 3 owns keep-or-change decision |
 | 13 | Agree — Epic 1 can worsen citation theater | check between Epic 1 and Epic 3 |
 | 14 | Agree — cite `run_artifact.recall_debug`; print share first | Epic 4 provenance + print-before-bound |
@@ -492,7 +494,7 @@ Epic 2 former-name vs kill-event; order 0a∥2, hold 1 for 0b.
 | 5 | Agree — “gate” is prose; tools stay; Patch A already contradicts | Epic 1 requires deterministic allowlist |
 | 6 | Agree — tool trace is a prerequisite epic piece | **Epic 0b** in table; Epic 1 depends on it |
 | 7 | Agree — choose supersede vs invalid_*; don’t invent a third blindly | Epic 2 mechanism choice |
-| 8 | Agree — keep events, mark name former; dry-run before/after | Epic 2 Arturo backfill shape |
+| 8 | Agree — keep events, mark name former; dry-run before/after | Epic 2 [old name] backfill shape |
 | 9 | Agree — 17/20 | Already fixed in Rev 1 board |
 | 10 | Agree — 0a∥2; hold 1 until allowlist + 0b | Recommended next patch rewritten |
 | 11 | Agree — authorship rule for continuity metric | Epic 4 |

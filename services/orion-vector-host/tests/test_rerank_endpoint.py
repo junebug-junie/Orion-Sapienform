@@ -22,7 +22,7 @@ class _FakeReranker:
 
 def test_rerank_returns_one_score_per_document_in_order(monkeypatch):
     monkeypatch.setattr(main, "reranker", _FakeReranker())
-    out = asyncio.run(main.rerank_endpoint(main.RerankRequest(query="dog stitches", documents=["cat", "dog stitches out"])))
+    out = asyncio.run(main.rerank_endpoint(main.RerankRequest(query="dog ribbon", documents=["cat", "dog ribbon framed"])))
     assert out.model == "fake-ce" and out.scores == [0.0, 2.0]
 
 

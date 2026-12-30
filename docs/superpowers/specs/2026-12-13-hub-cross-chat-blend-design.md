@@ -3,7 +3,7 @@
 Status: DESIGN. Nothing here is built.
 Date: 2026-12-13.
 
-Saturday evening Juniper said hia on the laptop. Orion went back to a punctuation thread from that same laptop, about 18 hours earlier. Orion did not come back to the hospital conversation she had on the phone that morning. The phone lines were stored. The laptop turn never loaded them. This design says the turn she just sent reads both screens.
+Saturday evening Juniper said hia on the laptop. Orion went back to a punctuation thread from that same laptop, about 18 hours earlier. Orion did not come back to the longer conversation she had on the phone that morning. The phone lines were stored. The laptop turn never loaded them. This design says the turn she just sent reads both screens.
 
 ## Arsonist summary
 
@@ -29,7 +29,7 @@ The stance does not see the whole Hub window. Hub keeps `HUB_CONTEXT_TURNS` pair
 
 The HTTP path uses the same one-session read, and only when the client sent at most one real turn (`_augment_thin_history_from_persisted` in `services/orion-hub/scripts/api_routes.py`). A client that already sent the laptop thread is left alone.
 
-Saturday, laptop session `9c91d646-cbd0-4977-8cdd-d2c82045c7f9`, the hello at `2026-12-13 01:24:50 UTC` saw the comma thread from Friday night. Phone session `79d91d83-935f-4c50-a2d4-28c0cf5e3ce6` held the hospital lines from `2026-12-12 10:10` through `10:28 UTC`. The word hospital was not in that hello's harness stages. Both sessions store rows with source `hub_orion`. Older rows on the laptop session have a null source. `orion_outreach` and `consult-` sessions are not her side of the chat.
+Saturday, laptop session `9c91d646-cbd0-4977-8cdd-d2c82045c7f9`, the hello at `2026-12-13 01:24:50 UTC` saw the comma thread from Friday night. Phone session `79d91d83-935f-4c50-a2d4-28c0cf5e3ce6` held the morning lines from `2026-12-12 10:10` through `10:28 UTC`. The main word of the morning thread was not in that hello's harness stages. Both sessions store rows with source `hub_orion`. Older rows on the laptop session have a null source. `orion_outreach` and `consult-` sessions are not her side of the chat.
 
 Recall did not search. The hello was a short greeting, and that gate writes no search. The chronicle's chat-turn row stores who spoke and the session id, not the words. Prime's catch-up (PR #5045) is a design, not a running reader, and a catch-up line would still not carry the message text.
 
@@ -37,9 +37,9 @@ Recall did not search. The hello was a short greeting, and that gate writes no s
 
 1. The row has no device name. The mark can say other chat. It cannot honestly say phone or laptop. Storing a device name is a later change.
 
-2. The last 8 messages are what the stance sees. A long phone thread pushes the older laptop thread out of those 8. Saturday's hospital lines are newer than the comma, so the stance block should show the hospital and can drop the comma. Raising 8 is not this design.
+2. The last 8 messages are what the stance sees. A long phone thread pushes the older laptop thread out of those 8. Saturday's phone lines are newer than the comma, so the stance block should show the phone thread and can drop the comma. Raising 8 is not this design.
 
-3. With the hospital words in the block, the stance can still choose not to ask. A short message is treated as costly to answer, and the instruction says not to add work she did not ask for. This design does not change that. If a later test still gets silence about the hospital, that failure needs its own design.
+3. With the phone words in the block, the stance can still choose not to ask. A short message is treated as costly to answer, and the instruction says not to add work she did not ask for. This design does not change that. If a later test still gets silence about the phone topic, that failure needs its own design.
 
 4. The allowlist is a shape, not a person. `user_id` is null on all 539 browser-uuid rows in the 30 days ending 2026-12-13, so the row cannot say who typed. A second browser profile gets a new uuid and is inside the blend. Anyone who sets `orion_sid` in localStorage (`app.js`) to her uuid writes into her session, which the one-session read already shows. The blend's new hole is every other uuid on this table inside 48 hours. In that window on 2026-12-13 there are two: the laptop session, 26 rows of which 9 are unsolicited and excluded, and the phone session, 9 rows. Plus `orion_outreach`. A third uuid would enter the turn.
 
@@ -114,9 +114,9 @@ The build patch, not this pull request:
 
 A fixture of made-up rows. No model. No live database.
 
-1. Flag off. Laptop lines include a comma thread. Phone lines include a later hospital thread. The rendered block is today's one-browser window: the comma is present, the hospital is absent, and the header still says "this session so far".
+1. Flag off. Laptop lines include a comma thread. Phone lines include a later, different thread. The rendered block is today's one-browser window: the comma is present, the phone thread is absent, and the header still says "this session so far".
 
-2. Flag on. Both threads fit in 8 messages. Order is time order. The hospital comes after the comma. The gap line is present. Phone lines say other chat, including Orion's reply on that row, not only her line. Laptop lines do not. The header does not say "this session so far". Outreach rows, consult rows, and unsolicited rows in the same hours are absent. The current message is still the message being answered, not a prior line.
+2. Flag on. Both threads fit in 8 messages. Order is time order. The phone thread comes after the comma. The gap line is present. Phone lines say other chat, including Orion's reply on that row, not only her line. Laptop lines do not. The header does not say "this session so far". Outreach rows, consult rows, and unsolicited rows in the same hours are absent. The current message is still the message being answered, not a prior line.
 
 3. Flag on. The other chat is long enough to fill 8 messages. The older laptop thread is absent from the stance block. That is the existing cap. The test locks it so a later patch does not pretend both threads always survive.
 

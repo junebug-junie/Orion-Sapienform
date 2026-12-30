@@ -15,7 +15,7 @@ from test_lived_memory_step2 import GAME, NOW, OFFICE, Pool, _cfg, _row, fixed_r
 
 from test_lived_memory_step2 import no_dense  # noqa: F401 -- fixture
 
-STITCHES = _row("p1", "Juniper's dog came home from the vet with stitches after a small surgery.")
+RIBBON = _row("p1", "Juniper's dog came home from the show with a ribbon after a small parade.")
 GARDEN = _row("p2", "Juniper planted tomatoes along the garden fence.")
 
 
@@ -23,14 +23,14 @@ GARDEN = _row("p2", "Juniper planted tomatoes along the garden fence.")
 
 def test_know_finds_a_memory_from_two_words_the_chat_floor_would_skip(no_dense):
     calls: List[Any] = []
-    reader = LivedMemoryRecall(Pool({"episode_memory": [STITCHES, GARDEN, OFFICE]}), _cfg(),
+    reader = LivedMemoryRecall(Pool({"episode_memory": [RIBBON, GARDEN, OFFICE]}), _cfg(),
                                reranker=overlap_reranker, rewriter=fixed_rewriter([], calls), clock=lambda: NOW)
     # A chat turn this short, naming no known entity, is searched only when the short-message
     # rewrite asks for it (#3613); here it says NONE, so nothing is searched...
-    assert asyncio.run(reader.recall("dog stitches")).debug["skipped"] == "few_content_words"
+    assert asyncio.run(reader.recall("dog ribbon")).debug["skipped"] == "few_content_words"
     calls.clear()
     # ...a deliberate lookup is, with no rewrite (its words already are the search).
-    got = asyncio.run(reader.know("dog stitches vet"))
+    got = asyncio.run(reader.know("dog ribbon show"))
     assert [s.rec.record_id for s in got.strong] == ["p1"]
     assert got.status == "ok" and calls == []
     assert got.recall.debug["rewrite"]["outcome"] == "off"
@@ -72,8 +72,8 @@ def test_know_degraded_shows_exact_word_hits_labelled(no_dense):
     async def down(query, docs):
         raise ConnectionError("rerank unreachable")
 
-    reader = LivedMemoryRecall(Pool({"episode_memory": [STITCHES, GARDEN]}), _cfg(), reranker=down, clock=lambda: NOW)
-    got = asyncio.run(reader.know("dog vet"))
+    reader = LivedMemoryRecall(Pool({"episode_memory": [RIBBON, GARDEN]}), _cfg(), reranker=down, clock=lambda: NOW)
+    got = asyncio.run(reader.know("dog show"))
     assert got.status == "degraded" and got.recall.backend == "degraded"
     ids = [s.rec.record_id for s in got.strong + got.weak]
     assert ids == ["p1"]
@@ -234,7 +234,7 @@ def test_know_endpoint_returns_hits_and_logs_the_turn(monkeypatch, no_dense):
 
     from app import main, worker
 
-    reader = LivedMemoryRecall(Pool({"episode_memory": [STITCHES, GARDEN]}), _cfg(), reranker=overlap_reranker,
+    reader = LivedMemoryRecall(Pool({"episode_memory": [RIBBON, GARDEN]}), _cfg(), reranker=overlap_reranker,
                                clock=lambda: NOW)
     persisted: List[Any] = []
 
@@ -245,7 +245,7 @@ def test_know_endpoint_returns_hits_and_logs_the_turn(monkeypatch, no_dense):
     worker.set_lived_memory(reader)
     try:
         client = TestClient(main.app)  # no `with`: lifespan (bus, pools) does not start
-        resp = client.post("/lived/know", json={"words": "dog stitches vet", "turn_id": "turn-123"})
+        resp = client.post("/lived/know", json={"words": "dog ribbon show", "turn_id": "turn-123"})
     finally:
         worker.set_lived_memory(None)
     assert resp.status_code == 200
@@ -271,7 +271,7 @@ def test_know_endpoint_says_off_when_the_reader_is_not_running():
     from app import main, worker
 
     worker.set_lived_memory(None)
-    resp = TestClient(main.app).post("/lived/know", json={"words": "dog stitches"})
+    resp = TestClient(main.app).post("/lived/know", json={"words": "dog ribbon"})
     assert resp.status_code == 200 and resp.json()["status"] == "off" and resp.json()["hits"] == []
     assert resp.json()["corr_id"].startswith("adhoc:")
 
@@ -292,7 +292,7 @@ def test_know_endpoint_answers_busy_while_another_lookup_runs(monkeypatch):
     monkeypatch.setattr(main, "_know_gate", Held())
     worker.set_lived_memory(Reader())
     try:
-        resp = TestClient(main.app).post("/lived/know", json={"words": "dog stitches", "turn_id": "t"})
+        resp = TestClient(main.app).post("/lived/know", json={"words": "dog ribbon", "turn_id": "t"})
     finally:
         worker.set_lived_memory(None)
     assert resp.json()["status"] == "busy" and resp.json()["hits"] == []
@@ -313,7 +313,7 @@ def test_know_endpoint_failure_is_a_status_not_an_empty_answer(monkeypatch):
     monkeypatch.setattr(main, "persist_decision_async", persist)
     worker.set_lived_memory(Broken())
     try:
-        resp = TestClient(main.app).post("/lived/know", json={"words": "dog stitches"})
+        resp = TestClient(main.app).post("/lived/know", json={"words": "dog ribbon"})
     finally:
         worker.set_lived_memory(None)
     assert resp.status_code == 200 and resp.json()["status"] == "error" and resp.json()["hits"] == []

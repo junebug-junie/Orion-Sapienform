@@ -79,6 +79,15 @@ An independent review found four, all in opening the pop-up again. Each has a br
   - Fix: a start page that comes after something else was shown is dropped.
   - Evidence: `test_a_start_page_that_comes_late_does_not_cover_a_card`
 
+A second look at the fixes found two more:
+
+- Finding: the second tap on "Go on" could still hit Undo.
+  - Fix: Undo has the same pause after opening.
+  - Evidence: `test_a_double_tap_on_go_on_answers_nothing`
+- Finding: "Look again" at a card that was undone on another device would have counted, though she had seen the results.
+  - Fix: refused (409 `card_is_open_again`), and the page asks the card as an open one.
+  - Evidence: `test_another_answer_to_an_answered_card_is_refused_and_changes_nothing`
+
 Orion's review 1/3 (they approve, on the condition that the server guards the answers):
 
 - Finding: the server let a second answer replace the first without a word.
@@ -95,5 +104,6 @@ Only orion-hub.
 ## Risks / concerns
 
 - An undone "right" or "can't tell" leaves only a log line (`sitting_answer ... before=right verdict=None`), not a row Orion can read. An undone "wrong" keeps its withdrawn correction. A readable history needs a new table and a read grant, so it is Juniper's call.
+- Two devices looking again at the same card at the same moment: the later answer replaces the earlier one. It changes no verdict and no count.
 - The real page on the live Hub is checked right after the deploy, not before: the tests play the API.
 - Severity: low. The Hub's own key handling and the sitting's both listen on the page. A test covers Escape and the four answer keys with the pop-up closed.

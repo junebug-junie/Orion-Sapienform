@@ -680,6 +680,11 @@ async def _answer(client, cid, verdict, **more):
     return await client.post(f"/api/sitting/checks/{cid}/answer", json={"verdict": verdict, **more})
 
 
+async def _has_answer(pool) -> bool:
+    """Looking again is for a card with an answer only. For tests with one "Who is this?" card."""
+    return await pool.fetchval("SELECT answer IS NOT NULL FROM vision_who_card")
+
+
 async def _afresh(client, cid, verdict, **more):
     """Another answer than the one the card has: undo first, as the page does."""
     await client.post(f"/api/sitting/checks/{cid}/undo")
@@ -904,7 +909,7 @@ def test_a_who_card_tells_orion_who_it_was_and_never_a_name_orion_may_not_read(c
 
         async def said(verdict="who", **who):
             """The live row after this answer. Every other one is taken back."""
-            r = await _answer(client, cid, verdict, again=True, **({"who": who} if who else {}))
+            r = await _answer(client, cid, verdict, again=await _has_answer(pool), **({"who": who} if who else {}))
             assert r.status_code == 200, r.text
             live = [r[:3] for r in await _told(pool) if r[3]]
             assert len(live) <= 1
@@ -957,7 +962,7 @@ def test_what_a_card_answered_picture_by_picture_tells_orion(pictures, told) -> 
         (card,) = (await _start(client))["cards"]
         answer = _each(card, *pictures)
         for sent in (answer["pictures"][::-1], answer["pictures"]):                       # the order of the card, not of the message
-            assert (await _answer(client, card["check_id"], "mixed", again=True, pictures=sent)).status_code == 200
+            assert (await _answer(client, card["check_id"], "mixed", again=await _has_answer(pool), pictures=sent)).status_code == 200
         assert await _told(pool) == ([(*told, True)] if told else [])
         if len(set(pictures)) == 1 and pictures[0] == "p-ana":                            # one answer for the whole card says the same
             await _answer(client, card["check_id"], "who", again=True, who={"kind": "known", "person_id": "p-ana"})
@@ -1153,6 +1158,12 @@ def test_another_answer_to_an_answered_card_is_refused_and_changes_nothing() -> 
         # "Look again" is no way round it on a card that has a verdict.
         await _answer(client, check["check_id"], "right")
         assert (await _answer(client, check["check_id"], "wrong", again=True, **bo)).status_code == 409
+        # Nor on one that was undone elsewhere: she has seen the counts, and now it would count.
+        for card, verdict in ((check, "right"), (who, "unsure")):
+            await client.post(f"/api/sitting/checks/{card['check_id']}/undo")
+            before = await everything()
+            r = await _answer(client, card["check_id"], verdict, again=True)
+            assert (r.status_code, r.json()["detail"]) == (409, "card_is_open_again") and await everything() == before
 
     _run(body)
 
@@ -1236,7 +1247,7 @@ def test_the_hub_needs_exactly_these_rights_on_the_new_tables() -> None:
             await pool.execute(f"GRANT SELECT, INSERT, UPDATE ON vision_who_told TO {role}")
             (card,) = (await _start(client))["cards"]
             for pictures in (("p-ana", "p-bo"), ("p-bo", "p-ana")):
-                assert (await _answer(client, card["check_id"], "mixed", again=True, **_each(card, *pictures))).status_code == 200
+                assert (await _answer(client, card["check_id"], "mixed", again=await _has_answer(pool), **_each(card, *pictures))).status_code == 200
             assert (await client.post(f"/api/sitting/checks/{card['check_id']}/undo")).status_code == 200
         finally:
             await pool.execute(f"DROP OWNED BY {role}")

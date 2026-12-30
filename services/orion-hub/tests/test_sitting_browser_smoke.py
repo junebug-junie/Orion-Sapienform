@@ -633,6 +633,16 @@ def test_a_double_tap_on_go_on_answers_nothing(opened):
     page.evaluate(tap, "person")
     page.wait_for_timeout(300)
     assert api.posts == []
+    # Nor does it take back an answer she gave before.
+    page.locator("[data-action=back]").click()
+    _answer(page, 1)
+    page.wait_for_timeout(SETTLE)
+    page.evaluate(tap, "undo")
+    page.wait_for_timeout(300)
+    assert [p[0] for p in api.posts] == ["answer"]
+    page.locator("[data-action=undo]").click()
+    page.wait_for_timeout(300)
+    assert [p[0] for p in api.posts] == ["answer", "undo"]
 
 
 def test_an_answer_that_ends_after_closing_is_counted_and_a_failed_one_is_told(opened):

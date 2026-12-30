@@ -703,6 +703,8 @@ async def _save(request: Request, check_id: str, body: Optional[AnswerBody]) -> 
                 if k is None and who is None:
                     raise HTTPException(status_code=404, detail="check_not_found")
                 before = k["verdict"] if k else who["answer"]
+                if body and body.again and before is None:      # undone elsewhere: now it would count, though she has seen the counts
+                    raise HTTPException(status_code=409, detail="card_is_open_again")
                 verdict = await _save_check(conn, k, check_id, body, new) if k else await _save_who(conn, who, check_id, body)
                 sitting_id = (k or who)["sitting_id"]
                 progress = await _progress(conn, sitting_id, new)

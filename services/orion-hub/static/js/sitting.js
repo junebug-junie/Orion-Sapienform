@@ -21,6 +21,7 @@
     picture_not_on_this_card: "The pictures of this card have changed. Please reload the page.",
     every_picture_needs_an_answer: "The pictures of this card have changed. Please reload the page.",
     already_answered: "That card already has an answer, from another device or an earlier tap. It stays, and nothing was changed.",
+    card_is_open_again: "That card was opened again on another device, so it counts as not answered yet. Please answer it here.",
     sitting_not_found: "These cards are gone. Please reload the page.",
   };
 
@@ -100,6 +101,7 @@
     let each = null;        // while picking "each": {pictures, answers, at}
     let again = null;       // {ids, at}: looking again at cards of a finished sitting. The server keeps what they counted as.
     let ran = false;        // she went through the sitting on this page, so its last answer may be undone here
+    let openedAt = 0;       // when the pop-up was last opened: a second tap must not hit Undo either
     let drawn = 0;          // counts what was shown, so a start page that comes late does not cover a card
     let missed = "";        // what went wrong after she closed the pop-up: said when she opens it again
     let lastAgain = null;   // the last card she answered that way: undo on the end page shows it again, and reopens nothing
@@ -463,7 +465,8 @@
         try {
           got = await call("/api/sitting/checks/" + encodeURIComponent(c.check_id) + "/answer", body);
         } catch (e) {
-          if (e.detail !== "already_answered") throw e;
+          if (e.detail !== "already_answered" && e.detail !== "card_is_open_again") throw e;
+          again = null;
           take(await load(sitting.sitting_id));
           await next();
           throw e;                          // said on the page that is shown now
@@ -480,6 +483,7 @@
 
     // One step: the last answer is taken back and its card comes up again. The one before it stays.
     function undo() {
+      if (Date.now() - openedAt < SETTLE_MS) return;
       if (again) {
         if (!again.at) return;
         again.at -= 1;
@@ -602,7 +606,7 @@
 
     // Opened again: the card she left is still there. From the start or the end page she gets a fresh start page.
     async function reopen() {
-      shownAt = Date.now();         // the second tap of a double tap on "Go on" must not answer the card under it
+      shownAt = openedAt = Date.now();         // the second tap of a double tap on "Go on" must not answer the card under it
       if (busy) return;
       const wrong = missed;
       missed = "";
@@ -615,6 +619,7 @@
         ran = done = false;
         await intro();
       } else await catchUp();
+      openedAt = Date.now();        // the buttons were off until now
       if (wrong) say(wrong);
     }
 

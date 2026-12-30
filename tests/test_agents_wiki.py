@@ -16,7 +16,7 @@ MUST_POINT_AT = {
     "access.md", "backfills.md", "completion-status.md", "config.md", "confusion-protocol.md", "contracts.md",
     "debugging.md", "mind-surfaces.md", "pull-request-brief.md",
     "deployments.md", "design-mode.md", "digs.md", "git.md", "graphify.md", "juniper.md", "metrics.md",
-    "orion.md", "pull-requests.md", "standards.md", "subagent-preamble.md", "testing.md", "tickets.md",
+    "orion.md", "pull-requests.md", "standards.md", "subagent-preamble.md", "terminals.md", "testing.md", "tickets.md",
     "workflow.md",
 }
 # Every dig command is in exactly one of these. DIG_WRITES: some form of it leaves something lasting in Orion's

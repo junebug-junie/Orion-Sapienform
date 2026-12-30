@@ -11,6 +11,9 @@ from typing import Optional
 
 FOUND_MARK = "FOUND:"
 FOUND_CHARS = 600
+# How the close note of a concern that Prime let go is built (``let_go_note``): code's prefix, then Prime's own reason.
+LET_GO_PREFIX = "dropped unresolved:"
+NO_REASON = "no reason given"   # what the note says when Prime gave none
 # Between an act's own note and the finding (``with_found``).
 IN_NOTE = " | found: "
 # Said in front of the start of a reply that has no FOUND line. It is not a summary, and nobody should read it as one.
@@ -67,4 +70,20 @@ def split_found(note: str) -> tuple[str, Optional[str]]:
     return (head, found.strip() or None) if mark else (note or "", None)
 
 
-__all__ = ["FOUND_CHARS", "FOUND_MARK", "IN_NOTE", "NO_LINE", "cut", "finding", "found_line", "split_found", "with_found"]
+def let_go_note(why: str) -> str:
+    """The only writer of a note that starts with LET_GO_PREFIX. Everything after the prefix is Prime's own reason."""
+    return f"{LET_GO_PREFIX} {(why or '')[:200] or NO_REASON}"
+
+
+def own_words(note: Optional[str]) -> Optional[str]:
+    """What Orion wrote in one of Prime's close notes, without the part code wrote. The two builders in this file are the only ones that
+    put Orion's words in a note, so every other note is code's from end to end: None. The view orion_scope.grammar_acts takes the same
+    part out in SQL (scripts/sql/2026-12-29_orion_scope_marks_covered_while_looking_back.sql); a test runs both on the same notes."""
+    note = note or ""
+    said = note[len(LET_GO_PREFIX) + 1:] if note.startswith(f"{LET_GO_PREFIX} ") else (split_found(note)[1] or "")
+    said = said.strip()
+    return None if said in ("", NO_REASON) else said
+
+
+__all__ = ["FOUND_CHARS", "FOUND_MARK", "IN_NOTE", "LET_GO_PREFIX", "NO_LINE", "NO_REASON", "cut", "finding", "found_line", "let_go_note",
+           "own_words", "split_found", "with_found"]

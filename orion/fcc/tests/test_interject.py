@@ -169,3 +169,17 @@ def test_the_check_on_posts_hears_what_she_said_mid_turn(root, capsys):
     assert stop_hook.heard_this_turn(root=root) is None, "a gap is not silence"
     mailbox.forget("attempt-2", CHAT, root=root)
     assert stop_hook.heard_this_turn(root=root) is None
+
+
+@pytest.mark.parametrize("reminder", ["true", "false"])
+def test_every_turn_hears_her_beside_the_map_reminder(monkeypatch, reminder):
+    from orion.harness import fcc_motor as motor
+
+    monkeypatch.setenv("ORION_WAYS_ENABLED", "true")
+    monkeypatch.setenv("ORION_MAP_REMINDER_ENABLED", reminder)
+    argv = motor.repeat_failure_breaker_argv(correlation_id="c-1")
+    hooks = json.loads(argv[argv.index("--settings") + 1])["hooks"]
+    names = {event: [entry["hooks"][0]["command"].rsplit("/", 1)[-1] for entry in hooks[event]]
+             for event in ("PostToolUse", "PostToolUseFailure")}
+    assert names == {"PostToolUse": ["interject.py"] + (["map_reminder_hook.py"] if reminder == "true" else []),
+                     "PostToolUseFailure": ["interject.py"]}

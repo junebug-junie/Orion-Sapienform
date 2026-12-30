@@ -18,7 +18,8 @@ rules look at. The microphone itself is a tone made in the page: only Chromium h
   9. An older Hub, which does not say that it knows the panel, gets hub_desktop.
   11. The quick ack stands under its own message, mutters under it, and the panel mirrors both. Each is heard, without the
       page's chime.
-  12. While a reply is spoken, a mutter is dropped and an ack waits for its end. A press on the mic ends a quick line.
+  12. While a reply is spoken, a mutter is dropped and an ack waits for its end. A press on the mic ends a quick line, also
+      one that was still being decoded.
   13. A reply with nothing to add is one folded note. A click opens the words and Inspect.
   14. A message that another turn read says "answered below", also when the socket dropped before Hub could say so.
 
@@ -58,6 +59,12 @@ PAGE_SETUP = """() => {
   AudioBufferSourceNode.prototype.stop = function (at) {
     if (this.__row) this.__row.end = this.__row.end || performance.now();
     return stop.call(this, at);
+  };
+  const audio = window.BaseAudioContext ? BaseAudioContext.prototype : AudioContext.prototype, decode = audio.decodeAudioData;
+  audio.decodeAudioData = function (...args) {  // one clip that takes long to decode
+    const wait = window.__slow || 0; window.__slow = 0;
+    if (!wait) return decode.apply(this, args);
+    return new Promise((done, fail) => setTimeout(() => { window.__decoded = true; decode.apply(this, args).then(done, fail); }, wait));
   };
   window.__notes = 0;
   const note = OscillatorNode.prototype.start;
@@ -409,6 +416,20 @@ def run(p, engine: str) -> list:
     page.wait_for_timeout(900)
     check(len(voice()) == before + 1, "and none sounds into it")
     close(sent[-1], "corr-mic")
+    before = len(voice())
+    page.evaluate("() => { window.__decoded = false; window.__slow = 1500; }")
+    said("ack", 0.6)
+    until(lambda: page.evaluate("() => window.__slow === 0"))
+    press("#recordButton")
+    until(lambda: page.inner_text("#status") == "Recording...", 8)
+    early = not page.evaluate("() => window.__decoded")
+    until(lambda: page.evaluate("() => window.__decoded"))
+    page.wait_for_timeout(500)
+    held = len(voice())
+    page.mouse.up()
+    page.wait_for_timeout(900)
+    check(early and held == before, f"nor one that was still being decoded when she pressed (in time: {early})")
+    close(sent[-1], "corr-mic-2")
 
     # 13
     thanks = typed("Thanks a lot")

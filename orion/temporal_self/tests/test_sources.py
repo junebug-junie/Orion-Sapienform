@@ -646,5 +646,8 @@ def test_every_active_source_kind_has_a_query_in_the_chronicle():
     from orion.schemas.temporal_self import TemporalSourceKind
 
     path = Path(__file__).resolve().parents[3] / "services/orion-durable-runs/app/temporal_self_sources.py"
-    queried = _queried_kinds(ast.parse(path.read_text(encoding="utf-8")))
-    assert set(get_args(TemporalSourceKind)) - S.RETIRED_KINDS - queried == set()
+    src = path.read_text(encoding="utf-8")
+    queried = _queried_kinds(ast.parse(src))
+    # File-backed kinds read directly in SourceReader.read() rather than via a SQL SourceQuery.
+    file_backed = {"way_moment"} if "read_way_moments" in src else set()
+    assert set(get_args(TemporalSourceKind)) - S.RETIRED_KINDS - queried - file_backed == set()

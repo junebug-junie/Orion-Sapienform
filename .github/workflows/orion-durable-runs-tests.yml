@@ -153,6 +153,11 @@ on:
       - "orion/schemas/pr_field_note_run.py"   # pr.field_note (PR field notes Patch 2)
       - "orion/body_atlas/field_notes.py"     # the ledger app/pr_field_note_ledger.py writes
       - "orion/schemas/reminiscence_run.py"    # reminiscence.episode (daily reminiscence Patch 2)
+      - "orion/schemas/look_back_run.py"       # look_back.daily (was it worth doing?)
+      - "orion/look_back/**"
+      - "scripts/report_look_back.py"
+      - "tests/test_look_back_readout.py"
+      - "scripts/sql/2026-12-29_orion_scope_marks_covered_while_looking_back.sql"   # run for real in tests/test_look_back_marks_postgres.py
       - "orion/schemas/dream_day.py"           # dream.day (the day dream Patch 2)
       - "orion/schemas/integration_measure.py"   # integration.measure (issue #3296)
       - "orion/substrate/integration_*.py"
@@ -294,6 +299,11 @@ on:
       - "orion/schemas/pr_field_note_run.py"   # pr.field_note (PR field notes Patch 2)
       - "orion/body_atlas/field_notes.py"     # the ledger app/pr_field_note_ledger.py writes
       - "orion/schemas/reminiscence_run.py"    # reminiscence.episode (daily reminiscence Patch 2)
+      - "orion/schemas/look_back_run.py"       # look_back.daily (was it worth doing?)
+      - "orion/look_back/**"
+      - "scripts/report_look_back.py"
+      - "tests/test_look_back_readout.py"
+      - "scripts/sql/2026-12-29_orion_scope_marks_covered_while_looking_back.sql"   # run for real in tests/test_look_back_marks_postgres.py
       - "orion/schemas/dream_day.py"           # dream.day (the day dream Patch 2)
       - "orion/schemas/integration_measure.py"   # integration.measure (issue #3296)
       - "orion/substrate/integration_*.py"
@@ -616,6 +626,14 @@ jobs:
         env:
           PYTHONPATH: ${{ github.workspace }}
         run: python -P services/orion-durable-runs/evals/reminiscence_daily_replay.py
+      - name: The look-back's draw, sheets, answers and readout (orion/look_back, scripts/report_look_back.py)
+        env:
+          PYTHONPATH: ${{ github.workspace }}
+        run: python -m pytest orion/look_back/tests tests/test_look_back_readout.py -q -p no:cacheprovider
+      - name: Daily look-back replay (21 days across DST -- window, one run at a time, same acts on a retry, nothing twice, wants and replica acts never shown, mutations must fail)
+        env:
+          PYTHONPATH: ${{ github.workspace }}
+        run: python -P services/orion-durable-runs/evals/look_back_daily_replay.py
       - name: Felt-state binding arcs eval (onset/release anti-flap, no_reading never releases, one arc per constraint)
         env:
           PYTHONPATH: ${{ github.workspace }}

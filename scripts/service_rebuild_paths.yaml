@@ -143,14 +143,20 @@ start_before:
   # an old orion-durable-runs or orion-cortex-orch refuses its brief.
   orion-cortex-orch:
     - orion-hub
+    - orion-durable-runs  # it reads run messages, and an old one refuses look_back.daily (PR #6062)
+  orion-actions:
+    - orion-durable-runs  # the same
   orion-harness-governor:
     - orion-mind
+    # The daily look-back is asked by orion-durable-runs and saved with `dig look-back`, which an old governor does not have (PR #6062).
+    - orion-durable-runs
     # An old governor refuses a turn with more recent messages, or newer marks on them, than it knows
     # (HARNESS_RECENT_TURNS_MAX, orion/schemas/harness_finalize.py). If its deploy fails, Hub waits.
     - orion-hub
   # These read its thoughts, its agenda or its messages, and must know the Stage D shapes first (issue #5158).
   orion-explorer:
     - orion-mind
+    - orion-durable-runs  # an old one takes a look_back_day line for news about the act (PR #6062)
   orion-prediction:
     - orion-mind
     - orion-body-roam

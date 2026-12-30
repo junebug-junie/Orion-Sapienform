@@ -1447,6 +1447,10 @@ class Settings(BaseSettings):
     HUB_CURIOSITY_SELF_NOW_ENABLED: bool = Field(
         default=True, alias="HUB_CURIOSITY_SELF_NOW_ENABLED"
     )
+    # The look-back answers ("was it worth doing?", docs/superpowers/specs/2026-12-24-ask-orion-was-it-worth-doing-design.md) as
+    # dated lines in the self.now text. OFF. It may be switched on only after the "Who am I now?" trial has closed AND its step 9c
+    # is measured, with Juniper's own yes to this switch: a new source in the text would change what both of them measure.
+    LOOK_BACK_IN_STORY: bool = Field(default=False, alias="LOOK_BACK_IN_STORY")
     # Wonder sittings (docs/superpowers/specs/2026-12-25-orion-wonders-design.md).
     # Off parks the line. The tick still waits until one want has gone the whole way.
     HUB_CURIOSITY_WONDER_ENABLED: bool = Field(
@@ -2777,6 +2781,11 @@ class Settings(BaseSettings):
     # Deprecated aliases (read by legacy env only)
     MEMORY_GRAPH_SUGGEST_FALLBACK_ROUTE: str = Field(default="brain", alias="MEMORY_GRAPH_SUGGEST_FALLBACK_ROUTE")
     MEMORY_GRAPH_SUGGEST_ENABLE_FALLBACK: bool = Field(default=True, alias="MEMORY_GRAPH_SUGGEST_ENABLE_FALLBACK")
+
+    # Emergence locked door (Swing 2, docs/superpowers/specs/2026-12-28-emergence-graph-and-locked-door-design.md).
+    # Kill switch: false refuses knocks, approvals, and invitations cleanly (503).
+    ORION_EMERGENCE_DOOR_ENABLED: bool = Field(default=True, alias="ORION_EMERGENCE_DOOR_ENABLED")
+    ORION_EMERGENCE_UNLOCK_TTL_HOURS: int = Field(default=72, ge=1, le=720, alias="ORION_EMERGENCE_UNLOCK_TTL_HOURS")
 
     @property
     def recall_service_url(self) -> str:

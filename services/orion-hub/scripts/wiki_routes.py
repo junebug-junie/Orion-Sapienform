@@ -43,6 +43,61 @@ def list_wiki_pages() -> dict[str, Any]:
     return {"ok": True, **data}
 
 
+@router.get("/ways")
+def list_wiki_ways() -> dict[str, Any]:
+    """Ways with their full denominator records (offered, used, skipped, settled, rested, cleared, topic)."""
+    try:
+        data = scratch_wiki.shelf_list()
+        root = scratch_wiki.wiki_root()
+        from orion.ways.record import is_way_rested
+        ways = [
+            {**p, "rested": is_way_rested(root, p["slug"])}
+            for p in data.get("pages", [])
+            if p.get("kind") == "way"
+        ]
+    except scratch_wiki.WikiError as exc:
+        raise _handle_wiki_error(exc) from exc
+    except OSError as exc:
+        logger.warning("wiki_ways_list_failed error=%s", type(exc).__name__)
+        raise HTTPException(status_code=503, detail="wiki_unavailable") from exc
+    return {"ok": True, "ways": ways, "count": len(ways)}
+
+
+@router.get("/map")
+def get_wiki_map() -> dict[str, Any]:
+    """Map summary for Hub: hubs, loose ends, blank spots, clears status, and quiet state."""
+    try:
+        root = scratch_wiki.wiki_root()
+        from orion.ways.record import clears_status, is_map_quiet
+        pages, clean = scratch_wiki.load_map_index(root, current_turn_id="hub")
+        in_deg: dict[str, int] = {s: 0 for s in pages}
+        blank_spots: set[str] = set()
+        for s, info in pages.items():
+            for target in info["links"]:
+                if target in pages:
+                    in_deg[target] += 1
+                elif s in clean:
+                    blank_spots.add(target)
+        ranked = sorted(pages, key=lambda s: (-(len(pages[s]["links"]) + in_deg[s]), s))
+        hubs = [s for s in ranked if len(pages[s]["links"]) + in_deg[s] > 0][:10]
+        loose = [s for s in sorted(pages) if len(pages[s]["links"]) == 0 and in_deg[s] == 0]
+        c_status, _ = clears_status(root)
+    except scratch_wiki.WikiError as exc:
+        raise _handle_wiki_error(exc) from exc
+    except OSError as exc:
+        logger.warning("wiki_map_failed error=%s", type(exc).__name__)
+        raise HTTPException(status_code=503, detail="wiki_unavailable") from exc
+    return {
+        "ok": True,
+        "page_count": len(pages),
+        "quiet": is_map_quiet(root),
+        "clears_status": c_status,
+        "hubs": hubs,
+        "loose_ends": loose,
+        "blank_spots": sorted(blank_spots),
+    }
+
+
 # Registered before /{slug:path} so nested slugs like folder/page/versions/1 match here.
 @router.get("/{slug:path}/versions/{version}")
 def get_wiki_version(slug: str, version: int) -> dict[str, Any]:

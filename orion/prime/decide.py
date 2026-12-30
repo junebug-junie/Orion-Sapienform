@@ -28,6 +28,7 @@ from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
 
 from orion.prime import gate
 from orion.prime import intention as it
+from orion.prime.found import NO_REASON
 from orion.prime.slots import _outcome_line
 from orion.prime.state import (
     CARRIED_PROMISE_WHO, CONCERN_OUTCOME_DROPPED_PREFIX, CONCERN_OUTCOME_SETTLED_PREFIX, COULD_NOT_NOTE, MAX_CONCERNS, UNDECIDED_NOTE, WHO_WORDS,
@@ -45,7 +46,6 @@ DAYS_KEPT = 90
 WAKES_A_DAY = 24         # they count on no other limit. The replay had at most 7, so this one is for a fault
 MASS_DROP = 4            # a thought that lets go of this many and carries none is counted
 DREAM_NOTE = "dropped: dream "
-NO_REASON = "no reason given"   # what the close note says when Prime gave none (orion/prime/thought.py apply_answer)
 
 Outcome = Literal["taken_on", "asked", "let_go", "undecided", "could_not", "answered", "displaced", "other", "left_waiting"]
 CARRIED: tuple[Outcome, ...] = ("taken_on", "asked")

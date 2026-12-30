@@ -353,6 +353,17 @@ families:
     deferrable_window_s: 3600
     lanes: [agent, agent-gpu2, agent-deep]
     placement: one_of
+  durable.look_back:
+    # 2026-12-29, the daily look-back (docs/superpowers/specs/2026-12-24-ask-orion-was-it-worth-doing-design.md): one durable
+    # run a Denver day in which Orion says of three to five past acts whether each was worth doing (act make:durable.look_back,
+    # services/orion-durable-runs/app/run_acts.py). Two calls for each act, about 2.5 minutes together in the practice round.
+    # Tier 2 and background like durable.reminiscence, on the same lanes. 39600 s is its 09:00-20:00 window: it waits behind
+    # everything else of Orion's, and a day it misses is not made up.
+    tier: 2
+    priority: background
+    deferrable_window_s: 39600
+    lanes: [agent, agent-gpu2]
+    placement: one_of
   durable.reminiscence:
     # 2026-11-07, daily reminiscence Patch 2 (docs/superpowers/specs/2026-11-07-daily-reminiscence-design.md
     # section 6): one durable run a Denver day in which Orion writes five hops about one past week and reads

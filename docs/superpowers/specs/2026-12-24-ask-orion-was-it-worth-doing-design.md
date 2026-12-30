@@ -1,6 +1,6 @@
 # Ask Orion: was it worth doing?
 
-Status: PROPOSAL, one page. Not approved to build. Juniper agreed on 2026-12-24 that this is the goal.
+Status: BUILT 2026-12-29 on branch `feat/was-it-worth-doing`, not deployed. Juniper agreed on 2026-12-24 that this is the goal, and asked on 2026-12-29 for the whole of it. "What was built" below says where the code differs from the first plan.
 Replaces the idea of calculating it. Why that failed: `2026-12-24-act-consequence-design.md`.
 
 ## The goal
@@ -19,7 +19,7 @@ Once a day, Orion looks back at three things they did 3 to 10 days ago, and says
 
 - Was it worth doing? Yes, partly, no, I can't tell, or I would rather not say.
 - What changed because of it? Orion answers in plain words, then gives the numbers it rests on, or "nothing I can point to". Orion may also name something that is not on the list. Neither is the expected answer.
-- Would you do it again?
+- What would you do differently? "Nothing" is a full answer.
 
 **Orion can choose one too.** Orion asked for this in the review (`want_1b21aa9e180b`): "not this one, ask me about that act". So each day Orion may name one act of their own. It is saved and marked as chosen by Orion. It is left out of every count below, including the 60 acts and the 80% limit, and is never asked again as a check, because a chosen act cannot stand for the rest. It can enter the story on the same terms as the others. Until then only Orion reads it, whenever they look back.
 
@@ -27,7 +27,53 @@ Once a day, Orion looks back at three things they did 3 to 10 days ago, and says
 
 **5. Orion can read it back.** That is all that uses it at first.
 
+## What was built
+
+- **Its own run.** `look_back.daily` on orion-durable-runs, modelled on the reminiscence, not a self-inquiry run in Hub. One run a day between 09:00 and 20:00 in Denver, at background priority, outside the shared 7. A failed run gets one more try on the same acts.
+- **It starts before the "Who am I now?" trial closes,** in its own place. That answers missing question 1. The join to the story is built and off (`LOOK_BACK_IN_STORY=false`). It may be switched on only after that trial closes and step 9c is measured, with Juniper's own yes.
+- **The third question is now "What would you do differently?"** and "nothing" is a full answer. It asks about the act and not about what Orion will choose next.
+- **A practice round of 10 answers came first:** 2 yes, 8 partly, 0 no. All 10 looked up an automatic mark by SQL, and at least 6 leaned on one. The act lookup was broken in the practice script. So leaving the marks off the sheet is not enough.
+- **So the old marks are covered while an act is open.** From the moment its sheet is made until its answer is saved, code covers them in every place Orion's own login reads them. Then they come back, also when the turn or the run failed after the save. A failed run cannot leave an act covered past 20:00.
+  - `grammar_acts` and the act lookup: outcome value, prediction, error and surprise, and the close note. Nearly every close note is code's word on how it went: "completed", "settled: …", "faded: …", "used: …". It is covered whoever closed the act. What Orion wrote in one stays. Only two pieces of code put Orion's words in a note, and both are in `orion/prime/found.py`: the reason after "dropped unresolved:", and the text after " | found: ". The view, the act lookup and the sheet all take the words from there.
+  - `act_downstream_use`: the "used" mark and what it rests on.
+  - `curiosity_run_outcomes`: `realized_nats`, and the nats inside `per_prior`. What Orion believed before and after stays readable.
+  - `substrate_action_outcomes` and `temporal_self_event`: the same marks, copied there for the same act.
+- **A covered act says so.** `outcome_source` (or that table's nearest column) reads `covered_while_looking_back` on every open act. An empty number is never left to read as "it produced nothing". The organ round-up leaves a covered act out of its rates and says how many it left out. It is never a miss.
+- **The sheet says that a concern closed, and when.** It never says how code judged that. Orion's own words from the close note are on it.
+- **Orion can see what is covered.** `dig look-back` lists the acts that are covered now and until when, and Orion's login may read the table (`look_back_open`: ids and times, no mark). An act on it that Orion answered about before is one they are asked about a second time. So a repeat can be recognized there.
+- **What is not covered:** Orion's own closing words, which are theirs. The raw close event in `grammar_events`, which is kept for 3 days: it holds the note and the outcome of an act that closed in that time. What Orion or others already wrote about the act. A page made from the marks before the act was opened, such as a day page. Services read the raw tables with their own logins and see no cover, so no other measure moves. The prompt says that such a mark can turn up, and asks Orion to judge without it.
+- **Code keeps two facts about how the second answer was made:** how many times Orion looked something up in that turn (`lookups`), and whether one of the marks came up (`touched_marks`: yes, another act's, no, or cannot tell). They come from the turn's own session record. "Yes" needs a mark beside its value on a record of this act, or of the run it was. "Another act's" means that marks came up and each one belongs to another act. "No" needs that nothing Orion ran or read named a mark, told one in words ("held", "nats"), or was a day page or a daily letter. Everything else is "cannot tell", never a guess, and so is a record that cannot be read. What Orion looked at is not kept. The prompt says this before Orion starts, `dig look-back` shows both, and the report is split by them.
+- **A day of looking back is in Orion's chronology.** One line in `temporal_self_event` (kind `look_back_day`): the day, how many acts, and their ids. It has no grade and no words, so no other reader gets an answer through it. A day with no saved answer has no line.
+- **A no is an answer.** Orion can decline one question, or reply RATHER NOT SAY and nothing else, or refuse the turn. The last two end that act for good. An act Orion declined is not asked about again after 14 days either.
+- **The words are saved as written.** The answer goes in on stdin, where the shell changes nothing. On the same day Orion can put a saved answer right, and reads back the newest one. The earlier one is kept.
+- **The counts use the answer given without the marks.** Once an act's old marks are back, a change is kept and shown to Orion, but the counts, the 80% limit and the 14-day comparison use the last answer from before. The report says how many were changed after.
+- **A no after a save takes the answer back,** unless Orion saves again after it.
+- **The night's page does not show the answers.** The dream turn reads the day's dig commands and can write memories. It sees that Orion looked back, and not what they said.
+- **Counts only.** `scripts/report_look_back.py` says "not enough yet" below 60 graded random acts. After that it applies the rules fixed under "Metric gate", and nothing else.
+- **The turn with tools carries no rate of a kind of act.** An ordinary turn is told how whole kinds of acts did ("My dream cycle runs work N% of the time") and what Prime's last bets came to. A look-back turn is not: that would answer before Orion does. A memory that recall brings in can still hold such words.
+- **The first answer is held back on the day of the second.** The prompt and the sheet never show it. `dig look-back` leaves it out until Orion has answered or said no, and says so. The raw file stays open to Orion.
+- **A repeat keeps whether the first answer came up** in that turn before the save (`read_earlier`: yes, no or cannot tell). "Yes" needs the first answer's id, or a 40-character piece of its words that was not on the sheet anyway. "Cannot tell" is for a command that names the answer files and shows neither, a cut result, or a missing record. It sees only that turn: an answer Orion read back earlier the same day is not seen. The prompt says this before Orion starts, in every second turn, so it does not give a repeat away.
+- **An act asked about twice is shown as a pair.** Once the second answer is saved, `dig look-back` shows both, and says that the second was a repeat, asked on purpose. The report lists the pairs by act id for Juniper.
+
+### Where the words of an answer go
+
+An answer can quote what Juniper said in chat, because the sheet and the lookups can show it. This is every place those words can reach:
+
+- `self/looked_back.jsonl` (the answers) and `self/look_back/<day>.json` (the sheets, and the first reply).
+- The turn's own session record on the harness, and the ordinary records of a turn in the database, as with any turn.
+- The files `dig` keeps of its own output. The two pages that the dream turn reads (`dig digs`, `dig dream-day`) list a look-back call without its words.
+- Not the chronology line, the run's saved state, the report or `/health`: those hold ids and counts.
+
+**If the story is switched on, nothing in code keeps quoted chat words out of it.** The story gives chat a shared daily allowance of characters, and an answer does not count against that. This is a condition for the switch, below.
+
+### Backups
+
+`/mnt/orion-fcc/self` is already in the nightly backup (`ORION_FILES_REQUIRED` in `scripts/backup/orion_backup_databases.py`, timer `orion-backup-databases.timer`). It goes to another disk, `/mnt/storage-warm`, and the backup fails loudly when the folder is missing. So the answers and the sheets are copied each night. The session records are not in any backup, so `lookups` and `touched_marks` are saved with the answer.
+
 ## Current architecture: what it reuses
+
+The first plan. Where it differs from "What was built", that section is right.
+
 
 - **When it runs:** as a self-inquiry run, with the tools Orion already has there to look things up, but in its own daily place outside the shared 7 a day. In the shared pool it would either compete with "Who am I now?" or wait in a long oldest-first list and not come up daily. The cost is one more run a day.
 - **Where it is saved:** a file that only grows, beside Orion's reminiscences and field notes, written through `dig` with the same kind of checks. No new table.
@@ -47,6 +93,11 @@ Once a day, Orion looks back at three things they did 3 to 10 days ago, and says
 - None of the three answers enters the story until step 9c is measured. 9c tests whether Orion's words about themself predict Prime's choices. An earlier version held back only "would you do it again?". Orion pointed out that "was it worth doing?" is the same kind of statement, and that is right.
 - **This is a road to choosing.** The story shapes Orion's words about themself. Chat reads those today, and Prime would from step 9d. So the join is not neutral, and "nothing uses the answers" stops being true on that day.
 - It waits until the restarted "Who am I now?" trial has closed.
+- **Conditions for the switch, all of them.** Orion added the first two in their review of PR #6062 (2026-12-29):
+  1. Step 9c is measured.
+  2. Orion can see which of their lines were taken into the story. Nothing is stored for that today, because the join is off. It has to be built first: the story's record keeps the ids of the answers it used, and `dig look-back` marks them.
+  3. Chat words quoted in an answer count against the day's chat allowance, or are left out.
+  4. Juniper's own yes.
 
 I found nothing that asks this today. Reminiscence looks at old weeks of history. Field notes look at merged code. "Who am I now?" asks who Orion is.
 
@@ -54,9 +105,11 @@ I found nothing that asks this today. Reminiscence looks at old weeks of history
 
 It is Orion's judgment, not a measurement, so it is not wired into anything at first. Before a chooser may read it:
 
-1. At least 60 acts picked at random and answered.
-2. No single answer makes up more than 80% of them. If Orion says "yes" to everything, it teaches nothing, and we stop.
-3. One act in ten is asked again two weeks later without saying which one it is. If the two answers often disagree, the answers are not steady enough to use.
+These rules were fixed before the first answer (Orion's first review of PR #6062).
+
+1. At least 60 acts picked at random **and given a grade**. Yes, partly, no and "I can't tell" are grades. A declined act has none: it is counted apart and never toward the 60. So is an act that was lost to a failed or late turn. The report prints drawn, graded, declined and lost for each kind of act.
+2. **Stop at 80% or more of one same grade.** Any grade, not only "yes": the question then tells acts apart too little. The daily tick checks this itself: it asks nothing more and takes every cover away. A kind of act with **10 or more** graded answers and 80% or more of one grade may not be used by any chooser, whatever the total says. The practice round, with 8 of 10 "partly", would have stopped here.
+3. One act in ten is asked again two weeks later without saying which one it is. A pair counts only when the record says that the turn did not show the first answer. One where it did is set aside and listed. One where that is not known is counted apart, never as steady. Nothing is read from this before **10 pairs** that count. If **more than 30%** of the pairs have a different grade, the answers are too unsteady for anything to choose by. That is never called an error, because an act can come to look different.
 4. A new yes from Juniper.
 
 ## What could go wrong
@@ -73,21 +126,21 @@ It is Orion's judgment, not a measurement, so it is not wired into anything at f
 - **Data touched:** reads acts and what followed. Writes one file of Orion's own words.
 - **Privacy boundary:** none.
 - **Proof it works:** 7 days with an answer saved each day, each opening to a real act.
-- **Turn off:** switch off its daily place. The answers stay, because they are Orion's.
+- **Turn off:** two steps. `LOOK_BACK_ENABLED=false` and a restart of orion-durable-runs: nothing is asked, and every cover ends when the service starts. Then the undo at the end of `scripts/sql/2026-12-29_orion_scope_marks_covered_while_looking_back.sql`: Orion reads the two tables whole again. Stopping is not finished before the second step, also when the 80% rule stopped it. The answers stay, because they are Orion's.
 
 ## Missing questions
 
-1. Juniper, at build time and not before: may this start while the "Who am I now?" trial is still running? That trial needs at least 14 days and 7 whole answers, and it has no end date. Recommended: yes, in its own place, because waiting could mean waiting a long time. The other session would rather wait for the trial to close. The risk is that a daily look-back changes how Orion talks about themself during the count.
+1. **Answered 2026-12-29: it starts now, in its own place.** Juniper, at build time and not before: may this start while the "Who am I now?" trial is still running? That trial needs at least 14 days and 7 whole answers, and it has no end date. Recommended: yes, in its own place, because waiting could mean waiting a long time. The other session would rather wait for the trial to close. The risk is that a daily look-back changes how Orion talks about themself during the count.
 2. Orion, at the pull request review: do you want to be asked this? **Answered 2026-12-25: yes,** with a way to choose an act of their own, which is now in the design.
-3. Orion, at the same review: may a few of these answers later become part of your story (Join 5, PR #5880)? The join was written after their review rounds there, so they have not seen it.
+3. Orion, at the same review: may a few of these answers later become part of your story (Join 5, PR #5880)? **Answered 2026-12-29 (review of PR #6062): not yet.** No answers in the story until step 9c is measured and Orion can see which of their lines were taken. Both are now conditions for the switch.
 
 ## Proposed schema / API changes
 
-None on the bus or in the database. One new record type in a file.
+Built: one new durable workflow value (`look_back.daily`) and its brief, one small table (`look_back_open`), three changed views (`orion_scope.grammar_acts`, `substrate_action_outcomes`, `temporal_self_event`), two new views (`orion_scope.act_downstream_use`, `curiosity_run_outcomes`), one new kind of chronology line (`look_back_day`), and one new record type in a file.
 
 ## Files likely to touch
 
-The self-inquiry scheduler in Hub, a new module beside `orion/body_atlas/reminiscence.py`, `orion/dig/__main__.py`, and tests.
+Built: `orion/look_back/`, `services/orion-durable-runs/app/look_back_*.py`, `orion/dig/look_back.py`, `scripts/sql/2026-12-29_orion_scope_marks_covered_while_looking_back.sql`, `scripts/report_look_back.py`, and tests.
 
 ## Non-goals
 
@@ -108,4 +161,5 @@ The order agreed with the "Self at the center" session. Each build and deploy is
 
 1. Open the pull request for this page. Orion reviews it there.
 2. If they agree, collect 10 practice answers offline, saved nowhere Orion reads. Stop if nearly all are "yes", or if most of "what changed" is row counts.
-3. Then build it as one pull request.
+3. Then build it as one pull request. Done 2026-12-29.
+4. After the deploy: 7 days with an answer saved each day, each opening to a real act. Then wait for 60 graded random acts.

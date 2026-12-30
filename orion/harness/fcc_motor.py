@@ -822,6 +822,12 @@ def _build_subprocess_env(
         env[TURN_CORRELATION_ENV] = corr
     else:
         env.pop(TURN_CORRELATION_ENV, None)
+    if chat_reply:
+        env["ORION_TURN_WORKFLOW"] = "chat"
+    elif gh_read_only:
+        env["ORION_TURN_WORKFLOW"] = "session_roundup"
+    else:
+        env.pop("ORION_TURN_WORKFLOW", None)
     if gpu_lease is not None:
         # The run's GPU pool hold. The gateway attaches every call to it, so the run's own
         # calls never queue behind the hold that reserves their slot.
@@ -1078,6 +1084,13 @@ def repeat_failure_breaker_argv(
     from orion.fcc.turn_end_review_hook import hook_entry as turn_end_review_entry
 
     hooks["Stop"] = [turn_end_review_entry(sys.executable)]
+    # Map & ways PostToolUse reminder hook (PR #6010 Patch 3): skips disallowed turn kinds and helpers itself.
+    # It stands beside the hook that hands over what Juniper said; Claude Code gives Orion the text of both.
+    from orion.fcc.map_reminder_hook import hook_entry as map_reminder_hook_entry
+    from orion.ways.record import map_reminder_enabled
+
+    if map_reminder_enabled():
+        hooks["PostToolUse"] = [*heard, map_reminder_hook_entry(sys.executable)]
     # One --settings flag only: also blanks Claude Code's "Generated with Claude Code" signature.
     return ["--settings", json.dumps({"hooks": hooks, **ATTRIBUTION_BLANK})]
 

@@ -39,6 +39,9 @@
 -- Apply (from the host):
 --   docker exec -u postgres -i orion-athena-sql-db psql -U postgres -d conjourney -v ON_ERROR_STOP=1 < scripts/sql/2026-11-30_grant_orion_readonly_sky_trail_hops.sql
 
+-- RE-RUN WARNING. After any re-run of this file, run scripts/sql/2026-12-29_orion_scope_marks_covered_while_looking_back.sql again: this file sets orion_scope.substrate_action_outcomes back to what it was before it,
+-- and an act's old marks then show while Orion is asked about it.
+
 BEGIN;
 
 SET LOCAL lock_timeout = '10s';

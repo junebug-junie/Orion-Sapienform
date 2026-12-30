@@ -160,8 +160,10 @@ WHY_MAX_CHARS = 1000
 WHY_KINDS = (WHO_IS_THIS_KIND, PERSON_CONFIRM_KIND)
 # Closed only via POST /api/asks/{id}/eval-label-review (spot-check modal).
 EVAL_LABEL_REVIEW_KIND = elr.EVAL_LABEL_REVIEW_KIND
+# Closed only via POST /api/asks/{id}/emergence-approve|decline (locked door Swing 2).
+EMERGENCE_UNLOCK_ASK_KIND = "emergence_unlock"
 # Kinds that /answer and /dismiss must not close.
-ANSWER_BLOCKED_KINDS = tuple(RESOLVABLE_KINDS) + (EVAL_LABEL_REVIEW_KIND,)
+ANSWER_BLOCKED_KINDS = tuple(RESOLVABLE_KINDS) + (EVAL_LABEL_REVIEW_KIND, EMERGENCE_UNLOCK_ASK_KIND)
 
 
 # Explicit ::text casts: Postgres cannot infer $3's type from "$3 IS NULL"
@@ -456,6 +458,7 @@ async def list_asks(
             await _attach_curiosity_question(conn, asks)
             await _attach_memory_statements(conn, asks)
             await _attach_eval_label_review(conn, asks)
+            await _attach_emergence_unlock(conn, asks)
     except Exception as exc:
         _raise_store_http(exc)
     return {"ok": True, "status": status, "asks": asks}
@@ -494,6 +497,27 @@ async def _open_guesses(pool: Any, ask_id: str) -> Optional[dict[str, Any]]:
     except Exception as exc:  # noqa: BLE001
         logger.warning("ask_guess_open_failed ask_id=%s error=%s", ask_id, type(exc).__name__)
         return None
+
+
+async def _attach_emergence_unlock(conn: Any, asks: list[dict[str, Any]]) -> None:
+    """Attach sanitized locked-door request metadata on 'emergence_unlock' cards for Juniper."""
+    mine = {a["ask_id"]: a for a in asks if a.get("source_kind") == EMERGENCE_UNLOCK_ASK_KIND}
+    if not mine:
+        return
+    rows = await conn.fetch(
+        "SELECT ask_id, answer_detail FROM orion_ask WHERE ask_id = ANY($1::text[])",
+        list(mine),
+    )
+    for r in rows:
+        raw = r["answer_detail"]
+        detail = json.loads(raw) if isinstance(raw, str) else (dict(raw) if isinstance(raw, dict) else {})
+        mine[r["ask_id"]]["emergence_unlock"] = {
+            "unlock_id": str(detail.get("unlock_id") or ""),
+            "seed_ref": str(detail.get("seed_ref") or mine[r["ask_id"]].get("source_ref") or ""),
+            "max_hops": int(detail.get("max_hops") or 2),
+            "because": str(detail.get("because") or ""),
+            "pursuit_id": detail.get("pursuit_id") or None,
+        }
 
 
 async def _attach_eval_label_review(conn: Any, asks: list[dict[str, Any]]) -> None:

@@ -314,6 +314,51 @@ async def health() -> JSONResponse:
     )
 
 
+@app.post("/ways/prime-move")
+async def prime_way_move(payload: dict) -> JSONResponse:
+    """Thin write seam for Prime's use/skip way moves (Prime never mounts /mnt/orion-fcc writable)."""
+    from pathlib import Path
+    from orion.dig.wiki import load_map_index
+    from orion.prime.ways import PrimeWayMoveV1
+    from orion.ways.record import append_way_event, is_way_rested, ways_enabled
+
+    if not ways_enabled():
+        return JSONResponse({"ok": False, "error": "ways_disabled"}, status_code=403)
+    try:
+        move = PrimeWayMoveV1.model_validate(payload)
+    except Exception as exc:
+        return JSONResponse({"ok": False, "error": f"invalid_move: {exc}"}, status_code=422)
+    if not move.slug.strip() or not move.turn_id.strip():
+        return JSONResponse({"ok": False, "error": "slug and turn_id are required"}, status_code=422)
+    if move.kind == "use_way" and not (move.expect or "").strip():
+        return JSONResponse({"ok": False, "error": "expect is required for use_way"}, status_code=422)
+    if move.kind == "skip_way" and not (move.because or "").strip():
+        return JSONResponse({"ok": False, "error": "because is required for skip_way"}, status_code=422)
+
+    wiki_dir = Path(os.environ.get("ORION_DIG_HOME") or "/mnt/orion-fcc") / "wiki"
+    pages, clean = load_map_index(wiki_dir, current_turn_id=move.turn_id)
+    info = pages.get(move.slug)
+    if info is None or info.get("kind") != "way":
+        return JSONResponse({"ok": False, "error": f"unknown_way:{move.slug}"}, status_code=404)
+    if move.slug not in clean:
+        return JSONResponse({"ok": False, "error": f"marked_way:{move.slug}"}, status_code=403)
+    if info.get("topic") == "how-i-am" or is_way_rested(wiki_dir, move.slug):
+        return JSONResponse({"ok": False, "error": f"ineligible_way:{move.slug}"}, status_code=403)
+
+    ev_kind = "used" if move.kind == "use_way" else "skipped"
+    ev = append_way_event(
+        wiki_dir,
+        ev_kind,
+        move.slug,
+        turn_id=move.turn_id,
+        spot=move.spot,
+        expect=(move.expect or "")[:400] or None,
+        because=(move.because or "")[:400] or None,
+        prompted=True,
+    )
+    return JSONResponse({"ok": True, "event": ev})
+
+
 @app.get("/")
 async def root() -> JSONResponse:
     return JSONResponse({"service": settings.service_name, "status": "ok"})

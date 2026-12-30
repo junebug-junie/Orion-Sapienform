@@ -138,7 +138,11 @@ def sync_emergence_graph_to_falkor(
     sync_generation: Optional[str] = None,
 ) -> EmergenceFalkorSyncResult:
     """Upsert all nodes and edges into ``orion_emergence`` using UNWIND batches and prune stale rows."""
+    from orion.emergence.door import assert_no_blind_arm_properties
+
     target = validate_emergence_graph_name(graph_name)
+    # Spec requirement #3: refuse any graph whose node or edge properties name a blind-test arm.
+    assert_no_blind_arm_properties(graph)
     gen = sync_generation or f"gen_{uuid.uuid4().hex[:12]}"
     read_mem = memory_bytes_fn or falkor_memory_bytes_reader(client)
     mem_before = read_mem()

@@ -989,14 +989,21 @@ from orion.schemas.intention import (
 )
 from orion.schemas.pr_field_note_run import PrFieldNoteBriefV1
 from orion.schemas.pr_review_brief_run import PrReviewBriefRunBriefV1
+from orion.schemas.look_back_run import LookBackRunBriefV1
 from orion.schemas.reminiscence_run import ReminiscenceRunBriefV1
 from orion.schemas.dream_day import DreamDayAnswerV1, DreamDayBriefV1, DreamDayV1
 from orion.schemas.integration_measure import IntegrationMeasureRunBriefV1, IntegrationMeasureV1
 from orion.schemas.emergence import (
+    EMERGENCE_INVITATION_KIND,
     EMERGENCE_PROJECTOR_RUN_KIND,
     EMERGENCE_SIGHTING_KIND,
+    EMERGENCE_UNLOCK_KIND,
+    EMERGENCE_UNLOCK_SNAPSHOT_KIND,
+    EmergenceInvitationV1,
     EmergenceProjectorRunV1,
     EmergenceSightingV1,
+    EmergenceUnlockSnapshotV1,
+    EmergenceUnlockV1,
 )
 from orion.schemas.reverie_visual_run import ReverieVisualStepRequestV1, ReverieVisualStepResultV1
 from orion.schemas.orion_day import (
@@ -1309,15 +1316,19 @@ _REGISTRY: Dict[str, Type[BaseModel]] = {
     # DurableRunRequestV1. Hub submits it; durable-runs writes the dig line.
     "PrReviewBriefRunBriefV1": PrReviewBriefRunBriefV1,
     "ReminiscenceRunBriefV1": ReminiscenceRunBriefV1,
+    "LookBackRunBriefV1": LookBackRunBriefV1,
     "DreamDayBriefV1": DreamDayBriefV1,
     "DreamDayAnswerV1": DreamDayAnswerV1,
     "DreamDayV1": DreamDayV1,
     # The weekly integration measure (issue #3296): the run brief nested in DurableRunRequestV1, and its row.
     "IntegrationMeasureRunBriefV1": IntegrationMeasureRunBriefV1,
     "IntegrationMeasureV1": IntegrationMeasureV1,
-    # Emergence graph backbone Swing 1 (2026-12-28): Postgres receipts; no bus channel.
+    # Emergence graph backbone Swings 1–2 (2026-12-28): Postgres receipts + locked door; no bus channel.
     "EmergenceSightingV1": EmergenceSightingV1,
     "EmergenceProjectorRunV1": EmergenceProjectorRunV1,
+    "EmergenceUnlockV1": EmergenceUnlockV1,
+    "EmergenceUnlockSnapshotV1": EmergenceUnlockSnapshotV1,
+    "EmergenceInvitationV1": EmergenceInvitationV1,
     "DurableRunReceiptV1": DurableRunReceiptV1,
     "CompactorDigestRunBriefV1": CompactorDigestRunBriefV1,
     "CompactorDigestResultV1": CompactorDigestResultV1,
@@ -2833,9 +2844,12 @@ SCHEMA_REGISTRY: Dict[str, SchemaRegistration] = {
     "DreamDayV1": SchemaRegistration(model=DreamDayV1, kind="dream.day.v1"),
     "IntegrationMeasureRunBriefV1": SchemaRegistration(model=IntegrationMeasureRunBriefV1, kind="integration.measure.brief.v1"),
     "IntegrationMeasureV1": SchemaRegistration(model=IntegrationMeasureV1, kind="integration.measure.v1"),
-    # Emergence graph backbone Swing 1 (2026-12-28). Direct Postgres + FalkorDB; no bus channel.
+    # Emergence graph backbone Swings 1–2 (2026-12-28). Direct Postgres; no bus channel.
     "EmergenceSightingV1": SchemaRegistration(model=EmergenceSightingV1, kind=EMERGENCE_SIGHTING_KIND),
     "EmergenceProjectorRunV1": SchemaRegistration(model=EmergenceProjectorRunV1, kind=EMERGENCE_PROJECTOR_RUN_KIND),
+    "EmergenceUnlockV1": SchemaRegistration(model=EmergenceUnlockV1, kind=EMERGENCE_UNLOCK_KIND),
+    "EmergenceUnlockSnapshotV1": SchemaRegistration(model=EmergenceUnlockSnapshotV1, kind=EMERGENCE_UNLOCK_SNAPSHOT_KIND),
+    "EmergenceInvitationV1": SchemaRegistration(model=EmergenceInvitationV1, kind=EMERGENCE_INVITATION_KIND),
     "DockerDoorCallV1": SchemaRegistration(model=DockerDoorCallV1, kind=DOCKER_DOOR_CALL_KIND),
     "DoorFaultV1": SchemaRegistration(model=DoorFaultV1, kind=DOOR_FAULT_KIND),
     "HostReachCensusV1": SchemaRegistration(model=HostReachCensusV1, kind=HOST_REACH_CENSUS_KIND),

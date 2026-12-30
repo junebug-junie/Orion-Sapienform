@@ -131,7 +131,7 @@ path of a file with the full result; read only what you need from that file.
   wiki <slug>            open one scratch page, log the open, and restore if archived.
   wiki write <slug> "<title>" "<body>"   keep a new version of a scratch page.
   wiki history <slug> [<n>]   list versions, or print version n. Does not log an open or restore.
-  wiki skill|worked|find|move  skills, search, or move a page.
+  wiki skill|way|worked|find|move|about|map  skills, ways, search, move, and your map.
   --dig <id>             before the command: group results under one dig (default: today).
 
 Label what you say from a dig by its source:
@@ -3245,7 +3245,8 @@ def cmd_wonder(args: list[str], out: Out, runner=None, post=None, environ=None) 
     import csv
     import io
 
-    from orion.dig.wonder import post_wonder_action, render
+    from orion.curiosity.wonder_mine import positions_open
+    from orion.dig.wonder import WEEK_SQL, position_lines, post_wonder_action, read_positions, render, week_line
 
     if args and args[0] in ("withdraw", "close"):
         if len(args) != 2 or not args[1].strip():
@@ -3275,9 +3276,16 @@ def cmd_wonder(args: list[str], out: Out, runner=None, post=None, environ=None) 
         ["--csv"],
     )
     sittings = list(csv.DictReader(io.StringIO(sittings_csv))) if sit_code == 0 and sittings_csv.strip() else []
-    text = render(pages, line_row, sittings=sittings)
-    path = out.write("wonder", {"pages": pages, "line": line_row, "sittings": sittings})
-    return capped(text.splitlines(), tail=f"full: {path}")
+    week_csv, _, week_code = runner.run_csv(WEEK_SQL, ["--csv"])
+    week = next(csv.DictReader(io.StringIO(week_csv)), None) if week_code == 0 else None
+    lines = render(pages, line_row, sittings=sittings).splitlines()
+    lines.insert(1, week_line(week))
+    full = {"pages": pages, "line": line_row, "week": week, "sittings": sittings}
+    if positions_open():
+        read = read_positions(runner, now=datetime.now(timezone.utc))
+        lines, full["positions"] = position_lines(*read, room=MAX_CHARS // 2) + lines, position_lines(*read)
+    path = out.write("wonder", full)
+    return capped(lines, tail=f"full: {path}")
 
 
 def cmd_body_answers(run_id: str | None, out: Out, runner=None, home: Path | None = None) -> str:

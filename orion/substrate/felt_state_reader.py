@@ -313,6 +313,7 @@ class SubstrateFeltStateReader:
         self._read_failure_reason: dict[str, str] = {}
         self._lived_read_failed_at: float | None = None
         self._lived_read_error: str = ""
+        self._positions: tuple[dict[str, Any], float] | None = None  # (payload, monotonic time it is good until)
 
     def _fetch_lived_answers(self) -> list[dict[str, Any]] | None:
         """Latest row per pinned lived concept_id, each paired with its gist, or None when nothing
@@ -438,6 +439,24 @@ class SubstrateFeltStateReader:
         ctx[LIVED_ANSWERS_CTX_KEY] = payload
         self._cache[LIVED_ANSWERS_CTX_KEY] = (payload, time.monotonic())
 
+    def _hydrate_positions(self, ctx: dict) -> None:
+        """The positions that are *mine* (orion/curiosity/wonder_mine.py). A failed read is a payload that says so."""
+        from orion.curiosity.wonder_mine import MEETINGS_SQL, STANDS_SQL, mine_from_rows
+        from orion.curiosity.wonder_shown import POSITIONS_CTX_KEY, chat_payload, read_failed_payload
+
+        if ctx.get(POSITIONS_CTX_KEY) is not None:
+            return
+        if self._positions is None or time.monotonic() > self._positions[1]:
+            try:
+                with self._engine.connect() as conn:
+                    stands, meetings = (conn.execute(text(sql), {}).mappings().all() for sql in (STANDS_SQL, MEETINGS_SQL))
+                payload, keep = chat_payload(mine_from_rows(stands, meetings, now=datetime.now(timezone.utc))), _LIVED_ANSWERS_CACHE_TTL_SEC
+            except Exception as exc:  # noqa: BLE001 -- said in the prompt, never "Orion holds nothing"
+                logger.warning("felt-state positions read failed err=%s", type(exc).__name__, exc_info=True)
+                payload, keep = read_failed_payload(type(exc).__name__), _LIVED_ANSWERS_FAIL_RETRY_SEC
+            self._positions = (payload, time.monotonic() + keep)
+        ctx[POSITIONS_CTX_KEY] = dict(self._positions[0])
+
     def _fetch_lane(self, lane: LaneSpec) -> tuple[Any, datetime] | None:
         if self._engine is None:
             return None
@@ -514,7 +533,11 @@ class SubstrateFeltStateReader:
         """Hydrate every lane, or only the ctx_keys named in `lanes`.
 
         The subset form exists for callers on the quick lane, which must not
-        pay eight blocking SELECTs for one key (review finding on PR #2169)."""
+        pay eight blocking SELECTs for one key (review finding on PR #2169).
+
+        ``orion_positions`` is read only when it is named: a caller that wants every lane is not chat."""
+        from orion.curiosity.wonder_mine import positions_open
+        from orion.curiosity.wonder_shown import POSITIONS_CTX_KEY
         from orion.self_state.reader import (
             CURRENT_SELF_CTX_KEYS,
             READ_ERROR_OTHER,
@@ -572,6 +595,8 @@ class SubstrateFeltStateReader:
                 )
                 ctx[LIVED_ANSWERS_READ_FAILED_KEY] = True
                 ctx[LIVED_ANSWERS_READ_ERROR_KEY] = type(exc).__name__
+        if lanes is not None and POSITIONS_CTX_KEY in lanes and positions_open():
+            self._hydrate_positions(ctx)
         for lane in _LANES:
             if lanes is not None and lane.ctx_key not in lanes:
                 continue

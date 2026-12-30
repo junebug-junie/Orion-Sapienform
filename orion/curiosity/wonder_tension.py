@@ -22,6 +22,7 @@ SURPRISE_NO_REPEAT_DAYS = 60
 NEW_QUESTIONS_PER_WEEK = 2
 SURPRISE_BAND = (5, 25)
 HIDDEN_CHOICE_MARKER = "the words stay in my own thinking"
+AGAINST_CHOICE = "A real choice you said went against where you stood: "
 
 
 @dataclass(frozen=True)
@@ -105,7 +106,7 @@ def collect_tensions(
             TensionItem(
                 priority=1,
                 kind="against_choice",
-                words=f"A real choice you said went against where you stood: {_plain(str(choice_words), limit=220)}",
+                words=f"{AGAINST_CHOICE}{_plain(str(choice_words), limit=220)}",
                 day=_day_str(row.get("day") or row.get("occurred_at")),
                 ref=f"choice:{row.get('choice_id') or ''}",
                 thread_id=tid,

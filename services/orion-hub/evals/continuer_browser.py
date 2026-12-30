@@ -22,6 +22,7 @@ rules look at. The microphone itself is a tone made in the page: only Chromium h
       one that was still being decoded.
   13. A reply with nothing to add is one folded note. A click opens the words and Inspect.
   14. A message that another turn read says "answered below", also when the socket dropped before Hub could say so.
+  15. After a drop, one that the running turn may have read is not called lost. That turn's end says which it was.
 
     python services/orion-hub/evals/continuer_browser.py [chromium firefox webkit]
 
@@ -91,7 +92,7 @@ def run(p, engine: str) -> list:
 
     failures: list = []
     index_html = render_index()
-    sockets, sent, reports = [], [], []
+    sockets, sent, reports, maybe_read = [], [], [], []
 
     def check(cond: bool, label: str) -> None:
         print(("PASS " if cond else "FAIL ") + f"[{engine}] {label}")
@@ -133,7 +134,8 @@ def run(p, engine: str) -> list:
                 reports.append((data["continuer_id"], data["status"], data["reason"]))
             elif data.get("type") == "session_hello":
                 ws.send(json.dumps({"kind": "turns_resumed", "turns": [
-                    {"correlation_id": c, "message": "Third question"} for c in data.get("open_turns") or []]}))
+                    {"correlation_id": c, "message": "Third question"} for c in data.get("open_turns") or []],
+                    "maybe_read": maybe_read}))
             else:
                 sent.append(data)
         ws.on_message(on_message)
@@ -462,6 +464,24 @@ def run(p, engine: str) -> list:
            "interjections": [{"id": "corr-q4", "text": "Fourth question"}]})
     page.wait_for_timeout(200)
     check(clock("Fourth question").endswith("· answered below"), f"also after a dropped socket ({clock('Fourth question')!r})")
+    close(third, "corr-q3")
+
+    # 15
+    fifth, sixth, seventh = typed("Fifth question"), typed("Sixth question"), typed("Seventh question")
+    frame({"kind": "turn_started", "correlation_id": "corr-q5", "client_turn_id": fifth["client_turn_id"], "mode": "orion"})
+    page.wait_for_timeout(100)
+    maybe_read += [{"client_turn_id": t["client_turn_id"], "correlation_id": c, "running": "corr-q5"}
+                   for t, c in ((sixth, "corr-q6"), (seventh, "corr-q7"))]
+    count = len(sockets)
+    sockets[-1].close()
+    until(lambda: len(sockets) > count, 6)
+    until(lambda: "maybe read" in clock("Sixth question"))
+    check([clock(f"{n} question").split(" · ")[-1] for n in ("Sixth", "Seventh")] == ["maybe read"] * 2, "it is not called lost")
+    frame({"type": "final", "correlation_id": "corr-q5", "llm_response": "Five and six.", "mode": "orion",
+           "interjections": [{"id": "corr-q6", "text": "Sixth question"}]})
+    close(fifth, "corr-q5")
+    ends = [clock(f"{n} question").split(" · ")[-1] for n in ("Sixth", "Seventh")]
+    check(ends == ["answered below", "not answered"], f"the reply says which was read {ends}")
     check(not errors, f"no page errors {errors}")
     browser.close()
     return failures

@@ -183,7 +183,9 @@ def interrupted_for_resume(request: HarnessRunRequestV1, motor: Any) -> bool:
     exit_code = getattr(motor, "exit_code", None)
     if not isinstance(exit_code, int) or exit_code >= 0:
         return False
-    return not is_cut_short_code(str(getattr(motor, "grounding_status", "") or ""))
+    code = str(getattr(motor, "grounding_status", "") or "")
+    # The draft behind a late message's cut is the whole answer from before it: said now, not worked out again.
+    return code != interject.LATE_CUT_ERROR_CODE and not is_cut_short_code(code)
 
 
 def fcc_hop_key(serving_role: str | None, fcc_route: str | None = None, fcc_backend: str | None = None) -> str:

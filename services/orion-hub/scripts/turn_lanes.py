@@ -168,6 +168,12 @@ class ConnectionLanes:
         return [dict(m.history_item) for m in running
                 if m.history_item is not None and m.history_item.get(STILL_ANSWERING_KEY) and m.data.get("session_id") == session_id]
 
+    def maybe_read(self, session_id: Any) -> List[Dict[str, Any]]:
+        """Her messages in this thread that a running turn was offered and may have read: that turn's reply says so."""
+        return [{"client_turn_id": m.client_turn_id, "correlation_id": m.turn_id, "running": m.asked_to}
+                for lane in self.lanes.values() for m in [*lane.waiting, *lane.gone]
+                if m.asked_to and not m.answered_in and m.data.get("session_id") == session_id]
+
     @staticmethod
     def _stop_writing_out(message: LaneMessage) -> None:
         """Nobody will read these words, and her next clip waits for this one to be written out."""

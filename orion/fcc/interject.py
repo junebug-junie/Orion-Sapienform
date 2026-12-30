@@ -103,17 +103,23 @@ def put(chat_id: str, message: dict[str, Any], *, root: Optional[Path] = None) -
     try:
         _write(box / "open" / name, json.dumps(message))
     except OSError:
-        return False
+        # Refused, so it runs as its own turn. An earlier offer of it must not be left for a later attempt to read.
+        withdraw(chat_id, message["id"], root=root)
+        return _was_read(box, name)
     return True
 
 
 def withdraw(chat_id: str, message_id: str, *, root: Optional[Path] = None) -> bool:
     """She took it back. False: the turn has read it already, or never had it."""
-    try:
-        (_chat_dir(chat_id, root) / "open" / f"{_safe(message_id)}.json").unlink()
-        return True
-    except OSError:
-        return False
+    box, name = _chat_dir(chat_id, root), f"{_safe(message_id)}.json"
+    # Also from a closed mailbox: a later attempt opens that one again. Twice "open", as it can be opened while we look.
+    for folder in ("open", "closed", "open"):
+        try:
+            (box / folder / name).unlink()
+            return True
+        except OSError:
+            continue
+    return False
 
 
 def status(chat_id: str, message_id: Optional[str] = None, *, root: Optional[Path] = None) -> str:

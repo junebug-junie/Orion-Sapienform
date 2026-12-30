@@ -183,3 +183,20 @@ def test_every_turn_hears_her_beside_the_map_reminder(monkeypatch, reminder):
              for event in ("PostToolUse", "PostToolUseFailure")}
     assert names == {"PostToolUse": ["interject.py"] + (["map_reminder_hook.py"] if reminder == "true" else []),
                      "PostToolUseFailure": ["interject.py"]}
+
+
+@pytest.mark.parametrize("last", ["", "Let me check.\n<tool_call>\n<function=Bash>\n</function>\n</tool_call>"])
+def test_a_late_message_does_not_hide_that_her_first_one_has_no_answer(root, capsys, last):
+    """Orion would answer the late one, and the turn would count as finished."""
+    mailbox.put(CHAT, message(1), root=root)
+    assert stop(root, capsys, last_assistant_message=last) is None
+    assert mailbox.status(CHAT, "m1", root=root) == "closed", "unread: it gets its own turn"
+
+
+def test_what_is_taken_back_from_a_closed_mailbox_is_not_read_by_a_later_attempt(root):
+    mailbox.put(CHAT, message(1), root=root), mailbox.put(CHAT, message(2), root=root)
+    mailbox.close(CHAT, root=root)
+    assert mailbox.withdraw(CHAT, "m1", root=root)
+    assert mailbox.put(CHAT, message(2), root=root) is False    # offered again, and told that it runs as its own turn
+    mailbox.open_mailbox("attempt-2", CHAT, root=root)
+    assert mailbox.take(CHAT, root=root) == []

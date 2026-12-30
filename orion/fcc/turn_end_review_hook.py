@@ -732,14 +732,21 @@ def held_for_juniper(env: dict, root: Path) -> bool:
     return bool(chat_id) and interject.was_late(chat_id, root=root)
 
 
-def hold_for_juniper(env: dict, root: Path, *, now: float) -> dict | None:
+def came_to_an_end(hook_input: dict) -> bool:
+    """False when what Orion wrote last is no answer: nothing at all, or a tool call that came out as text and never ran."""
+    last = hook_input.get("last_assistant_message")
+    return last is None or bool(str(last).strip()) and not str(last).rstrip().endswith("</tool_call>")
+
+
+def hold_for_juniper(env: dict, root: Path, *, now: float, finished: bool = True) -> dict | None:
     """She spoke since the last step: Orion reads it before the turn ends. With nothing to read the mailbox closes, so
-    what she says from here on runs as its own turn (orion/fcc/interject.py)."""
+    what she says from here on runs as its own turn (orion/fcc/interject.py). So it does when her first message has no
+    answer yet (``finished``): the motor deals with that, and an answer to the late one would hide it."""
     chat_id = interject.chat_of_turn(env, root=root)
     if not chat_id:
         return None
     _budget, deadline = turn_clock(env)
-    if deadline is None or deadline - now >= MIN_SEC_FOR_A_LATE_MESSAGE:
+    if finished and (deadline is None or deadline - now >= MIN_SEC_FOR_A_LATE_MESSAGE):
         messages = interject.take(chat_id, root=root, late=True)
         if messages:
             return {"decision": "block", "reason": interject.late_words(messages)}
@@ -751,8 +758,11 @@ def main(stdin_text: str | None = None, argv: list[str] | None = None) -> int:
     args = list(sys.argv[1:] if argv is None else argv)
     # --state-dir only for tests that run the hook by file path; live turns use DEFAULT_STATE_DIR.
     root = Path(args[args.index("--state-dir") + 1]) if "--state-dir" in args[:-1] else state_dir()
+    raw = sys.stdin.read() if stdin_text is None else stdin_text
     try:
-        held = hold_for_juniper(dict(os.environ), root, now=time.time())
+        event = json.loads(raw or "{}")
+        held = hold_for_juniper(dict(os.environ), root, now=time.time(),
+                                finished=came_to_an_end(event if isinstance(event, dict) else {}))
     except Exception as exc:  # noqa: BLE001 -- as below
         sys.stderr.write(f"interject at stop: {type(exc).__name__}\n")
         held = None
@@ -760,7 +770,6 @@ def main(stdin_text: str | None = None, argv: list[str] | None = None) -> int:
         sys.stdout.write(json.dumps(held))
         return 0
     try:
-        raw = sys.stdin.read() if stdin_text is None else stdin_text
         hook_input = json.loads(raw or "{}")
         if not isinstance(hook_input, dict):
             hook_input = {}

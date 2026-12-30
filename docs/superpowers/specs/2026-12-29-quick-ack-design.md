@@ -3,7 +3,7 @@
 - **Date:** 2026-12-29
 - **Status:** design. Juniper drives it, and she approved the build of parts 1 to 4 on 2026-12-29. A material change needs her yes. Views of Orion and of a session are advice to her.
 - **Replaces:** the short reply of `2026-12-25-car-low-latency-chat-design.md` (stance plus reply, Fluid mode, "thin turn"). The chime from that design stays.
-- **Prompts:** `orion/cognition/prompts/quick_ack.j2`, `quick_mutter.j2`. **Juniper reads them before anything goes live.**
+- **Prompts:** `orion/cognition/prompts/quick_ack.j2`, `quick_mutter.j2`. **Juniper reads them before anything goes live.** She approved `quick_mutter.j2` on 2026-12-30, and set the frame of `quick_ack.j2`: "You just received a message, let them know you hear them and are working on a response." The reworded file waits for her eye.
 - **Privacy:** every example is invented.
 
 ## The intent

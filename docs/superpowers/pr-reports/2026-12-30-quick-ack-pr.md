@@ -33,7 +33,8 @@ No ticket asks for this. The issue list was searched for mid-turn messages, slow
 - **Nothing checks the quick line.** It can claim or promise something untrue until the full turn puts it right. Orion objected earlier to lines in their name that they did not write. Juniper knows that and decided.
 - A message from another connection (the car while a desk turn runs), with a picture, or in another mode still waits for its own turn.
 - After a page reload the quick line and the mutters are not drawn again.
-- When Hub itself restarts during a turn, the reply shown again does not name the second message it answered. The page can then say "send it again" about one that was answered.
+- A second message that arrives while the turn-end review runs (up to 135 s) is too late for that turn. It runs as its own turn. So does one over 8000 characters, and one that answers something Orion sent unprompted meanwhile.
+- The car drops a late quick line properly only after its own program is updated.
 - A draft can show for a moment before the "nothing to add" note replaces it.
 - It is not verified on the running system. Nothing is deployed.
 
@@ -90,18 +91,22 @@ Hub ran one unified turn per message and lane. A second message waited. The only
 ## Tests run
 
 ```text
-services/orion-hub/tests           7612 passed, 935 skipped, 2 failed (both fail on main)
+services/orion-hub/tests           7626 passed, 936 skipped, 2 failed (both fail on main); run before the second review's fixes,
+                                   the files those touch were run again after them: 153 passed
 orion/{harness,fcc,hub,cognition,schemas,llm,gpu_pool,temporal_self,bus,thought,mindloop}
                                    4164 passed, 1 failed; that one is fixed (the word "promise" in the motor prompt)
 services/orion-thought             747 passed, 36 skipped
 services/orion-sql-writer          1697 passed, 582 skipped
 services/orion-memory-consolidation 360 passed, 26 skipped
 services/orion-recall              822 passed, 14 skipped
-services/orion-harness-governor    182 passed, 1 failed (fails on main: it reads ~/.fcc/.env)
-services/orion-cortex-exec         170 files, one process each: 30 failing tests, the same 30 on main
+services/orion-harness-governor    191 passed, 1 failed (fails on main: it reads ~/.fcc/.env)
+services/orion-body-runtime        482 passed
+orion/{fcc,harness,cognition,hub}  2105 passed, after all fixes
+orion/spark/concept_induction      2 failed in test_falkor_materialization.py (both fail on main)
+services/orion-cortex-exec         171 files, one process each: 9 failing tests, the same 9 on main
 tests/                             661 files, one process each: no failure that main does not have
 orion-static-gates.yml             71 steps run by hand: all pass, except the node step, which needs a root folder here
-page tests (node, with jsdom)      879 passed (2026-12-30, before the last two commits, which touch no page code)
+page tests (node, with jsdom)      879 passed, before the last edit of app.js
 ```
 
 Skipped tests need a Postgres server. CI runs them.
@@ -109,11 +114,12 @@ Skipped tests need a Postgres server. CI runs them.
 ## Evals run
 
 ```text
-services/orion-hub/evals/continuer_browser.py: all checks pass in Chromium, Firefox and WebKit.
+services/orion-hub/evals/continuer_browser.py: all checks pass in Chromium and WebKit. Firefox passed before the last page
+fix (messages that may have been read after a dropped connection) and was not run again.
 Firefox and WebKit ran in the Playwright image with a silent sound card: this host has no sound output.
 ```
 
-The words of the two prompts were read by one session: 90 calls on invented messages. There is no standing eval of the lines, on purpose. The design says that nothing grades them.
+The words of the two prompts were read by one session: 90 calls on invented messages. Juniper then set a new frame for the ack; 39 calls with it answered, and 12 got a 503 from the gateway, which was busy. There is no standing eval of the lines, on purpose. The design says that nothing grades them.
 
 ## Docker/build/smoke checks
 

@@ -156,3 +156,14 @@ def test_a_message_too_long_is_refused_for_good():
 
 def test_taking_back_from_a_mailbox_that_is_gone_says_so():
     assert _take_back(1).reason == "not_started"
+
+
+@pytest.mark.asyncio
+async def test_a_finished_answer_is_said_also_when_the_process_was_killed_over_a_late_message():
+    def during():
+        assert _put(1).accepted and len(interject.take(CHAT, late=True)) == 1
+
+    run, judged = await _turn(_request(resume_key="run-1"), during, draft_text="the whole first answer", exit_code=-9,
+                              grounding_status=interject.LATE_CUT_ERROR_CODE, draft_molecule=_molecule())
+    assert run.grounding_status != "interrupted_resumable" and judged["user_message"] == "the first message"
+    assert run.interjections == [], "the late message gets its own turn"

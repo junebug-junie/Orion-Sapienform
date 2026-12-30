@@ -202,3 +202,16 @@ async def test_a_saved_reply_shown_again_names_what_it_answered(monkeypatch):
         await delivery.show_saved(message, object(), None, "Both.", turn_id="a", attempt=1)
         (frame,) = message.outcome.result()[1]
     assert [m["id"] for m in frame["interjections"]] == ["m1"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("had_it, asked_to", [(True, "first"), (False, None)])
+async def test_a_turn_that_had_it_and_is_over_may_have_read_it(world, had_it, asked_to):
+    """Its reply can still be on its way. Until that is here, a page that goes is not told "not answered"."""
+    world.answers[:] = [(True, None), (False, "not_started")] if had_it else [(False, "not_started")]
+    second = _message("second")
+    world.lane.waiting.append(second)
+    task = world.offer(second)
+    await _until(lambda: len(world.asked) >= 4)
+    assert (second.asked_to, second.offered_to) == (asked_to, None)
+    task.cancel()

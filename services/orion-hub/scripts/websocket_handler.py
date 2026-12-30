@@ -1267,7 +1267,11 @@ async def websocket_endpoint(websocket: WebSocket):
         await _safe_ws_send_json(websocket, {
             "kind": "turns_resumed",
             "turns": [{"correlation_id": b.chat_correlation_id, "message": b.message, "sent_at": b.sent_at.isoformat(),
-                       "mode": b.mode, "attachments": [a.model_dump(mode="json") for a in b.attachments]} for b in briefs]})
+                       "mode": b.mode, "attachments": [a.model_dump(mode="json") for a in b.attachments]} for b in briefs],
+            # They had no run of their own yet, so they are not in "turns". They are not lost either: sent again, each would
+            # be answered twice.
+            "maybe_read": [item for other, there in list(_ACTIVE_TURNS_BY_CONNECTION.items())
+                           if session_id and other != connection_id for item in there.maybe_read(session_id)]})
         for brief in briefs:
             if not lanes.holds(brief.chat_correlation_id):
                 lanes.submit(

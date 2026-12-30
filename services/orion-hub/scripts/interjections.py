@@ -81,6 +81,7 @@ async def offer(message: LaneMessage, words: str, *, lane_of: Callable[[LaneMess
     # Read once, now: something Orion sends later is not what she is answering here.
     answers = await outreach() if outreach is not None else None
     closed: set[str] = set()
+    held: set[str] = set()    # turns whose mailbox has had it
     ack_waited = False
     while not (message.closed or message.stopped or message.answered_in):
         lane = lane_of(message)
@@ -105,9 +106,14 @@ async def offer(message: LaneMessage, words: str, *, lane_of: Callable[[LaneMess
             if result is not None:
                 if result.accepted and message.offered_to != chat_id:
                     logger.info("interject_offered chat=%s message=%s", chat_id, message.turn_id)
-                message.offered_to = message.asked_to = chat_id if result.accepted else None
-                if result.reason in ("closed", "invalid"):
+                message.offered_to = chat_id if result.accepted else None
+                if result.accepted:
+                    held.add(chat_id)
+                if result.reason in ("closed", "invalid"):    # it is in no mailbox of that turn's any more
                     closed.add(chat_id)
+                    held.discard(chat_id)
+                # A turn that had it and is over (not_started) may have read it: its reply, still on its way, says so.
+                message.asked_to = chat_id if chat_id in held else None
             if message.stopped or message.closed:    # Stop came, or the page went, while this was on its way
                 await withdraw(message, bus=bus, settings=settings)
                 return

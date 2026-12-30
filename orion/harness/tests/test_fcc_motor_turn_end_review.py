@@ -205,3 +205,16 @@ def test_a_late_answer_cut_by_the_context_ceiling_leaves_the_first_one(monkeypat
     from orion.harness.cut_short import is_cut_short_code
 
     assert not is_cut_short_code(interject.LATE_CUT_ERROR_CODE), "a finished answer gets no cut-short mark"
+
+
+@pytest.mark.parametrize("said, answered", [("API Error: 503 upstream unavailable", False), ("", False), ("And blue too.", True)])
+def test_a_cli_that_hangs_after_its_result_does_not_make_an_error_line_an_answer(monkeypatch, said, answered):
+    lines = [_assistant(ANSWER), _feedback(LATE), *([_assistant(said)] if said else []), _result(said)]
+    monkeypatch.setenv("HARNESS_FCC_STREAM_STALL_TIMEOUT_SEC", "0.05")
+    real = _frames.__globals__["_FakeProc"]
+    monkeypatch.setitem(_frames.__globals__, "_FakeProc", lambda out, returncode=0: real(out, block_after_stdout=True))
+    final = _final(asyncio.run(_frames(monkeypatch, lines)))
+    if answered:
+        assert final["llm_response"] == ANSWER + "\n\n" + said and final["error_code"] == "fcc_stream_stalled"
+    else:
+        assert (final["llm_response"], final["error_code"]) == (ANSWER, interject.LATE_CUT_ERROR_CODE)

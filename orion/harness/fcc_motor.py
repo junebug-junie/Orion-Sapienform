@@ -2197,6 +2197,13 @@ async def _drive_fcc_turn(
     def all_said() -> str:
         return interject.join_answers(said_before, accumulated) if said_before else accumulated
 
+    def no_answer(text: str) -> bool:
+        """What Orion wrote to a late message is no answer to it: nothing, an error line, a call that never ran, a rest."""
+        return bool(
+            not text.strip() or is_provider_error_envelope(text)
+            or (cli_wrote_last is not False and is_cli_error_line(text)) or is_context_overflow_text(text)
+            or text_tool_call(text) or output_cap.lost_head(text))
+
     def late_message_cut(why: str, metadata: Dict[str, object]) -> Dict[str, object]:
         """Her late message held the turn, and what Orion was writing to it never came to an end. The answer from before it
         is a finished one: she gets that, unmarked, and the late message gets a turn of its own."""
@@ -2298,7 +2305,7 @@ async def _drive_fcc_turn(
                 else:
                     error_code = "fcc_timeout"
                     error_msg = f"fcc turn timed out after {timeout_sec}s"
-                if said_before and not saw_result:
+                if said_before and (not saw_result or no_answer(accumulated)):
                     yield late_message_cut(error_msg, _stamp_continuation(
                         {"fcc_served_model": served_model, "fcc_result_seen": False}))
                     return
@@ -2321,7 +2328,7 @@ async def _drive_fcc_turn(
                 return
             except asyncio.LimitOverrunError as exc:
                 io.kill()
-                if said_before and not saw_result:
+                if said_before and (not saw_result or no_answer(accumulated)):
                     yield late_message_cut(f"stream line over the read limit: {exc}", _stamp_continuation(
                         {"fcc_served_model": served_model, "fcc_result_seen": False}))
                     return
@@ -2435,7 +2442,7 @@ async def _drive_fcc_turn(
             # fire in time. That is the runaway this guard exists for.
             if ptype != "result" and budget_chars >= ceiling_chars:
                 io.kill()
-                if said_before and not saw_result:
+                if said_before and (not saw_result or no_answer(accumulated)):
                     yield late_message_cut(f"live context over the lane ceiling ({budget_chars} chars)", _stamp_continuation({
                         "fcc_served_model": served_model, "fcc_compactions": compactions,
                         "fcc_degenerate_compactions": degenerate_compactions, "fcc_result_seen": False}))
@@ -2595,10 +2602,7 @@ async def _drive_fcc_turn(
         "fcc_first_event_ms": first_event_ms,
     })
 
-    if said_before and (
-            exit_code != 0 or not accumulated.strip() or is_provider_error_envelope(accumulated)
-            or (cli_wrote_last is not False and is_cli_error_line(accumulated)) or is_context_overflow_text(accumulated)
-            or text_tool_call(accumulated) or output_cap.lost_head(accumulated)):
+    if said_before and (exit_code != 0 or no_answer(accumulated)):
         # Looked at on its own: under the first answer an error line would pass every check below, and be Orion's words.
         if cancel_reason is not None:
             metadata["cancel_reason"] = cancel_reason

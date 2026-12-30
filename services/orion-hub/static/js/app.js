@@ -3381,6 +3381,8 @@ document.addEventListener("DOMContentLoaded", () => {
   // says it was shown.
   const turnsOnPage = new Set();    // lost turns whose words are on this page already
   const unansweredShown = new Set();
+  const turnsLost = new Map();    // turns given up with a socket, by the page's own id
+  const turnsMaybeRead = new Map();    // turn -> the message whose running turn may have read it
   function showUnansweredVoice(messages) {
     const items = messages || [];
     items.filter((item) => !unansweredShown.has(item.id)).forEach((item) => {
@@ -3400,6 +3402,7 @@ document.addEventListener("DOMContentLoaded", () => {
   function loseTurns(turns) {
     turns.forEach((turn) => {
       if (turn.node) turnsOnPage.add(turn.id);
+      if (turn.node && !turn.stopped) turnsLost.set(turn.id, turn);
       if (turn.stopped) {    // Hub took her Stop: its closing frame went to the socket that is gone
         finishTurn(turn, { note: 'stopped', repaint: false });
         return;
@@ -3429,9 +3432,20 @@ document.addEventListener("DOMContentLoaded", () => {
 
   // Hub's answer to "session_hello": the messages of this chat that are still being answered, or were answered while no
   // page was open.
-  function resumeTurns(items) {
+  function resumeTurns(items, maybeRead) {
     const { added, lost, stop } = turnTracker.resume(items);
     loseTurns(lost);
+    // The page gave these up when the socket went, before Hub could say that a running turn was offered them.
+    (maybeRead || []).forEach((item) => {
+      const turn = turnsLost.get(item.client_turn_id);
+      if (!turn) return;
+      const back = (items || []).some((other) => other.correlation_id === item.running);
+      ackedTurns.set(item.correlation_id, turn);
+      if (back) turnsMaybeRead.set(turn, item.running);
+      noteOnClock(turn, back ? 'maybe read' : 'connection lost', back
+        ? 'The connection dropped while this waited. Orion may have read it while working on your message before it. The reply to that one tells: wait for it before you send this again.'
+        : 'The connection dropped. Orion may have read this while working on your message before it. That reply is saved, but it will not show up here.');
+    });
     stop.forEach((turn) => stopTurns(turn, { askTwice: true }));
     added.forEach((item) => {
       const node = appendMessage('You', String(item.message || ''), 'text-white', { attachments: item.attachments || [] });
@@ -12080,7 +12094,7 @@ document.addEventListener("DOMContentLoaded", () => {
             return;
           }
           if (d.kind === 'turns_resumed') {
-            resumeTurns(d.turns);
+            resumeTurns(d.turns, d.maybe_read);
             return;
           }
           if (d.type === 'turn_retry') {
@@ -12381,6 +12395,7 @@ document.addEventListener("DOMContentLoaded", () => {
             if (closing && closing.hushed) speechGate.hush([d.correlation_id]);
             finishTurn(closing, { note: d.stopped ? 'stopped' : (closing && closing.problem) || '' });
             if (d.answered_in) noteAnsweredBelow(closing);
+            noteNotRead(d.correlation_id);
             return;
           }
           if (d.kind === 'notification' && d.notification) {
@@ -13365,12 +13380,28 @@ document.addEventListener("DOMContentLoaded", () => {
     document.dispatchEvent(new CustomEvent('orion-hub-chat-message', { detail: { sender: 'Orion' } }));
   }
 
+  // How a message that is over ended, said again when more is known.
+  function noteOnClock(turn, note, title) {
+    if (!turn.chip) return;
+    turn.chip.textContent = `${turn.chip.textContent.split(' · ')[0]} · ${note}`;
+    turn.chip.title = title;
+  }
+
   // She sent it while a turn ran, and that turn read it and answered both. Also for one that this page gave up on when the
   // socket dropped ("connection lost").
   function noteAnsweredBelow(turn) {
     if (!turn || !turn.chip || turn.endedAt === null) return; // still open: its clock runs on, and turn_closed says it
-    turn.chip.textContent = `${turn.chip.textContent.split(' · ')[0]} · answered below`;
-    turn.chip.title = 'Orion read this while working on your message before it. One reply answers both.';
+    noteOnClock(turn, 'answered below', 'Orion read this while working on your message before it. One reply answers both.');
+    turnsMaybeRead.delete(turn);
+  }
+
+  // The turn that may have read them is over, and its reply did not name them.
+  function noteNotRead(running) {
+    turnsMaybeRead.forEach((id, turn) => {
+      if (id !== running) return;
+      turnsMaybeRead.delete(turn);
+      noteOnClock(turn, 'not answered', 'The connection dropped before Orion read this. It was not answered: send it again.');
+    });
   }
 
   // Hub says when a reply starts to be spoken, never when it has been heard.

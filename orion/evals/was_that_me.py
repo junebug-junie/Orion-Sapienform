@@ -102,8 +102,9 @@ def days_needed(*, readable: int, days: int, min_counted: int) -> dict[str, Any]
 def standing(stands: Sequence[Mapping[str, Any]], rivals: Sequence[Mapping[str, Any]], at: datetime) -> dict[str, list[str]]:
     """What Orion held at ``at`` and the rivals of the same positions, or {} when nothing can be compared yet.
 
-    For each position: its newest version from before ``at``, unless they had let it go. A kept version keeps the rivals of the
-    version it keeps. One without both rivals from before ``at`` is left out of every arm, so all arms hold the same questions."""
+    For each position not let go: the newest version that was first or changed, because its rivals were written then. The new words
+    of a kept version are not used: they can hold later life that the rivals never saw. One without both rivals from before ``at``
+    is left out of every arm, so all arms hold the same questions."""
     by_id: dict[str, list[Mapping[str, Any]]] = {}
     for s in stands:
         if s["created_at"] < at:
@@ -114,10 +115,10 @@ def standing(stands: Sequence[Mapping[str, Any]], rivals: Sequence[Mapping[str, 
         versions = sorted(by_id[stand_id], key=lambda s: int(s["version"]))
         if versions[-1]["move"] == "let_go":
             continue
-        began = next((int(s["version"]) for s in reversed(versions) if s["move"] in ("first", "change")), None)
-        pair = {rival: written.get((stand_id, began, rival)) for rival in ("bare", "notes")}
-        if all(pair.values()):
-            for arm, row in {"orion": versions[-1], **pair}.items():
+        began = next((s for s in reversed(versions) if s["move"] in ("first", "change")), None)
+        pair = {rival: written.get((stand_id, int(began["version"]), rival)) for rival in ("bare", "notes")} if began else {}
+        if pair and all(pair.values()):
+            for arm, row in {"orion": began, **pair}.items():
                 out[arm].append(position_words(row))
     return out if out["orion"] else {}
 

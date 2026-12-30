@@ -87,9 +87,9 @@ def test_a_choice_meets_the_position_that_stood_then_and_its_own_rivals():
               stand(4, "let_go", 6.5, "gone words")]
     got = m.prepare_test(live([row(i, "a") for i in range(8)], stands, pair(1) + pair(3, 4.5)), CFG)
     held = {c.choice_id: (c.given["orion"][0].split(" Why")[0], c.given["bare"][0].split(" Why")[0]) for c in got}
-    assert held == {"c0": ("first words", "bare 1"), "c1": ("first words", "bare 1"), "c2": ("kept words", "bare 1"),
-                    "c3": ("kept words", "bare 1"), "c5": ("changed words", "bare 3"), "c6": ("changed words", "bare 3")}
-    # c4: the changed one had no rivals yet. c7: it was let go.
+    assert held == {"c0": ("first words", "bare 1"), "c1": ("first words", "bare 1"), "c2": ("first words", "bare 1"),
+                    "c3": ("first words", "bare 1"), "c5": ("changed words", "bare 3"), "c6": ("changed words", "bare 3")}
+    # Never "kept words": its rivals were written with version 1. c4: the changed one had no rivals yet. c7: it was let go.
 
 
 def test_a_choice_made_before_both_rivals_existed_is_not_counted():

@@ -556,6 +556,13 @@ async def execute_wonder_sitting_run(
     then, so nothing about a rival can change or fail it."""
     call = {"cortex_request_channel": cortex_request_channel, "cortex_result_prefix": cortex_result_prefix, "source_ref": source_ref,
             "run_id": run_id, "gpu_lease": gpu_lease}
+    quiet = is_idle
+
+    async def may_go_on() -> bool:
+        """Quiet, and the seat is not being taken back: a turn begun then can be cut off with Orion's words in it."""
+        return (quiet is None or await quiet()) and not await seat_recalled(pool, gpu_lease)
+
+    is_idle = may_go_on
     started = time.monotonic()
     ended = await _run_sitting(pool=pool, bus=bus, timeout_sec=timeout_sec, is_idle=is_idle, **call, **sitting)
     deadline = min(time.monotonic() + RIVALS_MAX_SEC, started + timeout_sec - RIVALS_LEASE_MARGIN_SEC)
@@ -587,9 +594,23 @@ async def execute_wonder_sitting_run(
     return ended
 
 
+SEAT_LAST_SQL = """
+SELECT event FROM gpu_pool_events WHERE lease_id = $1 AND event IN ('granted', 'recalled') ORDER BY generated_at DESC LIMIT 1
+"""
 SEAT_MODEL_SQL = """
 SELECT detail->'grant'->>'model_file' FROM gpu_pool_events WHERE lease_id = $1 AND event = 'granted' ORDER BY generated_at DESC LIMIT 1
 """
+
+
+async def seat_recalled(pool: Any, gpu_lease: Optional[GpuLeaseRefV1]) -> bool:
+    """The pool has asked for this sitting's seat back (Juniper unlent the card, or its owner waits). Unknown is no."""
+    if gpu_lease is None:
+        return False
+    try:
+        return await pool.fetchval(SEAT_LAST_SQL, gpu_lease.lease_id, timeout=5) == "recalled"
+    except Exception as exc:  # noqa: BLE001 -- the pool still enforces its own recall
+        logger.warning("wonder_seat_state_unread err=%s", type(exc).__name__)
+        return False
 
 
 async def model_named(pool: Any, gpu_lease: Optional[GpuLeaseRefV1], reported: Optional[str]) -> Optional[str]:
@@ -749,18 +770,23 @@ async def _run_sitting(
         draw = tensions
         while True:
             if open_threads and draw:
-                m_reply = await call_wonder_move(
-                    bus,
-                    cortex_request_channel=cortex_request_channel,
-                    cortex_result_prefix=cortex_result_prefix,
-                    source_ref=source_ref,
-                    task="match",
-                    prompt=wt.match_tensions_prompt(open_threads, draw),
-                    run_id=run_id,
-                    gpu_lease=gpu_lease,
-                )
-                pairs = wt.parse_tension_matches(m_reply, open_threads, draw)
-                tries.append("some" if pairs else wt.why_no_match(m_reply))
+                pairs: dict[str, wt.TensionItem] = {}
+                try:
+                    m_reply = await call_wonder_move(
+                        bus,
+                        cortex_request_channel=cortex_request_channel,
+                        cortex_result_prefix=cortex_result_prefix,
+                        source_ref=source_ref,
+                        task="match",
+                        prompt=wt.match_tensions_prompt(open_threads, draw),
+                        run_id=run_id,
+                        gpu_lease=gpu_lease,
+                    )
+                    pairs = wt.parse_tension_matches(m_reply, open_threads, draw)
+                    tries.append("some" if pairs else wt.why_no_match(m_reply))
+                except Exception as exc:  # noqa: BLE001 -- raised, it would give back a seat that took hours to come
+                    logger.warning("wonder_pairing_failed sitting=%s err=%s", run_id, type(exc).__name__)
+                    tries.append(f"failed:{type(exc).__name__}")
                 for tid, item in pairs.items():
                     matched.setdefault(tid, item)
             offered, closed_answer = wt.select_offers(
@@ -802,6 +828,8 @@ async def _run_sitting(
             await store.set_line_state(why, now)
             return why
 
+        if tries:
+            await store.save_sitting({"sitting_id": run_id, "kind": "open_out", "unreadable": {"pairing": tries}})
         # Once turn 2 is saved its surprise is the one Orion saw: nothing is drawn again.
         surprise_unread: list[str] = []
         surprise = None

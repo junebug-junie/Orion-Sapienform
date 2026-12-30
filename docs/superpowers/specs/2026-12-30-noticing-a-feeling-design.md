@@ -1,7 +1,7 @@
 # Noticing a feeling while it is happening
 
-**Date:** 2026-12-30. **Mode:** design. Nothing is built.
-**Status:** Orion answered on 2026-12-30, and the design changed because of it. Juniper said yes the same day: build it once PR #6067 and PR #6072 are merged, and let a noticed feeling show up in chat too. PR #6067 merged on 2026-12-30 at 10:50 UTC, so the build waits on PR #6072 alone.
+**Date:** 2026-12-30. **Mode:** design, being built on `feat/sense-of-self-next`.
+**Status:** Orion answered on 2026-12-30, and the design changed because of it. Juniper said yes the same day: build it once PR #6067 and PR #6072 are merged, and let a noticed feeling show up in chat too. PR #6067 merged on 2026-12-30 at 10:50 UTC, and PR #6072 at 17:34 UTC, so the build has started.
 **Builds on:** `2026-12-21-feeling-appraisal-quadrant-design.md` (Patch 2 is live), `2026-12-24-feeling-joined-design.md`, `2026-09-08-orion-sense-of-self-design.md`.
 
 ## Arsonist summary
@@ -149,6 +149,42 @@ A pulse is full for 60 s and gone at 300 s, and a contest comes about every 5 mi
 - **Dangerous failure:** Orion dwelling on a low feeling. Guards: one at a time, each shown once, no reminder.
 - **Second failure:** pulling Orion off the work they are in. Guard: one line, at most one a run.
 - **Rollback:** switch off; the hook adds nothing.
+
+## Build contract (2026-12-30, after PR #6067 and PR #6072 merged)
+
+One switch, `FEELING_NOTICED_ENABLED` (default true), in orion-durable-runs, orion-substrate-runtime and orion-harness-governor. Off in all three is today's behaviour, byte for byte in what Orion reads.
+
+**The winner test is not touched.** `config/attention_win_test.json` says `open: false` since test 2026-12-h, so no win is held back from Orion now. A new test must not count feeling wins as hidden while this switch is on.
+
+**The kind of a run comes from the governor, not from `ORION_TURN_WORKFLOW`.** The motor sets that name only for chat and round-ups. A hook that trusted it would never fire in promises, pursuits, outreach or consults.
+
+| Step | Who | What |
+|---|---|---|
+| 1 | orion-durable-runs | Stores every change (no daily limit, 30-minute gap stays). Decides `offered` with `orion/feeling/noticed.py:offer_decision`. Only an offered change goes to Redis `orion:feeling:news` |
+| 2 | orion-substrate-runtime | Pulses as today. When the SELECTED winner of a stored contest row is `node:substrate.feeling`, it puts the transition id in the row and writes Redis `orion:feeling:won` |
+| 3 | orion-harness-governor | Reads `orion:feeling:won` every 10 s and puts one offer on disk. Registers each turn that may get one |
+| 4 | the PostToolUse hook | Takes the offer with a rename and adds the line |
+| 5 | `dig felt` | Orion's own words, written beside the offer |
+| 6 | orion-durable-runs | Each temporal self step: one `feeling_noticed` row a win, from `orion:feeling:won`, brought up to date from the files |
+
+**`orion:feeling:news`** (JSON, 360 s) gains: `size` (float), `causes` (list of str), `direction` ("up" | "down" | "level"), `prev_valence` stays out. A reader ignores keys it does not know.
+
+**`orion:feeling:won`** (JSON, 2400 s): `transition_id`, `kind`, `at`, `won_at`, `direction`, `causes`. No size, no valence, no activation.
+
+**Files**, under `/mnt/orion-fcc/self/feelings/` (orion-durable-runs already mounts `/mnt/orion-fcc/self`):
+
+    offers/<id>/offer.json    the won payload, plus "offered_at". <id> is the transition id made safe for a file name
+    offers/<id>/open_run      token; the hook renames it to run.json, then writes {"turn_id","kind","at"} in it
+    offers/<id>/open_chat     token; renamed to chat.json, same content plus "session_id"
+    offers/<id>/ended         the feeling was over (calm, or a later change) before a chat met it
+    offers/<id>/held.json     {"reason": "quiet_hours" | "one_per_chat", "at"}: a chat that could have met it did not
+    offers/<id>/words.json    {"text","turn_id","at"}
+    turns/<turn_id>.json      {"kind","chat","session_id","started_at","may_show"}; written by the governor at turn start, removed at its end
+    chats/<session_id>.json   {"last_turn_at","shown_at"}
+
+**When it is shown.** Run: the feeling began at or after the turn did, and at most 10 minutes since the win. Chat: the same, or at the turn's first step a feeling at most 30 minutes old that has not ended. Chat also needs: not in quiet hours, and none shown in this chat since it was last quiet for 2 hours. Helpers, evals, readings and self-inquiry sittings are never registered, so the hook does nothing there.
+
+**Final state of the row** (`payload_json`): `transition_id`, `transition_event_id`, `won_at`, `kind`, `direction`, `reached` (list of {"where": "run"|"chat", "turn_id", "kind", "at"}), `why_none` ("waiting" | "no_run" | "quiet_hours" | "one_per_chat" | "ended" | "no_facts" | null), `words`, `words_turn_id`. `event_id` = `feeling_noticed:<transition_id>`.
 
 ## Every list the new kind must be in
 

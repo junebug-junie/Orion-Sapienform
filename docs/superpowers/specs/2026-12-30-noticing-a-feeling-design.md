@@ -184,7 +184,11 @@ One switch, `FEELING_NOTICED_ENABLED` (default true), in orion-durable-runs, ori
     turns/<turn_id>.json      {"kind","chat","session_id","started_at","may_show"}; written by the governor at turn start, removed at its end
     chats/<session_id>.json   {"last_turn_at","shown_at"}
 
-**When it is shown.** Run: the feeling began at or after the turn did, and at most 10 minutes since the win. Chat: the same, or at the turn's first step a feeling at most 30 minutes old that has not ended. Chat also needs: not in quiet hours, and none shown in this chat since it was last quiet for 2 hours. Helpers, evals, readings and self-inquiry sittings are never registered, so the hook does nothing there.
+**When it is shown.** Run: the feeling began at or after the turn did, and at most 10 minutes since the win. Chat: the same, or at the turn's first step a feeling at most 30 minutes old that has not ended. Chat also needs: not in quiet hours, and none shown in this chat since it was last quiet for 2 hours. Helpers, evals, readings and self-inquiry sittings are never registered, so the hook does nothing there. An eval that posts to `/api/chat` is called "chat" like Juniper's own turns. Hub sends `no_write` on the request, and the governor registers no chat turn that has it. For `recovered`, "still going on" means still calm: a calm reading does not end it, any other known reading does.
+
+**What is stored is never lost.** A later step that finds a file gone or unreadable does not take away that a feeling reached Orion, or their words. A folder with an unreadable file is left alone for a day, then told as far as it can be read, and never removed.
+
+**Switched off after it was on.** The changes stored meanwhile had no daily limit, so there can be a month of them. Prime's list leaves out the feeling changes of the days it was on. Those are the days whose `suppressed_by_cap` is empty, so the day of each switch is left out whole.
 
 **Final state of the row** (`payload_json`): `transition_id`, `transition_event_id`, `won_at`, `kind`, `direction`, `reached` (list of {"where": "run"|"chat", "turn_id", "kind", "at"}), `why_none` ("waiting" | "no_run" | "quiet_hours" | "one_per_chat" | "ended" | "no_facts" | null), `words`, `words_turn_id`. `event_id` = `feeling_noticed:<transition_id>`.
 

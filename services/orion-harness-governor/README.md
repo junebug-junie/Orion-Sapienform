@@ -225,6 +225,7 @@ may get one: round-ups, promises, pursuits, outreach, consults, and chat with Ju
 - A run gets it only when the feeling began during that run, and at most 10 minutes after it won.
 - A chat may also get it at the turn's first step, when it is at most 30 minutes old and still going on.
 - In chat: one until the chat was quiet for 2 hours, and never in Hub's quiet hours (`orion/quiet_hours.py`).
+- An eval's chat turn (`no_write` on the request) never gets it.
 - The line says what was stored. It names no feeling and shows no size. Orion may answer with `dig felt "<words>"`, or not.
 
 Off: `FEELING_NOTICED_ENABLED=false` here, in orion-durable-runs and in orion-substrate-runtime.

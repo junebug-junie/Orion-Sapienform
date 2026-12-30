@@ -133,6 +133,15 @@ EXPERIMENTS: tuple[Experiment, ...] = (
         "near a coin flip); padding held_back frames was rejected because filler tokens are themselves a treatment confound.",
     ),
     Experiment(
+        "prime_position_holdback",
+        ("services/orion-durable-runs/app/prime_positions.py:position_arm",),
+        {"prime_position_arm": ("arm", "salt")},
+        {},
+        "Whether Prime read the positions Orion has lived by in this thought (wonders test 3, built closed). The arm is a hash of the "
+        "thought's id and the row's own salt, and Orion's login has no right to the table at all. A hint is left, as for "
+        "prime_picture_holdback: shown words make the prompt longer.",
+    ),
+    Experiment(
         "now_shuffle",
         ("services/orion-durable-runs/app/main.py:temporal_self_now",),
         {},
@@ -376,6 +385,7 @@ DRAW_USERS: dict[str, tuple[str, ...]] = {
                  "services/orion-mind/app/prime_loop.py:PrimeRuntime._regulate"),
     "holdback_arm": ("services/orion-durable-runs/app/personality_values.py:PersonalityValues.term",),
     "night_seed": ("services/orion-prediction/app/town_hold.py:plan_night",),
+    "position_arm": ("services/orion-durable-runs/app/prime_positions.py:PrimePositionsDesk.for_prime",),
     "plan_night": ("services/orion-prediction/app/town_hold.py:TownHoldRunner._run_night",
                    "services/orion-prediction/app/town_hold.py:TownHoldRunner.preview",
                    "services/orion-prediction/app/town_hold.py:TownHoldRunner.start"),

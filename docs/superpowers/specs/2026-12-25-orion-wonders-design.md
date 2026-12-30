@@ -548,7 +548,7 @@ Rival 4 is the fair one. Orion's positions are written after seeing Orion's life
 - It uses one scorer with step 9c, "Was that me?", in PR #5880. **That scorer does not exist yet.**
 - Metric gate: *provenance:* stored rows. *Independence:* four rivals. *Theory:* forecasts are judged only on what came after, against a rival (Dawid 1984). *Live check:* the W0 replay. *Reversible:* it steers nothing.
 
-**Test 3. Does it change anything?** Once positions reach Prime, they are held back on 20% of thoughts, drawn from the thought's id. (`holdback_arm` does this for wants. It keys on a want's id, so this needs its own draw.) If Prime's picks do not differ, positions come out of Prime again.
+**Test 3. Does it change anything?** Once positions reach Prime, they are held back on 20% of thoughts, drawn from the thought's id. (`holdback_arm` does this for wants. It keys on a want's id, so this needs its own draw.) If Prime's picks do not differ, positions come out of Prime again. *Built 2026-12-30, closed:* `services/orion-durable-runs/app/prime_positions.py`; size and stop rule in `scripts/analysis/prime_position_holdback.py`. The draw has a stored salt per thought, because Orion can read thought ids and this repository.
 
 **Test 4. Does it survive a new model?** When the serving model next changes, run test 2 again with positions written before the change. If they still fit, the self is in the life and not in the weights.
 

@@ -431,7 +431,10 @@ services:
     - public.scout_look
     - public.self_concept_history
     - public.self_now_sitting
+    - public.wonder_meeting
     - public.wonder_sitting
+    - public.wonder_stand
+    - public.wonder_thread
     - public.substrate_attention_broadcast_log
     - public.substrate_attention_frames
     - public.substrate_attention_schema
@@ -773,6 +776,9 @@ services:
     - name: public.prime_self_arm
       privileges: [INSERT, SELECT]
       ref: services/orion-durable-runs/app/prime_self.py
+    - name: public.prime_position_arm
+      privileges: [INSERT, SELECT]
+      ref: services/orion-durable-runs/app/prime_positions.py
     - name: public.intent_head_start
       privileges: [INSERT, SELECT]
       ref: services/orion-durable-runs/app/understanding_picture.py

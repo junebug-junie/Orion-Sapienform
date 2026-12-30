@@ -346,7 +346,8 @@
   // The Hub chat thread as plain rows, read from #conversation.
   function mirrorRows(container) {
     if (!container) return [];
-    return Array.from(container.children).filter((node) => node.dataset && node.dataset.sender).map((node) => {
+    // A reply that adds nothing to the quick line is a small folded note there, and no message here.
+    return Array.from(container.children).filter((node) => node.dataset && node.dataset.sender && !node.dataset.nothingToAdd).map((node) => {
       const body = node.querySelector('[data-message-body]');
       return {sender: node.dataset.sender, text: (node.dataset.mdSource || (body ? body.textContent : '') || '').trim()};
     }).filter((row) => row.text);
@@ -659,8 +660,6 @@
     const chatNote = h('div', {class: 'emb-muted', role: 'status', data: {emb: 'chat-note'}});
     const micButton = h('button', {type: 'button', class: 'emb-btn', text: 'Hold to talk', title: 'Hold, speak, let go. Uses this device\'s mic.', data: {emb: 'mic'}});
     const speakBox = h('input', {type: 'checkbox', data: {emb: 'speak'}});
-    const fluidBox = h('input', {type: 'checkbox', data: {emb: 'fluid'}});
-    const fluidLabel = h('label', {class: 'emb-row', title: 'Orion answers shortly first and may send a deeper reply after. The same setting as Mode Fluid on the Hub.', style: 'display:none'}, [fluidBox, h('span', {text: 'Short answer first (Fluid)'})]);
     const carMicNote = h('div', {class: 'emb-muted', text: 'The car records for ' + TALK_SECONDS + ' s and sends what it heard as your chat message. Orion\'s answer shows here and in the Hub chat. Whether it also plays on the car speaker is the car\'s call: its answer says what it did.'});
     // ---- the house map (embodiment-map.js)
     const houseMap = root.OrionHouseMap ? root.OrionHouseMap.create(doc, ageWords) : null;
@@ -669,7 +668,7 @@
     const talkCard = card('Talk', 'talk', [
       chatBox,
       h('div', {class: 'emb-row'}, [chatInput, button('Send', () => sendChat(), 'go', 'send')]),
-      h('div', {class: 'emb-row'}, [micButton, h('label', {class: 'emb-row'}, [speakBox, h('span', {text: 'Speak replies aloud'})]), fluidLabel]),
+      h('div', {class: 'emb-row'}, [micButton, h('label', {class: 'emb-row'}, [speakBox, h('span', {text: 'Speak replies aloud'})])]),
       h('div', {class: 'emb-row'}, [button('Talk through the car mic (' + TALK_SECONDS + ' s)', () => operator({op: 'talk', talk_seconds: TALK_SECONDS}, 'Car mic'), '', 'car-mic')]),
       carMicNote, chatNote,
     ]);
@@ -1067,7 +1066,6 @@
       drawMoves(now);
       drawMind(now);
       syncSpeak();
-      syncFluid();
     }
 
     // ---- reading
@@ -1225,7 +1223,7 @@
     // ---- talk: the same thread and the same socket as the Hub chat
     function syncChat() {
       const rows = mirrorRows(byId('conversation'));
-      const key = rows.length + '|' + (rows.length ? rows[rows.length - 1].text.length + rows[rows.length - 1].sender : '');
+      const key = rows.length + '|' + rows.reduce((sum, row) => sum + row.text.length, 0) + (rows.length ? rows[rows.length - 1].sender : '');
       if (key === chatBox.dataset.key) return;
       const atBottom = chatBox.scrollHeight - chatBox.scrollTop - chatBox.clientHeight < 40;
       chatBox.dataset.key = key;
@@ -1288,17 +1286,6 @@
       main.dispatchEvent(new root.Event('change', {bubbles: true}));
     });
 
-    function syncFluid() {
-      const chat = root.OrionHubChat;
-      const on = chat && typeof chat.fluid === 'function' ? chat.fluid() : null;
-      fluidLabel.style.display = on === null ? 'none' : '';
-      fluidBox.checked = on === true;
-    }
-    fluidBox.addEventListener('change', () => {
-      root.OrionHubChat.setFluid(fluidBox.checked);
-      syncFluid();
-    });
-
     function toggleListen() {
       const lib = root.OrionCabinetLiveAudio;
       if (state.listening) { state.listening.stop(); state.listening = null; listenButton.textContent = 'Listen to the cabinet mic'; listenNote.textContent = 'Stopped.'; return; }
@@ -1337,7 +1324,6 @@
       drawPlan();
       syncChat();
       syncSpeak();
-      syncFluid();
       stripScroll.scrollLeft = stripScroll.scrollWidth;
       cameraTick();
       return Promise.all([refresh(), loadHistory(), loadMap()]);

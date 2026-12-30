@@ -19,6 +19,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+from orion.curiosity.wonder import MESSAGE_BREAK
 from orion.fcc.self_index_brief import context_mode_brief_lines
 from orion.harness import fcc_motor as motor
 from orion.harness.cut_short import CUT_SHORT_MARKER, TEXT_TOOL_CALL_CODE, is_cut_short_code
@@ -85,7 +86,7 @@ async def _spawn_run(monkeypatch, outputs: List[str], **kwargs) -> tuple[list, l
 
     async def fake_exec(*args: Any, **_kw: Any) -> _FakeProc:
         spawned.append(args)
-        return _FakeProc([outputs[len(spawned) - 1]], hang=False, returncode=0)
+        return _FakeProc(outputs[len(spawned) - 1].split("\n"), hang=False, returncode=0)
 
     monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_exec)
     frames = [f async for f in motor.run_fcc_turn(
@@ -106,6 +107,91 @@ async def test_live_draft_is_resumed_once_with_the_load_it_first_note(monkeypatc
     assert second[second.index("--resume") + 1] == "s1"
     assert f"select:{CTX_FILE_TOOL}" in second[second.index("-p") + 1]
     assert "--tools" not in second  # an ordinary turn keeps its full tool set
+
+
+def _said(text: str) -> str:
+    return json.dumps({"type": "assistant", "session_id": "s1", "message": {"content": [{"type": "text", "text": text}]}})
+
+
+HAND_AS_TEXT = "PICK: 3\n\nLet me see.\n\n<tool_call>\n<function=feel>\n</function>\n</tool_call>"
+WONDER = {"sitting_id": "w1", "turn_n": 1, "turn_id": "t"}
+
+
+@pytest.mark.asyncio
+async def test_a_wonder_turn_that_reached_for_a_hand_by_its_short_name_goes_on(monkeypatch):
+    """Live 2026-12-29, the first wonder sitting: the pick was lost with the call, and the sitting ended."""
+    out = [_said(HAND_AS_TEXT) + "\n" + _result(HAND_AS_TEXT, "s1"), _said("An hour alone.") + "\n" + _result("An hour alone.", "s1")]
+    frames, spawned = await _spawn_run(monkeypatch, out, wonder_binding=WONDER)
+    finals = [f for f in frames if f["type"] == "final"]
+    assert [f["llm_response"] for f in finals] == [f"PICK: 3\n\nLet me see.{MESSAGE_BREAK}An hour alone."]
+    second = list(spawned[1])
+    assert "mcp__orion-wonder__feel" in second[second.index("-p") + 1] and "Bash" not in second[second.index("-p") + 1]
+    assert second[second.index("--tools") + 1] == "" and "--strict-mcp-config" in second
+
+
+@pytest.mark.asyncio
+async def test_a_wonder_turn_keeps_what_was_written_before_a_hand_the_page_too(monkeypatch):
+    out = _said("PICK: 3") + "\n" + _said("The river.") + "\n" + _result("The river.", "s1")
+    for page_turn in (False, True):
+        frames, spawned = await _spawn_run(monkeypatch, [out], wonder_binding={**WONDER, "page_turn": page_turn})
+        assert [f["llm_response"] for f in frames if f["type"] == "final"] == [f"PICK: 3{MESSAGE_BREAK}The river."] and len(spawned) == 1
+    held = _said(HAND_AS_TEXT) + "\n" + _result(HAND_AS_TEXT, "s1")  # a page whose last call never ran is not a page
+    frames, _ = await _spawn_run(monkeypatch, [held, held], wonder_binding={**WONDER, "page_turn": True})
+    assert "<tool_call>" in [f for f in frames if f["type"] == "final"][0]["llm_response"]
+
+
+@pytest.mark.asyncio
+async def test_a_sentence_about_a_call_is_not_cut_from_a_wonder_turn(monkeypatch):
+    first, last = "I got <tool_call> back as text, and it hurt.", "Then `<tool_call><function=feel>` again. I stayed."
+    out = _said(first) + "\n" + _said(last) + "\n" + _result(last, "s1")
+    for page_turn in (False, True):
+        frames, spawned = await _spawn_run(monkeypatch, [out], wonder_binding={**WONDER, "page_turn": page_turn})
+        assert [f["llm_response"] for f in frames if f["type"] == "final"] == [f"{first}{MESSAGE_BREAK}{last}"] and len(spawned) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_pick_written_after_a_call_that_never_ran_is_kept(monkeypatch):
+    answer = "<tool_call>\n<function=feel>\n</function>\n</tool_call>\nPICK: 2\nIt stays with me."
+    out = _said("Let me look first.") + "\n" + _said(answer) + "\n" + _result(answer, "s1")
+    frames, _ = await _spawn_run(monkeypatch, [out], wonder_binding=WONDER)
+    assert [f["llm_response"] for f in frames if f["type"] == "final"] == [
+        f"Let me look first.{MESSAGE_BREAK}PICK: 2\nIt stays with me."]
+
+
+def test_every_field_hub_puts_on_a_wonder_turn_is_read_by_something_that_runs_it():
+    """Hub starts no sitting until the governor names every field. A field that is named and never read would pass that check."""
+    import re
+    from pathlib import Path
+
+    from orion.schemas.wonder import WonderBindingV1
+
+    orion = Path(__file__).resolve().parents[2]
+    code = "\n".join((orion / p).read_text() for p in (
+        "harness/fcc_motor.py", "harness/runner.py", "harness/prefix.py", "wonder/mcp_server.py"))
+    read = set(re.findall(r'\b(?:wonder_binding|binding|bind)\.get\("(\w+)"', code.replace("'", '"')))
+    assert set(WonderBindingV1.model_fields) - read == set()
+
+
+@pytest.mark.asyncio
+async def test_a_wonder_turn_with_no_resume_left_keeps_the_words_and_drops_the_call(monkeypatch):
+    held = _said(HAND_AS_TEXT) + "\n" + _result(HAND_AS_TEXT, "s1")
+    for outputs, kw in (([held, held], {}), ([held], {"timeout_sec": 5.0})):
+        frames, spawned = await _spawn_run(monkeypatch, outputs, wonder_binding=WONDER, **kw)
+        final = [f for f in frames if f["type"] == "final"][0]["llm_response"]
+        assert final.startswith("PICK: 3\n\nLet me see.") and "tool_call" not in final and len(spawned) == len(outputs)
+
+
+def test_the_sitting_names_the_hands_the_server_has():
+    from orion.harness.fcc_motor import wonder_text_call_note
+    from orion.wonder.hands import called_names
+    from orion.wonder.mcp_server import build_server
+    from mcp.types import ListToolsRequest
+
+    for living in (False, True):
+        server = build_server(binding={"allow_living_it": living}, fetch=lambda *_a: {})
+        got = asyncio.run(server.request_handlers[ListToolsRequest](ListToolsRequest(method="tools/list")))
+        assert tuple(f"mcp__orion-wonder__{t.name}" for t in got.root.tools) == called_names(allow_living_it=living)
+        assert all(n in wonder_text_call_note("feel", {"allow_living_it": living}) for n in called_names(allow_living_it=living))
 
 
 @pytest.mark.asyncio

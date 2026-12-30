@@ -1,0 +1,61 @@
+/* The sitting ("Who was it?", static/js/sitting.js): in its pop-up on the Hub home, and on /sitting. The Hub's own dark colours,
+   the same ones as hub-home.css. Every rule is under #sittingRoot, so its short class names touch nothing else on the home. */
+.sitting-page { margin: 0; background: #000; color: #e5e7eb; font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif; -webkit-text-size-adjust: 100%; }
+.sitting-page #sittingRoot { max-width: 45rem; margin: 0 auto; padding: 16px 16px calc(16px + env(safe-area-inset-bottom)); }
+#sittingRoot, #sittingRoot * { box-sizing: border-box; }
+#sittingRoot { font-size: 16px; line-height: 1.45; color: #e5e7eb; }
+#sittingRoot [hidden] { display: none; }
+#sittingRoot h1 { font-size: 20px; font-weight: 700; color: #fff; margin: 0 0 12px; }
+#sittingRoot h2 { font-size: 16px; font-weight: 600; color: #fff; margin: 20px 0 8px; }
+#sittingRoot p { margin: 0 0 10px; }
+#sittingRoot a { color: #7dd3fc; text-decoration: underline; }
+#sittingRoot .quiet { color: #9ca3af; font-size: 14px; }
+#sittingRoot .top { display: flex; align-items: center; justify-content: space-between; gap: 10px; min-height: 44px; font-size: 14px; color: #d1d5db; }
+#sittingRoot .bar { height: 6px; border-radius: 999px; background: #1f2937; overflow: hidden; margin-top: 4px; }
+#sittingRoot .bar div { height: 100%; background: #6366f1; }
+#sittingRoot .card { background: #111827; border: 1px solid #374151; border-radius: 14px; padding: 14px; margin: 10px 0; }
+#sittingRoot .pictures { display: grid; grid-template-columns: repeat(2, 1fr); gap: 6px; min-height: 38vh; align-content: start; }
+#sittingRoot .shot { display: flex; gap: 2px; height: 12vh; min-height: 78px; background: #060a14; border-radius: 8px; overflow: hidden; }
+#sittingRoot .shot img { flex: 1 1 0; min-width: 0; max-width: none; height: 100%; object-fit: contain; }
+#sittingRoot .one { grid-template-columns: 1fr; min-height: 32vh; }
+#sittingRoot .one .shot { height: 32vh; }
+@media (min-width: 600px) {
+  #sittingRoot .pictures { grid-template-columns: repeat(3, 1fr); min-height: 31vh; }
+  #sittingRoot .shot { height: 15vh; }
+  #sittingRoot .one { grid-template-columns: 1fr; min-height: 32vh; }
+}
+/* a card that asks who it is must not look like one that asks "is this X?" */
+#sittingRoot .who { border: 2px dashed #818cf8; }
+#sittingRoot .tag { margin-bottom: 6px; font-size: 11px; font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase; color: #a5b4fc; }
+#sittingRoot .question { font-size: 24px; font-weight: 700; color: #fff; margin: 10px 0 0; overflow-wrap: anywhere; outline: none; }
+#sittingRoot :is(button, input) { font: inherit; font-size: 15px; color: #f3f4f6; background: #1f2937; border: 1px solid #374151; border-radius: 10px; }
+#sittingRoot input { font-size: 16px; background: #060a14; } /* under 16px Safari on a phone zooms in */
+#sittingRoot input::placeholder { color: #9ca3af; }
+#sittingRoot button { min-height: 48px; padding: 8px 14px; cursor: pointer; touch-action: manipulation; }
+#sittingRoot button:hover:not(:disabled) { background: #374151; }
+#sittingRoot button:disabled { opacity: .5; cursor: default; }
+#sittingRoot :is(button, input, a):focus-visible { outline: 2px solid #93c5fd; outline-offset: 2px; }
+#sittingRoot .answers { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 8px; margin-bottom: 8px; }
+#sittingRoot .answers button { min-height: 56px; font-weight: 600; }
+#sittingRoot .two { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-bottom: 4px; }
+#sittingRoot button.go { background: #4f46e5; border-color: #6366f1; color: #fff; font-weight: 600; }
+#sittingRoot button.go:hover:not(:disabled) { background: #4338ca; }
+#sittingRoot button.yes { background: #047857; border-color: #059669; color: #fff; }
+#sittingRoot button.yes:hover:not(:disabled) { background: #065f46; }
+#sittingRoot button.no { background: #be123c; border-color: #e11d48; color: #fff; }
+#sittingRoot button.no:hover:not(:disabled) { background: #9f1239; }
+#sittingRoot .names { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; }
+#sittingRoot .names button { max-width: 100%; overflow-wrap: anywhere; }
+#sittingRoot .typed { display: flex; gap: 8px; margin-bottom: 12px; }
+#sittingRoot .typed input { flex: 1; min-width: 0; padding: 8px 12px; min-height: 48px; }
+#sittingRoot .wide { width: 100%; margin-bottom: 8px; }
+#sittingRoot .error { color: #fda4af; font-weight: 600; min-height: 1.45em; }
+#sittingRoot .passed { font-weight: 700; color: #fff; }
+
+/* in the pop-up: its head says the title already, and on a phone it takes the whole screen, so the answers stay in reach */
+.hub-pop #sittingRoot .title { display: none; }
+@media (max-width: 767px) {
+  #hubPopSitting { padding: 0; }
+  #hubPopSitting .hub-pop__panel { width: 100%; height: 100vh; height: 100dvh; max-height: none; border: 0; border-radius: 0; padding: 10px 14px calc(12px + env(safe-area-inset-bottom)); }
+  #hubPopSitting .hub-pop__head { margin-bottom: 4px; }
+}

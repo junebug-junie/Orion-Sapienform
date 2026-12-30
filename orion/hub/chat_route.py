@@ -13,11 +13,8 @@ never produces one" from "no stance row because persistence broke."
 
 CHAT_ROUTE_CLASSIC_PLANRUNNER = "classic_planrunner"
 CHAT_ROUTE_UNIFIED_TURN_HARNESS = "unified_turn_harness"
-# Not a branch of handle_chat_request: a short reply without the harness (orion/hub/thin_turn.py).
-CHAT_ROUTE_THIN_TURN = "thin_turn"
 
 ALL_CHAT_ROUTES = (
     CHAT_ROUTE_CLASSIC_PLANRUNNER,
     CHAT_ROUTE_UNIFIED_TURN_HARNESS,
-    CHAT_ROUTE_THIN_TURN,
 )

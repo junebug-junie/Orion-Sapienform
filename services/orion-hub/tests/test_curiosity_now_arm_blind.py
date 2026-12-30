@@ -128,6 +128,6 @@ def test_the_loops_now_seams_take_only_the_run_and_its_text():
     # it carries the choice, its text, the settings file, and for "more" earlier runs and what came of them. Nothing else.
     assert set(inspect.signature(CuriosityInvestigation._read_now).parameters) == {"self", "run_id", "shown"}
     assert set(RunShown.__dataclass_fields__) == {"levels", "choices", "since", "settings", "as_usual",
-                                                    "runs", "outcomes"}
+                                                    "runs", "outcomes", "not_here"}
     assert set(inspect.signature(CuriosityInvestigation._schedule_now_cites).parameters) == {
         "self", "run_id", "source_tag", "text"}

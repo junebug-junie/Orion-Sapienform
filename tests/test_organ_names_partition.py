@@ -419,6 +419,7 @@ def test_the_recall_reader_is_the_one_juniper_opened():
 # outside them is a line in the "Who am I now?" text, off until Juniper says yes (LOOK_BACK_IN_STORY), and Hub gets that line over HTTP
 # from orion-durable-runs, so no reader of the file hides behind it.
 LOOK_BACK_FILES = frozenset({
+    "orion/look_back/lookups.py", "services/orion-durable-runs/app/look_back_marks.py",      # shared constants, no answer
     "orion/look_back/core.py", "orion/look_back/draw.py", "orion/look_back/gather.py",       # the module
     "orion/dig/look_back.py", "orion/dig/__main__.py",                                         # Orion's own command
     "services/orion-durable-runs/app/look_back_store.py", "services/orion-durable-runs/app/look_back_graph.py",   # the daily run

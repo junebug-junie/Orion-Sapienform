@@ -85,7 +85,8 @@ def test_the_code_that_builds_a_thought_never_touches_this_module():
     """Orion's rule: nothing of the charter is read at the moment of choosing. All of Prime's rules and of its loop, but for the side that asks."""
     seen = 0
     for path in sorted([*(REPO / "orion/prime").rglob("*.py"), *(REPO / "services/orion-mind/app").rglob("*.py")]):
-        if path.name in ("values.py", "prime_values_side.py") or "tests" in path.parts:
+        # The baseline asks about old, stored choices, by hand and outside the loop. Nothing imports an eval.
+        if path.name in ("values.py", "prime_values_side.py", "run_prime_value_baseline.py") or "tests" in path.parts:
             continue
         seen += 1
         text = path.read_text(encoding="utf-8")

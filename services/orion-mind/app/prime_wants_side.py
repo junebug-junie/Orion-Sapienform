@@ -24,13 +24,14 @@ class WantsSide:
 
     def _init_wants(self) -> None:
         self._wants_known: dict[str, wm.WantToTakeUpV1] = {}        # in the frame of the thought under way
+        self._wants_listed: Optional[list[str]] = None              # their ids, for the thought's record. None: off or unread
 
     def _wants_menu_on(self) -> bool:
         # A want becomes a concern by its event_ref, which only event mode keeps, and is carried by a take-on.
         return all(bool(getattr(self.s, k, False)) for k in ("PRIME_WANTS_MENU_ENABLED", "PRIME_INTENTION_TAKE_ON_ENABLED"))
 
     async def _read_wants_menu(self, inputs: FrameInputs, now: datetime) -> None:
-        self._wants_known = {}
+        self._wants_known, self._wants_listed = {}, None
         if not (self._wants_menu_on() and inputs.event_mode):
             return
         raw, err = await self._read(f"{self.s.PRIME_DURABLE_RUNS_URL.rstrip('/')}{wm.LIST_PATH}")
@@ -45,7 +46,7 @@ class WantsSide:
         held = [c.event_ref for c in (*self.state.concerns, *self.state.waiting)]
         wants = wm.without_held(listed, [*held, *event_ids(inputs)], it.cooling_goals(self.intentions, now))
         inputs.wants_menu = wm.frame_lines(wants, listed.open_wants - len(listed.wants), now)
-        self._wants_known = {w.want_id: w for w in wants}
+        self._wants_known, self._wants_listed = {w.want_id: w for w in wants}, [w.want_id for w in wants]
 
     def _wants_moves(self) -> tuple[str, ...]:
         """The move exists only in a thought that was shown a want to take up."""

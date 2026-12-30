@@ -735,7 +735,8 @@ async def handle_chat(env: BaseEnvelope) -> BaseEnvelope:
         f"corr={typed_req.correlation_id} keys={resp_keys}",
         flush=True,
     )
-    if bus_handle and text:
+    # skip_embedding_publish: the caller's reply stays out of the vector store (Prime's answer about a value, orion-mind app/prime_values_side.py).
+    if bus_handle and text and (typed_req.payload.options or {}).get("skip_embedding_publish") is not True:
         doc_id = str(typed_req.correlation_id or env.id)
         try:
             asyncio.create_task(

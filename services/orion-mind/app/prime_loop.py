@@ -2717,7 +2717,7 @@ class PrimeRuntime(DecideSide, GateSide, RunNowSide, LookSide, PursuitSide, Want
             self._thought_attention = {
                 "thought_id": self._thought_id, "thought_at": now.isoformat(), "woke_ref": need.ref if need else None,
                 "event_refs": [r[:hg.REF_CAP] for r in event_ids(inputs)] if inputs.event_mode and inputs.events is not None else None,
-                "did_something": None, "prime_reads": self._prime_reads(inputs), **self._line_facts}
+                "did_something": None, "prime_reads": self._prime_reads(inputs), "wants_listed": self._wants_listed, **self._line_facts}
         self._now_after_call(orion_now, reached=reply.kind == "model")
         self._stretch_after_call(inputs.stretch, reached=reply.kind == "model")
         reply.context.update(focus_pending=focus_pending, focus_unread=focus_unread,

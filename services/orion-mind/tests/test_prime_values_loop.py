@@ -170,7 +170,7 @@ def test_the_choosing_call_is_the_same_with_the_switch_on_and_off():
 def test_the_switch_is_in_every_place_and_ships_off_in_the_code():
     root = REPO / "services/orion-mind"
     assert Settings.model_fields["PRIME_VALUES_ENABLED"].default is False
-    assert "\nPRIME_VALUES_ENABLED=true\n" in (root / ".env_example").read_text()
+    assert "\nPRIME_VALUES_ENABLED=false\n" in (root / ".env_example").read_text()     # Orion's condition: a baseline first
     assert "PRIME_VALUES_ENABLED: ${PRIME_VALUES_ENABLED:-false}" in (root / "docker-compose.yml").read_text()
     assert ":/repo:ro" in (root / "docker-compose.yml").read_text()     # where the texts are in the container
 
@@ -181,7 +181,8 @@ def test_a_thought_that_chose_is_asked_once_on_its_own_route_and_leaves_one_row(
     rt = run()
     [call], [chose] = rt.llm.asked, rt.llm.choosing
     assert call["route"] == chose["route"] == "prime" and call["thinking"] is False and call["temperature"] == chose["temperature"]
-    assert call["max_tokens"] == side.MAX_TOKENS and call["extra_options"] == {"verb": "mind_prime_value", "skip_spark_candidate_publish": True}
+    assert call["max_tokens"] == side.MAX_TOKENS and call["extra_options"] == {"verb": "mind_prime_value", "skip_spark_candidate_publish": True,
+                                                                                 "skip_embedding_publish": True}
     assert all(t.words in call["user_prompt"] for t in TEXTS.texts) and MOVE["reading"] in call["user_prompt"]
     assert MOVE["move"]["question"] in call["user_prompt"]
     [(url, body)] = rt.rows

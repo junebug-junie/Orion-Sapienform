@@ -75,6 +75,7 @@ on:
       - "config/attention_win_test.json"   # the test's id and what Prime reads
       - "services/orion-sql-db/manual_migration_prime_thought_attention_v1.sql"   # what each Prime thought was woken by
       - "services/orion-sql-db/manual_migration_prime_thought_attention_reads_v1.sql"   # and what it could read
+      - "services/orion-sql-db/manual_migration_prime_thought_attention_wants_v1.sql"   # and which wants its list had
       - "services/orion-sql-db/manual_migration_temporal_self_v1.sql"
       - "services/orion-sql-db/manual_migration_vision_presence_transition_v1.sql"
       - "services/orion-sql-db/manual_migration_vision_motion_story_v1.sql"
@@ -410,6 +411,7 @@ on:
       - "config/attention_win_test.json"   # the test's id and what Prime reads
       - "services/orion-sql-db/manual_migration_prime_thought_attention_v1.sql"   # what each Prime thought was woken by
       - "services/orion-sql-db/manual_migration_prime_thought_attention_reads_v1.sql"   # and what it could read
+      - "services/orion-sql-db/manual_migration_prime_thought_attention_wants_v1.sql"   # and which wants its list had
       - "services/orion-sql-db/manual_migration_temporal_self_v1.sql"
       - "services/orion-sql-db/manual_migration_vision_presence_transition_v1.sql"
       - "services/orion-sql-db/manual_migration_vision_motion_story_v1.sql"

@@ -37,8 +37,8 @@ MAX_TOKENS = 400            # thinking is switched off in the request, as in Pri
 POST_TIMEOUT_SEC = 3.0
 VERB = "mind_prime_value"   # llm_call_usage.verb: its cost can be told from the cost of thinking
 
-# The second one: the gateway does not publish the question and its reply as a spark candidate. Its embedding of every reply has no such option.
-OPTIONS = {"verb": VERB, "skip_spark_candidate_publish": True}
+# The gateway neither publishes the question and its reply as a spark candidate nor puts the reply in the vector store. It would be a way back to Prime.
+OPTIONS = {"verb": VERB, "skip_spark_candidate_publish": True, "skip_embedding_publish": True}
 
 
 class ValuesSide:
@@ -125,6 +125,7 @@ class ValuesSide:
                 version = texts.version
                 answer = await self._ask_value(choice, texts, seat)
         except pv.ValuesUnread as exc:
+            logger.warning("prime_value_texts_unread thought=%s why=%s", choice.thought_id, exc)     # every question fails until the files are right again
             answer = pv.no_answer(f"not asked: the duties and articles could not be read: {exc}")
         except asyncio.CancelledError:
             await self._store_value(choice, pv.no_answer("orion-mind was stopped before there was an answer"), version)

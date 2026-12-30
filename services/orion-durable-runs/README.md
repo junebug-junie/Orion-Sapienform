@@ -1571,7 +1571,7 @@ Spec: `docs/superpowers/specs/2026-11-15-orion-integration-and-a-life-design.md`
 - `POST /prime/thought-attention` <- `PrimeThoughtAttentionV1` (`orion/prime/attention_line.py`): one row per Prime thought in
   `prime_thought_attention`: the ref that woke it, the event wants its list showed (NULL: off or unread; empty: read and empty), the winner its attention line named or
   why it named none, and whether it did anything (NULL: the thought never concluded). Records only. Needs
-  `manual_migration_prime_thought_attention_v1.sql`, `manual_migration_prime_thought_attention_reads_v1.sql`, then `scripts/sql/2026-12-16_grant_orion_durable_runs_prime_thought_attention.sql`.
+  `manual_migration_prime_thought_attention_v1.sql`, `manual_migration_prime_thought_attention_reads_v1.sql`, `manual_migration_prime_thought_attention_wants_v1.sql` (the wants on its list), then `scripts/sql/2026-12-16_grant_orion_durable_runs_prime_thought_attention.sql`.
   Orion's own read: `scripts/sql/2026-12-16_grant_orion_readonly_prime_thought_attention.sql`.
 - `POST /prime/choice-value` <- `PrimeChoiceValueV1` (`orion/prime/values.py`; `app/prime_choice_value.py`): one row in `prime_choice_value` for each Prime
   thought that made a choice. It is the value named afterwards, or none, or why there is no answer (`unreadable`, `no_answer`), with the kinds and ids of

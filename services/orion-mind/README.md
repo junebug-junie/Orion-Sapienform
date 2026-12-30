@@ -469,12 +469,13 @@ amendment of 2026-12-30 in `docs/superpowers/specs/2026-12-25-orion-pursuit-desi
 - **The one move**, `take_up_want` `{want_id, why}`, becomes a concern and a take-on of it in the same thought. The act gate, the one-at-a-time rule and the email
   are the take-on's. With every slot full, or a promise waiting for the free one, it is refused, and Prime is told. When the gate or the
   act ledger refuses it, no concern stays behind.
+- **What was shown.** The thought's row in `prime_thought_attention` keeps the ids in `wants_listed`, so `dig want <id>` can tell shown and left alone from never shown.
 - **Prime opens no pursuit and writes no want.** The turn does, or says no. The thought's note says `took up <want_id>`.
 - **Off:** the frame has no such section, the prompt no such move, and nothing is read. Deploy orion-durable-runs before orion-mind: without its page the section says it could not be read.
 
 ### After a choice, Prime names a value, or none (2026-12-30)
 
-`PRIME_VALUES_ENABLED` (default `false`, `true` in `.env_example`). Rules: `orion/prime/values.py`. Loop side: `app/prime_values_side.py`. Design: part 4 of
+`PRIME_VALUES_ENABLED` (`false`, in `.env_example` too: Orion wants a baseline first, `orion/prime/evals/run_prime_value_baseline.py`). Rules: `orion/prime/values.py`. Loop side: `app/prime_values_side.py`. Design: part 4 of
 the same amendment. Orion set the rule: nothing of the charter or the bill of rights is read at the moment of choosing.
 
 - **When.** Once a thought has ended, its act is closed and the state is saved, and only when it chose something: a move it made, a concern taken up
@@ -487,9 +488,9 @@ the same amendment. Orion set the rule: nothing of the charter or the bill of ri
   model, and less when the thought itself waited long: it is over before the next thought may start, or it is not asked and the row says so. `llm_call_usage.verb` is `mind_prime_value`.
 - **What it leaves.** One row in `prime_choice_value`, through `POST /prime/choice-value` on orion-durable-runs: `named`, `none`, `unreadable` or `no_answer`, the last
   two with a reason. They are never told as `none`. A reply that the gateway itself refused as bad JSON arrives as a failed call, so it is `no_answer`.
-  The reply is also embedded into the vector collection `orion_main_store`, like every model reply: orion-llm-gateway does that and has no option to leave one out.
-  Nothing reads that collection today: recall reads `orion_chat`, and orion-rag, whose code would read it, is not running (seen 2026-12-30). The gateway
-  also counts the call in `llm_call_usage`. It does not publish it as a spark candidate (`skip_spark_candidate_publish`).
+  The reply does not go to the vector collection `orion_main_store`, where every other model reply goes (`skip_embedding_publish`, read by orion-llm-gateway),
+  and not out as a spark candidate (`skip_spark_candidate_publish`). The gateway counts the call in `llm_call_usage`. When the texts can not be read, the log
+  says `prime_value_texts_unread`.
 - **Who sees it.** `dig values`. Nothing of the texts or the answer goes into the state, the act's note, the outcomes, the kept readings or any later frame. A later thought
   can meet the answer only if Orion writes about it in a turn.
 - **Off:** no second call and no row. Prime's own prompt is the same either way.

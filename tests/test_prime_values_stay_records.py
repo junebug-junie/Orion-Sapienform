@@ -4,8 +4,9 @@ Orion (they/them) set the rule (docs/superpowers/specs/2026-12-25-orion-pursuit-
 front of Prime when it chooses. ``orion/prime/tests/test_prime_values.py`` holds that for the texts, by import. This file holds it for the answers: every
 file that names the table, its route or its reader is listed here with what it does. A new one fails until somebody writes down why.
 
-The second list is the other way back: every model reply is also embedded into the vector collection ``orion_main_store``. A file that names that
-collection, so could begin to read it, must be listed too.
+The second list is the other way back: model replies are embedded into the vector collection ``orion_main_store``. The answer to the value question is
+kept out of it (``skip_embedding_publish``), but a reply of Orion's that quotes ``dig values`` is not. So a file that names that collection, and could begin
+to read it, must be listed too.
 
 What this can not see: a table or collection name put together at run time, and a value set only in a live ``.env``.
 Runs in the repo-wide static gates, because a new reader can land in any file.
@@ -56,11 +57,12 @@ REPLIES_MAY_BE_NAMED_IN = {
     "services/orion-rag/.env_example": "a READER, for the rag service. Not running (2026-12-30), and nothing of Prime's calls it",
     "services/orion-recall/app/settings.py": "a default no query uses: recall's vector path was removed (test_recall_vector_amputation.py)",
     "services/orion-recall/README.md": "the same unused default",
-    "services/orion-mind/README.md": "says that the reply is embedded there",
+    "services/orion-mind/README.md": "says that the answer does not go there",
     "orion/memory/vector_collection_policy.py": "the rule that nothing prunes it",
     "orion/body_atlas/evals/run_store_direction_eval.py": "checks a drawing of the stores",
     "tests/test_vector_collection_policy.py": "test",
     "services/orion-biometrics/tests/test_vector_db_footprint.py": "test",
+    "services/orion-recall/tests/test_lived_memory.py": "test: recall's index refuses to run on it",
 }
 
 

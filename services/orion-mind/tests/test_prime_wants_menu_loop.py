@@ -83,6 +83,24 @@ def test_a_move_that_can_not_go_is_told_and_leaves_nothing_behind(answer, says):
     assert says in closed_note(rt) and rt.orders == [] and rt.state.concerns == [] and any(says in o for o in rt.state.recent_outcomes)
 
 
+def test_the_thoughts_record_keeps_which_wants_it_was_shown():
+    def recorded(*concerns, **kw):
+        kept = []
+
+        def watch(rt):
+            plain = rt._post_thought_attention
+
+            async def post():
+                kept.append(dict(rt._thought_attention))
+                await plain()
+            rt._post_thought_attention = post
+        think(*concerns, prepare=watch, **kw)
+        return kept[0]["wants_listed"]
+    assert recorded() == [POND, WALL] and recorded(concern(A, f"want:{WALL}:wantoffer_000000000001")) == [POND]
+    assert recorded(on=False) is None is recorded(listed=ConnectionError("down"))       # not the same as an empty list
+    assert recorded(listed={"wants": [], "open_wants": 0}) == []
+
+
 def test_a_want_that_is_a_concern_already_is_not_listed_and_a_full_house_is_told():
     ref = f"want:{WALL}:wantoffer_000000000001"
     assert WALL not in think(concern(A, ref)).llm.calls[0]["user_prompt"].split(wm.HEADER)[1]

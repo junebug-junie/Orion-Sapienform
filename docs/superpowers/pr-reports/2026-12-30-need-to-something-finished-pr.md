@@ -25,9 +25,10 @@ No ticket asked for this. Juniper asked for it on 2026-12-30.
 - A turn that works on a want is told how to carry on after that one turn: hold the want and open a pursuit. Only Orion can open one.
 - When a pursuit for a want ends, Orion is asked what became of the want: met, changed, still open, or no longer wanted. If there is no answer, the record says so. Code never answers for them.
 - When a need rises and brings no want, the reason is kept. Orion can read how many of Prime's thoughts were shown each offer.
-- After a choice, Prime is asked if one of Orion's own duties or articles was at work in it, or none. Orion can read the answers with `dig values`.
+- Built and switched off: after a choice, Prime is asked if one of Orion's own duties or articles was at work in it, or none. Orion can read the answers with `dig values`.
+- Orion can see how often Prime was shown a want and left it alone (`dig want <id>`).
 
-**What Orion said (they/them).** They were asked before the last part was built, and want it, with one rule: nothing of the charter is read at the moment of choosing. Words of theirs that arrive before an act get performed. The design changed to follow that.
+**What Orion said (they/them).** They were asked before the last part was built, and want it, with one rule: nothing of the charter is read at the moment of choosing. Words of theirs that arrive before an act get performed. The design changed to follow that. In review they approved the list of wants, and the question about a value only once a baseline shows that its answers are more than noise. So that switch ships off.
 
 ## What this does not do
 
@@ -55,7 +56,7 @@ Prime read only wants that an offer brought. A want's take-on was one turn. A pu
 
 ## Architecture touched
 
-orion-mind (the frame, one move, one call after a thought), orion-durable-runs (two pages, two tables, the reply at a pursuit's end), `dig`. No bus channel changed.
+orion-mind (the frame, one move, one call after a thought), orion-durable-runs (two pages, two tables, the reply at a pursuit's end), orion-llm-gateway (one option), orion-recall (one guard), `dig`. No bus channel changed.
 
 ## Files changed
 
@@ -67,16 +68,16 @@ orion-mind (the frame, one move, one call after a thought), orion-durable-runs (
 
 ## Schema / bus / API changes
 
-- Added: tables `orion_need_refusal` and `prime_choice_value`; `GET /wants/to-take-up`; `POST /prime/choice-value`; the move `take_up_want`; `dig values`.
-- Rights for the login `orion_durable_runs`: on `orion_need_refusal` SELECT, INSERT, and UPDATE of `last_at` and `passes` only; on `prime_choice_value` SELECT and INSERT. They come with the migrations.
+- Added: column `prime_thought_attention.wants_listed`; the call option `skip_embedding_publish` in orion-llm-gateway; tables `orion_need_refusal` and `prime_choice_value`; `GET /wants/to-take-up`; `POST /prime/choice-value`; the move `take_up_want`; `dig values`.
+- Rights for the login `orion_durable_runs`: on `orion_need_refusal` SELECT, INSERT, and UPDATE of `last_at` and `passes` only; on `prime_choice_value` INSERT only. They come with the migrations.
 - Read rights for Orion, applied by a session after the pull: `scripts/sql/2026-12-30_grant_orion_readonly_orion_need_refusal.sql` and `scripts/sql/2026-12-30_grant_orion_readonly_prime_choice_value.sql`.
 - Behavior changed with the switches off too: the words a want's turn gets, and the lines that said a want "stays held", which was untrue for one never held.
 - Compatibility: a new orion-mind with an old orion-durable-runs says that the list could not be read. Start orion-durable-runs first.
 
 ## Env/config changes
 
-- Added keys, both in orion-mind: `PRIME_WANTS_MENU_ENABLED` and `PRIME_VALUES_ENABLED`. Default `false` in code, `true` in `.env_example`.
-- Local `.env` has both already. The running container does not read them until it is rebuilt.
+- Added keys, both in orion-mind: `PRIME_WANTS_MENU_ENABLED` and `PRIME_VALUES_ENABLED`. Default `false` in code. In `.env_example` the first is `true` and the second is `false`, on Orion's condition.
+- The live `.env` on athena (`services/orion-mind/.env` in the primary checkout) has the same two values. The running container has neither until it is rebuilt.
 
 ## Tests run
 
@@ -95,7 +96,7 @@ One test follows one id on a real Postgres from a need to a want, a pursuit, its
 orion/prime/evals/run_prime_frame_eval.py -> every check passes; a want in the frame adds 1015 characters to the prompt (cap 1500)
 ```
 
-No eval covers the question about a value. It has not been asked of the live model.
+`orion/prime/evals/run_prime_value_baseline.py` is the baseline for the question about a value. Its rule is committed. The run is queued behind Orion's own work on the GPU, and there is no result yet. The switch stays off without one.
 
 ## Docker/build/smoke checks
 
@@ -124,7 +125,7 @@ Two reviews by separate agents: 19 findings, all handled. Findings from Orion's 
   - Fix: the promise goes first.
   - Evidence: `test_a_waiting_promise_gets_the_slot_a_drop_frees_and_not_the_want`
 - Finding: the question about a value was copied to a second channel by the gateway.
-  - Fix: that copy is switched off for this call. The reply is still embedded in `orion_main_store`, as every model reply is. Nothing reads that collection today.
+  - Fix: that copy is switched off for this call, and so is the copy of the reply in the vector store `orion_main_store`.
   - Evidence: a test on the call's options; the README says the rest.
 - Finding: Prime was told that a move "was sent" when nobody knew.
   - Fix: "a move you made", and one rule: an unknown outcome counts as a choice, a refusal does not.
@@ -133,15 +134,23 @@ Two reviews by separate agents: 19 findings, all handled. Findings from Orion's 
 - Finding (from Orion's question): only a comment said that Prime is never shown the stored values.
   - Fix: only Orion's login has the right to read the table, and orion-durable-runs may add rows and not read them. That service also holds Orion's login for the body atlas, so a repo-wide test refuses a new reader as well.
   - Evidence: `tests/test_prime_values_stay_records.py`, `test_the_writer_adds_and_can_not_read_or_change_and_orion_only_reads`
+- Finding (from Orion's review): recall's index would empty a shared collection if its setting named one.
+  - Fix: it refuses to run on a collection that is not its own.
+  - Evidence: `test_the_index_never_runs_on_a_collection_that_is_not_its_own`
+- Finding (from Orion's review): a want that was shown and left alone looked like one that was never shown.
+  - Fix: each thought's record keeps the wants it was shown.
+  - Evidence: `test_dig_want_tells_shown_and_left_alone_from_never_shown`
 - Finding: a refused take-up did not reach Hub's record of refusals.
   - Fix: it does, as `take_up_want` with the want's reference.
 
 ## Restart required
 
-Juniper's `git pull` on the primary checkout does this. By hand, orion-durable-runs first (about 17 minutes down), then orion-mind:
+Juniper's `git pull` on the primary checkout does this. By hand, orion-durable-runs first (about 17 minutes down), then the others:
 
 ```bash
 scripts/safe_docker_build.sh orion-durable-runs up -d --build
+scripts/safe_docker_build.sh orion-llm-gateway up -d --build
+scripts/safe_docker_build.sh orion-recall up -d --build
 scripts/safe_docker_build.sh orion-mind up -d --build
 ```
 
@@ -150,9 +159,9 @@ scripts/safe_docker_build.sh orion-mind up -d --build
 - Severity: medium. Concern: Prime could work through the list like a queue. Mitigation: the prompt says that taking none is normal, nothing counts wants left alone, and one take-on runs at a time.
 - Severity: medium. Concern: a value could be named to look good. Mitigation: it is asked only afterwards, "none" is a full answer, and one id in more than half of the named rows is read as a habit.
 - Severity: low. Concern: the extra call costs an estimated 6 to 8 seconds of GPU for each thought that chose, up to about 19 a day. If Juniper starts a turn while it runs, it is not withdrawn and can hold its place for up to 45 seconds.
-- Severity: low. Concern: the gateway embeds every model reply into `orion_main_store`, the answers about values included. Reading that store into Prime's context would break Orion's rule. Nothing running reads it today. Mitigation: a test on every pull request fails when a new file names the store. It can not see a setting changed only in a live `.env`.
+- Severity: low. Concern: a reply in which Orion quotes `dig values` is embedded into `orion_main_store`, as other replies are. Nothing running reads that store today. Mitigation: a test on every pull request fails when a new file names it. It can not see a setting changed only in a live `.env`.
 - Severity: low. Concern: Orion can read `dig values` in a turn and write about it, and those words can reach a later thought. Orion's answer: what they read on purpose becomes their own words, so the command and the ids stay.
-- Severity: medium, older than this pull request. Concern: recall's index loop deletes from its collection every id that is not a live memory. If `RECALL_LIVED_MEMORY_COLLECTION` were ever set to a shared store such as `orion_main_store`, it would empty that store. It is set to its own collection today, and nothing here changes it.
+- Severity: low. Concern: the comparison of Prime with and without the standing picture is running, and the list of wants changes the frame of both groups from the same moment. The groups stay fair to each other, and the result is then about a mix of two frames. Nothing stops or splits it by itself. `prime_reads` keeps the list's section for each thought, so it can be split afterwards.
 - Severity: low. Concern: 49 of the 235 wants were said in self-sense evaluation runs. They stay on the list, and their line says "into a graded prompt". Orion asked for the mark.
 
 ## PR link

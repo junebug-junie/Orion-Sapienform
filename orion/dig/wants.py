@@ -492,6 +492,23 @@ def shown_rows_sql(rows: list[tuple[str, str, str]]) -> str:
     return f"SELECT row_to_json(s) FROM ({shown_sql('VALUES ' + values)}) s"
 
 
+def listed_sql(want_id: str) -> str:
+    """How many of Prime's thoughts had the want on the list of wants to take up. ``lists``: how many had a list at all."""
+    return (f"SELECT row_to_json(t) FROM (SELECT count(*) FILTER (WHERE {_lit(check_want_id(want_id))} = ANY (wants_listed)) AS listed, "
+            "count(wants_listed) AS lists FROM prime_thought_attention) t")
+
+
+def _listed_lines(want: dict[str, Any], life: dict[str, Any]) -> list[str]:
+    """Shown and left alone is not the same as never shown. Taking one up is an act, which the story has."""
+    if why := (life.get("unread") or {}).get("listed"):
+        return [f"NOT READ: how often Prime was shown it as a want to take up ({quote(why, 200)})"]
+    row = next(iter(life.get("listed") or []), None)
+    if row is None or not (int(row["lists"]) and (int(row["listed"]) or want.get("status") == "active")):
+        return []
+    n, lists = int(row["listed"]), int(row["lists"])
+    return [f"on Prime's list of wants to take up in {n} of the {lists} thought{'' if lists == 1 else 's'} on record that had one"]
+
+
 def refusals_sql(needs: list[str]) -> str:
     """The newest rises of these needs that made no offer. A rise that had its offer comes after the others: every offered need gets such a row."""
     named = ", ".join(_lit(check_need(n)) for n in needs)
@@ -1235,7 +1252,7 @@ def _life_lines(want_id: str, events: list[dict[str, Any]], life: dict[str, Any]
             lines.append(f"  ({len(story) - len(shown)} line(s) left out; the file has them)")
         lines.append("  " + clip_words(line_text(x), 420))
     for name, why in unread.items():
-        if name != "refusals":  # not a part of the story: _refusal_lines says it
+        if name not in ("refusals", "listed"):  # not a part of the story: _refusal_lines and _listed_lines say it
             lines.append(f"NOT READ: {name} ({quote(why, 200)}), so the story may be missing them")
     return lines
 
@@ -1285,7 +1302,7 @@ def render_show(want_id: str, events: list[dict[str, Any]], *, now: datetime,
     for e in [] if story else events:
         lines.append(f"  {stamp(e.get('at'))} {e.get('action')}: \"{quote(e.get('words'), 200)}\" "
                      f"because \"{quote(e.get('because'), 160)}\" (turn {e.get('turn_corr') or 'none'})")
-    lines += _refusal_lines(events, life or {})
+    lines += _refusal_lines(events, life or {}) + _listed_lines(cur, life or {})
     corr = first.get("turn_corr") or ""
     lines.append(f"where it was said (turn {corr or 'none'}):")
     if origin_kind(first) == "chat":
@@ -1321,6 +1338,10 @@ def read_life(want_id: str, runner: PsqlRunner, needs: Optional[list[str]] = Non
         out["refusals"] = psql_rows(runner, refusals_sql(needs)) if needs else []
     except WantError as exc:
         out["refusals"], out["unread"]["refusals"] = [], str(exc)
+    try:
+        out["listed"] = psql_rows(runner, listed_sql(want_id))
+    except WantError as exc:
+        out["listed"], out["unread"]["listed"] = [], str(exc)
     return out
 
 

@@ -432,6 +432,7 @@ def compile_harness_prefix(
     reading_only: bool = False,
     wonder_binding: dict[str, Any] | None = None,
     working_notes_block: str | None = None,
+    map_reminder_block: str | None = None,
     now: datetime | None = None,
     prime_block: str | None = None,
     first_reply: str | None = None,
@@ -541,6 +542,9 @@ def compile_harness_prefix(
         # Rendered by the runner (orion/harness/working_notes.py): carried step notes, quoted,
         # plus where this turn writes its own. Omitted on non-chat turns.
         parts.append(working_notes_block)
+    if map_reminder_block:
+        # Pre-resolved title-only 'On your map:' lines (<=2 lines, never bodies) from runner.py.
+        parts.append(map_reminder_block)
 
     if user_message.strip():
         parts.append(HARNESS_TASK_HEADER)

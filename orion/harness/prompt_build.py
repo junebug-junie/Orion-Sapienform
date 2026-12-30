@@ -34,6 +34,7 @@ def build_harness_prompt(
     reading_only: bool = False,
     wonder_binding: dict[str, Any] | None = None,
     working_notes_block: str | None = None,
+    map_reminder_block: str | None = None,
     prime_block: str | None = None,
     first_reply: str | None = None,
 ) -> str:
@@ -51,6 +52,7 @@ def build_harness_prompt(
         reading_only=reading_only,
         wonder_binding=wonder_binding,
         working_notes_block=working_notes_block,
+        map_reminder_block=map_reminder_block,
         prime_block=prime_block,
         first_reply=first_reply,
     )

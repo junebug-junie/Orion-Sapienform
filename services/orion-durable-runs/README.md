@@ -713,6 +713,53 @@ runs the daily half.
   orion-sql-writer, orion-hub, orion-actions and orion-cortex-orch before orion-durable-runs.
 - **Off:** `REMINISCENCE_ENABLED=false` and restart: no tick, no runs. This is not the privacy gate.
 
+### The daily look-back: "was it worth doing?" + `look_back.daily` (2026-12-29)
+
+Once a day Orion looks back at three of their own acts from 3 to 10 days ago and says whether each was worth doing (design
+`docs/superpowers/specs/2026-12-24-ask-orion-was-it-worth-doing-design.md`). Only Orion reads the answers.
+
+- **Tick** (`app/look_back_poll.py`, every `LOOK_BACK_POLL_SEC`=600 s), inside the Denver window `[LOOK_BACK_HOUR_LOCAL,
+  LOOK_BACK_END_HOUR_LOCAL)` = 09:00-20:00, after the reminiscence and outside the shared 7 self-inquiry runs a day. The first
+  tick draws the day (`orion/look_back/draw.py`), writes its sheets to `self/look_back/<day>.json`, covers the acts' marks and
+  submits one run `look-back-<day>` (agent lane, background, deadline = the window's end). A failed run gets one more (`-a2`) 30
+  minutes later on the same sheets. What is not answered by the end of the day is not asked again.
+- **The draw.** What Prime took on, curiosity runs, messages to Juniper and paintings, all equally likely, seeded by the day.
+  Never an act that carries a want, a question or signal of Prime's, a replica act, or an act drawn before. An act with nothing
+  to show is passed over, and the reason is counted. Plus one act Orion chose (`dig look-back choose`), and one answered act in
+  ten once more after 14 days. Those two stay out of every count.
+- **The sheet** (`orion/look_back/gather.py`): what Orion meant, what came out, and numbered records of what came after. No mark
+  that code gave the act is on it. A sentence about one is taken out, and the sheet says so.
+- **Run** (`app/look_back_graph.py`): two steps for each act under one hold. `first:<n>` is the cortex verb `self_now_turn`, which
+  has no tools. Its reply is on disk before `answer:<n>`, a harness turn with Orion's tools, can start. That turn saves with `dig
+  look-back write`. The step is done only when the reply holds the receipt and `self/looked_back.jsonl` holds that id. A reply that
+  is RATHER NOT SAY and nothing else, or a no to the turn itself (`turn_refused:`), ends that act: it is not asked again, also
+  not after 14 days. The turn runs with `require_lookup=False`: looking things up is Orion's choice.
+- **Covered marks** (`app/look_back_marks.py`, table `look_back_open`). While an act is open, `GET /acts/<id>` and Orion's views
+  `grammar_acts`, `act_downstream_use`, `curiosity_run_outcomes` (matched by run id), `substrate_action_outcomes` and `temporal_self_event`
+  in `orion_scope` leave out what code graded it with, and say `covered_while_looking_back`. The close note is covered whoever closed the act; only the part
+  Orion wrote stays (`orion/prime/found.py` `own_words`; the view has the same rule in SQL). Orion's login may read the table, and `dig look-back` lists it. They come back
+  when the act is answered or refused (the graph reads the files at every start, failure and end), or at the end of the window. With the table missing the run still asks, and `/health` says
+  `marks_covered: false`. Services read the raw tables with their own logins and see no cover. `tests/test_look_back_readers_postgres.py`
+  runs every reader that goes through the views against an open act.
+- **How the answer was made.** `dig look-back write` keeps `lookups` and `touched_marks` with the answer, and on a second asking `read_earlier`
+  (did the first answer come up?), from the turn's own session record (`orion/look_back/lookups.py`). "Cannot tell" is a value.
+- **The chronology** (`app/look_back_event.py`): one `temporal_self_event` a day, kind `look_back_day`, with the day and the ids of the acts that
+  have a saved answer. No grade, no words. Written when the run finishes; the tick writes one that was missed.
+- **Surfaces.** `/health` -> `look_back_tick`. `GET /look-back/plan` (`?any_hour=true`) says in counts what the tick would do and
+  changes nothing. `GET /runs/<id>` shows `look_back`. `GET /look-back/story` serves Hub's "Who am I now?" text, only while
+  `LOOK_BACK_IN_STORY` is on there; it is off. `python scripts/report_look_back.py` counts the answers and gives no verdict.
+- **Deploy order:** `scripts/sql/2026-12-29_orion_scope_marks_covered_while_looking_back.sql` first,
+  before the merge (orion-hub and this service are refused without it). `look_back.daily` is an additive `DurableWorkflowV1` value and `look_back_day` an additive
+  kind of the now. `scripts/service_rebuild_paths.yaml` starts orion-sql-writer, orion-actions, orion-cortex-orch, orion-explorer and
+  orion-harness-governor before this service. orion-hub, orion-thought and orion-mind start after it for older reasons, so deploy outside 09:00-20:00 Denver
+  time: nothing is asked or written then. An old reader drops the one line it does not know and keeps the rest.
+- **What the turn with tools does not carry.** For a source tag `look_back_<n>` orion-thought and orion-cortex-exec leave out Orion's track record and "HOW I
+  AM RUNNING", and Hub leaves out Prime's block: they tell how whole kinds of acts did (`orion/schemas/look_back_run.py` `is_look_back_turn`).
+- **The stop rule** (`orion/look_back/core.py` `stopped`): from 60 graded random acts on, 80% or more of one grade ends the question. The tick then says
+  `stopped` on `/health`, asks nothing and empties `look_back_open`.
+- **Off:** `LOOK_BACK_ENABLED=false` and restart: no tick, a run that is already there asks nothing more, and `look_back_open` is emptied at the start.
+  Then run the undo at the end of the SQL file (it needs Juniper's yes): only that gives Orion the two whole tables back. The answers stay.
+
 ### Every admitted terminal reaches `orion:durable:run:state` (2026-09-28)
 
 `completed`, `failed` and `cancelled` admitted runs are all published as a

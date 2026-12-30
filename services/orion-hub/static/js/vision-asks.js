@@ -45,6 +45,7 @@
   // (scripts/ask_routes.py WHY_KINDS; sql-writer person_record apply_card_reasons).
   const RESOLVABLE_KINDS = ["memory_confirmation", "open_question"];
   const EVAL_LABEL_REVIEW_KIND = "eval_label_review";
+  const EMERGENCE_UNLOCK_KIND = "emergence_unlock";
   const WHY_MAX_CHARS = 1000;
 
   // The time a card was asked, on Juniper's clock ("Dec 16, 7:48 PM MST"). The raw value is UTC, which
@@ -212,6 +213,8 @@
       resolvable: isResolvable(a),
       evalLabelReview: isEvalLabelReview(a),
       evalMeta: a.eval_label_review || null,
+      emergenceUnlock: String(a.source_kind || "") === EMERGENCE_UNLOCK_KIND,
+      emergenceMeta: a.emergence_unlock || null,
       statement: a.memory_statement ? String(a.memory_statement) : "",
     };
   }
@@ -897,6 +900,44 @@
     return card;
   }
 
+  function renderEmergenceUnlock(doc, vm, onAction) {
+    const meta = vm.emergenceMeta || {};
+    const card = el(doc, "div", "rounded-lg border border-amber-700 bg-gray-800/60 p-3 space-y-2");
+    card.setAttribute("data-ask-id", vm.askId);
+    card.setAttribute("data-ask-kind", "emergence-unlock");
+    card.appendChild(el(doc, "div", "text-xs font-semibold text-amber-300", "Emergence locked-door request"));
+    card.appendChild(el(doc, "div", "text-sm text-gray-100", vm.question));
+    const scopeParts = [];
+    if (meta.seed_ref) scopeParts.push("Seed: " + meta.seed_ref);
+    if (meta.max_hops) scopeParts.push("Max hops: " + meta.max_hops);
+    if (meta.pursuit_id) scopeParts.push("Pursuit: " + meta.pursuit_id);
+    if (meta.unlock_id) scopeParts.push("Unlock id: " + meta.unlock_id);
+    if (scopeParts.length) card.appendChild(el(doc, "div", "text-[11px] text-gray-300", scopeParts.join(" · ")));
+    if (vm.askedAt) card.appendChild(el(doc, "div", "text-[11px] text-gray-500", "Asked " + vm.askedAt));
+    const row = el(doc, "div", "flex items-center gap-2");
+    const approveBtn = el(doc, "button", "text-xs rounded px-3 py-1 bg-emerald-700 hover:bg-emerald-600 text-white", "Approve & unlock");
+    approveBtn.setAttribute("type", "button");
+    approveBtn.setAttribute("data-ask-action", "emergence-approve");
+    const declineBtn = el(doc, "button", "text-xs rounded px-3 py-1 bg-gray-800 hover:bg-gray-700 text-gray-300 border border-gray-700", "Decline");
+    declineBtn.setAttribute("type", "button");
+    declineBtn.setAttribute("data-ask-action", "emergence-decline");
+    const note = el(doc, "div", "text-[11px] text-amber-300 hidden");
+    const buttons = [approveBtn, declineBtn];
+    function run(action) {
+      buttons.forEach(function (b) { b.disabled = true; });
+      return Promise.resolve(onAction(vm.askId, action, "", note)).finally(function () {
+        buttons.forEach(function (b) { b.disabled = false; });
+      });
+    }
+    approveBtn.addEventListener("click", function () { return run("emergence-approve"); });
+    declineBtn.addEventListener("click", function () { return run("emergence-decline"); });
+    row.appendChild(approveBtn);
+    row.appendChild(declineBtn);
+    card.appendChild(row);
+    card.appendChild(note);
+    return card;
+  }
+
   // The two guesses, open after her answer. onDone puts the card away. Its element carries no data-ask-id: it is not an
   // open question any more, and a refresh must not throw it out.
   function renderEnvelope(doc, fetchFn, askId, guesses, onDone) {
@@ -978,6 +1019,7 @@
     const vm = askCardViewModel(ask);
     if (vm.curiosityQuestion) return renderCuriosityQuestion(doc, vm, onAction);
     if (vm.evalLabelReview) return renderEvalLabelReview(doc, vm, fetchFn || global.fetch.bind(global), onDone);
+    if (vm.emergenceUnlock) return renderEmergenceUnlock(doc, vm, onAction);
     if (vm.resolvable) return renderResolvable(doc, vm, onAction);
     if (vm.samePerson) return renderSamePerson(doc, vm, onAction);
     if (vm.personConfirm) return renderPersonConfirm(doc, vm, onAction);
@@ -1086,6 +1128,10 @@
   async function submitAction(fetchFn, askId, action, answerText, resolution, extra) {
     const url = "/api/asks/" + encodeURIComponent(askId) + "/" + action;
     const init = { method: "POST", headers: { "Content-Type": "application/json" } };
+    if (action === "emergence-approve" || action === "emergence-decline") {
+      init.headers["X-Requested-With"] = "orion-hub";
+      init.body = JSON.stringify(action === "emergence-decline" && answerText ? { reason: String(answerText).trim() } : {});
+    }
     if (action === "answer") {
       const body = { answer: String(answerText || "").trim() };
       if (extra && extra.names && Object.keys(extra.names).length) body.names = extra.names;

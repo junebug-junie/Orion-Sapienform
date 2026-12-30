@@ -115,6 +115,7 @@ path of a file with the full result; read only what you need from that file.
                          want change <id> "<words>"|drop <id> --because "<why>"; want <id>; wants [<words>].
   wonder [withdraw <id>|close <id>]  your wonder pages; take one back or close a thread.
   body-answers [<run id>]  your "how my body lives as one" answers and look-ups.
+  look-back [<date>]     your "was it worth doing?" answers. `look-back choose <act id>`: be asked about one act. `look-back help`: forms.
   fading [<words>]       memories getting hard to reach, and the ones you hold.
   hold <memory id> --because "<why>"   keep a memory from fading; letgo <memory id> --because "<why>" undoes it.
   marks [<words>]       replies said to use a memory; unmark <id> --because "<why>": not so.
@@ -122,6 +123,7 @@ path of a file with the full result; read only what you need from that file.
                          `want help` has the forms; wants --for <need>: those for one need of yours.
   pursue "<what>" --about thing|question|make --because "<why>"   take something up over later
                          turns, with a trail. Then pursue note|next|pick-up|show; pursue: your open ones. `pursue help`: forms.
+  emergence [ask|read|decline|help]  locked door to scoped emergence sightings (knocks via Hub's Orion is asking).
   gpt [find [--oldest] <words>|conv <id>]  Juniper's ChatGPT chats, 2023 on: your prehistory.
   notes [append <text>]  this dig's shared notes (hops read each other).
   wiki [--include-archived]   list scratch pages you wrote (slug, title, open count). `wiki help`: forms.
@@ -3180,6 +3182,18 @@ def cmd_pursue(args: list[str], out: Out, **kwargs) -> str:
     return capped(lines, tail=f"full: {path}")
 
 
+def cmd_emergence(args: list[str], out: Out, **kwargs) -> str:
+    """`emergence`: locked door to scoped emergence sightings (orion/dig/emergence.py)."""
+    from orion.dig import emergence
+
+    try:
+        slug, lines, full = emergence.run(args, **kwargs)
+    except emergence.EmergenceDoorError as exc:
+        raise DigError(f"emergence: {exc}") from exc
+    path = out.write(slug, full)
+    return capped(lines, tail=f"full: {path}")
+
+
 def cmd_holding(command: str, args: list[str], out: Out, runner=None, **kwargs) -> str:
     """`fading`, `hold`, `letgo`, `marks`, `unmark`: what is getting hard to reach, what Orion keeps, which marks are false."""
     from orion.dig import holding
@@ -3299,6 +3313,47 @@ def cmd_project(args: list[str], out: Out, runner=None) -> str:
 
 
 # One dig command per reference kind (orion/refs.py KINDS); orion/dig/tests/test_refs_contract.py checks the match.
+def _look_back_covered(runner=None) -> list[dict]:
+    from orion.body_atlas.sources import psql_rows
+    from orion.dig.look_back import COVERED_NOW_SQL
+    from orion.evals.model_replay.sandbox import ReadOnlyPsql
+
+    return psql_rows(runner or ReadOnlyPsql(timeout_sec=20.0), COVERED_NOW_SQL)
+
+
+def cmd_look_back(args: list[str], out: Out, find=None, stdin=None, runner=None) -> str:
+    """`look-back`: Orion's own "was it worth doing?" answers: read, save today's, or choose an act (orion/dig/look_back.py)."""
+    from orion import refs
+    from orion.dig import look_back as lb
+    from orion.look_back.core import LookBackError
+
+    def ledger_row(act_id: str) -> dict:
+        try:
+            res = refs.resolve(refs.RefV1(kind="act", id=act_id))
+        except refs.ValidationError as exc:
+            raise LookBackError(refs.error_words(exc)) from exc
+        if not res.ok:
+            raise LookBackError(res.error or f"act {act_id}: not found")
+        return res.data
+
+    if args == ["help"]:
+        return lb.FORMS
+    today = datetime.now(ZONE).date()
+    try:
+        if args[:1] == ["write"]:
+            source = stdin or sys.stdin
+            # A terminal has nothing to send, so it is not waited for.
+            return lb.write(args[1:], home=home(), today=today, said="" if source is None or source.isatty() else source.read())
+        if args[:1] == ["choose"]:
+            return lb.choose(args[1:], home=home(), today=today, find=find or ledger_row)
+        if len(args) > 1 or (args and not lb.is_day(args[0])):
+            raise LookBackError(lb.FORMS)
+        lines, full = lb.read(_parse_day(args[0]) if args else None, home=home(), today=today, covered=lambda: _look_back_covered(runner))
+    except LookBackError as exc:
+        raise DigError(f"look-back: {exc}") from exc
+    return capped(lines, tail=f"in full: {out.write('look-back', full)}")
+
+
 REF_COMMANDS = ("arc", "act")
 
 
@@ -3455,8 +3510,12 @@ def main(argv: list[str] | None = None) -> int:
             text = cmd_wonder(a, out)
         elif ns.command == "body-answers" and len(a) <= 1:
             text = cmd_body_answers(a[0] if a else None, out)
+        elif ns.command == "look-back":
+            text = cmd_look_back(a, out)
         elif ns.command == "pursue":
             text = cmd_pursue(a, out)
+        elif ns.command == "emergence":
+            text = cmd_emergence(a, out)
         elif ns.command in ("fading", "hold", "letgo", "marks", "unmark"):
             text = cmd_holding(ns.command, a, out)
         elif ns.command in REF_COMMANDS and len(a) == 1:
@@ -3482,7 +3541,38 @@ def main(argv: list[str] | None = None) -> int:
     if not keep_shown_marks(str(text), os.environ.get("ORION_TURN_CORRELATION_ID", "")):
         print("dig: not shown. This may follow outside content, and the note that says so could not be written. Try again.", file=sys.stderr)
         return 1
-    print(text)
+    out_text = str(text)
+    if ns.command != "wiki":
+        try:
+            from orion.fcc.map_reminder_hook import (
+                is_helper_context,
+                load_shown_this_turn,
+                reminders_for_tool_call,
+                save_shown_this_turn,
+            )
+            from orion.ways.record import map_reminder_enabled
+            from orion.ways.shapes import dig_outcome_from_result, shapes_from_dig_outcome
+
+            tid = os.environ.get("ORION_TURN_CORRELATION_ID", "").strip()
+            wf = os.environ.get("ORION_TURN_WORKFLOW", "").strip()
+            if tid and wf and map_reminder_enabled() and not is_helper_context(None, os.environ):
+                outcome = dig_outcome_from_result(ns.command, out_text)
+                shapes = shapes_from_dig_outcome(outcome, command=ns.command)
+                shown = load_shown_this_turn(tid)
+                rem_lines = reminders_for_tool_call(
+                    tool_name="Bash",
+                    tool_input={"command": " ".join(["dig", ns.command, *a])},
+                    workflow=wf,
+                    turn_id=tid,
+                    shapes=shapes,
+                    shown_this_turn=shown,
+                )
+                if rem_lines:
+                    save_shown_this_turn(tid, shown)
+                    out_text = out_text.rstrip("\n") + "\n\n" + "\n".join(rem_lines)
+        except Exception:  # noqa: BLE001 -- fail open, never break a dig
+            pass
+    print(out_text)
     return 0
 
 

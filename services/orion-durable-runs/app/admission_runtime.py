@@ -65,6 +65,10 @@ from orion.schemas.pr_review_brief_run import PR_REVIEW_BRIEF_WORKFLOW
 from app.reminiscence_graph import build_reminiscence_graph, finish_detail as reminiscence_finish_detail, pending_step
 from app.reminiscence_ledger import ReminiscenceLedger
 from app.reminiscence_now import ReminiscenceNow
+from app import look_back_event, look_back_marks
+from app.look_back_graph import build_look_back_graph, finish_detail as look_back_finish_detail, pending_step as look_back_pending_step
+from app.look_back_store import LookBackStore
+from orion.schemas.look_back_run import LOOK_BACK_WORKFLOW
 from orion.schemas.reminiscence_run import REMINISCENCE_WORKFLOW
 from app.dream_day_graph import (
     DreamDayDeps, build_dream_day_graph, check_persist_wiring, finish_detail as dream_day_finish_detail,
@@ -182,6 +186,8 @@ WORK_NODES = {READING_RESONANCE_WORKFLOW: {"judge"}, DEFAULT_WORKFLOW: {"run_sta
               # One harness turn per step (five hops, then the cross-read), each under the run's one hold;
               # precheck and finish need none.
               REMINISCENCE_WORKFLOW: {"step"},
+              # Two calls for each act looked back at, all under the run's one hold; precheck and finish need none.
+              LOOK_BACK_WORKFLOW: {"step"},
               # The day dream's one turn under the hold; it releases the hold once its answer is
               # checkpointed. gather and persist need none.
               DREAM_DAY_WORKFLOW: {"dream"},
@@ -203,7 +209,7 @@ HARNESS_STEP_WORKFLOWS = {HARNESS_ECHO_SMOKE_WORKFLOW: HARNESS_ECHO_SMOKE_STEP_K
                           CHAT_ORION_TURN_WORKFLOW: CHAT_ORION_TURN_STEP_KEY,
                           DREAM_DAY_WORKFLOW: DREAM_DAY_STEP_KEY}
 # Workflows of several harness steps on that seam: workflow -> (state -> the step key not yet done).
-HARNESS_MULTI_STEP_WORKFLOWS = {REMINISCENCE_WORKFLOW: pending_step}
+HARNESS_MULTI_STEP_WORKFLOWS = {REMINISCENCE_WORKFLOW: pending_step, LOOK_BACK_WORKFLOW: look_back_pending_step}
 # Interrupt nodes the driver resumes only once the run's checkpointed ``retry_at`` has passed, and
 # whose loop iterations are not lifecycle facts (no run.<status> / run.resumed event per wake).
 TIMED_WAIT_NODES = frozenset({"retry_wait", "image_wait"})
@@ -417,6 +423,15 @@ class AdmissionRuntime:
                 ledger=ReminiscenceLedger(getattr(settings, "reminiscence_ledger_dir", "/mnt/orion-fcc/self")),
                 # Integration patch 7b: the memory organ reads Orion's now in the where_i_am_now hop.
                 now=ReminiscenceNow(enabled=bool(getattr(settings, "reminiscence_now_enabled", True)))),
+            # The daily look-back: for each act a call with no tools, then a turn with them, each checked against Orion's files.
+            LOOK_BACK_WORKFLOW: build_look_back_graph(
+                lambda request: runner._run_turn(request), lambda *args, **kwargs: runner._call_verb_reply(*args, **kwargs),
+                admission_deps, runner._checkpointer, store=LookBackStore(getattr(settings, "look_back_ledger_dir", "/mnt/orion-fcc/self")),
+                uncover=lambda act_ids: look_back_marks.uncover(self.pool, act_ids),
+                enabled=lambda: bool(getattr(settings, "look_back_enabled", True)),
+                chronicle=lambda day: look_back_event.store_day(
+                    self.pool, LookBackStore(getattr(settings, "look_back_ledger_dir", "/mnt/orion-fcc/self")), day,
+                    getattr(settings, "orion_situation_timezone", "America/Denver"))),
             # The day dream Patch 2: one turn that reads the closed Denver day; code keeps what it remembers.
             DREAM_DAY_WORKFLOW: build_dream_day_graph(
                 self._dream_day_deps(runner), admission_deps, runner._checkpointer,
@@ -608,6 +623,8 @@ class AdmissionRuntime:
             return pr_review_brief_finish_detail(state)
         if workflow == REMINISCENCE_WORKFLOW:
             return reminiscence_finish_detail(state)
+        if workflow == LOOK_BACK_WORKFLOW:
+            return look_back_finish_detail(state)
         if workflow == DREAM_DAY_WORKFLOW:
             return dream_day_finish_detail(state)
         if workflow == INTEGRATION_MEASURE_WORKFLOW:
@@ -1321,7 +1338,7 @@ class AdmissionRuntime:
             # under a turn whose run holds a hold).
             detail["turn_correlation_id"] = turn_correlation_id(state)
         elif state.get("workflow") in (REVERIE_VISUAL_WORKFLOW, DREAM_CARRY_WORKFLOW, SELF_SENSE_WORKFLOW,
-                                       HARNESS_ECHO_SMOKE_WORKFLOW, PR_FIELD_NOTE_WORKFLOW, REMINISCENCE_WORKFLOW,
+                                       HARNESS_ECHO_SMOKE_WORKFLOW, PR_FIELD_NOTE_WORKFLOW, REMINISCENCE_WORKFLOW, LOOK_BACK_WORKFLOW,
                                        CONSULT_ORION_TURN_WORKFLOW, INTENTION_CARRY_WORKFLOW, SESSION_ROUNDUP_WORKFLOW, ORION_PR_FIX_WORKFLOW, PURSUIT_TURN_WORKFLOW,
                                        CHAT_ORION_TURN_WORKFLOW, ORION_DAY_WORKFLOW, DREAM_DAY_WORKFLOW) \
                 and state.get("step_correlation_id"):
@@ -2494,6 +2511,10 @@ class AdmissionRuntime:
                     | {"outcome": values.get("outcome"), "hop_ids": values.get("hop_ids"),
                        "next_step": pending_step(values)}}
                    if workflow == REMINISCENCE_WORKFLOW else {}),
+                **({"look_back": {k: (values.get("brief") or {}).get(k) for k in ("day", "items")}
+                    | {"outcome": values.get("outcome"), "answer_ids": values.get("answer_ids"),
+                       "next_step": look_back_pending_step(values)}}
+                   if workflow == LOOK_BACK_WORKFLOW else {}),
                 **({"orion_day": {
                     "letter_date": (values.get("brief") or {}).get("letter_date"),
                     "letter_ready": bool(values.get("note_md")),

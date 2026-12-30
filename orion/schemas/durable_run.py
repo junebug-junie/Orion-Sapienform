@@ -53,6 +53,7 @@ from orion.schemas.orion_day import ORION_DAY_WORKFLOW, OrionDayRunBriefV1
 from orion.schemas.pr_field_note_run import PR_FIELD_NOTE_WORKFLOW, PrFieldNoteBriefV1
 from orion.schemas.integration_measure import INTEGRATION_MEASURE_WORKFLOW, IntegrationMeasureRunBriefV1, run_id_for as integration_measure_run_id
 from orion.schemas.pr_review_brief_run import PR_REVIEW_BRIEF_WORKFLOW, PrReviewBriefRunBriefV1
+from orion.schemas.look_back_run import LOOK_BACK_WORKFLOW, LookBackRunBriefV1
 from orion.schemas.reminiscence_run import REMINISCENCE_WORKFLOW, ReminiscenceRunBriefV1
 from orion.schemas.consult_turn_run import CONSULT_ORION_TURN_WORKFLOW, ConsultOrionTurnBriefV1
 from orion.schemas.intention import INTENTION_CARRY_WORKFLOW, IntentionCarryBriefV1
@@ -123,6 +124,10 @@ DurableWorkflowV1 = Literal[
     # orion-durable-runs' own overnight tick. ADDITIVE on Literal/forbid, consumer-first: deploy
     # orion-sql-writer, orion-hub, orion-actions and orion-cortex-orch before orion-durable-runs.
     "reminiscence.episode",
+    # The daily look-back (2026-12-29, orion/schemas/look_back_run.py): submitted by orion-durable-runs' own daytime tick.
+    # ADDITIVE on Literal/forbid, consumer-first: deploy orion-sql-writer, orion-hub, orion-actions and orion-cortex-orch
+    # before orion-durable-runs.
+    "look_back.daily",
     # Consults (2026-11-11, orion/schemas/consult_turn_run.py): one of Orion's consult turns, submitted
     # by Hub's consult loop. ADDITIVE on Literal/forbid, consumer-first: deploy orion-sql-writer,
     # orion-hub, orion-actions and orion-cortex-orch before orion-durable-runs.
@@ -318,7 +323,7 @@ class DurableRunRequestV1(BaseModel):
     workflow: DurableWorkflowV1
     correlation_id: str
     requested_at: datetime = Field(default_factory=_utc_now)
-    brief: ReadingResonanceRunBriefV1 | CuriosityRunBriefV1 | ReadingRunBriefV1 | ReverieVisualRunBriefV1 | CompactorDigestRunBriefV1 | JournalComposeRunBriefV1 | OrionDayRunBriefV1 | EpisodeDistillBriefV1 | DreamCarryBriefV1 | CuriosityCompactionBriefV1 | HarnessEchoSmokeBriefV1 | PrFieldNoteBriefV1 | PrReviewBriefRunBriefV1 | ReminiscenceRunBriefV1 | ConsultOrionTurnBriefV1 | IntentionCarryBriefV1 | SessionRoundupBriefV1 | OrionPrFixBriefV1 | DreamDayBriefV1 | ChatOrionTurnBriefV1 | UnderstandingRunBriefV1 | IntegrationMeasureRunBriefV1 | ExplorationCommissionBriefV1 | PursuitTurnBriefV1
+    brief: ReadingResonanceRunBriefV1 | CuriosityRunBriefV1 | ReadingRunBriefV1 | ReverieVisualRunBriefV1 | CompactorDigestRunBriefV1 | JournalComposeRunBriefV1 | OrionDayRunBriefV1 | EpisodeDistillBriefV1 | DreamCarryBriefV1 | CuriosityCompactionBriefV1 | HarnessEchoSmokeBriefV1 | PrFieldNoteBriefV1 | PrReviewBriefRunBriefV1 | ReminiscenceRunBriefV1 | LookBackRunBriefV1 | ConsultOrionTurnBriefV1 | IntentionCarryBriefV1 | SessionRoundupBriefV1 | OrionPrFixBriefV1 | DreamDayBriefV1 | ChatOrionTurnBriefV1 | UnderstandingRunBriefV1 | IntegrationMeasureRunBriefV1 | ExplorationCommissionBriefV1 | PursuitTurnBriefV1
     admission: ResourceRequirementV1 | None = None
 
     @model_validator(mode="after")
@@ -349,6 +354,8 @@ class DurableRunRequestV1(BaseModel):
             raise ValueError("pr.review_brief requires PrReviewBriefRunBriefV1")
         if (self.workflow == REMINISCENCE_WORKFLOW) != isinstance(self.brief, ReminiscenceRunBriefV1):
             raise ValueError("reminiscence.episode requires ReminiscenceRunBriefV1")
+        if (self.workflow == LOOK_BACK_WORKFLOW) != isinstance(self.brief, LookBackRunBriefV1):
+            raise ValueError("look_back.daily requires LookBackRunBriefV1")
         if (self.workflow == CONSULT_ORION_TURN_WORKFLOW) != isinstance(self.brief, ConsultOrionTurnBriefV1):
             raise ValueError("consult.orion_turn requires ConsultOrionTurnBriefV1")
         if (self.workflow == INTENTION_CARRY_WORKFLOW) != isinstance(self.brief, IntentionCarryBriefV1):
@@ -391,7 +398,7 @@ class DurableRunRequestV1(BaseModel):
         if self.admission is not None and (self.admission.lease_scope == "call") != (self.workflow == CHAT_ORION_TURN_WORKFLOW):
             # Every other graph reads its hold's ref; a chat run that held a seat would wait behind a round-up's.
             raise ValueError("admission.lease_scope is 'call' for chat.orion_turn, and 'run' for every other workflow")
-        if self.workflow in (PURSUIT_TURN_WORKFLOW, EXPLORATION_COMMISSION_WORKFLOW, INTEGRATION_MEASURE_WORKFLOW, UNDERSTANDING_WORKFLOW, CHAT_ORION_TURN_WORKFLOW, DREAM_DAY_WORKFLOW, SESSION_ROUNDUP_WORKFLOW, ORION_PR_FIX_WORKFLOW, INTENTION_CARRY_WORKFLOW, CONSULT_ORION_TURN_WORKFLOW, READING_RESONANCE_WORKFLOW, REMINISCENCE_WORKFLOW, PR_FIELD_NOTE_WORKFLOW, PR_REVIEW_BRIEF_WORKFLOW, HARNESS_ECHO_SMOKE_WORKFLOW, CURIOSITY_COMPACTION_WORKFLOW, READING_WORKFLOW, REVERIE_VISUAL_WORKFLOW, COMPACTOR_DIGEST_WORKFLOW, JOURNAL_COMPOSE_WORKFLOW, ORION_DAY_WORKFLOW, MEMORY_EPISODE_DISTILL_WORKFLOW, DREAM_CARRY_WORKFLOW) and self.admission is None:
+        if self.workflow in (PURSUIT_TURN_WORKFLOW, EXPLORATION_COMMISSION_WORKFLOW, INTEGRATION_MEASURE_WORKFLOW, UNDERSTANDING_WORKFLOW, CHAT_ORION_TURN_WORKFLOW, DREAM_DAY_WORKFLOW, SESSION_ROUNDUP_WORKFLOW, ORION_PR_FIX_WORKFLOW, INTENTION_CARRY_WORKFLOW, CONSULT_ORION_TURN_WORKFLOW, READING_RESONANCE_WORKFLOW, REMINISCENCE_WORKFLOW, LOOK_BACK_WORKFLOW, PR_FIELD_NOTE_WORKFLOW, PR_REVIEW_BRIEF_WORKFLOW, HARNESS_ECHO_SMOKE_WORKFLOW, CURIOSITY_COMPACTION_WORKFLOW, READING_WORKFLOW, REVERIE_VISUAL_WORKFLOW, COMPACTOR_DIGEST_WORKFLOW, JOURNAL_COMPOSE_WORKFLOW, ORION_DAY_WORKFLOW, MEMORY_EPISODE_DISTILL_WORKFLOW, DREAM_CARRY_WORKFLOW) and self.admission is None:
             raise ValueError(f"{self.workflow} runs require durable resource admission")
         return self
 

@@ -196,15 +196,16 @@ organs:
     reads_now: null
     exempt_read: "no read-back planned in the spec yet (#3457)"
   memory:
-    acts: [actions.journal, durable.journal_compose, durable.pr_field_note, durable.reminiscence, topic_foundry.run,
+    acts: [actions.journal, durable.journal_compose, durable.pr_field_note, durable.reminiscence, durable.look_back, topic_foundry.run,
            orion.memory_hold]
     # Stance arc cites (patch 7d): PR field notes and every reminiscence hop. When their stance cites a day arc, the experiences behind it
     # count as memory's use (shown rows reader_organ=memory, run ref thought_decision:<corr>).
     stance_workflows: [pr_field_note, reminiscence]
-    temporal_sources: [memory_episode, consolidation_window_close, body_change_review]
-    families: [memory.consolidation, memory.use_reading, orion.memory_hold, durable.reminiscence, actions.journal, durable.journal_compose, compactor.digest,
+    temporal_sources: [memory_episode, consolidation_window_close, body_change_review, look_back_day]
+    # look_back_day (2026-12-29): that Orion looked back at things they did, and at which acts. Never what they said of them.
+    families: [memory.consolidation, memory.use_reading, orion.memory_hold, durable.reminiscence, durable.look_back, actions.journal, durable.journal_compose, compactor.digest,
                topic_foundry.run, concept_induction, durable.pr_field_note]
-    workflows: [memory.episode_distill, journal.compose, reminiscence.episode, compactor.digest, pr.field_note, pr.review_brief]
+    workflows: [memory.episode_distill, journal.compose, reminiscence.episode, look_back.daily, compactor.digest, pr.field_note, pr.review_brief]
     # Living memory build 1 (2026-12-25): a hold (dig hold / letgo) and a void of a false mark (dig unmark) are Orion's choices, filed as the act orion.memory_hold. A use
     # reading is a measurement of a finished reply, not an experience: it has no temporal source, and never enters the now.
     channels: ["orion:signals:memory_consolidation", "orion:memory:use_reading", "orion:dig:memory_hold", "orion:dig:memory_mark_void"]
@@ -379,8 +380,8 @@ organs:
     families: [durable.pursuit]
     workflows: [pursuit.turn]
     stance_workflows: [pursuit, pursuit-marked]
-    # One pursuit_moment per moment. No magnitude: salience NULL, and nothing may rank how a pursuit goes.
-    temporal_sources: [pursuit_moment]
+    # One pursuit_moment per moment, plus way_moment when a way is born, rewritten, or rested (not one per use). No magnitude: salience NULL.
+    temporal_sources: [pursuit_moment, way_moment]
     reads_now: services/orion-durable-runs/app/pursuit_now.py
   rhythm:
     exempt_acts: "only measures how often things happen"
@@ -592,6 +593,7 @@ chronology:
     goal_episode: {category: point_receipt, why: "single field-goal verdict record; not a stretch of activity"}
     hub_browse: {category: high_frequency, why: "high-frequency Hub page pings; reaches chronology only when winning broadcast attention ticks"}
     integration_measure: {category: point_receipt, why: "weekly whole-mind integration census number"}
+    look_back_day: {category: point_receipt, why: "receipt that Orion looked back at a few of their own acts that day; the acts themselves are already in the chronology"}
     name_correction: {category: point_receipt, why: "single face-name correction by Juniper"}
     name_told: {category: point_receipt, why: "single camera face-name carried into a turn"}
     who_told: {category: point_receipt, why: "Juniper named one visit no camera could name"}
@@ -606,4 +608,5 @@ chronology:
     rhythm_measure: {category: point_receipt, why: "daily clock-rate census receipt"}
     room_arrival: {category: point_receipt, why: "debounced arrival point event; the room stay itself already makes a company arc"}
     understanding_version: {category: standing_state, why: "standing picture revision in Understanding (Mind design Rule 10: no second list in Temporal Self)"}
+    way_moment: {category: point_receipt, why: "one moment when a way is born, rewritten, or rested (not one per use)"}
     wonder_sitting: {category: deferred_arc, since: 2026-12-27, until: 2027-02-28, as_of: 2026-12-28, why: "0 wonder_sitting rows live so far; deferred until a first sitting row lands (matching unproven_acts.durable.wonder; Orion PR #6015 review)"}

@@ -59,6 +59,18 @@ def test_a_record_points_by_edge_by_its_own_refs_and_by_its_run(db):
     run(go)
 
 
+def test_that_orion_looked_back_at_an_act_is_no_news_about_the_act(db):
+    from app.readers import NAMED_SQL, NO_NEWS
+    event(db, "look_back_day:2026-12-16", "look_back_day", related=["act:a", "act:b"])
+    event(db, "curiosity_run:n", "curiosity_run", related=["act:b"])
+
+    async def go(r):
+        got = await r.rows(NAMED_SQL, refs=["act:a", "act:b"], lo=NOW - timedelta(hours=1), skip=[], no=sorted(NO_NEWS))
+        assert [x["ref"] for x in got] == ["act:b"]
+    run(go)
+    assert openable("look_back_day:2026-12-16") is None
+
+
 def test_a_read_that_fails_is_unavailable_with_its_reason(db):
     async def go(r):
         got = await r.open(MEMORY, domain="memory")             # episode_memory is not in this database
@@ -194,3 +206,22 @@ def test_health_says_the_graph_login_is_gone_and_since_when(monkeypatch):
     assert r.graph_state() == f"failing since {NOW.replace(microsecond=0).isoformat()}: PermissionError: invalid username-password pair"
     r.graph_read.update(error=None, since=None)
     assert r.graph_state() == "ok"
+
+
+@pytest.mark.parametrize("answer", ["WRONGPASS invalid username-password pair or user is disabled.", "NOAUTH Authentication required."])
+def test_what_a_lost_login_stores_is_what_the_debt_looks_for(answer):
+    """From what FalkorDB answers to the reason in the row, with nothing faked between (issue #6025). Other words, and nothing would be owed."""
+    from redis._parsers.base import BaseParser
+
+    from orion.exploration.rules import OUTAGE_REASONS
+
+    class NoRows(Readers):
+        async def rows(self, sql, **kw):
+            return []
+
+    def refused(*_, **__):
+        raise BaseParser.parse_error(answer)
+    got = asyncio.run(NoRows(None, graph=SimpleNamespace(graph_query=refused)).open("referent:referent-1", domain="graph"))
+    assert got.status == "unavailable" and OUTAGE_REASONS[0] in got.reason
+    none = asyncio.run(NoRows(None, graph=None).open("referent:referent-1", domain="graph"))
+    assert none.status == "unavailable" and OUTAGE_REASONS[1] in none.reason

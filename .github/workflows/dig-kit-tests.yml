@@ -24,6 +24,8 @@ on:
       - "scripts/backfill_episode_memory_jul_sep.py"   # test_memories.py pins its run_id prefix
       - "orion/privacy/**"
       - "orion/schemas/reminiscence_run.py"   # test_reminisce_cmd.py pins the daily run's receipt contract
+      - "orion/look_back/**"                  # `dig look-back`
+      - "orion/schemas/look_back_run.py"
       - "orion/schemas/dream_day.py"          # test_dream_day_cmd.py pins the day dream's read receipt
       - "orion/harness/prefix.py"
       - "orion/harness/tests/test_stance_scope_hierarchy.py"
@@ -77,6 +79,8 @@ on:
       - "scripts/backfill_episode_memory_jul_sep.py"   # test_memories.py pins its run_id prefix
       - "orion/privacy/**"
       - "orion/schemas/reminiscence_run.py"   # test_reminisce_cmd.py pins the daily run's receipt contract
+      - "orion/look_back/**"                  # `dig look-back`
+      - "orion/schemas/look_back_run.py"
       - "orion/schemas/dream_day.py"          # test_dream_day_cmd.py pins the day dream's read receipt
       - "orion/harness/prefix.py"
       - "orion/harness/tests/test_stance_scope_hierarchy.py"

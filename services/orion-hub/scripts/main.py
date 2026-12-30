@@ -23,6 +23,7 @@ from scripts.memory_routes import router as memory_router
 from scripts.crystallization_routes import router as crystallization_router
 from scripts.mind_routes import router as mind_router
 from scripts.ask_routes import router as ask_router
+from scripts.emergence_routes import router as emergence_router
 from scripts.consult_routes import router as consult_router
 from scripts.session_thread_routes import router as session_thread_router
 from scripts.review_keepup_routes import router as review_keepup_router
@@ -868,6 +869,7 @@ async def startup_event():
                 self_pinned_floor_days=settings.HUB_CURIOSITY_SELF_PINNED_FLOOR_DAYS,
                 voice_mirror_enabled=settings.HUB_CURIOSITY_VOICE_MIRROR_ENABLED,
                 self_now_enabled=settings.HUB_CURIOSITY_SELF_NOW_ENABLED,
+                look_back_in_story=settings.LOOK_BACK_IN_STORY,
                 wonder_enabled=settings.HUB_CURIOSITY_WONDER_ENABLED,
                 wonder_daily_cap=settings.HUB_CURIOSITY_WONDER_DAILY_CAP,
                 wonder_min_cooldown_sec=settings.HUB_CURIOSITY_WONDER_MIN_COOLDOWN_SEC,
@@ -2557,6 +2559,7 @@ app.include_router(memory_router)
 app.include_router(crystallization_router)
 app.include_router(mind_router)
 app.include_router(ask_router)
+app.include_router(emergence_router)
 app.include_router(consult_router)
 app.include_router(session_thread_router)
 app.include_router(review_keepup_router)

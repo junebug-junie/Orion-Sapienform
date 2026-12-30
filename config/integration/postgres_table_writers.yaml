@@ -372,6 +372,7 @@ services:
     - public.embodied_action
     - public.embodied_body_event
     - public.embodied_roam_segment
+    - public.emergence_unlock
     - public.endogenous_outreach_decisions
     - public.energy_cost_accrued
     - public.energy_run_cost
@@ -470,6 +471,10 @@ services:
     - name: public.physiology_need_relief
       privileges: [INSERT, SELECT]
       ref: services/orion-durable-runs/app/relief_store.py
+    # Which acts Orion is being asked about today (scripts/sql/2026-12-29_orion_scope_marks_covered_while_looking_back.sql).
+    - name: public.look_back_open
+      privileges: [INSERT, UPDATE, DELETE, SELECT]
+      ref: services/orion-durable-runs/app/look_back_marks.py
     - name: public.checkpoint_blobs
       privileges: [INSERT, UPDATE, DELETE, SELECT]
       ref: services/orion-durable-runs/app/checkpoint_prune.py
@@ -1072,7 +1077,7 @@ services:
     current_role: orion_readonly
     read_ref: orion/memory/mesh_edge.py
     reads: [public.self_concept_history, public.episode_memory, public.memory_crystallizations, public.person_fact,
-      public.person, orion_scope.juniper_card_words]
+      public.person, public.look_back_open, orion_scope.juniper_card_words]
     dsn_env_keys: [ORION_MESH_EDGE_PG_DSN]
     superuser_dsn: false
   orion-hub:
@@ -1099,10 +1104,12 @@ services:
     # - orion/sky_trail/hops.py source_row (inner_sky_routes.py /explain): the source table of every experience kind,
     #   so a red or amber card shows its row's own reason. orion/sky_trail/tests/test_coverage_and_relations.py checks it.
     reads:
+    - orion_scope.act_downstream_use
     - orion_scope.act_links
     - orion_scope.attention_loop_outcome
     - orion_scope.cockpit_turn_sighting
     - orion_scope.curiosity_question_ask
+    - orion_scope.curiosity_run_outcomes
     - orion_scope.dream_day
     - orion_scope.experience_shown_shuffle
     - orion_scope.exploration_work
@@ -1157,6 +1164,8 @@ services:
     - public.embodied_action
     - public.embodied_body_event
     - public.embodied_roam_segment
+    - public.emergence_projector_run
+    - public.emergence_sighting
     - public.energy_bill_actual
     - public.energy_cost_accrued
     - public.energy_importer_status
@@ -1440,6 +1449,15 @@ services:
     - name: public.memory_page_veto
       privileges: [INSERT, UPDATE, SELECT]
       ref: services/orion-hub/scripts/memory_page_routes.py
+    # Emergence graph locked door Swing 2 (2026-12-29): closed to orion_readonly.
+    - name: public.emergence_invitation
+      privileges: [INSERT, UPDATE, SELECT]
+      ref: services/orion-hub/scripts/emergence_routes.py
+      primary_basis: migration REQUIRED-BY
+    - name: public.emergence_unlock
+      privileges: [INSERT, UPDATE, SELECT]
+      ref: services/orion-hub/scripts/emergence_routes.py
+      primary_basis: migration REQUIRED-BY
     - name: public.orion_ask
       privileges: [INSERT, UPDATE, SELECT]
       ref: services/orion-hub/scripts/motion_story_routes.py

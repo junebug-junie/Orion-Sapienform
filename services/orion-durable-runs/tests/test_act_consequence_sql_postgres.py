@@ -172,6 +172,11 @@ def test_the_goodhart_cite_rate_is_the_used_share_of_output_used_acts(schema, mo
         assert (say["recent_n"], say["recent_hit"], say["prior_n"]) == (1, 1, 0)
         assert float(say["cite_recent"]) == 0.5  # used and unused; not void, failed or nothing_made
         assert say["cite_prior"] is None
+        # An act Orion is looking back at has its value covered (orion_scope.grammar_acts). It is left out, not counted as a miss.
+        add_act(conn, "said_covered", value=None, source=None, note="covered", verb="say", actor="hub.chat", signal="juniper_replied")
+        add_act(conn, "made_covered", value=None, source=None, note="covered")
+        again = {r["pair"]: r for r in cur.execute(sql).fetchall()}["say_juniper_replied"]
+        assert (again["recent_n"], again["recent_hit"], float(again["cite_recent"])) == (1, 1, 0.5)
         # Events and cites that have nothing to do with those acts do not move it.
         conn.execute("INSERT INTO temporal_self_event SELECT 'x:'||g, null, 'chat_turn', %s FROM generate_series(1, 50) g", (T,))
         conn.execute("INSERT INTO experience_use SELECT 'x:'||g, 'curiosity', 'run:9', %s FROM generate_series(1, 9) g", (T,))

@@ -53,6 +53,7 @@ from orion.schemas.session_roundup_run import SESSION_ROUNDUP_WORKFLOW
 from orion.schemas.orion_pr_fix_run import ORION_PR_FIX_WORKFLOW
 from orion.schemas.journal_compose_run import JOURNAL_COMPOSE_WORKFLOW
 from orion.schemas.pr_field_note_run import PR_FIELD_NOTE_WORKFLOW
+from orion.schemas.look_back_run import LOOK_BACK_WORKFLOW
 from orion.schemas.reminiscence_run import REMINISCENCE_WORKFLOW
 from orion.schemas.dream_day import DREAM_DAY_WORKFLOW
 
@@ -133,6 +134,13 @@ FAMILIES: dict[str, RunActFamily] = {
         "the ledger, all five hops live) by 21600s after its first GPU pool grant, or by the run's own admission "
         "deadline + 600s when that is later. ESTIMATE, not measured (no completed runs yet, 2026-11-07): the "
         "window is 6 h"),
+    # The daily look-back (2026-12-29). No run has completed, so the horizon is a bound from its own limits: the admission
+    # deadline is the end of the 09:00-20:00 Denver window, and _horizon_sec gives deadline + 600 s.
+    "look_back": RunActFamily(
+        "look_back", "durable.look_back", "make", 39600.0,
+        "artifact_produced (the durable run ends completed: every act of the day answered, each receipt found in the "
+        "ledger) by 39600s after its first GPU pool grant, or by the run's own admission deadline + 600s when that is "
+        "later. ESTIMATE, not measured (no completed runs yet, 2026-12-29): the window is 11 h"),
     # Consult turns (2026-11-12): one of Orion's turns in a consult with Claude
     # (docs/superpowers/specs/2026-11-11-consult-claude-before-juniper-design.md). Tier 2 by Juniper's decision
     # (config/physiology/families.yaml). One completed run so far, so the horizon is a bound from the run's own
@@ -245,6 +253,8 @@ def run_act_family(state: dict[str, Any]) -> RunActFamily | None:
         return FAMILIES["pr_field_note"]
     if workflow == REMINISCENCE_WORKFLOW:
         return FAMILIES["reminiscence"]
+    if workflow == LOOK_BACK_WORKFLOW:
+        return FAMILIES["look_back"]
     if workflow == CONSULT_ORION_TURN_WORKFLOW:
         return FAMILIES["consult_orion_turn"]
     if workflow == INTENTION_CARRY_WORKFLOW:

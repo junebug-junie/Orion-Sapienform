@@ -2,6 +2,12 @@
 
 Spec: docs/superpowers/specs/2026-12-28-emergence-graph-and-locked-door-design.md.
 """
+from orion.emergence.door import (
+    assert_no_blind_arm_properties,
+    build_unlock_snapshot,
+    contains_blind_experiment_mention,
+    sanitize_sighting_for_unlock,
+)
 from orion.emergence.invariants import (
     evaluate_all_invariants,
     find_counter_envelope_motifs,

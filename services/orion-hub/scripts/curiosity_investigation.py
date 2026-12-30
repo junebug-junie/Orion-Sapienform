@@ -1315,6 +1315,8 @@ class CuriosityInvestigation:
         # Evolving self Patch 1 (self.now). Off for bare constructions (tests); settings ship it on
         # (HUB_CURIOSITY_SELF_NOW_ENABLED). Off parks self.now: it is never picked.
         self_now_enabled: bool = False,
+        # LOOK_BACK_IN_STORY: the look-back answers in the self.now text. Off until its trial has closed and step 9c is measured.
+        look_back_in_story: bool = False,
         wonder_enabled: bool = False,
         wonder_daily_cap: int = 3,
         wonder_min_cooldown_sec: float = 14400.0,
@@ -1557,6 +1559,7 @@ class CuriosityInvestigation:
         self.self_pinned_floor_days = float(self_pinned_floor_days)
         self.voice_mirror_enabled = bool(voice_mirror_enabled)
         self.self_now_enabled = bool(self_now_enabled)
+        self.look_back_in_story = bool(look_back_in_story)
         self.wonder_enabled = bool(wonder_enabled)
         self.wonder_daily_cap = int(wonder_daily_cap)
         self.wonder_min_cooldown_sec = float(wonder_min_cooldown_sec)
@@ -5044,6 +5047,14 @@ class CuriosityInvestigation:
         logger.info("curiosity_self_now_skipped reason=%s", reason)
         return others
 
+    async def _looked_back_lines(self, since: datetime, until: datetime) -> list[dict[str, Any]]:
+        """The look-back answers between two times, from orion-durable-runs, which holds them. A failed read is said in the text."""
+        root = str(self.durable_runs_url or "").strip().rstrip("/")
+        async with httpx.AsyncClient(timeout=10.0) as client:
+            resp = await client.get(f"{root}/look-back/story", params={"since": since.isoformat(), "until": until.isoformat()})
+        resp.raise_for_status()
+        return list(resp.json()["lines"])
+
     async def _self_now_sit(
         self, picked, *, now: datetime, run_id: str, correlation_id: str, done_today: int
     ) -> Optional[str]:
@@ -5059,7 +5070,8 @@ class CuriosityInvestigation:
                 if since is None:
                     raise RuntimeError("no letter to start from")
                 story, not_held = await gather_self_now(
-                    conn.fetch, now=now, since=since, first_story=last is None, charter_file=self._charter_file_path())
+                    conn.fetch, now=now, since=since, first_story=last is None, charter_file=self._charter_file_path(),
+                    looked_back=self._looked_back_lines if self.look_back_in_story else None)
                 if not_held is None:
                     await conn.execute(INSERT_SITTING_START_SQL, *start_args(run_id=run_id, started_at=now, story=story))
         except Exception as exc:  # noqa: BLE001 -- a crash here must not block the family

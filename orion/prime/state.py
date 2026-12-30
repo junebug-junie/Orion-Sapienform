@@ -67,6 +67,7 @@ from pydantic import (AwareDatetime, BaseModel, ConfigDict, Field, GetJsonSchema
 
 # Tries that never reached the model: the loop library's, re-exported here so Prime's callers and tests keep
 # their imports (moved to orion/mindloop/backoff.py on 2026-11-04, unchanged).
+from orion.prime.found import LET_GO_PREFIX
 from orion.prime.sitting import PrimeSittingSeenV1
 from orion.prime.wake import PrimeChangeV1, change
 from orion.mindloop.backoff import (  # noqa: F401 -- re-exports
@@ -89,7 +90,7 @@ from orion.schemas.temporal_self import TemporalCatchupV1
 # and SQL readers (self_showing_gather.py, self_now_gather.py) so writer wording and SQL filters
 # cannot drift apart silently.
 CONCERN_OUTCOME_SETTLED_PREFIX = "settled:"
-CONCERN_OUTCOME_DROPPED_PREFIX = "dropped unresolved:"
+CONCERN_OUTCOME_DROPPED_PREFIX = LET_GO_PREFIX
 CONCERN_OUTCOME_DISPLACED_PREFIX = "displaced:"
 CONCERN_OUTCOME_FADED_PREFIX = "faded:"
 # A concern that left with no decision (orion/prime/decide.py). It is a fade with a reason of its own; ``{}`` is how long it was held.

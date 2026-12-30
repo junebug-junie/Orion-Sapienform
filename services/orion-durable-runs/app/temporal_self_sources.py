@@ -388,6 +388,12 @@ SELECT event_id, occurred_at, payload_json FROM temporal_self_event
 WHERE source_kind = 'camera_answer' AND source_table = 'prime_look'
   AND occurred_at >= %(lo)s AND occurred_at < %(hi)s
 """),
+    # A day of looking back: the rows app/look_back_event.py wrote itself.
+    SourceQuery("look_back_day", """
+SELECT event_id, occurred_at, payload_json FROM temporal_self_event
+WHERE source_kind = 'look_back_day' AND source_table = 'look_back'
+  AND occurred_at >= %(lo)s AND occurred_at < %(hi)s
+"""),
     # Rest mode: the rows app/rest_transitions.py wrote itself.
     SourceQuery("rest_transition", """
 SELECT event_id, occurred_at, payload_json FROM temporal_self_event
@@ -1173,6 +1179,18 @@ class SourceReader:
                     events.extend(ADAPTERS[q.kind](r, self._tz) for r in rows)
             if name_told_read and ticks:      # the main read only: its windows do not overlap
                 await self._log_named_briefs(conn, lo, hi)
+        if (want is None or "way_moment" in want) and "way_moment" not in self._exclude:
+            try:
+                import os
+                from pathlib import Path
+                from orion.ways.moments import read_way_moments
+                wiki_dir = Path(os.environ.get("ORION_DIG_HOME") or "/mnt/orion-fcc") / "wiki"
+                for row in read_way_moments(wiki_dir, lo, hi):
+                    ev = ADAPTERS["way_moment"](row, self._tz)
+                    if ev is not None:
+                        events.append(ev)
+            except Exception:  # noqa: BLE001 -- fail open if wiki mount absent or unreadable
+                logger.warning("temporal_self_way_moment_read_failed", exc_info=True)
         kept = [e for e in events if e is not None and lo <= available_at(e) < hi]
         return out_ticks, kept
 

@@ -796,6 +796,7 @@
           <button type="button" class="hub-tile" data-hub-tile="projects" aria-pressed="false"><span class="hub-tile__top"><span>Orion's projects</span><span class="hub-tile__num"><span class="hub-tile__count" data-hub-tile-count>–</span> <span class="hub-tile__unit">active</span></span></span><span class="hub-tile__teaser" data-hub-tile-teaser></span></button>
           <button type="button" class="hub-tile" data-hub-tile="arcs" aria-pressed="false"><span class="hub-tile__top"><span>Work in play</span><span class="hub-tile__num"><span class="hub-tile__count" data-hub-tile-count>–</span> <span class="hub-tile__unit">arcs</span></span></span><span class="hub-tile__teaser" data-hub-tile-teaser></span></button>
           <button type="button" class="hub-tile" data-hub-tile="wants" aria-pressed="false"><span class="hub-tile__top"><span>Orion's wants</span><span class="hub-tile__num"><span class="hub-tile__count" data-hub-tile-count>–</span> <span class="hub-tile__unit">held</span></span></span><span class="hub-tile__teaser" data-hub-tile-teaser></span></button>
+          <button type="button" class="hub-tile" data-hub-tile="shown" aria-pressed="false" hidden><span class="hub-tile__top"><span>What Orion is shown</span><span class="hub-tile__num"><span class="hub-tile__count" data-hub-tile-count>–</span> <span class="hub-tile__unit">changed</span></span></span><span class="hub-tile__teaser" data-hub-tile-teaser></span></button>
           <button type="button" class="hub-tile" data-hub-tile="pursuits" aria-pressed="false"><span class="hub-tile__top"><span>Orion's pursuits</span><span class="hub-tile__num"><span class="hub-tile__count" data-hub-tile-count>–</span> <span class="hub-tile__unit">going on</span></span></span><span class="hub-tile__teaser" data-hub-tile-teaser></span></button>
         </div>
         <div id="hubDeckBody" class="hub-deck-body" data-deck="asks">
@@ -912,6 +913,17 @@
           <span id="wantsStatus" class="text-[11px] text-gray-400">Loading…</span>
         </div>
         <div id="wantsList" class="mt-2 space-y-2 max-h-[32rem] overflow-y-auto pr-1"></div>
+      </div>
+<!-- What Orion is shown (docs/superpowers/specs/2026-12-30-orion-sets-what-they-are-shown-design.md): what Orion chose for the
+           start of their own curiosity and self-inquiry runs with `dig shown`, from GET /api/shown (scripts/shown_routes.py).
+           Read-only: the choices are Orion's, and Juniper asks them. Its tile is hidden while the switch is off.
+           Wired by static/js/shown.js. -->
+<div id="shownCard" class="w-full bg-gray-900 rounded-2xl shadow-lg p-5 space-y-2">
+        <div class="hub-deck-head">
+          <h2 class="text-xl font-bold text-white inline">What Orion is shown</h2>
+          <span id="shownStatus" class="text-[11px] text-gray-400">Loading…</span>
+        </div>
+        <div id="shownList" class="mt-2 space-y-2 max-h-[32rem] overflow-y-auto pr-1"></div>
       </div>
 <!-- Orion's pursuits (docs/superpowers/specs/2026-12-25-orion-pursuit-design.md): what Orion took up on purpose with
            `dig pursue`, from GET /api/pursuits (scripts/pursuit_routes.py), and each one's trail. Juniper can stop one,
@@ -5305,6 +5317,7 @@
   <script src="/static/js/projects.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>
   <script src="/static/js/arcs.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>
   <script src="/static/js/wants.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>
+  <script src="/static/js/shown.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>
   <script src="/static/js/pursuits.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>
   <script src="/static/js/thought-process.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>
   <script src="https://cdnjs.cloudflare.com/ajax/libs/cytoscape/3.28.1/cytoscape.min.js" crossorigin="anonymous" referrerpolicy="no-referrer"></script>

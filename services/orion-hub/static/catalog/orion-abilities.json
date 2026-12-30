@@ -598,6 +598,16 @@
           "source": "orion/dig/__main__.py:cmd_want; orion/dig/wants.py; orion/wants/story.py"
         },
         {
+          "id": "dig-shown",
+          "title": "What your own runs start with",
+          "description": "Orion sets what their own runs start with: their earlier answer, the last note, the list of last runs, the feed. Each can be short or off, some more. Nothing from Juniper, no promise and no correction can be left out. It works only while Hub's switch is on. Hub's \"What Orion is shown\" card shows it.",
+          "message": "Have you changed anything about what you see at the start of your own runs? How is it going?",
+          "hint": "(dig: `python -P -m orion.dig shown` / `shown set <setting> more|short|off --why \"<your words>\"` / `shown undo <setting>`)",
+          "keywords": ["shown", "feed", "notes", "runs", "curiosity", "change", "undo"],
+          "covers": {"dig": ["shown"]},
+          "source": "orion/dig/shown.py; orion/dig/__main__.py:cmd_shown"
+        },
+        {
           "id": "dig-wants",
           "title": "What do you want, and where did you say it?",
           "description": "Lists the wants Orion kept, newest first, with their ids. `wants held` lists only the ones held now. With words, finds every want (also met or dropped) whose words or reason hold them, so a new chat can find \"that thing you wanted\". dig want <id> opens one: its history or story, and the chat it was said in.",

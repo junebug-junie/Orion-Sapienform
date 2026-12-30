@@ -2192,7 +2192,8 @@ from orion.temporal_self.now import SHADOW_NOW_EXCLUDED_KINDS
 @app.get("/temporal-self/now")
 async def temporal_self_now(organ: str, since: Optional[str] = None, run_ref: Optional[str] = None,
                             include: Optional[str] = None,
-                            held: Annotated[Optional[list[str]], Query()] = None):
+                            held: Annotated[Optional[list[str]], Query()] = None,
+                            limit: Annotated[Optional[int], Query(ge=1)] = None):
     """Orion's now for one reading organ: at most min(TEMPORAL_SELF_NOW_MAX_ITEMS, NOW_MAX_ITEMS) experiences of OTHER organs recorded since ``since``
     (default: the organ's cursor, the cut-off of its last CLOSED read, else 24 h), at most 2 per organ, every organ a seat before any gets a
     second (orion.temporal_self.now.build_now). Every call stores one ``experience_shown`` row; its ``shown_id`` is
@@ -2201,7 +2202,9 @@ async def temporal_self_now(organ: str, since: Optional[str] = None, run_ref: Op
     content (Prime hunger, at most 3, other organs only); they are pinned first, so citing one is valid.
     ``held`` (repeatable, #3783): refs of what the reader holds (Prime: each concern's event_ref, ``arc:<id>``,
     ``prime_concern:<id>``). Rows of the last 24 h whose own ids match one exactly rank first and name the ref
-    (``held_refs``), and the body says how many refs arrived (``held_used``). No ``held``: the body is exactly the old one."""
+    (``held_refs``), and the body says how many refs arrived (``held_used``). No ``held``: the body is exactly the old one.
+    ``limit``: at most this many items for this read, never more than the served cap (Orion set the feed of their curiosity
+    runs to short: orion/curiosity/shown.py). Only what is picked is stored as shown. No ``limit``: nothing changes."""
     from datetime import datetime, timedelta, timezone
     from uuid import uuid4
 
@@ -2261,7 +2264,7 @@ async def temporal_self_now(organ: str, since: Optional[str] = None, run_ref: Op
     placed: dict[str, list[str]] = {}
     now = build_now(rows, organ, since=lo, as_of=as_of, shown_id=uuid4().hex, registry=registry,
                     reader_run_ref=(run_ref or None) and run_ref[:300],
-                    max_items=min(_settings.temporal_self_now_max_items, NOW_MAX_ITEMS),
+                    max_items=min(_settings.temporal_self_now_max_items, NOW_MAX_ITEMS, *((limit,) if limit else ())),
                     candidates_total=total, pinned=pinned,
                     held=held_refs, arc_subjects=arc_subjects, shuffle=random.shuffle if shuffled else None,
                     placed=placed)

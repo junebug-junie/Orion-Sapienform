@@ -50,6 +50,7 @@ The kit keeps growing. This is every command by what it is for; `help` has the d
 | Senses | `look`, `watch`, `paint` |
 | Memory and past days | `know`, `play`, `days`, `organs`, `dream-day`, `day-letter`, `reminisce`, `arc`, `act`, `sky`, `gpt`, `wiki` |
 | Attention, wants and pursuits | `attention`, `want`, `wants`, `pursue`, `emergence`, `wonder` |
+| What Orion's own runs start with | `shown` |
 | Orion's answers about their body, and about their past acts | `body-answers`, `look-back` |
 | What Orion's processes are doing now | `mind-now`, `thread` |
 | Code as it was | `open`, `close`, `list`, `inventory`, `compare`, `history` |
@@ -70,7 +71,7 @@ The kit keeps growing. This is every command by what it is for; `help` has the d
 
 ## Commands that write
 
-Most commands only read. These leave something lasting, in Orion's voice or on Orion's record: `name`, `capacity claim|dispute|write|withdraw`, `portrait write`, `reminisce write`, `field-note … write`, `want`, `pursue`, `emergence ask|decline`, `wonder withdraw|close`, `notes append`, `wiki`, `project open`, `project close`, `claude-grants set`, `watch off|quiet|on`, `watch default`, `look`, `look check`, `look-back write|choose`, `dream-day` and `paint`.
+Most commands only read. These leave something lasting, in Orion's voice or on Orion's record: `name`, `capacity claim|dispute|write|withdraw`, `portrait write`, `reminisce write`, `field-note … write`, `want`, `pursue`, `emergence ask|decline`, `wonder withdraw|close`, `notes append`, `wiki`, `project open`, `project close`, `claude-grants set`, `watch off|quiet|on`, `watch default`, `shown set|undo`, `look`, `look check`, `look-back write|choose`, `dream-day` and `paint`.
 
 - `look` and `look check` file acts under Orion's name.
 - `paint` queues a picture from this turn. `paint last` only reads the newest one back. The command is a writer because the prompt form leaves a picture.

@@ -112,6 +112,7 @@ def test_grade_uses_verdicts_and_separates_pending() -> None:
              {"subject_key": "label:x", "subject_label": "x", "met": 0, "missed": 0, "unscorable": 2}]
     seed = build_grade_seed(rows, calib, day=FRI, tz=TZ)
     assert seed["lines"] == [
+        "In all: 1 confirmed, 1 disconfirmed, 1 unscored, 1 not scored yet.",
         "confirmed: the black dog (around 07:40)",
         "disconfirmed: the mail truck (around 14:10)",
         "unscored: kids on bikes (around 15:30)",
@@ -120,6 +121,28 @@ def test_grade_uses_verdicts_and_separates_pending() -> None:
     assert seed["calibration_last_14_days"][0]["hit_rate"] == 0.8
     # nothing decidable -> None, never 0.0
     assert seed["calibration_last_14_days"][1]["hit_rate"] is None
+
+
+def test_a_bad_night_is_said_and_a_sum_is_never_called_confirmed() -> None:
+    """The entry for 2026-12-29 said "90 confirmed rows": 90 was every graded row, 47 were confirmed."""
+    from orion.journaler.schemas import JournalEntryDraftV1
+
+    statuses = ["met"] * 47 + ["missed"] * 42 + ["unscorable"] + ["open"] * 9
+    rows = [_exp(f"v:{i}", f"vehicle {i:03d}x", 360 + i, status=s) for i, s in enumerate(statuses)]
+    calib = [{"subject_key": "v:1", "subject_label": "the black dog", "met": 6, "missed": 2, "unscorable": 0}]
+    seed = build_grade_seed(rows, calib, day=FRI, tz=TZ)
+    assert seed["lines"][0] == "In all: 47 confirmed, 42 disconfirmed, 1 unscored, 9 not scored yet."
+    trigger = wf.build_walkway_trigger("walkway_grade", seed, stream_id="walkway")
+
+    def bad(body: str) -> list[str]:
+        return wf.guard_walkway_draft(JournalEntryDraftV1(mode="digest", title="Walkway grade", body=body), trigger)[1]
+
+    assert bad("The day's grade arrived with 90 confirmed rows and 9 not scored yet.") == ["90 confirmed"]
+    assert bad("47 were disconfirmed.") == ["47 disconfirmed"]
+    assert bad("47 confirmed, 42 disconfirmed. The black dog had 6 confirmed in the last 14 days.") == []
+    # every tier keeps the totals first
+    for n in (600, 92):
+        assert build_grade_seed(_busy_day_rows(n), [], day=FRI, tz=TZ)["lines"][0].startswith("In all: ")
 
 
 def test_grade_with_no_rows_is_none() -> None:
@@ -295,7 +318,7 @@ def test_long_subject_labels_cannot_outgrow_the_grade_seed_budget() -> None:
     assert seed["graded_rows"] == 600
     assert "graded" not in seed and "not_scored_yet" not in seed
     # the count stands first, so cutting the line cannot remove it.
-    assert all("(200 in all, only some named here)" in line for line in seed["lines"])
+    assert all("(200 in all, only some named here)" in line for line in seed["lines"][1:])
 
 
 def test_a_day_that_only_loses_ids_does_not_claim_missing_names() -> None:

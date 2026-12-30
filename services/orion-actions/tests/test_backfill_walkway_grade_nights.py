@@ -22,7 +22,8 @@ def test_the_entry_says_it_is_late_and_keeps_its_night() -> None:
     seed = json.loads(trigger.prompt_seed)
     assert trigger.source_ref == "walkway_grade:walkway:2026-12-21" and "written late on 2026-12-30" in trigger.summary
     assert "written late, on 2026-12-30" in seed["lines"][0]   # also in the plain fallback
-    assert seed["lines"][1] == "confirmed: vehicle #1b9205 (around 05:53)"
+    assert seed["lines"][1:] == ["In all: 1 confirmed.", "confirmed: vehicle #1b9205 (around 05:53)"]
+    assert bf.wf.grade_seed_note(trigger).endswith(" written_late")   # on the act, beside the failed ones
     with pytest.raises(SystemExit):
         bf.build_trigger(NIGHT, [], [], written_on=date(2026, 12, 30))
 

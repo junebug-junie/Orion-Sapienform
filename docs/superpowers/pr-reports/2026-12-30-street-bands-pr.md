@@ -132,6 +132,19 @@ Found by CI after the pull request was opened, both fixed:
 - Finding: the new Postgres job pulled its image from Docker Hub.
   - Fix: it pulls the GHCR copy, like the other jobs.
 
+From Orion's answer on the lost nights (issue #6057):
+
+- Finding: the entry for 2026-12-29 says "90 confirmed rows". 47 were confirmed when it was written; 90 was the sum of all verdicts, the only total the night's data held.
+  - Fix: the data starts with the total of each verdict, the prompt says what the sum is, and an entry with a wrong verdict total is replaced by the plain lines. That entry itself is not changed.
+  - Evidence: `test_a_bad_night_is_said_and_a_sum_is_never_called_confirmed`. Not tested with a live model
+- Finding: nothing on the act said that a grade was written late.
+  - Fix: its outcome note ends with `written_late`.
+- Finding: `dig days` would show a late entry under the day it was written.
+  - Fix: a walkway grade counts under its own night. `created_at` is unchanged.
+  - Evidence: the query read live data and a made-up late row; a unit test
+
+The four entries wait until this is deployed, because the mark and the check run in orion-actions.
+
 Accepted: someone already in view when a part of the day opens is not a new arrival, so "no one" can be wrong. It happened in 1 of 140 people bands.
 
 ## Restart required

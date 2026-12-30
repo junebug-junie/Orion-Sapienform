@@ -91,6 +91,13 @@ def test_queries_are_plain_sql_the_readonly_runner_accepts():
         assert not any(w in sql.upper() for w in ("INSERT", "UPDATE", "DELETE", "DROP"))
 
 
+def test_a_grade_written_late_counts_under_its_own_night():
+    a, b = days.window(date(2026, 12, 21), date(2026, 12, 21))[2:]
+    for sql in (days.counts_sql(a, b), days.entries_sql(a, b), days.day_sql("journal", J1)):
+        assert "right(source_ref, 10)" in sql and "least(created_at" in sql
+    assert "source_ref LIKE 'walkway_grade:%'" in days.counts_sql(a, b)
+
+
 def test_cmd_days_prints_each_day_cites_ids_and_writes_the_full_file(tmp_path: Path, monkeypatch):
     monkeypatch.setenv("ORION_DIG_HOME", str(tmp_path))
     runner = Runner()

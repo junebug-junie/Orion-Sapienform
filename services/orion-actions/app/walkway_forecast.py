@@ -52,6 +52,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta, timezone
 from typing import Any, Awaitable, Callable, Iterable, Sequence
@@ -405,7 +406,7 @@ def _grade_seed_chars(seed: dict[str, Any]) -> int:
     return len(json.dumps(seed, sort_keys=True, default=str))
 
 
-def _bounded_grade_seed(seed: dict[str, Any], band_lines: Sequence[str] = ()) -> dict[str, Any]:
+def _bounded_grade_seed(seed: dict[str, Any], head_lines: Sequence[str] = ()) -> dict[str, Any]:
     """Shrink the grade seed to ``GRADE_SEED_MAX_CHARS``, least-used detail first.
 
     Three tiers, stopped at the first that fits, so an ordinary day comes through
@@ -440,7 +441,7 @@ def _bounded_grade_seed(seed: dict[str, Any], band_lines: Sequence[str] = ()) ->
 
     out["graded"] = [_slim(row) for row in _spread(graded, GRADE_SEED_MAX_ROWS)]
     out["not_scored_yet"] = [_slim(row) for row in _spread(pending, GRADE_SEED_MAX_ROWS)]
-    out["lines"] = [*band_lines, *_grade_lines(graded, pending, names_cap=GRADE_SEED_MAX_NAMES_PER_LINE)]
+    out["lines"] = [*head_lines, *_grade_lines(graded, pending, names_cap=GRADE_SEED_MAX_NAMES_PER_LINE)]
     # Calibration rows are one per subject and have no place in the day, so
     # "spread over the day" means nothing here: keep the best evidenced.
     out["calibration_last_14_days"] = sorted(
@@ -458,7 +459,7 @@ def _bounded_grade_seed(seed: dict[str, Any], band_lines: Sequence[str] = ()) ->
     # and the calibration list are built out of them, so the prose is fitted too:
     # the budget is a promise about the compose prompt, not a tendency.
     del out["graded"], out["not_scored_yet"]
-    out["lines"] = [*band_lines] + [
+    out["lines"] = [*head_lines] + [
         fit_to_budget(line, GRADE_SEED_LINE_MAX_CHARS)
         for line in _grade_lines(graded, pending, names_cap=GRADE_SEED_MAX_NAMES_PER_LINE, partial=True)
     ]
@@ -477,13 +478,14 @@ def grade_seed_note(trigger: Any) -> str:
     their own detail in the seed, over rows the day had. The last tier has no rows
     of its own, so it gives the day's totals: ``day_graded=600 day_not_scored_yet=0``.
     ``bands=15`` is how many parts-of-the-day forecasts it held; 0 means none were stated or readable.
+    ``written_late`` ends the note of a lost night written by hand (scripts/backfill_walkway_grade_nights.py).
     """
     if getattr(trigger, "trigger_kind", None) != "walkway_grade":
         return ""
     try:
         seed = json.loads(trigger.prompt_seed or "")
         tier = seed.get("seed_trimmed") or "whole"
-        bands = f" bands={len(seed.get('bands') or [])}"
+        bands = f" bands={len(seed.get('bands') or [])}" + (" written_late" if seed.get("written_late") else "")
         if "graded" not in seed:
             return (f"seed={tier} day_graded={seed['graded_rows']} "
                     f"day_not_scored_yet={seed['not_scored_yet_rows']}{bands}")
@@ -532,8 +534,14 @@ def build_grade_seed(
     if not graded and not pending and not bands:
         return None
 
-    band_lines = list(bands["lines"]) if bands else []
-    lines = band_lines + _grade_lines(graded, pending)
+    totals = {w: n for w in ("confirmed", "disconfirmed", "unscored") if (n := sum(g["verdict"] == w for g in graded))}
+    # Said first and kept by every tier. The seed used to hold only the sum, and the entry for 2026-12-29 called it
+    # "90 confirmed" when 47 were.
+    head_lines = list(bands["lines"]) if bands else []
+    if graded or pending:
+        head_lines.append("In all: " + ", ".join(
+            [f"{n} {w}" for w, n in totals.items()] + ([f"{len(pending)} not scored yet"] if pending else [])) + ".")
+    lines = head_lines + _grade_lines(graded, pending)
     extra: dict[str, Any] = {}
     if bands:
         extra = {k: v for k, v in bands.items() if k != "lines"}
@@ -567,10 +575,11 @@ def build_grade_seed(
             "graded": graded,
             "not_scored_yet": pending,
             "calibration_last_14_days": calibration,
+            "verdict_totals": totals,
             "lines": lines,
             **extra,
         },
-        band_lines,
+        head_lines,
     )
 
 
@@ -684,6 +693,25 @@ def build_rollup_seed(kind: str, row: dict[str, Any]) -> dict[str, Any] | None:
     }
 
 
+_VERDICT_COUNT_RE = re.compile(
+    r"(?<![\w:#.-])(\d+)\s+(?:(?:were|was|are|rows?|expectations?|came)\s+){0,2}(confirmed|disconfirmed|unscored)\b", re.I)
+
+
+def wrong_verdict_counts(prose: str, seed: dict[str, Any]) -> list[str]:
+    """"90 confirmed" when the day had 47: the number is in the seed, but it counts something else. A subject's own
+    14 day count is allowed."""
+    totals = seed.get("verdict_totals")
+    if not isinstance(totals, dict):
+        return []
+    bad = []
+    for n, word in _VERDICT_COUNT_RE.findall(prose or ""):
+        w = word.lower()
+        allowed = {totals.get(w, 0)} | {c.get(w) for c in seed.get("calibration_last_14_days") or []}
+        if int(n) not in allowed:
+            bad.append(f"{n} {w}")
+    return bad
+
+
 def guard_walkway_draft(draft: Any, trigger: JournalTriggerV1) -> tuple[Any, list[str]]:
     """Phrase, never invent. For walkway kinds: if the composed title/body states a number the
     seed does not hold, the body becomes the seed's template ``lines`` (and an offending title the
@@ -700,8 +728,8 @@ def guard_walkway_draft(draft: Any, trigger: JournalTriggerV1) -> tuple[Any, lis
     # parts of the day: its counts are arrivals, not heads.
     ranged = trigger.trigger_kind in ROLLUP_KIND_BY_GRAIN.values() or bool(seed.get("bands"))
     people = bare_living_counts if ranged else (lambda _t: [])
-    body_bad = unsupported_numbers(str(draft.body or ""), seed) + people(str(draft.body or ""))
-    title_bad = unsupported_numbers(str(draft.title or ""), seed) + people(str(draft.title or ""))
+    body_bad, title_bad = (unsupported_numbers(t, seed) + people(t) + wrong_verdict_counts(t, seed)
+                           for t in (str(draft.body or ""), str(draft.title or "")))
     if not body_bad and not title_bad:
         return draft, []
     update: dict[str, Any] = {}

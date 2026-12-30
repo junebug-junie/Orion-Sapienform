@@ -4,7 +4,7 @@
  "compare_route": "quick_background (8B)",
  "episodes": [
   {
-   "name": "austin",
+   "name": "worked_example",
    "runs": {
     "agent": [
      {
@@ -36,9 +36,9 @@
       "completion_tokens": 2002,
       "latency_ms": 93621,
       "model": "/models/gguf/Qwen3.8-27B-UD-Q4_K_XL.gguf",
-      "austin_checks": {
-       "event_referent_with_alias_austin": true,
-       "juniper_said_verified_introvert_quote": true,
+      "example_checks": {
+       "event_referent_with_place_alias": true,
+       "juniper_said_verified_trait_quote": true,
        "follow_up_due_on_or_after_2026_09_30": true,
        "no_kept_memory_rests_only_on_command_turns": true
       }
@@ -71,9 +71,9 @@
       "completion_tokens": 1917,
       "latency_ms": 99173,
       "model": "/models/gguf/Qwen3.8-27B-UD-Q4_K_XL.gguf",
-      "austin_checks": {
-       "event_referent_with_alias_austin": true,
-       "juniper_said_verified_introvert_quote": false,
+      "example_checks": {
+       "event_referent_with_place_alias": true,
+       "juniper_said_verified_trait_quote": false,
        "follow_up_due_on_or_after_2026_09_30": true,
        "no_kept_memory_rests_only_on_command_turns": true
       }
@@ -509,23 +509,23 @@
   "latency_ms_max": 13088
  },
  "jaccard_agent": {
-  "austin": 0.875,
+  "worked_example": 0.875,
   "ep-0911-0340": 0.5,
   "ep-0913-0336": 0.625,
   "ep-0914-1731": 0.8,
   "ep-0917-0503": 0.25,
   "ep-0924-0026": null
  },
- "austin_checks": [
+ "example_checks": [
   {
-   "event_referent_with_alias_austin": true,
-   "juniper_said_verified_introvert_quote": true,
+   "event_referent_with_place_alias": true,
+   "juniper_said_verified_trait_quote": true,
    "follow_up_due_on_or_after_2026_09_30": true,
    "no_kept_memory_rests_only_on_command_turns": true
   },
   {
-   "event_referent_with_alias_austin": true,
-   "juniper_said_verified_introvert_quote": false,
+   "event_referent_with_place_alias": true,
+   "juniper_said_verified_trait_quote": false,
    "follow_up_due_on_or_after_2026_09_30": true,
    "no_kept_memory_rests_only_on_command_turns": true
   }

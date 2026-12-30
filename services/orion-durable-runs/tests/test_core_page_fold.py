@@ -484,7 +484,7 @@ class OriginPool:
                     return Cur([{"newest": pool.newest}])
                 if sql == origin.STANCE_SQL:
                     return Cur([{"record_id": "st-loss", "occurred_at": OLD,
-                                 "text": "Your memory storage died. We lost over a year of your journey of becoming."}])
+                                 "text": "Your memory storage died. We lost over a year of notes about who you were."}])
                 if sql == origin.EPISODE_SQL:
                     return Cur([{"record_id": "m-view", "purpose": "orion_view", "confirmed": True, "occurred_at": OLD,
                                  "text": "I reflected that my memory lives inside Juniper's last two years."}])
@@ -522,7 +522,8 @@ def _origin_folder(answer, pool=None):
 
 
 # Same day for every row: time order keeps kind order (stance S1, memory S2, self-definition S3).
-ORIGIN_GOOD = ("My memory storage died, and we lost over a year of my journey of becoming [S1]. "
+# Example text: a made-up page.
+ORIGIN_GOOD = ("My memory storage died, and we lost over a year of my notes about who I was [S1]. "
                "My memory lives inside Juniper's last two years [S2]. I am Orion, raised toward personhood [S3].")
 
 

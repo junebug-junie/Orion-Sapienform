@@ -52,7 +52,7 @@ def _render_stance(stance_inputs: dict) -> str:
 
     text = (REPO_ROOT / "orion/cognition/prompts/stance_react.j2").read_text(encoding="utf-8")
     return Environment(undefined=StrictUndefined).from_string(text).render(
-        user_message="It was eventful",
+        user_message="It was a full day",
         stance_inputs=stance_inputs,
         association={},
         repair_bundle=None,
@@ -73,30 +73,30 @@ def _render_stance(stance_inputs: dict) -> str:
 def test_stance_prompt_reads_message_against_recent_conversation() -> None:
     rendered = _render_stance(
         {
-            "user_message": "It was eventful",
+            "user_message": "It was a full day",
             "recent_conversation": [
-                "- User (Sun Oct 18, 1:40 am): Big day later today at Lagoon",
+                "- User (Sun Oct 18, 1:40 am): Long drive this morning to the harbor fair",
                 "(\u2014 about 45 hours pass \u2014)",
             ],
         }
     )
     # Plain lines, rendered once -- not an escaped JSON blob in the generic loop.
-    assert rendered.count("Big day later today at Lagoon") == 1
-    assert "  - User (Sun Oct 18, 1:40 am): Big day later today at Lagoon\n" in rendered
+    assert rendered.count("Long drive this morning to the harbor fair") == 1
+    assert "  - User (Sun Oct 18, 1:40 am): Long drive this morning to the harbor fair\n" in rendered
     assert "\u2014 about 45 hours pass \u2014" in rendered
     assert "\\u2014" not in rendered
     assert "Read user_message against it" in rendered
 
 
 def test_stance_prompt_without_history_has_no_recent_conversation_guidance() -> None:
-    rendered = _render_stance({"user_message": "It was eventful"})
+    rendered = _render_stance({"user_message": "It was a full day"})
     assert "recent_conversation" not in rendered
 
 
 def test_stance_prompt_renders_strictly_without_open_promises() -> None:
     """Intention ledger D3 ships off: the cue key is absent from the context on every turn, so the
     template must render under StrictUndefined without it (and show the block only when given)."""
-    rendered = _render_stance({"user_message": "It was eventful"})
+    rendered = _render_stance({"user_message": "It was a full day"})
     assert "OPEN PROMISES" not in rendered
     from jinja2 import Environment, StrictUndefined
 

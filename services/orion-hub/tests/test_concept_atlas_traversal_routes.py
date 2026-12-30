@@ -77,11 +77,11 @@ def _stub():
                 return (RankedNode("sub-concept-seed-orion", "Orion", 0.0),)
             if v == "Juniper":
                 return (RankedNode("sub-concept-seed-juniper", "Juniper", 1.0),)
-            if v == "Hospital":  # three real concepts share this prefix live
+            if v == "Garden":  # labels made up; three real concepts shared one prefix
                 return (
-                    RankedNode("c-h1", "Hospital and family chaos", 2.0),
-                    RankedNode("c-h2", "Hospital and fear experience", 2.0),
-                    RankedNode("c-h3", "Hospital and medical concerns", 2.0),
+                    RankedNode("c-h1", "Garden and summer chaos", 2.0),
+                    RankedNode("c-h2", "Garden and frost worries", 2.0),
+                    RankedNode("c-h3", "Garden and watering plans", 2.0),
                 )
             return ()
 
@@ -135,10 +135,12 @@ def test_neighborhood_resolves_a_label_and_returns_hops(client, stub):
 
 
 def test_neighborhood_refuses_to_guess_an_ambiguous_name(client, stub):
-    """Labels are not unique -- three live concepts start with 'Hospital'.
+    """Labels are not unique -- three live concepts shared one prefix.
+
+    The 'Garden' labels here are made up. The real one is redacted; the count is as measured.
     Silently taking the first would answer a question about a node the caller
     did not mean."""
-    body = client.get("/api/substrate/concepts/neighborhood", params={"node": "Hospital"}).json()
+    body = client.get("/api/substrate/concepts/neighborhood", params={"node": "Garden"}).json()
     assert body["available"] is False
     assert body["reason"] == "node_ambiguous"
     assert len(body["candidates"]) == 3
@@ -249,7 +251,7 @@ def test_an_empty_path_is_not_a_claim_of_disconnection(client, stub):
 
 
 def test_path_refuses_an_ambiguous_endpoint(client, stub):
-    body = client.get("/api/substrate/concepts/path", params={"from": "Orion", "to": "Hospital"}).json()
+    body = client.get("/api/substrate/concepts/path", params={"from": "Orion", "to": "Garden"}).json()
     assert body["available"] is False
     assert body["reason"] == "endpoint_not_resolved"
     assert len(body["to_candidates"]) == 3
@@ -304,7 +306,7 @@ def test_path_reports_candidates_only_for_the_endpoint_that_failed(client, stub)
     """_resolved_or_candidates returns the full match list even on a clean
     resolve. Reporting both lists made a caller reading "the first non-empty
     list" suggest alternatives for the endpoint that was already fine."""
-    body = client.get("/api/substrate/concepts/path", params={"from": "Orion", "to": "Hospital"}).json()
+    body = client.get("/api/substrate/concepts/path", params={"from": "Orion", "to": "Garden"}).json()
     assert body["available"] is False
     assert body["from_candidates"] == [], "the resolved endpoint offers no alternatives"
     assert len(body["to_candidates"]) == 3

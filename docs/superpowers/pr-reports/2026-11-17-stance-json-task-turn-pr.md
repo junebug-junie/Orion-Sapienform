@@ -7,7 +7,7 @@
 
 ## Outcome moved
 
-Every stance failure defers a real turn with no answer. That includes Juniper's chat turns, for example "el Coco just had his butt stitches removed, yay!" on 11-13 and 11-15. Brace-only stance failures per day (cockpit_turn_sighting, stage `stance_decision`):
+Every stance failure defers a real turn with no answer. That includes Juniper's chat turns, for example on 11-13 and 11-15. Brace-only stance failures per day (cockpit_turn_sighting, stage `stance_decision`):
 
 - 11-08 to 11-12: 0, 0, 0, 1, 0.
 - 11-13 to 11-17: 6, 11, 15, 6, 7. The first one was at 09:42Z on 11-13, after #3306 merged.

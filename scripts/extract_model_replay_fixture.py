@@ -1,12 +1,15 @@
 #!/usr/bin/env python3
-"""Re-extract the Bonsai-vs-Q4 replay fixture from live Postgres, read-only.
+"""Re-extract the Bonsai-vs-Q4 replay tasks from live Postgres, read-only.
 
-Every query runs inside BEGIN READ ONLY with default_transaction_read_only=on. Writes the committed
-fixture orion/evals/model_replay/fixtures/tasks.v1.jsonl (task picks: orion/evals/model_replay/extract.py).
+Every query runs inside BEGIN READ ONLY with default_transaction_read_only=on (task picks:
+orion/evals/model_replay/extract.py). A fresh extract holds private chat and this repo is public, so it
+is only written outside any git checkout.
 
-    PYTHONPATH=. .venv/bin/python scripts/extract_model_replay_fixture.py [--check]
+    PYTHONPATH=. .venv/bin/python scripts/extract_model_replay_fixture.py --out /somewhere/private/tasks.jsonl
+    PYTHONPATH=. .venv/bin/python scripts/extract_model_replay_fixture.py --check
 
---check: build in memory and diff against the committed file; exit 1 on drift.
+--check: build in memory and compare with the committed orion/evals/model_replay/fixtures/tasks.v1.jsonl; exit 1
+on drift. It names the tasks that differ and never prints their text.
 """
 from __future__ import annotations
 
@@ -19,9 +22,14 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from orion.evals.model_replay import extract  # noqa: E402
-from orion.evals.model_replay.fixture import FIXTURE_PATH, dump_tasks, load_tasks  # noqa: E402
+from orion.evals.model_replay.fixture import dump_tasks, load_tasks  # noqa: E402
 
 PG_CONTAINER = "orion-athena-sql-db"
+
+
+def in_git_checkout(path: Path) -> bool:
+    """True inside any checkout or worktree (a worktree's .git is a file)."""
+    return any((p / ".git").exists() for p in path.resolve().parents)
 
 
 def ro_query(sql: str, container: str = PG_CONTAINER) -> list[dict]:
@@ -58,22 +66,31 @@ def build() -> list:
     )
 
 
-def main() -> int:
+def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    ap.add_argument("--check", action="store_true")
-    args = ap.parse_args()
+    what = ap.add_mutually_exclusive_group(required=True)
+    what.add_argument("--check", action="store_true")
+    what.add_argument("--out", type=Path, help="where to write the extract; refused inside a git checkout")
+    args = ap.parse_args(argv)
+    if args.out and in_git_checkout(args.out):
+        print(f"refused: {args.out} is inside a git checkout, and a fresh extract holds private chat")
+        return 2
     tasks = build()
     print(f"{len(tasks)} tasks: {extract.task_counts(tasks)}")
     if args.check:
-        committed = [t.model_dump(mode="json") for t in load_tasks()]
-        fresh = [t.model_dump(mode="json") for t in tasks]
-        if committed != fresh:
-            print("DRIFT: committed fixture differs from a fresh extraction")
+        kept = load_tasks()
+        committed, fresh = {t.task_id: t for t in kept}, {t.task_id: t for t in tasks}
+        if [t.task_id for t in kept] != [t.task_id for t in tasks]:
+            print("DRIFT: the task ids or their order differ from a fresh extraction")
+            return 1
+        differ = sorted(k for k in committed.keys() | fresh.keys() if committed.get(k) != fresh.get(k))
+        if differ:
+            print(f"DRIFT: {len(differ)} tasks differ from a fresh extraction: {', '.join(differ)}")
             return 1
         print("fixture matches")
         return 0
-    dump_tasks(tasks)
-    print(f"wrote {FIXTURE_PATH}")
+    dump_tasks(tasks, args.out)
+    print(f"wrote {args.out}")
     return 0
 
 

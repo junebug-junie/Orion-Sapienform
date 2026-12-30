@@ -13,7 +13,7 @@
 
 ## Outcome moved
 
-Orion has positive evidence for "Juniper is home" for the first time. Before this, after the Chicago trip, "not in Chicago" rested only on her stated flight time passing.
+Orion has positive evidence for "Juniper is home" for the first time. Before this, after a trip, "no longer away" rested only on her stated flight time passing.
 
 Live identity checks on cam0 (vision-window log, 10-09 01:56–02:00):
 

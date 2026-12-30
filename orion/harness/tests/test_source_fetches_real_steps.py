@@ -3,6 +3,7 @@
 Fixture rows are cockpit_turn_sighting ``raw->'step'`` values (stage
 motor_hop). Two are real turns; one is derived from a real step's shape.
 """
+# Example text: the pet names in this file are made up.
 import json
 from pathlib import Path
 
@@ -68,7 +69,7 @@ def test_real_dig_with_quoted_dig_text_in_echo_is_one_row():
 def test_derived_mixed_line_first_dig_fails_second_succeeds_two_identities():
     rows = _case("derived_mixed_fail_ok")
     assert [(r.url, r.invocation_index) for r in rows] == [
-        ("python -P -m orion.dig know-typo arturo", 0),
-        ("python -P -m orion.dig know arturo", 1),
+        ("python -P -m orion.dig know-typo ruperto", 0),
+        ("python -P -m orion.dig know ruperto", 1),
     ]
     assert {r.tool_use_id for r in rows} == {"call_derived_mixed_fail_ok"}

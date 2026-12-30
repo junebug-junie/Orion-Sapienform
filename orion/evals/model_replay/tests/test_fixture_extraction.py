@@ -91,3 +91,56 @@ def test_committed_fixture_has_no_credentials():
     for pattern in (r"ghp_[A-Za-z0-9]{20}", r"sk-[A-Za-z0-9]{20}", r"PGPASSWORD=\S", r"://[^\s:/@$]+:[^\s@$]+@",
                     r"github_pat_[A-Za-z0-9_]{20}"):
         assert not re.search(pattern, text), pattern
+
+
+def test_a_fresh_extract_is_never_written_inside_a_checkout(monkeypatch, tmp_path, rows):
+    """A fresh extract holds private chat, and this repo is public."""
+    import scripts.extract_model_replay_fixture as cli
+
+    before = FIXTURE_PATH.read_bytes()
+    monkeypatch.setattr(cli, "build", lambda: extract.build_tasks(*rows))
+    assert cli.main(["--out", str(FIXTURE_PATH)]) == 2 and FIXTURE_PATH.read_bytes() == before
+    sibling = tmp_path / "sibling"                    # another worktree: its .git is a file
+    (sibling / "deep").mkdir(parents=True)
+    (sibling / ".git").write_text("gitdir: elsewhere")
+    (tmp_path / "link").symlink_to(sibling / "deep")
+    monkeypatch.chdir(sibling)
+    for bad in (str(sibling / "deep" / "t.jsonl"), str(tmp_path / "link" / "t.jsonl"), "t.jsonl"):
+        assert cli.main(["--out", bad]) == 2, bad
+    with pytest.raises(SystemExit):
+        cli.main([])                                 # no default target
+    assert cli.main(["--out", str(tmp_path / "t.jsonl")]) == 0
+    assert len(load_tasks(tmp_path / "t.jsonl")) == 30
+
+
+def test_check_names_the_tasks_that_drift_and_never_their_text(monkeypatch, capsys):
+    import scripts.extract_model_replay_fixture as cli
+
+    tasks = load_tasks(FIXTURE_PATH)
+    monkeypatch.setattr(cli, "build", lambda: tasks)
+    assert cli.main(["--check"]) == 0
+    fresh = [tasks[0].model_copy(update={"user_message": "PRIVATE LINE"}), *tasks[1:]]
+    monkeypatch.setattr(cli, "build", lambda: fresh)
+    assert cli.main(["--check"]) == 1
+    out = capsys.readouterr().out
+    assert tasks[0].task_id in out and tasks[1].task_id not in out and "PRIVATE LINE" not in out
+    for other in (tasks[::-1], tasks[1:], [*tasks, tasks[0]]):
+        monkeypatch.setattr(cli, "build", lambda: other)
+        assert cli.main(["--check"]) == 1
+
+
+def test_a_bad_task_is_reported_without_its_text():
+    from orion.evals.model_replay.fixture import ReplayTaskV1
+
+    with pytest.raises(ValueError) as err:
+        ReplayTaskV1.model_validate({"task_id": "a", "user_message": ["PRIVATE LINE"]})
+    assert "user_message" in str(err.value) and "PRIVATE LINE" not in str(err.value)
+
+
+def test_a_stance_prompt_holds_its_own_brief_exactly():
+    """A brief edited without its stance prompt would show the two models different text."""
+    from orion.cognition.prompt_render import prompt_environment
+
+    show = prompt_environment().from_string("{{ m | tojson }}")
+    for t in load_tasks(FIXTURE_PATH):
+        assert show.render(m=t.user_message) in t.stance_prompt, t.task_id

@@ -38,6 +38,8 @@ Nothing until two yeses: the switch, and Juniper's yes to this one test on a car
 - Orion cannot add another test yet. That needs its own talk.
 - It is not verified on the running system.
 
+**This pull request is stacked on PR #6081.** Its base is that branch, so the diff shows only this change. It must not be merged until PR #6081 is on main and this one points at main.
+
 ## Summary
 
 - `orion/self_tests/`: the draw, the list of runs that are never touched, the grading, the counts beside the answer, and the store.
@@ -85,8 +87,8 @@ Hub's curiosity lines and main page, the two prompt builders (one new optional p
 - Removed keys: none.
 - Renamed keys: none.
 - `.env_example` updated: yes.
-- local `.env` synced: no, the coordinator session adds it.
-- skipped keys requiring operator action: `HUB_SELF_TESTS_ENABLED`.
+- local `.env` synced: yes, as `false`. Nothing was restarted.
+- skipped keys requiring operator action: none.
 
 ## Tests run
 

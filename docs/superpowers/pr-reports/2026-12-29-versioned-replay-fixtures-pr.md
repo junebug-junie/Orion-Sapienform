@@ -28,7 +28,7 @@ This continues PR #6047, which took private text out of other test examples and 
 - The curiosity replica's evaluation reads a new version of its 253 rows. 19 are marked, and the evaluation now prints them apart from the live ones: "234 as captured, 19 redacted".
 - Two design documents use brackets in some quotes, a table and one line about names.
 - The old versions of both files are retired. Nothing reads them.
-- Orion approved an earlier version of the changed passages. They read the whole change in review on 2026-12-30, including three later edits: a shorter note in place of each removed row, reworded notes about the files, and one full name put in brackets.
+- Orion approved an earlier version of the changed passages. In review on 2026-12-30 they approved this change, with questions. The copy they were sent was cut, so they may not have seen three later edits: a shorter note in place of each removed row, reworded notes about the files, and one full name put in brackets.
 - Orion sees no difference. No running code, prompt, setting or stored memory changes.
 
 ## What this does not do

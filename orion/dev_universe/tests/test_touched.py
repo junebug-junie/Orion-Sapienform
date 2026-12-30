@@ -140,9 +140,9 @@ def test_a_touch_from_before_clear_counts(tmp_path):
 def test_a_half_written_line_is_skipped_but_a_missing_ledger_is_an_error(tmp_path):
     hist = _history(tmp_path / "h", ("a", 1, "yes"))
     hist.write_text(hist.read_text() + '{"display": "cut of')
-    assert set(touched.last_touches(hist)) == {"a"}
+    assert touched.read_ledger(hist, NOW) == ([("a", NOW - DAY, "yes")], {"lines": 2, "unreadable": 1})
     with pytest.raises(OSError):  # an empty answer would call every terminal an orphan
-        touched.last_touches(tmp_path / "missing")
+        touched.read_ledger(tmp_path / "missing", NOW)
 
 
 def test_a_server_that_does_not_answer_is_named_and_a_dead_socket_is_not(tmp_path):
@@ -192,6 +192,44 @@ def test_a_changed_ledger_format_is_an_error_or_is_said(tmp_path):
     assert "3 of 4 ledger lines could not be read" in touched.report(tmp_path, 5, **kw)
 
 
+@pytest.mark.parametrize("scale", [1 / 1000, 1000])
+def test_a_changed_time_unit_is_not_read_as_an_old_or_future_touch(tmp_path, scale):
+    run, socks = _world(tmp_path, [_agent("a", 1)], {"cc-a": 1})
+    hist = tmp_path / "h"
+    kw = dict(history=hist, run=run, socket_dir=socks, sessions_dir=tmp_path / "sessions", args_of=lambda pid: (), now=NOW)
+    new = "".join(json.dumps({"display": "hi", "timestamp": NOW * 1000 * scale, "sessionId": "a"}) + "\n" for _ in "ab")
+    hist.write_text(new)
+    with pytest.raises(ValueError, match="changed its format"):
+        touched.report(tmp_path, 5, **kw)
+    _history(hist, ("a", 9, "before the change"))
+    hist.write_text(hist.read_text() + new)
+    assert "2 of 3 ledger lines could not be read" in touched.report(tmp_path, 5, **kw)
+
+
+def test_a_claude_that_is_not_the_panes_own_process_is_unsure_not_never(tmp_path):
+    """The pane is a shell (1) and Claude runs under it (50): nothing ties the two together."""
+    run, socks = _world(tmp_path, [_agent("a", 50)], {"cc-a": 1})
+    (tmp_path / "sessions").mkdir()
+    (tmp_path / "sessions" / "50.json").write_text(json.dumps({"sessionId": "a"}))
+    brief = "Juniper asked for this session."
+    hist = _history(tmp_path / "h", ("a", 1, brief))
+    got = _report(tmp_path, run, socks, hist, args_of=lambda pid: ("claude", brief) if pid == 50 else ("bash",))
+    assert _names(got) == {"recent": [], "old": [], "never": [], "unsure": ["cc-a"]}
+
+
+def test_the_clear_caveat_counts_only_terminals_with_an_older_tracker(tmp_path):
+    run, socks = _world(tmp_path, [_agent("a", 1), _agent("b", 2)], {"cc-a": 1, "cc-b": 2})
+    (tmp_path / "ended").mkdir()
+    (tmp_path / "ended" / "cc-a.live").write_text("session=a\ncwd=/r\nkeeps=was\n")
+    old = tmp_path / "ended" / "cc-b.live"
+    old.write_text("session=b\ncwd=/r\n")
+    kw = dict(orphans=True, history=_history(tmp_path / "h", ("x", 1, "yes")), run=run, socket_dir=socks,
+              sessions_dir=tmp_path / "sessions", args_of=lambda pid: (), now=NOW)
+    assert "In 1 of them a /clear is not tracked" in touched.report(tmp_path, 5, **kw)
+    old.write_text("session=b\ncwd=/r\nkeeps=was\n")
+    assert "/clear" not in touched.report(tmp_path, 5, **kw)
+
+
 def test_skipped_prompts_are_counted_out_loud(tmp_path):
     run, socks = _world(tmp_path, [_agent("a", 1)], {"cc-a": 1})
     hist = _history(tmp_path / "h", ("a", 3, "the brief"), ("a", 2, "[from prime] x"), ("a", 1, "[flag y"))
@@ -199,7 +237,7 @@ def test_skipped_prompts_are_counted_out_loud(tmp_path):
               args_of=lambda pid: ("claude", "the brief"), now=NOW)
     assert json.loads(touched.report(tmp_path, 5, as_json=True, **kw))["ledger"] == {
         "lines": 3, "unreadable": 0, "machine": 2, "launch": 1}
-    assert "2 prompts that start like the control plane's, 1 given" in touched.report(tmp_path, 5, orphans=True, **kw)
+    assert "2 prompts that start like the control plane's, 1 on the command line" in touched.report(tmp_path, 5, orphans=True, **kw)
 
 
 def test_the_text_names_the_command_that_opens_each_one(tmp_path):

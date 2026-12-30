@@ -128,7 +128,8 @@ case "${1:-}" in
   track)
     name="$2" pid="$3"
     # /clear gives the same terminal a new session id. The earlier ones stay as was= lines, so
-    # "universe touched" still finds what was typed here before it.
+    # "universe touched" still finds what was typed here before it. keeps=was says this tracker does
+    # that: one started before an install goes on with the older text it was started from.
     last="" was=""
     while kill -0 "$pid" 2>/dev/null; do
       f="$sessions/$pid.json"
@@ -137,7 +138,7 @@ case "${1:-}" in
         if [ -n "$sid" ]; then
           [ -n "$last" ] && [ "$last" != "$sid" ] && was="${was}was=$last"$'\n'
           last="$sid"
-          printf 'session=%s\ncwd=%s\n%s' "$sid" "$cwd" "$was" > "$dir/$name.live.tmp" && mv "$dir/$name.live.tmp" "$dir/$name.live"
+          printf 'session=%s\ncwd=%s\nkeeps=was\n%s' "$sid" "$cwd" "$was" > "$dir/$name.live.tmp" && mv "$dir/$name.live.tmp" "$dir/$name.live"
         fi
       fi
       sleep 5

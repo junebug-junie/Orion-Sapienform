@@ -24,6 +24,7 @@ HISTORY = Path.home() / ".claude" / "history.jsonl"
 SESSIONS_DIR = Path.home() / ".claude" / "sessions"
 DEFAULT_DAYS = 5.0
 DAY = 86400.0
+EARLIEST = 1577836800.0  # 2020-01-01, before Claude Code existed
 
 
 def launch_args(pid: int) -> tuple[str, ...]:
@@ -34,42 +35,47 @@ def launch_args(pid: int) -> tuple[str, ...]:
         return ()
 
 
-def last_touches(path: Path | None = None,
-                 launched: dict[str, tuple[str, ...]] | None = None,
-                 counts: dict[str, int] | None = None) -> dict[str, dict[str, Any]]:
-    """session id -> {at, text} of the last prompt a person submitted there. launched holds each
-    running session's own command line, whose prompt nobody typed. counts gets the lines read,
-    unreadable, and skipped as machine text or as a launch prompt. A missing ledger raises OSError,
-    and one with no readable line raises ValueError: an empty answer would call every terminal an
-    orphan."""
-    out: dict[str, dict[str, Any]] = {}
-    n = {"lines": 0, "unreadable": 0, "machine": 0, "launch": 0}
+def read_ledger(path: Path | None = None, now: float | None = None) -> tuple[list[tuple[str, float, str]], dict[str, int]]:
+    """([(session id, time, text)], {lines, unreadable}). A missing ledger raises OSError, and one
+    with no readable line raises ValueError: an empty answer would call every terminal an orphan.
+    A time before 2020 or after tomorrow counts as unreadable, so a change of unit is not read
+    as "last typed in 1970"."""
+    latest = (time.time() if now is None else now) + DAY
+    rows, n = [], {"lines": 0, "unreadable": 0}
     with open(path or HISTORY, encoding="utf-8", errors="replace") as fh:
         for line in fh:
             n["lines"] += 1
             try:
                 row = json.loads(line)
                 sid, at, text = row["sessionId"], float(row["timestamp"]) / 1000, row["display"]
-                if not isinstance(sid, str) or not isinstance(text, str):
-                    raise TypeError("not a prompt line")
+                if not isinstance(sid, str) or not isinstance(text, str) or not EARLIEST <= at <= latest:
+                    raise ValueError("not a prompt line")
             except (ValueError, KeyError, TypeError):
                 n["unreadable"] += 1  # a line being written right now, or a format this does not know
                 continue
-            if not text.strip():
-                continue
-            if machine_typed(text):
-                n["machine"] += 1
-                continue
-            if text in (launched or {}).get(sid, ()):
-                n["launch"] += 1
-                continue
-            if sid not in out or at >= out[sid]["at"]:
-                out[sid] = {"at": at, "text": " ".join(text.split())}
-    if n["lines"] == n["unreadable"]:
+            rows.append((sid, at, text))
+    if not rows:
         raise ValueError(f"no line of {path or HISTORY} could be read as a prompt ({n['lines']} lines). "
                          "Claude Code may have changed its format, so no terminal can be judged.")
-    if counts is not None:
-        counts.update(n)
+    return rows, n
+
+
+def last_touches(rows: list[tuple[str, float, str]], launched: dict[str, tuple[str, ...]],
+                 counts: dict[str, int]) -> dict[str, dict[str, Any]]:
+    """session id -> {at, text} of the last prompt a person submitted there. launched holds each
+    running session's own command line, whose prompt nobody typed. counts gets how many were
+    skipped as machine text and as a launch prompt."""
+    out: dict[str, dict[str, Any]] = {}
+    counts.update(machine=0, launch=0)
+    for sid, at, text in rows:
+        if not text.strip():
+            continue
+        if machine_typed(text):
+            counts["machine"] += 1
+        elif text in launched.get(sid, ()):
+            counts["launch"] += 1
+        elif sid not in out or at >= out[sid]["at"]:
+            out[sid] = {"at": at, "text": " ".join(text.split())}
     return out
 
 
@@ -84,6 +90,17 @@ def _saved(ended_dir: Path, name: str) -> tuple[list[str], bool]:
         ids = [ln[8:] for ln in lines if ln.startswith("session=")]
         return [i for i in ids + [ln[4:] for ln in reversed(lines) if ln.startswith("was=")] if i], ended
     return [], False
+
+
+def _clear_tracked(ended_dir: Path, name: str) -> bool:
+    """Whether this terminal's own tracker keeps the ids from before a /clear. A tracker runs the
+    hook text it started with, so an install does not change the terminals already open."""
+    for suffix in (".txt", ".live"):
+        try:
+            return "keeps=was" in (ended_dir / f"{name}{suffix}").read_text().splitlines()
+        except OSError:
+            continue
+    return False
 
 
 def _own_file_ids(sessions_dir: Path, pid: int) -> list[str]:
@@ -193,15 +210,19 @@ def render(groups: dict[str, list[dict[str, Any]]], days: float, now: float, *, 
     else:
         out.append(f"{n['old']} open terminals you last typed in more than {d} days ago, longest first:")
         out += [_line(r, now) for r in groups["old"]]
+        blind = sum(not r.get("clear_tracked") for r in groups["never"])
         out.append(f"{n['never']} open terminals you never typed in, oldest first. Most were started by a handoff. "
-                   "One that says busy is working now. One you used and then cleared with /clear can be here too:")
+                   "One that says busy is working now."
+                   + (f" In {blind} of them a /clear is not tracked, because they were opened before that was installed: "
+                      "if you typed there and then used /clear, it looks untouched until your next prompt."
+                      if blind else ""))
         out += [_line(r, now) for r in groups["never"]]
         out.append(f"{n['unsure']} open terminals that could not be matched to a session. You may have typed in "
                    "these, so look before you close one:")
         out += [_line(r, now) for r in groups["unsure"]]
         if ledger:
-            out.append(f"Not counted as your typing, in all sessions: {ledger['machine']} prompts that start like the "
-                       f"control plane's, {ledger['launch']} given on the command line of an open terminal.")
+            out.append(f"Not counted as your typing, in the whole ledger (every session and date, not only the terminals above): {ledger['machine']} prompts that start like the "
+                       f"control plane's, {ledger['launch']} on the command line of a terminal open now.")
     return "\n".join(out)
 
 
@@ -209,11 +230,11 @@ def report(state: Path, days: float = DEFAULT_DAYS, *, orphans: bool = False, as
            history: Path | None = None, run=live_mod._run, socket_dir: Path | None = None,
            sessions_dir: Path | None = None, args_of=launch_args, now: float | None = None) -> str:
     failed: dict[str, str] = {}
-    ledger: dict[str, int] = {}
     panes = live_mod.tmux_panes(run, socket_dir, failed)
     live = live_mod.live_sessions(run, socket_dir, panes)
     by_pid = {s["pid"]: s for s in live["sessions"] if s.get("pid") is not None}
-    known = list(dict.fromkeys([*last_touches(history), *(s["session_id"] for s in live["sessions"])]))
+    prompts, ledger = read_ledger(history, now)
+    known = list(dict.fromkeys([*(p[0] for p in prompts), *(s["session_id"] for s in live["sessions"])]))
     ids_of, launched = {}, {}
     for pid, pane in panes.items():
         args = args_of(pid)
@@ -221,7 +242,9 @@ def report(state: Path, days: float = DEFAULT_DAYS, *, orphans: bool = False, as
                                sessions_dir or SESSIONS_DIR)
         for i in ids_of[pid][0]:
             launched[i] = launched.get(i, ()) + args
-    rows = terminals(last_touches(history, launched, ledger), live, panes, ids_of)
+    rows = terminals(last_touches(prompts, launched, ledger), live, panes, ids_of)
+    for r in rows:
+        r["clear_tracked"] = _clear_tracked(state / "ended", r["tmux"])
     now = time.time() if now is None else now
     groups = split(rows, days, now)
     if as_json:

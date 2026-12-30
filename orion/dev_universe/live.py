@@ -115,7 +115,8 @@ def live_sessions(run: Runner = _run, socket_dir: Path | None = None,
         agents = json.loads(run(["claude", "agents", "--json"]) or "[]")
     except (OSError, RuntimeError, ValueError, subprocess.TimeoutExpired) as exc:
         return {"status": "unavailable", "error": str(exc)[:300], "checked_at": checked_at, "sessions": []}
-    panes = tmux_panes(run, socket_dir) if panes is None else panes
+    failed: dict[str, str] = {}
+    panes = tmux_panes(run, socket_dir, failed) if panes is None else panes
     sessions = []
     for a in agents if isinstance(agents, list) else []:
         if not isinstance(a, dict) or not a.get("sessionId"):
@@ -129,6 +130,9 @@ def live_sessions(run: Runner = _run, socket_dir: Path | None = None,
         elif kind == "interactive":
             open_ = None
             why_not = "Started outside tmux: its terminal is a window on another machine. Sessions started from now on can be opened."
+            if failed:
+                why_not = (f"Not found in a tmux terminal, but {len(failed)} tmux servers did not answer just now. "
+                           "It may be in one of those, so look again in a moment.")
         else:
             open_ = None
             why_not = "A Claude Code background session (claude --bg). The map does not open these yet."
@@ -144,4 +148,5 @@ def live_sessions(run: Runner = _run, socket_dir: Path | None = None,
             "open": open_,
             "why_not": why_not,
         })
-    return {"status": "ok", "error": None, "checked_at": checked_at, "sessions": sessions}
+    return {"status": "ok", "error": None, "checked_at": checked_at, "sessions": sessions,
+            "not_answering": failed}

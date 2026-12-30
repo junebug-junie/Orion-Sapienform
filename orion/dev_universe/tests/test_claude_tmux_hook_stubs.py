@@ -465,9 +465,9 @@ def test_track_keeps_the_id_a_terminal_had_before_clear(tmp_path):
         raise AssertionError("track never saved " + sid)
 
     try:
-        assert saved_after("one") == "session=one\ncwd=/r\n"
-        assert saved_after("two") == "session=two\ncwd=/r\nwas=one\n"
-        assert saved_after("three") == "session=three\ncwd=/r\nwas=one\nwas=two\n"
+        assert saved_after("one") == "session=one\ncwd=/r\nkeeps=was\n"
+        assert saved_after("two") == "session=two\ncwd=/r\nkeeps=was\nwas=one\n"
+        assert saved_after("three") == "session=three\ncwd=/r\nkeeps=was\nwas=one\nwas=two\n"
     finally:
         claude.kill()
         claude.wait()

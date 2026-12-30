@@ -1059,7 +1059,13 @@ class HarnessRunner:
                         finalize_turn_offers(
                             wiki_dir,
                             turn_id=str(request.correlation_id or ""),
-                            completed=bool(draft_text and not motor_failed and compliance_verdict == "completed"),
+                            completed=bool(
+                                draft_text
+                                and not motor_failed
+                                and compliance_verdict == "completed"
+                                # An overflow can arrive as a clean final: Orion never got to answer.
+                                and not is_context_overflow_text(draft_text)
+                            ),
                         )
             except Exception:  # noqa: BLE001 -- never break turn finalization
                 logger.warning("ways_finalize_turn_offers_failed corr=%s", request.correlation_id, exc_info=True)

@@ -110,6 +110,13 @@ def test_orions_reply_to_somebody_else_does_not_carry_juniper_told_me(voice, evi
         assert len(run(turns(kind), mem(*evidence, voice=voice, statement=TOLD)).memories) == 1
 
 
+def test_a_quote_of_one_person_and_the_reply_to_another_are_two_speakers():
+    other = EpisodeTurn("t2", "c-t2", "The lid is loose.", "I will ask about the lid tomorrow.", speaker="someone-2",
+                        speaker_basis="said_so", door="car")
+    r = run([turn("unknown"), other], mem(quote(), quote("t2", "ask about the lid", "response"), voice="someone_said"))
+    assert r.memories == [] and [x.reason for x in r.rejections] == ["quotes_from_two_speakers"]
+
+
 @pytest.mark.parametrize("kind", SAID)
 def test_a_fact_about_juniper_needs_her_own_words(kind):
     whose = SAID[kind][1]

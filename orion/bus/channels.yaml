@@ -1478,7 +1478,7 @@ channels:
     producer_services: ["orion-hub", "orion-embodiment"]
     # orion-vector-writer removed 2026-08-14: same stale-consumer correction
     # as orion:chat:history:log above.
-    consumer_services: ["orion-sql-writer", "orion-vector-host", "orion-spark-concept-induction", "orion-durable-runs"]
+    consumer_services: ["orion-sql-writer", "orion-vector-host", "orion-spark-concept-induction", "orion-durable-runs", "orion-cortex-orch"]
     stability: "experimental"
     since: "2026-01-10"
 

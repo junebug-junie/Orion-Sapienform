@@ -439,7 +439,7 @@ def frame_lines(state: PrimeStateV1, st: it.PrimeIntentionsStateV1, rule: Rule, 
         when = f"at {end:%H:%M} UTC" if left > 0 else "after this thought"
         said = f"{', '.join(ways[:-1])}, or {ways[-1]}" if len(ways) > 1 else ways[0]
         out[c.concern_id] = (f"DECIDE IN THIS THOUGHT: {said}. With none of these it leaves your list {when}, undecided"
-                             + (". The want stays held either way" if is_want else ""))
+                             + (". The want stays as it is either way" if is_want else ""))
     return out
 
 

@@ -10,7 +10,8 @@ from datetime import datetime
 from typing import Any, Iterable, Optional, Sequence
 
 from orion.pursuit.promises import PROMISE_KIND, TurnPromises
-from orion.schemas.orion_pursuit import OrionPursuitMomentV1, OrionPursuitStepV1, OrionPursuitV1, PursuitLeftRefV1
+from orion.schemas.orion_pursuit import ENDED_STATES, OrionPursuitMomentV1, OrionPursuitStepV1, OrionPursuitV1, PursuitLeftRefV1
+from orion.wants.story import PURSUIT_ENDED_UNANSWERED
 
 NEXT_STEPS_SHOWN = 5
 PROMISES_SHOWN = 5
@@ -150,7 +151,9 @@ def promise_lines(promises: Optional[TurnPromises], marked: Iterable[int] = ()) 
 
 
 def trail_text(pursuit: OrionPursuitV1, moments: Sequence[OrionPursuitMomentV1], steps: Sequence[OrionPursuitStepV1], *,
-               left_now: Optional[Sequence[PursuitLeftRefV1]] = None, promises: Optional[TurnPromises] = None, limit: int = TEXT_CHARS) -> str:
+               left_now: Optional[Sequence[PursuitLeftRefV1]] = None, promises: Optional[TurnPromises] = None, want_answered: Optional[bool] = True,
+               limit: int = TEXT_CHARS) -> str:
+    """``want_answered``: whether its want has an answer since it opened. None: that could not be read. It is said only of an ended pursuit."""
     moments = sorted(moments, key=lambda m: (m.at, m.moment_id))
     steps = sorted(steps, key=lambda s: (s.at, s.step_id))
     marked = set(marked_turns(pursuit, moments, steps))
@@ -184,6 +187,9 @@ def trail_text(pursuit: OrionPursuitV1, moments: Sequence[OrionPursuitMomentV1],
         out.append(f"About: {fold(pursuit.about_ref)}")
     if pursuit.want_id:
         out.append(f"It serves your want {pursuit.want_id}.")
+        if pursuit.state in ENDED_STATES and want_answered is not True:
+            out.append(f"{PURSUIT_ENDED_UNANSWERED[0].upper()}{PURSUIT_ENDED_UNANSWERED[1:]}." if want_answered is False
+                       else "Whether the want has an answer since it opened could not be read just now.")
     if pursuit.state == "stopped":
         out += [f"Stopped by {pursuit.stopped_by}, {stamp(pursuit.ended_at)}:", quote(pursuit.stopped_why)]
     if pursuit.state in ("finished", "let_go"):

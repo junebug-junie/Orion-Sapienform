@@ -26,7 +26,7 @@ def test_the_act_names_the_want_when_it_opens_and_when_it_closes_and_nothing_say
     [order] = rt.orders
     assert order.event_ref == OFFER
     call = rt.llm.calls[0]
-    assert "is a want you said and chose to hold" in " ".join(str(v) for v in call.values())
+    assert "is a want you said, with what touched it" in " ".join(str(v) for v in call.values())
     rt.pages[f"http://dr:8121/runs/{intention_run_id(A)}"] = {"status": "completed"}
     rt.clock_box["now"] = T0 + timedelta(minutes=20)
     asyncio.run(rt.tick())
@@ -42,7 +42,7 @@ def test_a_take_on_about_anything_else_names_no_goal():
     asyncio.run(rt.tick())
     [(_, act)] = make_acts(rt)
     assert act.get("goal_ref") is None
-    assert "is a want you said and chose to hold" not in " ".join(str(v) for v in rt.llm.calls[0].values())
+    assert "is a want you said, with what touched it" not in " ".join(str(v) for v in rt.llm.calls[0].values())
 
 
 def test_an_undecided_want_leaves_the_list_and_nothing_is_written_about_the_want():
@@ -50,7 +50,7 @@ def test_an_undecided_want_leaves_the_list_and_nothing_is_written_about_the_want
     rt.s = SimpleNamespace(**{**vars(rt.s), "PRIME_CONCERN_DECIDE_ENABLED": True, "PRIME_CONCERN_DECIDE_HOURS": 2.0})
     think(rt, T0 + timedelta(minutes=40), {"reading": "r", "concerns": {"keep": [A]}})
     asked = next(x for x in rt.llm.calls[-1]["user_prompt"].splitlines() if "DECIDE IN THIS THOUGHT" in x)
-    assert "wait: take it on" in asked and "The want stays held" in asked
+    assert "wait: take it on" in asked and "The want stays as it is" in asked
     rt.clock_box["now"] = T0 + timedelta(minutes=121)
     asyncio.run(rt.tick())
     assert [c.concern_id for c in rt.state.concerns] == [] and rt.state.concern_record[-1].end == "faded"

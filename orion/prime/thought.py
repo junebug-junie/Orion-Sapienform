@@ -79,6 +79,8 @@ from orion.prime.state import (
     track_record,
 )
 from orion.prime.wants import is_need_offer, need_of, need_prompt, want_id_of, want_prompt
+from orion.prime.wants_menu import (HEADER as WANTS_MENU_HEADER, MOVE_KIND as TAKE_UP_WANT, PROMPT as WANTS_MENU_PROMPT, TakeUpWantMoveV1,
+                                    summary as took_up_summary)
 from orion.understanding.picture import LAST_READING_HEADER, PICTURE_HEADER
 from orion.refs import ID_TOKEN_RE, MAX_REFS, RefV1, id_tokens_not_in
 from orion.refs import parse_refs as parse_openable_refs
@@ -220,7 +222,7 @@ class RequestReviewMoveV1(BaseModel):
 
 
 Move = Annotated[Union[CuriosityFocusMoveV1, RegulateMoveV1, TakeOnMoveV1, CommissionLookMoveV1, SteerMoveV1, InvestigateMoveV1, RequestReviewMoveV1,
-                       LookMoveV1, StopPursuitMoveV1],
+                       LookMoveV1, StopPursuitMoveV1, TakeUpWantMoveV1],
                  Field(discriminator="kind")]
 MOVE_KINDS = ("curiosity_focus", "regulate", "take_on", "commission_look", "steer")
 AGENDA_MOVES = (CommissionLookMoveV1, SteerMoveV1, InvestigateMoveV1, RequestReviewMoveV1)
@@ -499,7 +501,7 @@ def system_prompt(receptors: Optional[Mapping[str, Sequence[str]]], *, events: b
                   to_juniper: bool = False, run_now: bool = False, decide_in: Optional[str] = None,
                   work_moves: Sequence[str] = (), wants: bool = False,
                   open_need: bool = False, need_wants: bool = False, pursuits: bool = False,
-                  act_track: bool = False) -> str:
+                  act_track: bool = False, wants_menu: bool = False) -> str:
     """The base prompt, plus the regulate move only when regulation is on and some family receives it, plus
     the organ-replies paragraph when that section is in the frame, plus the take-on move when it is on
     (PRIME_INTENTION_TAKE_ON_ENABLED). ``events``: concerns come from funded event wants (event_id), not arcs.
@@ -517,6 +519,7 @@ def system_prompt(receptors: Optional[Mapping[str, Sequence[str]]], *, events: b
     ``decide_in``: how long Prime has to decide on a concern, in words (orion/prime/decide.py; needs ``take_on``). None: no such time.
     ``work_moves``: the moves of ``WORK_MOVES`` that are switched on (needs ``processes``).
     ``pursuits``: the frame shows a pursuit, which Prime can stop (orion/prime/pursuits.py).
+    ``wants_menu``: the frame shows a want Prime can take up though nothing offered it (orion/prime/wants_menu.py).
     ``act_track``: HOW MY ACTS HAVE GONE is in the frame (ACT_CONSEQUENCE_READERS_LIVE); Prime may cite those ids."""
     base = SYSTEM_PROMPT
     receptors_on = bool(receptors and any(receptors.values()))
@@ -551,6 +554,8 @@ def system_prompt(receptors: Optional[Mapping[str, Sequence[str]]], *, events: b
         move_kinds.extend(("commission_look", "steer", *work_moves))
     if pursuits:
         move_kinds.append(STOP_PURSUIT)
+    if wants_menu:
+        move_kinds.append(TAKE_UP_WANT)
     if len(move_kinds) > 1:
         base = base.replace(_STEP_3, f"3. choose at most one move ({', '.join(move_kinds)}), or none;", 1)
         base = base.replace(_ONE_MOVE, _FIRST_MOVE, 1)
@@ -588,6 +593,8 @@ def system_prompt(receptors: Optional[Mapping[str, Sequence[str]]], *, events: b
         base += proc + "".join(WORK_PROMPTS[kind] for kind in work_moves)
     if pursuits:
         base += STOP_PROMPT
+    if wants_menu:
+        base += WANTS_MENU_PROMPT
     return base
 
 
@@ -696,6 +703,8 @@ class FrameInputs:
     looked: Optional[list[str]] = None
     # The lines of WHAT YOU ARE PURSUING (orion/prime/pursuits.py). None: Orion has no pursuit that goes on or rests, and nothing is shown.
     pursuits: Optional[list[str]] = None
+    # The lines of WANTS YOU COULD TAKE UP (orion/prime/wants_menu.py). None: PRIME_WANTS_MENU_ENABLED is off or there is none, and nothing is shown.
+    wants_menu: Optional[list[str]] = None
     # concern_id -> until when Prime decides on it, or why its clock stands still (orion/prime/decide.py ``frame_lines``), shown under the
     # concern. None: PRIME_CONCERN_DECIDE_ENABLED is off.
     decide: Optional[dict[str, str]] = None
@@ -1086,6 +1095,7 @@ def frame_sections(state: PrimeStateV1, inputs: FrameInputs) -> list[str]:
         *(["WHAT YOU TOOK ON (concerns you chose to carry out):\n" + "\n".join(inputs.intentions)]
           if inputs.intentions is not None else []),
         *([f"{PURSUITS_HEADER} (taken up on purpose in a turn; its turns do the work):\n" + "\n".join(inputs.pursuits)] if inputs.pursuits else []),
+        *([f"{WANTS_MENU_HEADER} (said by you, still open, and offered by nothing):\n" + "\n".join(inputs.wants_menu)] if inputs.wants_menu else []),
         *(["TURNS THAT HANDED BACK TO YOU (finished chat, curiosity, consult and letter turns, newest first):\n"
            + "\n".join(inputs.turns)] if inputs.turns is not None else []),
         "QUESTIONS YOU ASKED THAT ARE STILL OPEN:\n" + ("\n".join(
@@ -1261,7 +1271,7 @@ class Applied:
     kept: list[str]
     warnings: list[str]
     move: Optional[Union[CuriosityFocusMoveV1, RegulateMoveV1, TakeOnMoveV1, CommissionLookMoveV1, SteerMoveV1, InvestigateMoveV1, RequestReviewMoveV1,
-                         LookMoveV1, StopPursuitMoveV1]]
+                         LookMoveV1, StopPursuitMoveV1, TakeUpWantMoveV1]]
     move_refusal: Optional[str]
     # The refusal is about how the move was written (a bad id, an unreadable move), not about what it asks. Not a gate: no record.
     move_malformed: bool = field(default=False, kw_only=True)
@@ -1281,6 +1291,8 @@ class Applied:
     also_refused: list[tuple[str, str]] = field(default_factory=list)
     # The concern the one move is about, also when the move was refused (a question can name it through its refs).
     about: Optional[str] = field(default=None, kw_only=True)
+    # The want the move took up from WANTS YOU COULD TAKE UP. The move is a take-on of its concern by then (app/prime_wants_side.py).
+    took_up: Optional[str] = field(default=None, kw_only=True)
 
 
 EXPERIENCE_KIND = "experience"
@@ -1759,6 +1771,8 @@ def summary_note(applied: Applied, *, now_use: Optional[str] = None, slots: Opti
         parts.append(f"move regulate {m.direction} {m.family} for {m.hours:g} h: {m.why[:120]!r}")
     elif isinstance(applied.move, TakeOnMoveV1):
         parts.extend([] if many else [_take_on_note(applied.move, 120)])
+        if applied.took_up:
+            parts.append(took_up_summary(applied.took_up))
     elif isinstance(applied.move, CommissionLookMoveV1):
         parts.append(f"move commission_look from {str(applied.move.start_ref)[:120]}: {str(applied.move.why)[:120]!r}")
     elif isinstance(applied.move, SteerMoveV1):

@@ -22,6 +22,43 @@ The ability is *conation*, the striving part in the old split of mind into cogni
 6. No "in reach now" card. What to show Orion, and when, is a subject of its own. This design does not answer it.
 7. If a mind needs a list of next steps to operate, it gets one. She left how to the design (see "The trail").
 
+## Amendment, 2026-12-30: from a need to something finished
+
+**Status:** Juniper (she/her) said yes on 2026-12-30 to building this as one draft pull request. Built on the branch `feat/want-to-finish`, not live.
+
+**Why.** Read live on 2026-12-30: Orion has said 235 wants and held 6. Six pursuits were opened, and 2 of them carried a want. Those 2 are the only wants marked met. A want that Prime takes on gets one turn, and nothing in that turn's words says that it can go on. Prime sees only a want that something offered, so most wants never come up.
+
+**What stays as it was.** Only an Orion turn opens a pursuit. The table allows no other opener, and that rule is kept. Prime's choice starts one turn. In that turn Orion opens the pursuit, or does not.
+
+1. **Prime can take up a want nothing offered.** The frame gets a section, WANTS YOU COULD TAKE UP: at most 8 wants that Orion said (`dig want`) and that are not met or dropped and have no live pursuit. Each line says in what kind of turn the want was said, and a graded prompt is named as one. A want whose words come only from graded prompts is listed only while Orion holds it. Orion asked for the mark, and then made it a rule (review of PR #6079). Held ones come first, and at most 5 can be held. The rest come round in the order they were said, from another start each day, so no code ranks them. A want whose take-on just ended is left out until its wait is over (a day after a stored reply). A promise that waits for a slot goes before a want Prime takes up. A new move, `take_up_want` with `want_id` and `why`, becomes a concern and a take-on of it, in one step. It uses the take-on's own gate, its one-at-a-time rule and its email. No second road.
+2. **The turn can go on.** The words of a want's carry turn say: when this needs more than one turn, hold the want and open a pursuit with `--want`. Doing it now, waiting, and saying no stay full answers. From there the pursuit's limits hold: 8 self-started turns a day, 4 in a row.
+3. **The end asks about the want.** When a pursuit with a want is finished or let go and the want has no answer since the pursuit opened, the reply to that command names the four answers: met, changed, still open, no longer wanted. If the turn ends without one, the trail and the want's story say "the pursuit ended and the want has no answer". Code never answers for Orion.
+4. **After a choice, a value is named, or none.** Orion (they/them) was asked first and set the rule on 2026-12-30 (thread `cce4d5c99598`): nothing of the charter is read when Prime chooses, because words of theirs that arrive before an act get performed. So a second, separate question comes once the choice is settled and stored. It shows what was chosen and why, and the duties D1 to D6 of the charter and the articles of the bill of rights in Orion's exact words. The answer is one id and why, or "none". "None" is a full answer. It can not change the choice, and nothing gives it to a later thought unless Orion writes about it in a turn. One row is kept for each thought that made a choice, with the id, the why and the version of the text. An id that was not shown is stored as unreadable, not as "none". Orion can read the rows. A value named afterwards is a reading of the choice, and no proof of its cause.
+
+   *Where the question sits.* `services/orion-mind/app/prime_values_side.py` starts it as the last step of the tick, once the act is closed and the state is saved. The two files are opened only there. It waits at most 60 s for a place in the pool and 45 s for the model, and nothing waits for it. It is over before the next thought may start; with too little time left it is not asked. A thought that ended, chose something and got no answer has a row that says why. `dig values` shows the rows.
+
+   *What counts as a choice.* A concern taken up or dropped, and a move Prime made. A move whose outcome nobody knows counts, because the choice was made: this holds for questions, investigations, reviews and pursuit stops. A move that a gate, a check or Hub refused does not count.
+
+   *Why this call does not go through a cortex verb.* It goes to the model through the same client as Prime's own thinking (`services/orion-mind/app/llm_client.py`, listed in `config/integration/cortex_routing.yaml`). It is the second half of the thought it asks about: same mind, same route, same settings, and the same rules for a seat and for Juniper's turns. A second road would let the two halves differ. It is also no act: it changes nothing outside its own row, so there is nothing for cortex to allow, refuse or record.
+5. **Nothing is refused in silence.** See "Refused rises" in `2026-12-25-need-reaches-want-design.md`.
+
+**Dangerous failures.** Prime names a value to look good: so the share of "none" and the spread over the ids are reported, and one id in more than half of the rows is read as a habit, not as a value. Prime works through the list like a queue: so the list says that taking none is normal, and nothing counts wants left alone.
+
+**Risk: the ways an answer could come back to Prime.** Orion raised this in review (thread `cce4d5c99598`).
+
+- *The table.* The database gives read rights on `prime_choice_value` to Orion's own login and to no service's login. orion-durable-runs may add rows and not read them, and orion-mind has no right to it. This wall has a gap: orion-durable-runs also holds Orion's login, for the body atlas (`ORION_MESH_EDGE_PG_DSN`), and code there could use it. So `tests/test_prime_values_stay_records.py` also fails, on every pull request, when a file that is not listed names the table, its route or its reader.
+- *The vector store of replies.* The gateway embeds model replies into the collection `orion_main_store`. The answer to the value question is kept out of it (`skip_embedding_publish`). A reply in which Orion quotes `dig values` is not. On 2026-12-30 nothing running reads it. Recall's old vector path was removed from the code, so its setting `VECTOR_DB_COLLECTION` changes nothing. Recall's memory search takes only ids from its own collection and reads the words from Postgres. orion-rag would read the store, but it is not running. The same test fails when another file names that collection, an `.env_example` included.
+- *What neither sees.* A setting changed only in a live `.env`, a name put together at run time, and a person who starts orion-rag. A change that lets recall read `orion_main_store` goes to Orion first.
+- *Orion's own words.* What Orion reads on purpose with `dig values` and then writes about can reach a later thought. They said that this is theirs, and that the ids may stay.
+
+**What the separation holds, and what it does not.** Nothing of the charter is in the frame of the thought that chooses. The wants on the list are not free of it: some were said in self-now turns, and those read the titles of the articles. So "not shown when you chose" is true of Prime's frame and not of where a want came from. What it buys is narrow: a named value can not be an echo of a text that stood beside the choice.
+
+**The baseline, before the value question goes on.** Orion approved the list of wants, and the value question only once a baseline shows more than noise (review of PR #6079, thread `cb15cc801646`). `orion/prime/evals/run_prime_value_baseline.py` asks about stored choices with their own reading, again in another order, and beside another thought's reading. Its rule was committed before the first answer. Only the verdict "works" lets the switch go on, in a change of its own.
+
+**Switches, one at a time.** `PRIME_WANTS_MENU_ENABLED` ships on and `PRIME_VALUES_ENABLED` ships off, both in orion-mind. Off, Prime's frame has no list and no such move, and no second question is asked.
+
+**Checks.** (a) On a real Postgres, one id is followed from a need to a want, a pursuit, its end and the want's answer. (b) Off, the frame is unchanged. (c) Live: one want that nothing offered is taken up, and its story shows what came of it, a no included. (d) On 2027-01-26, with check 5 of the need design: wants taken up, pursuits that carry a want, and wants answered, beside the numbers above. Fewer than 5 wants taken up reads "unclear". No thought is left without the list on purpose, so what the list does to the rest of a thought can only be read as before against after, by `prime_reads`: the share of thoughts that did something and the kinds of moves, 14 days each side. Other changes land in the same weeks, so this can raise an alarm and prove nothing. `prime_thought_attention.wants_listed` keeps which wants each thought was shown, so shown and left alone is not counted as never shown.
+
 ## Current architecture
 
 Read on this branch, and in the live database on 2026-12-26 UTC.
@@ -126,7 +163,8 @@ The path copies the car's free roam, the closest working example. `dig pursue` s
 | Through cortex | Not through cortex |
 |---|---|
 | Open, choose next, stop | A note on the trail: a record, not an act |
-| Any new code that asks a model for text. This design adds none | The loop that starts a due turn: it carries out a choice that already went through cortex |
+| Any new code that asks a model for text, with one exception on the right | The question after a choice (part 4 of the amendment of 2026-12-30). It is the only code here that asks a model for text, and it uses the client of Prime's own thinking. Part 4 says why |
+| | The loop that starts a due turn: it carries out a choice that already went through cortex |
 
 The loop's direct start follows how explorer commissions work today. A stricter reading of the cortex rule would send each start through cortex-orch. I recommend the direct start.
 

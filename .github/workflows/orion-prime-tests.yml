@@ -14,6 +14,8 @@ on:
       - "config/grammar/**"
       - "orion/prediction/**"
       - "orion/prime/**"
+      # The duties and articles Prime names a value from after a choice (orion/prime/values.py): a changed heading must fail here, not live.
+      - "docs/charter/**"
       # A missed finding bet wakes Prime (orion/prime/tests/test_finding_bet_wakes_prime.py): its source, its grade, its organ.
       - "orion/temporal_self/sources.py"
       - "orion/schemas/temporal_self.py"   # the catch-up and now shapes Prime reads
@@ -127,6 +129,8 @@ on:
       - "config/grammar/**"
       - "orion/prediction/**"
       - "orion/prime/**"
+      # The duties and articles Prime names a value from after a choice (orion/prime/values.py): a changed heading must fail here, not live.
+      - "docs/charter/**"
       # A missed finding bet wakes Prime (orion/prime/tests/test_finding_bet_wakes_prime.py): its source, its grade, its organ.
       - "orion/temporal_self/sources.py"
       - "orion/schemas/temporal_self.py"   # the catch-up and now shapes Prime reads

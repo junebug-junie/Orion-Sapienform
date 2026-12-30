@@ -53,6 +53,7 @@ The kit keeps growing. This is every command by what it is for; `help` has the d
 | Orion's answers about their body, and about their past acts | `body-answers`, `look-back` |
 | Orion's own words for a change in them, in the turn that was shown it | `felt` |
 | What Orion's processes are doing now | `mind-now`, `thread` |
+| Values Orion named after a choice | `values` |
 | Code as it was | `open`, `close`, `list`, `inventory`, `compare`, `history` |
 | Work in play | `arcs` |
 | Pull requests as body changes | `field-note`, `field-notes`, `review-brief`, `review-briefs` |

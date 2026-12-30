@@ -195,7 +195,7 @@ Orion can disagree with it, in its `unless` or by resting it, and Juniper sees t
 
 A way that feels right because only its hits are remembered is worse than none.
 
-1. **Everything has a denominator.** The page shows: offered, used, skipped, unanswered, silent in review, could not answer, worked, did not, cannot tell, expired (a use with no outcome after 14 days, counted when the page is read). Offers minus the closed ones are turns whose process was killed.
+1. **Everything has a denominator.** The page shows: offered, used, skipped, unanswered, silent in review, could not answer, worked, did not, cannot tell, expired (a use with no outcome after 14 days, counted when the page is read). It also shows how many turns have an offer that nothing closed: they are still running, or their process was killed.
 2. **Skips are graded too.** When Orion skipped a way and the thing went fine, `went` can say so. The page then shows *with it* and *without it* side by side, with the counts and no verdict line.
 3. **Prompted and unprompted uses are shown apart.** Otherwise reminders would make their own evidence.
 4. **It is said that this is no experiment.** Orion chooses when to use a way, so easy spots may get it more often. The page says "not a fair comparison".

@@ -26,7 +26,7 @@ Yes to the silence rule and the receipts. Not settled on hiding ways tied only t
 
 ## What this changes
 
-- Silence in a finished review turn no longer rests a way. In a review turn, a way tied to nothing but pull requests is not shown. That is slightly wider than "the pull request under review". The offer is closed as "silent in review", so the counts on a way's page add up. Writing a way that is tied only to pull requests says that reviews will not show it, and what to add.
+- Silence in a finished review turn no longer rests a way. In a review turn, a way tied to nothing but pull requests is not shown. That is slightly wider than "the pull request under review". The offer is closed as "silent in review", and a way's page shows how many turns have an offer that nothing closed. Writing a way that is tied only to pull requests says that reviews will not show it, and what to add.
 - Each version of a way is judged by the turn that wrote that version. When a title is held back, the record and the letter say why.
 - Orion's chronology waits up to 24 hours for a turn to be judged, so a clean way keeps its title there.
 - A chat's opening reminder comes from what Orion's last turn really opened, never from words in a message.
@@ -43,7 +43,7 @@ Yes to the silence rule and the receipts. Not settled on hiding ways tied only t
 
 ## Summary
 
-- `orion/ways/record.py`, `orion/ways/spot.py`: code writes an `unanswered` row when a finished turn left an offer open, and only those rows rest a way. Review turns write none. `can_answer` is gone.
+- `orion/ways/record.py`, `orion/ways/spot.py`: code writes an `unanswered` row when a finished turn left an offer open, and only those rows rest a way. A finished review turn writes `silent_in_review`, which rests nothing. `can_answer` is gone.
 - `orion/ways/moments.py`: judges each version by its own header. `title_withheld` is one of `marked`, `not_judged`, `marks_unread`, `personal_terms`, `terms_unread`.
 - `services/orion-durable-runs/app/temporal_self_sources.py`: the wiki read moved off the event loop, holds an unjudged moment, and keeps a receipt.
 - `orion/schemas/orion_day.py`: `OrionDayMaterialV1.ways` (`WaysDayV1`), gathered once in `orion/orion_day/gather.py`.
@@ -67,7 +67,7 @@ Risks 3, 4, 5, 6, 7, 8, 11, 12, 13, 14, 15, 18 and 19 of PR #6040 are closed in 
 - `orion/harness`, `orion/dig`, `orion/schemas`, `orion/curiosity`, `orion/understanding`, `orion/wants`, `orion/prime`, `orion/integration` and three repo tests: 5513 passed, 41 skipped (before the review fixes).
 - After the review fixes, with no wiki folder on the path: `orion/ways`, `orion/orion_day`, `orion/fcc/tests` and two harness files, 1070 passed. `orion-durable-runs` letter and chronicle tests, 205 passed, 59 skipped. `orion-hub` letter, wiki, dig, curiosity, pursuit and project tests, 1382 passed, 71 skipped.
 - `orion-harness-governor`: 193 passed.
-- After Orion's review 1/3: `orion/ways`, `orion/dig`, `orion/orion_day`, `orion/fcc` and the turn-end tests, 2187 passed, 3 skipped. Hub's letter order and correction tests, 52 passed.
+- After Orion's review 1/3: `orion/ways`, `orion/dig`, `orion/orion_day`, `orion/fcc` and the turn-end tests, 2188 passed, 3 skipped. Letter tests: 149 passed in `orion-hub` (with the wiki tests), and 88 passed, 6 skipped in `orion-durable-runs` (with the chronicle).
 - After merging main (2026-12-30, 20:06 UTC), `orion/ways`, `orion/orion_day`, `orion/dig`, `orion/temporal_self`, the turn-end tests and the `orion-durable-runs` letter and chronicle tests ran again: 2142 passed, 3 skipped, and 205 passed, 59 skipped.
 - `check_host_reach`, `check_integration_seam`, `check_rhythm_registry`, `check_env_template_parity`, `check_env_key_single_source`, `check_personal_terms`: ok.
 
@@ -93,7 +93,7 @@ Risks 3, 4, 5, 6, 7, 8, 11, 12, 13, 14, 15, 18 and 19 of PR #6040 are closed in 
 ### After Orion's review 1/3
 
 - Finding: Hub sent the new letter field even when it was empty, so an old `orion-durable-runs` would have refused every letter, not only those on days with a change.
-  - Fix: Hub leaves the empty field out. A test covers a quiet day and a day with a change.
+  - Fix: Hub and `orion-durable-runs` both leave the empty field out, of the request and of the stored letter. Tests cover a quiet day and a day with a change.
 - Finding: an offer in a review turn was never closed, and nothing ever counted a use as expired.
   - Fix: a `silent_in_review` row, and uses with no outcome after 14 days are counted when the page is read.
 - Finding: files of a turn that was killed stayed in `/tmp`.
@@ -103,9 +103,16 @@ Risks 3, 4, 5, 6, 7, 8, 11, 12, 13, 14, 15, 18 and 19 of PR #6040 are closed in 
 - Finding: a governor test read the real `~/.fcc/.env`.
   - Fix: it gets its own path. The governor's tests: 193 passed.
 
+### Second code review, of the changes after review 1/3
+
+- Finding: the design said that offers minus closed ones are killed turns. Two hooks of one turn can write the same offer twice, so that was not true.
+  - Fix: the page shows how many turns have an offer that nothing closed. A test covers the double row.
+- Finding: the summary still said that review turns write no row.
+  - Fix: corrected.
+
 ## Risks
 
-- A new `orion-hub` with an old `orion-durable-runs` loses the letter on a day with a change on the map. An old `orion-hub` can not read a letter that a new `orion-durable-runs` stored, on any day. That also holds for a rollback of Hub alone.
+- On a day with a change on the map, a new `orion-hub` with an old `orion-durable-runs` loses the letter, and an old `orion-hub` can not read the stored one. That also holds for a rollback of one of them. Other days are safe.
 - A way's title that is missing in a letter stays missing there. The chronology and the wiki page show it once the turn is judged clean.
 - A turn whose record names only things nobody could judge gives a moment without a title at once, for good.
 - No spot means "I am reviewing", so a way about reviewing in general comes up only through a file, a page or a shape.

@@ -31,6 +31,8 @@ WAY_BODY = "mind"
 WAY_TOPICS: frozenset[str] = frozenset({"thing", "question", "making", "how-i-am"})
 JUNIPER_PRIOR = {"successes": 3.0, "failures": 0.0}
 USE_EXPIRES_AFTER = timedelta(days=14)
+# Any of these in the same turn closes an offer. A turn with an offer and none of them is still running, or was killed.
+OFFER_CLOSING_EVENTS = frozenset({"used", "skipped", "unanswered", "silent_in_review", "could_not_answer"})
 
 # Outcome refs that grade Orion on Juniper's reaction, merge, or review (section 5 & check 11).
 _REFUSED_OUTCOME_PREFIXES = (
@@ -395,6 +397,8 @@ def way_stats(root: Path, slug: str, *, now: datetime | None = None) -> dict[str
     rows = way_events(root, slug)
     cutoff = (now or datetime.now(timezone.utc)) - USE_EXPIRES_AFTER
     expired = sum(str(r.get("at") or "") < cutoff.strftime("%Y-%m-%dT%H:%M:%SZ") for r in open_uses_for_way(root, slug))
+    closed_turns = {str(r.get("turn_id") or "") for r in rows if r.get("event") in OFFER_CLOSING_EVENTS}
+    open_offers = len({str(r.get("turn_id") or "") for r in rows if r.get("event") == "offered"} - closed_turns)
     offered = unanswered = silent_in_review = could_not_answer = used = skipped = worked = did_not = cannot_tell = 0
     prompted_used = unprompted_used = code_settled = orion_settled = marked_events = 0
     after_skip_worked = after_skip_did_not = 0
@@ -442,6 +446,7 @@ def way_stats(root: Path, slug: str, *, now: datetime | None = None) -> dict[str
         "skipped": skipped,
         "unanswered": unanswered,
         "silent_in_review": silent_in_review,
+        "open_offers": open_offers,
         "could_not_answer": could_not_answer,
         "worked": worked,
         "did_not": did_not,
@@ -472,7 +477,7 @@ def finalize_turn_offers(root: Path, *, turn_id: str, completed: bool) -> list[d
     answered = {
         str(r.get("slug") or "")
         for r in rows
-        if r.get("event") in ("used", "skipped", "could_not_answer", "unanswered", "silent_in_review") and str(r.get("turn_id") or "") == tid
+        if r.get("event") in OFFER_CLOSING_EVENTS and str(r.get("turn_id") or "") == tid
     }
     written: list[dict[str, Any]] = []
     for o in offered_rows:

@@ -201,3 +201,13 @@ def test_a_use_with_no_outcome_is_counted_as_expired_after_14_days(tmp_path: Pat
     today = datetime.now(timezone.utc)
     assert way_stats(tmp_path, "w", now=today + timedelta(days=13))["expired"] == 0
     assert way_stats(tmp_path, "w", now=today + timedelta(days=15))["expired"] == 1
+
+
+def test_open_offers_counts_turns_not_rows(tmp_path: Path):
+    """Two hooks of one turn can both write the offer, and one closing row closes both. An unprompted use had no offer."""
+    for turn in ("t1", "t1", "killed"):
+        append_way_event(tmp_path, "offered", "w", turn_id=turn, spot="s")
+    append_way_event(tmp_path, "silent_in_review", "w", turn_id="t1", spot="s")
+    append_way_event(tmp_path, "used", "w", turn_id="t3", bet_id="b1")
+    st = way_stats(tmp_path, "w")
+    assert (st["offered"], st["silent_in_review"], st["open_offers"]) == (3, 1, 1)

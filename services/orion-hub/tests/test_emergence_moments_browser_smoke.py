@@ -35,7 +35,7 @@ def _feed(**more: Any) -> dict[str, Any]:
                      *(want(n, a, f"2026-12-0{n}T0{h}:00:00Z", f"small want {n}") for n in range(1, 8) for h, a in enumerate(("spoke", "held")))],
         turns={"t0": {"source": "chat", "surface_context": {"surface": "hub_desktop"}}})
     return {"ok": True, "door_enabled": True, **told, "groups": GROUPS, "kinds": KINDS, "order_rule": ORDER_RULE, "answer_hours": 72, "hide_ready": True,
-            "wiki_readable": True, "cut": False, "newest_failed": None, "invitations": [], "unlocks": [],
+            "wiki_readable": True, "cut_by": [], "newest_failed": None, "invitations": [], "unlocks": [],
             "run": {"run_id": "r", "window_days": 30, "turn_window_days": 2, "status": "ok", "stored_at": "2026-12-29T00:00:00Z"}, **more}
 
 
@@ -100,7 +100,7 @@ def test_moments_page_browser_smoke(engine: str, scenario: str) -> None:
         assert ORDER_RULE in body and "does not claim that Orion is sentient" in body
         first = page.locator(".story").first
         assert first.locator("h3").inner_text() == HOSTILE and first.get_attribute("data-key") == "want:w0"
-        assert "Juniper asked" in first.inner_text() and "Who started it: not known" in page.locator(".story").nth(1).inner_text()
+        assert "Juniper wrote first" in first.inner_text() and "Who started it: not known" in page.locator(".story").nth(1).inner_text()
         # Code names and ids stay behind Details.
         assert not any(k in body for k in KINDS) and "want:w0" not in body
         # Five of eight are shown, and the rest are one press away.

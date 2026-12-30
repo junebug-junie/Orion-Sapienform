@@ -433,6 +433,8 @@ WIRED_EXPERIENCE_LINKS: dict[tuple[str, str, str, str], str] = {
     ("held", "reverie_question", "about", "*"): "question_seed",        # the seed code picked before the question was asked
     ("held", "dream_day", "cites", "memory_episode"): "run_output",     # the ids of the memories that dream stored
     ("curiosity", "reverie_question", "caused", "curiosity_run"): "run_id",  # the run the house gave the question to
+    ("reading", "curiosity_run", "caused", "*"): "run_id",              # the run a reading was started from
+    ("pursuit", "act", "caused", "pursuit"): "parent_act",              # the take-on the house matched by turn (pursuit_store._open)
 }
 # (actor, verb, start of object_ref): an act that names the card, call or letter it is itself about.
 WIRED_ACT_OBJECTS: tuple[tuple[str, str, str], ...] = (

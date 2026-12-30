@@ -655,3 +655,20 @@ def test_a_question_marks_only_the_story_it_was_about() -> None:
     """
     out = subprocess.run([node, "-e", script], capture_output=True, text=True, check=True)
     assert json.loads(out.stdout) == [True, True, False, False]
+
+
+def test_a_page_limit_names_itself_and_drops_the_oldest(monkeypatch: pytest.MonkeyPatch) -> None:
+    import asyncio
+
+    from scripts import emergence_moments
+
+    class Conn:
+        async def fetch(self, _sql: str, *_args: Any) -> list[dict[str, Any]]:
+            return [{"n": n} for n in range(3)]
+
+    monkeypatch.setattr(emergence_moments, "MAX_IDS", 2)
+    reads = emergence_moments._Reads(Conn())
+    assert reads.some(["z", "a"]) == ["z", "a"] and len(asyncio.run(reads.fetch("SELECT", limit=3))) == 3 and reads.cut_by == []
+    assert reads.some(["z", "a", "m"]) == ["z", "a"] == reads.some(["z", "a", "m"])
+    assert len(asyncio.run(reads.fetch("SELECT", limit=2, of="links from the check"))) == 2
+    assert reads.cut_by == ["2 records of one kind", "2 links from the check"]

@@ -319,7 +319,7 @@
       if (run.status === "partial") notes.push("That check could not read every row, so a story may be missing.");
     }
     if (data.newest_failed) notes.push("A newer check, at " + fmtAt(data.newest_failed.stored_at) + ", did not finish. What you see is from the one before it.");
-    if (data.cut) notes.push("There were more records than one page can read, so a story or a step may be missing.");
+    if (data.cut_by.length) notes.push("There were more records than one page can read. It stopped at " + data.cut_by.join(", and at ") + ", newest first. An older story or step can be missing now, and it can have been here on an earlier day.");
     if (!data.wiki_readable) notes.push("Orion's wiki could not be read, so stories about its pages are missing.");
     if (!data.door_enabled) notes.push("Asking Orion is switched off right now.");
     $("mRun").textContent = notes.join(" ");

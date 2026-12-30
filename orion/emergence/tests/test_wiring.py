@@ -61,6 +61,42 @@ def test_each_rule_names_a_link_its_writer_really_writes() -> None:
         assert actor in src and f'"{verb}"' in src and f"{prefix.split(':')[0]}" in src, path
 
 
+# Every link ``experience_edge`` gets that is not in WIRED_EXPERIENCE_LINKS, and why it may count as a find.
+# (writer, a piece of that arm's SQL): the reason. A new arm fails the test below until somebody decides which it is.
+COUNTS_ON_PURPOSE: dict[tuple[str, str], str] = {
+    ("memory", "'referent:' || r.node_id"): "a memory and the thing it is about: what the memory is about was read from its words",
+    ("reading", "'reading_concept:' || left("): "same part of the house: a reading and its own concept",
+    ("curiosity", "'prior:' ||"): "same part of the house: a run and the belief it tested",
+    ("curiosity", "(x->>'kind') || ':' ||"): "whoever wrote the question chose the records it names",
+    ("cites", "FROM experience_use u"): "Orion named the record as something they used. Code-picked cites are left out in the SQL",
+    ("sight", "'office_session:' || s.session_id AS to_ref"): "same part of the house: the camera and its visit",
+    ("sight", "'office_session:' || s.session_id, t.event_id"): "same part of the house: a visit and its own evidence",
+    ("want", "'orion_want:' || n.event_id AS to_ref"): "same part of the house: a want and its later events",
+    ("want", "unnest(w.about)"): "Orion chose what they hold a want about",
+    ("pursuit", "'orion_pursuit_moment:' || m.moment_id AS evidence_ref"): "same part of the house: a pursuit and its moments",
+    ("pursuit", "w.want_id = p.want_id"): "Orion named the want when they opened the pursuit",
+    ("pursuit", "jsonb_array_elements(m.left_refs)"): "Orion named what the pursuit left behind",
+}
+# The ``chat`` arm has two answers. A memory of a chat quotes the turn it had to quote: wired. A memory of a dream quotes the
+# record that Orion's dream picked (orion/memory/dream_day.py), so it has another kind on the far side, and counts.
+
+
+def test_every_link_writer_is_wiring_or_counts_on_purpose() -> None:
+    """The list is complete, not only right: each SELECT of each writer has exactly one answer."""
+    text = (ROOT / "services/orion-durable-runs/app/experience_graph.py").read_text(encoding="utf-8")
+    blocks = {m.group(1): m.group(2) for m in re.finditer(r'LinkWriter\("(\w+)", f?"""(.*?)"""', text, re.S)}
+    assert len(blocks) == text.count('LinkWriter("') and len(blocks) >= 9
+    said = set()
+    for writer, sql in blocks.items():
+        for arm in sql.split("UNION ALL"):
+            wired = [r for r in WIRED_EXPERIENCE_LINKS if r[0] == writer and f"'{r[1]}:'" in arm and f"'{r[2]}'" in arm
+                     and (r[3] == "*" or f"'{r[3]}:'" in arm)]
+            counts = [c for c in COUNTS_ON_PURPOSE if c[0] == writer and c[1] in arm]
+            said |= {*wired, *counts}
+            assert (len(wired), len(counts)) in ((1, 0), (0, 1)), (writer, wired, counts, arm.strip()[:200])
+    assert said == {*WIRED_EXPERIENCE_LINKS, *COUNTS_ON_PURPOSE}  # and no rule is left over from a writer that is gone
+
+
 def test_an_act_naming_its_own_card_is_wiring_and_an_act_naming_a_topic_is_not() -> None:
     g = EmergenceGraph()
     project_grammar_acts(g, [

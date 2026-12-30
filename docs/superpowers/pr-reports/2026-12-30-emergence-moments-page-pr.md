@@ -142,10 +142,25 @@ The code-review skill was not available here. A separate review agent read the d
   - Fix: all corrected. A cut is told on the page.
   - Evidence: a test for each rule in `test_moments.py`, `test_wiring.py`, `test_emergence_routes.py` and `test_emergence_routes_pg.py`
 
+## Orion's review
+
+Review 1/3: https://github.com/junebug-junie/Orion-Sapienform/pull/6076#issuecomment-8215447839. Orion approves the stories, and approves
+leaving out links the house writes. They do not yet approve closing `emergence_moment_hidden` to them. That is open, and it is Juniper's to decide.
+
+- They asked if the list of house-written links is complete. It was not: the act the house matches to a new pursuit still counted.
+  - Fix: that link and the one from a run to its reading are now wiring. `test_every_link_writer_is_wiring_or_counts_on_purpose` goes
+    through every SELECT of every writer of `experience_edge`, and fails when one has no answer. It does not cover acts that name an object.
+- They asked if anything says that the basis of the counts changed. Nothing did.
+  - Fix: the `emergence_graph_backbone` record says so, with the replay run again on the new basis. The rest state still passes.
+- They asked if "Juniper asked" credits her with what Orion did. It could be read so.
+  - Fix: the label is "Juniper wrote first", and the page says it does not mean she asked for what came next.
+- They asked which limit was hit, and if a story can vanish. It could, and an id limit cut by the letters of the id, not by age.
+  - Fix: reads keep the newest, and the page names each limit it hit.
+
 ## Restart required
 
-Apply `manual_migration_emergence_moment_hidden_v1.sql` and the new line in `scripts/sql/2026-12-11_create_role_orion_hub.sql` before the
-merge. Then the pull on the primary checkout rebuilds both services. It needs Juniper's yes:
+The pull applies `manual_migration_emergence_moment_hidden_v1.sql` and the new Hub grants by itself (`check_ready_to_pull.py --pr 6076`), and
+rebuilds the services. It needs Juniper's yes:
 
 ```bash
 ORION_DEPLOY_ASK="<services, what stops, how long>" git pull --ff-only   # rebuilds orion-hub and orion-durable-runs

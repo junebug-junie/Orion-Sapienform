@@ -155,7 +155,7 @@ def who_prompted(turn: Optional[Mapping[str, Any]]) -> dict[str, str]:
     if source == "chat":
         if (isinstance(surface, Mapping) and surface and surface.get("surface") != SMOKE_SURFACE
                 and turn.get("chat_history_source") != GUEST_SOURCE):
-            return {"key": "juniper", "label": "Juniper asked",
+            return {"key": "juniper", "label": "Juniper wrote first",
                     "note": "It began in a turn that answered a message you sent from Hub. That does not mean you asked for this very thing."}
         return {"key": "unknown", "label": "Not known", "note": "It began in a chat turn whose record does not say who sent the message."}
     if source.startswith("curiosity_"):  # a run can take up a question she asked, or be started by hand: the line says neither
@@ -314,20 +314,21 @@ def _seed(rows: list[Mapping[str, Any]], wanted: Iterable[str]) -> Optional[str]
     return next((w for w in wanted if w in held), next((str(r["seed_ref"]) for r in rows), None))
 
 
-def refs_to_read(sightings: Iterable[Mapping[str, Any]]) -> dict[str, set[str]]:
-    """The ids the page must look up, by kind. Links nobody chose never ask for a row."""
-    want: dict[str, set[str]] = defaultdict(set)
+def refs_to_read(sightings: Iterable[Mapping[str, Any]]) -> dict[str, dict[str, None]]:
+    """The ids the page must look up, by kind, in the order of the sightings: newest first, so a limit drops the oldest.
+    Links nobody chose never ask for a row."""
+    want: dict[str, dict[str, None]] = defaultdict(dict)
     for r in sightings:
         if is_blind_row(r):
             continue
         for ref in (r["seed_ref"], *(r.get("path_refs") or ())):
             kind, _, ident = str(ref).partition(":")
             if kind in ("want", "orion_want", "pursuit", "reverie_question"):
-                want[kind].add(ident)
+                want[kind].setdefault(ident)
             elif kind == "wiki" and r["invariant"] == "diachronic_reach" and ref == r["seed_ref"]:
-                want[kind].add(ident)
+                want[kind].setdefault(ident)
             elif kind == "turn" and (r["invariant"] == "unprompted_drilldown" or str(r["seed_ref"]).startswith("wiki:")):
-                want[kind].add(ident)
+                want[kind].setdefault(ident)
     return want
 
 

@@ -5536,7 +5536,7 @@ ended. It opens with what the page is and what Juniper can do there. It replaces
   Orion came back to something an hour or more later; Orion looked at the source. In a group, stories of a day or longer come
   first, then the newest. The page states this rule (`ORDER_RULE`), and the tests hold it.
 - **Routine links.** A sighting with no story goes under "Routine links", folded, one row per link.
-- **Who started it.** "Juniper asked" and "Orion started it" need a turn record that says so. Everything else is "not known", research runs too: some of those take up a question of hers.
+- **Who started it.** "Juniper wrote first" and "Orion started it" need a turn record that says so. Everything else is "not known", research runs too: some of those take up a question of hers.
 - **Definitions** of each group and kind (what it means, why it matters, what it does not prove) are in `GROUPS` and `KINDS`,
   and a new sighting kind without one fails a test.
 - **Ask Orion about this** posts to `/api/emergence/invitations`, as before, with a plain note that can be edited. Orion may decline.

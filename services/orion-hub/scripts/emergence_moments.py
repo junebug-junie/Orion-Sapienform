@@ -33,19 +33,25 @@ def _obj(raw: Any) -> Any:
 
 
 class _Reads:
-    """Row and id limits. ``cut`` turns true when any read hit one, and the page says so."""
+    """Row and id limits. ``cut_by`` names each limit a read hit, and the page says which. Every read is newest first."""
 
     def __init__(self, conn: Any) -> None:
-        self.conn, self.cut = conn, False
+        self.conn, self.cut_by = conn, []
+
+    def _hit(self, limit: int, of: str) -> None:
+        if (told := f"{limit} {of}") not in self.cut_by:
+            self.cut_by.append(told)
 
     def some(self, ids: Iterable[str]) -> list[str]:
-        every = sorted({str(i) for i in ids if i})
-        self.cut = self.cut or len(every) > MAX_IDS
+        every = list(dict.fromkeys(str(i) for i in ids if i))
+        if len(every) > MAX_IDS:
+            self._hit(MAX_IDS, "records of one kind")
         return every[:MAX_IDS]
 
-    async def fetch(self, sql: str, *args: Any, limit: int = MAX_ROWS) -> list[dict[str, Any]]:
+    async def fetch(self, sql: str, *args: Any, limit: int = MAX_ROWS, of: str = "rows for one kind of record") -> list[dict[str, Any]]:
         rows = [dict(r) for r in await self.conn.fetch(f"{sql} LIMIT {limit + 1}", *args)]
-        self.cut = self.cut or len(rows) > limit
+        if len(rows) > limit:
+            self._hit(limit, of)
         return rows[:limit]
 
 
@@ -88,7 +94,7 @@ async def load_moments(conn: Any) -> dict[str, Any]:
     rows = [] if good is None else await reads.fetch(
         "SELECT sighting_id, invariant, domain_kind, seed_ref, path_refs, observed_at, scaffolding_account, surplus_summary, "
         "epistemic_verified FROM emergence_sighting WHERE run_id = $1 ORDER BY observed_at DESC NULLS LAST, sighting_id",
-        good["run_id"], limit=MAX_SIGHTINGS)
+        good["run_id"], limit=MAX_SIGHTINGS, of="links from the check")
     ids = refs_to_read(rows)
 
     pursuits = [dict(r) for r in await conn.fetch(
@@ -134,7 +140,7 @@ async def load_moments(conn: Any) -> dict[str, Any]:
                          pages=pages, hidden=await read_hidden(conn) if ready else ())
     newest = runs[0] if runs else None
     return {
-        **told, "hide_ready": ready, "wiki_readable": wiki_readable, "cut": reads.cut,
+        **told, "hide_ready": ready, "wiki_readable": wiki_readable, "cut_by": reads.cut_by,
         "run": None if good is None else {k: good[k] for k in ("run_id", "window_days", "turn_window_days", "status", "stored_at")},
         # A later check that failed: the stories below are older than they look.
         "newest_failed": None if newest is None or newest is good else {"status": newest["status"], "stored_at": newest["stored_at"]},

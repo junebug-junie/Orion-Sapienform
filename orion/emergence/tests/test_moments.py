@@ -50,7 +50,7 @@ def test_a_want_its_pursuit_its_steps_and_its_turn_are_one_story_told_in_order()
     assert s["trail"][3]["words"] == "wrote ten names" and s["trail"][3]["result"] == "ten names"
     # The house's own act is never told as Orion's.
     assert [i["by"] for i in s["trail"]].count("house") == 1 and s["trail"][5]["by"] == "house"
-    assert s["prompted"]["label"] == "Juniper asked" and s["checked"]["key"] == "yes"
+    assert s["prompted"]["label"] == "Juniper wrote first" and s["checked"]["key"] == "yes"
     assert s["ended"] == "Orion finished it." and s["why_here"] == (
         "Orion said a want, took it up and wrote 1 step in 1 turn, over 2 days. It was also named once by later thoughts or runs, the last one 3 days on.")
     assert s["kinds"] == ["diachronic_reach", "unprompted_drilldown", "topology_divergence"]
@@ -215,7 +215,9 @@ def test_the_hide_table_is_closed_to_orion_like_the_others() -> None:
 def test_only_ids_a_sighting_names_are_read_and_a_blind_row_names_none() -> None:
     ids = refs_to_read([_s("topology_divergence", "prime_thought:x", "chat_turn:c"), _s("diachronic_reach", "want:w", "turn:t"),
                         _s("unprompted_drilldown", "turn:look", "table:x"), _s("topology_divergence", "want:hidden", "curiosity_replica_plan:p")])
-    assert {k: v for k, v in ids.items() if v} == {"want": {"w"}, "turn": {"look"}}
+    assert {k: list(v) for k, v in ids.items() if v} == {"want": ["w"], "turn": ["look"]}
+    # In the order of the sightings, newest first: a limit on ids then drops the oldest, and never by the letters of an id.
+    assert list(refs_to_read([_s("diachronic_reach", f"want:{w}", "turn:t") for w in ("z", "a", "z", "m")])["want"]) == ["z", "a", "m"]
 
 
 def test_every_kind_has_a_plain_title_and_says_what_it_does_not_prove() -> None:

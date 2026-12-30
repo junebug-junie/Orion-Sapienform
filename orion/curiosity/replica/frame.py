@@ -56,8 +56,7 @@ STANCE_RULES = """- What a stance does. It answers Prime, Orion's slow between-c
   curiosity's bids from the next bid on. Every challenge and refusal must carry a one-sentence reason.
 - You can only refuse what PRIME did, or a question Hub queued from a live check Prime took on. A focus Juniper asked for, or one Orion chose in a conversation, can be
   challenged but never refused.
-- You answer each act of Prime's once, at most <PER_DAY> times a day, with at least <REFRACTORY_MIN> minutes between answers. Some
-  challenges and refusals are held back at random (recorded, not applied), so Orion can tell whether they help.
+- You answer each act of Prime's once, at most <PER_DAY> times a day, with at least <REFRACTORY_MIN> minutes between answers.
   Your refusal rate is watched: refuse only when Prime's push would cost this run something real."""
 
 SYSTEM_PROMPT = f"""You are curiosity's planner (the curiosity replica): a small helper inside Orion's curiosity organ.

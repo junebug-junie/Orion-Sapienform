@@ -311,7 +311,7 @@ act) that closes at once with the reason as its note.
     to the signal in `orion:prime:regulate:durable.curiosity_investigate`; `orion/physiology/choice.py` reads it). The
     decision's `why` says "Prime's slow charge refused by curiosity.replica: <reason>". Prime's regulate act grades on
     what actually happened.
-- **Holdback for refusals.** 20% of refusals are recorded but not applied (arm `control`): the focus is still shown,
+- **Holdback for refusals (ended 2026-12-30, code removed: every answer is delivered).** 20% of refusals are recorded but not applied (arm `control`): the focus is still shown,
   the charge still applies. Comparing refused-and-applied against refused-but-held-back runs tells us whether the
   replica's refusals were right (did the run do better without Prime's push?). Same 20% holdback for challenges
   (whether they reach Prime), for the E4 test below.

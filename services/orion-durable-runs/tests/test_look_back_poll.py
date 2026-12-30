@@ -19,7 +19,7 @@ from app.look_back_event import INSERT_SQL
 from app.look_back_poll import LookBackTicker, next_run_id, ticker_or_uncover
 from app.look_back_store import LookBackStore
 from app.reminiscence_poll import window
-from orion.look_back import core, gather as g
+from orion.look_back import core, gather as g, story
 from orion.look_back.tests.fake import NOW, Life, act
 from orion.schemas.look_back_run import LOOK_BACK_WORKFLOW
 
@@ -203,10 +203,40 @@ def test_the_story_lines_are_orions_words_in_the_time_asked_for_and_never_a_decl
     for n, worth in ((1, "PARTLY"), (2, "RATHER NOT SAY")):
         store.save_first(DAY, n, text="first words", model="m")
         core.write_answer(tmp_path, DAY, n, worth=worth, why="It held a little.", changed="x", rests="nothing", differently="Nothing")
-    now = datetime.now(timezone.utc)
-    (line,) = store.story_lines(now - timedelta(hours=1), now + timedelta(hours=1))
+    now, chat = datetime.now(timezone.utc), Life([], rows={story.CHAT_SQL: [{"prompt": "Did it hold?", "response": "x"}]})
+    (line,), left_out = asyncio.run(store.story_lines(chat.fetch, now - timedelta(hours=1), now + timedelta(hours=1)))
     assert "It held a little." in line["text"] and "first words" not in line["text"] and line["ref"].startswith("looked_back:lb:2027-03-20:1:")
-    assert store.story_lines(now + timedelta(hours=1), now + timedelta(hours=2)) == []
+    assert left_out == 0 and asyncio.run(store.story_lines(chat.fetch, now + timedelta(hours=1), now + timedelta(hours=2))) == ([], 0)
+
+
+def test_the_story_route_gives_lines_and_what_was_left_out_and_never_an_empty_list_for_an_unread_chat(tmp_path, monkeypatch):
+    from fastapi import HTTPException
+
+    monkeypatch.setenv("POSTGRES_URI", "postgresql://unused/unused")       # app.main reads it at import
+    from app import look_back_poll, main
+
+    t, *_ = ticker(tmp_path)
+    asyncio.run(t.tick_once())
+    store, said = LookBackStore(tmp_path), "Could you leave the porch lamp on tonight?"
+    for n, why in ((1, "It held a little."), (2, said)):
+        store.save_first(DAY, n, text="first words", model="m")
+        core.write_answer(tmp_path, DAY, n, worth="YES", why=why, changed=said, rests="nothing", differently=said)
+    life = Life([], rows={story.CHAT_SQL: [{"prompt": said, "response": None}]})
+    monkeypatch.setattr(main, "admission", SimpleNamespace(pool=None))
+    monkeypatch.setattr(main, "_settings", SimpleNamespace(look_back_ledger_dir=str(tmp_path)))
+    monkeypatch.setattr(look_back_poll, "reader", lambda pool: life.fetch)
+    now = datetime.now(timezone.utc)
+    ask = lambda: asyncio.run(main.look_back_story((now - timedelta(hours=1)).isoformat(), (now + timedelta(hours=1)).isoformat()))   # noqa: E731
+    got = ask()
+    assert set(got) == {"lines", "left_out"} and got["left_out"] == 1 and "porch" not in json.dumps(got)
+    assert ["It held a little." in x["text"] for x in got["lines"]] == [True]
+    life.rows[story.CHAT_SQL] = PermissionError("denied")
+    with pytest.raises(HTTPException) as err:
+        ask()
+    assert err.value.status_code == 503
+    monkeypatch.setattr(main, "admission", None)
+    with pytest.raises(HTTPException):
+        ask()
 
 
 def test_a_first_answer_is_kept_once(tmp_path):

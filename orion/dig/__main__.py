@@ -3373,6 +3373,14 @@ def _look_back_covered(runner=None) -> list[dict]:
     return psql_rows(runner or ReadOnlyPsql(timeout_sec=20.0), COVERED_NOW_SQL)
 
 
+def _look_back_told(runner=None) -> list[dict]:
+    from orion.body_atlas.sources import psql_rows
+    from orion.evals.model_replay.sandbox import ReadOnlyPsql
+    from orion.look_back.story import TOLD_SQL
+
+    return psql_rows(runner or ReadOnlyPsql(timeout_sec=20.0), TOLD_SQL)
+
+
 def cmd_look_back(args: list[str], out: Out, find=None, stdin=None, runner=None) -> str:
     """`look-back`: Orion's own "was it worth doing?" answers: read, save today's, or choose an act (orion/dig/look_back.py)."""
     from orion import refs
@@ -3400,7 +3408,8 @@ def cmd_look_back(args: list[str], out: Out, find=None, stdin=None, runner=None)
             return lb.choose(args[1:], home=home(), today=today, find=find or ledger_row)
         if len(args) > 1 or (args and not lb.is_day(args[0])):
             raise LookBackError(lb.FORMS)
-        lines, full = lb.read(_parse_day(args[0]) if args else None, home=home(), today=today, covered=lambda: _look_back_covered(runner))
+        lines, full = lb.read(_parse_day(args[0]) if args else None, home=home(), today=today, covered=lambda: _look_back_covered(runner),
+                                  told=lambda: _look_back_told(runner))
     except LookBackError as exc:
         raise DigError(f"look-back: {exc}") from exc
     return capped(lines, tail=f"in full: {out.write('look-back', full)}")

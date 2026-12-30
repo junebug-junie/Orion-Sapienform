@@ -1473,51 +1473,15 @@ def prime_thought(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 | 
 
 REPLICA_ACTORS = ("curiosity.replica", "curiosity.replica.answer")
 REPLICA_STANCES = ("support", "challenge", "refuse")
-# Reply notes written before issue #4882 name the arm: "... : <stance> (<arm>[, delivered])".
-# New notes do not. The strip stays so an old row still loses the arm. test_before holdback:control
-# drops a held-back reply even when the note is clean. A note that still names an arm after the strip
-# is dropped: losing one thought is cheap; one leaked arm unblinds the test.
-# A reply with a null stamp is shown only when the note is that old treated shape. A clean note and a
-# null stamp is the window where a new mind restarted before the writer that stores the arm. Drop it,
-# so restart order cannot show a held-back reply. No deploy timestamp. The arm words stay inside
-# parentheses here: an answer reason is free text and may say "control".
-_REPLY_ARM = re.compile(r" \((?:treated|control)(?:, delivered)?\)")
-_REPLY_CONTROL = re.compile(r" \(control(?:, delivered)?\)")
-_REPLY_LEGACY_TREATED = re.compile(r" \(treated(?:, delivered)?\)")
-# A finished reply names a stance. With no stored arm, that shape is the restart window: treated and
-# control cannot be told apart. A failure, a preemption, and "no answer made" do not name a stance.
-_REPLY_STANCE_ANSWER = re.compile(r"answered Prime's .*: (?:support|challenge|refuse)\b", re.IGNORECASE)
-# Drift guard: if the replica's note wording changes and an arm marker survives the strip, the note is dropped,
-# never shown. Losing one thought is cheap; one leaked arm unblinds the holdback test.
-_ARM_LEFT = re.compile(r"\((?:treated|control)\b|\bholdback\b|\breplica_order\b|\barm\s*[=:]", re.IGNORECASE)
-
-
-def _reply_stamp_shown(row: Row, raw: str) -> bool:
-    """A finished reply is shown only with a stored treated arm, or an old treated sentence.
-
-    Answers are not replies, so they pass. ``holdback:treated`` is the new close. A null stamp plus
-    `` (treated)`` or `` (treated, delivered)`` is a row written before the arm was stored. A null stamp
-    plus a finished stance (``answered Prime's …: support|challenge|refuse``) is the restart window, and
-    is not shown. A failure, a preemption, or "no answer made" drew no arm, so a null stamp still shows."""
-    if not str(row.get("object_ref") or "").startswith("curiosity_replica_reply:"):
-        return True
-    arm = str(row.get("test_before") or "")
-    if arm == "holdback:treated":
-        return True
-    if arm:
-        return False
-    if _REPLY_LEGACY_TREATED.search(raw):
-        return True
-    if _REPLY_CONTROL.search(raw) or _REPLY_STANCE_ANSWER.search(raw):
-        return False
-    return True
+# A note must not name an arm of the three-arm curiosity test (issue #3183). If one ever does, the thought is dropped,
+# never shown: losing one thought is cheap, one leaked arm unblinds the test.
+_ARM_LEFT = re.compile(r"\breplica_order\b|\barm\s*[=:]", re.IGNORECASE)
 
 
 def replica_note_names_arm(row: Row) -> bool:
-    """True when the drift guard drops this row: its note still names an arm after the known strip. The chronicle
+    """True when the drift guard drops this row: its note names an arm. The chronicle
     reader logs each such act once (``temporal_self_replica_arm_guard_drop``), so a count of eaten thoughts exists."""
-    raw = str(row.get("outcome_note") or "")
-    return bool(_ARM_LEFT.search(clip(_REPLY_ARM.sub("", raw))))
+    return bool(_ARM_LEFT.search(clip(str(row.get("outcome_note") or ""))))
 
 
 def replica_thought(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 | None:
@@ -1531,16 +1495,11 @@ def replica_thought(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 
     if row.get("closed_at") is None or row.get("actor") not in REPLICA_ACTORS:
         return None
     obj_ref = str(row.get("object_ref") or "")
-    if obj_ref.startswith("curiosity_replica_plan:") or str(row.get("test_before") or "") == "holdback:control":
-        return None  # a plan names the replica arm (#3183); a held-back answer or reply must not reach Prime
-    raw = str(row.get("outcome_note") or "")
-    if not _reply_stamp_shown(row, raw):
-        return None  # a reply with no stored treated arm, and no old treated sentence, stays out of the now
-    if _REPLY_CONTROL.search(raw):
-        return None  # a reply thought about a held-back answer: its existence and stance would name the control arm
-    note = clip(_REPLY_ARM.sub("", raw))
+    if obj_ref.startswith("curiosity_replica_plan:"):
+        return None  # a plan names the replica arm (#3183)
+    note = clip(str(row.get("outcome_note") or ""))
     if _ARM_LEFT.search(note):
-        return None  # an arm marker the strip did not know: drop the thought rather than unblind the test
+        return None
     if not note.strip():
         return None  # a closed act with no note carries no thought: no empty-shell experience
     head = note.split(":", 1)[0].strip().lower() if ":" in note else ""

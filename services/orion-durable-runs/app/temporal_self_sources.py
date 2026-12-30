@@ -578,48 +578,19 @@ WHERE verb = 'infer' AND actor = 'prime' AND opened_at >= %(lo)s
   AND closed_at >= %(lo)s::timestamptz + interval '3 days' AND closed_at < %(hi)s
 """, slack=timedelta(days=3), optional_table="grammar_acts", surprise_kind_from="grammar_acts"),
     # One curiosity-replica thought (issue #4257): a closed reply thought, or a closed answer to Prime, available at
-    # closed_at. Two blind experiments shape what is read (code review of the branch):
-    #   * plans (curiosity_replica_plan:*) are never read: the replica plans only replica_order runs, so a plan in the
-    #     now would tell Orion which runs drew that arm of the three-arm curiosity test (issue #3183);
-    #   * a held-back answer or reply (test_before 'holdback:control') is never read: it must not reach Prime.
-    #   * a reply (curiosity_replica_reply:*) with a finished stance and an empty stamp is not read: that shape is
-    #     the restart window, where a held-back reply cannot be told from a treated one. An old treated sentence
-    #     (null stamp and ' (treated)' or ' (treated, delivered)') is still read. A failure, a preemption, and
-    #     "no answer made" drew no arm, so an empty stamp still reads.
-    # This query reads the raw table. The postgres role's search_path is "$user", public, so grammar_acts
-    # is public.grammar_acts. The read-role view (orion_scope.grammar_acts, issue #4858) nulls holdback:
-    # on replica rows. coalesce(null, '') would pass the control filter and a held-back row would enter
-    # the now. Do not point this query at that view.
+    # closed_at. Plans (curiosity_replica_plan:*) are never read: the replica plans only replica_order runs, so a plan
+    # in the now would tell Orion which runs drew that arm of the three-arm curiosity test (issue #3183).
+    # This query reads the raw table (the postgres role's search_path is "$user", public). The read-role view
+    # (orion_scope.grammar_acts, issue #4858) nulls the outcome numbers this event carries.
     # Answer horizons are 24 h, so opened_at (the indexed column) is widened by two days.
     SourceQuery("replica_thought", """
 SELECT act_id, actor, verb, object_ref, correlation_id, opened_at, closed_at, outcome_value, outcome_note,
-  surprise_nats, surprise_kind, test_before
+  surprise_nats, surprise_kind
 FROM grammar_acts
 WHERE actor IN ('curiosity.replica', 'curiosity.replica.answer') AND opened_at >= %(lo)s
   AND closed_at >= %(lo)s::timestamptz + interval '2 days' AND closed_at < %(hi)s
   AND object_ref NOT LIKE 'curiosity_replica_plan:%%'
-  AND coalesce(test_before, '') <> 'holdback:control'
-  AND (
-    object_ref NOT LIKE 'curiosity_replica_reply:%%'
-    OR coalesce(test_before, '') = 'holdback:treated'
-    OR (
-      coalesce(test_before, '') = ''
-      AND (
-        outcome_note LIKE '%% (treated)%%'
-        OR outcome_note LIKE '%% (treated, delivered)%%'
-      )
-    )
-    OR (
-      coalesce(test_before, '') = ''
-      AND coalesce(outcome_note, '') NOT LIKE '%% (control%%'
-      AND coalesce(outcome_note, '') NOT LIKE '%%answered Prime''s %%: support%%'
-      AND coalesce(outcome_note, '') NOT LIKE '%%answered Prime''s %%: challenge%%'
-      AND coalesce(outcome_note, '') NOT LIKE '%%answered Prime''s %%: refuse%%'
-    )
-  )
-""", slack=timedelta(days=2), optional_table="grammar_acts", surprise_kind_from="grammar_acts",
-        # test_before is live on grammar_acts (holdback answers write it); a test fixture without it reads NULL.
-        optional_columns=(("grammar_acts", "test_before"),)),
+""", slack=timedelta(days=2), optional_table="grammar_acts", surprise_kind_from="grammar_acts"),
     # One reverie (reveries that ask, Patch 1): one reverie_question row, available at created_at. The question
     # text is the label (orion-thought checked it before writing); seed_material is never read here.
     SourceQuery("reverie_question", """

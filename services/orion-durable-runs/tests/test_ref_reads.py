@@ -82,7 +82,7 @@ def test_the_two_covered_fields_read_the_same_on_every_replica_act(monkeypatch, 
     assert all(r == reads[0] for r in reads)
     assert reads[0]["test_before"] is None
     printed = "\n".join(KINDS["act"].render(reads[0]))
-    assert "not shown here while the curiosity replica test is open" in printed
+    assert "not shown here while the curiosity offer-order test is open" in printed
     assert "why it woke" not in printed  # the fixed sentence never reads as wake data
     assert not any(word in printed for word in ("treated", "control", "holdback", "test_before"))
 
@@ -100,7 +100,7 @@ def test_a_replica_act_reads_the_same_however_it_turned_out(monkeypatch, actor):
     assert all(r == reads[0] for r in reads)
     assert all(reads[0][k] is None for k in keys)
     printed = "\n".join(KINDS["act"].render(reads[0]))
-    assert "outcome None" in printed and "not shown here while the curiosity replica test is open" in printed
+    assert "outcome None" in printed and "not shown here while the curiosity offer-order test is open" in printed
 
 
 def test_a_reply_thought_and_a_hidden_plan_act_share_one_running_average():

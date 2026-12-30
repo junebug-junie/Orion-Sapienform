@@ -7,8 +7,12 @@ The rules, without any I/O. orion-durable-runs draws the list (app/want_menu.py)
 From there it is the take-on every want has: the act gate, one of these runs at a time, the email, the carry turn's words
 (orion/prime/wants.py ``carry_words``). Prime opens no pursuit and writes no want event. Only Orion's turn does either.
 
-**No ranking.** Held wants come first, the one held longest first. The rest are drawn by a hash of the want's id and the day, so each
-comes round and no code says which want is better. The list is the same all day.
+**No ranking.** Held wants come first, the one held longest first. At most five can be held, so at least three places are left for the
+rest. Those sit on a ring in the order they were said, and each day the list starts at another place on it. A want's place never
+moves, so each comes round whatever is said or settled meanwhile: 229 wants in about six weeks with none held, in about five months
+with five held. No code says which want is better. The list is the same all day.
+
+**Once a day.** A want whose take-on is open, or ended less than its wait ago, is not listed (``cooling_goals``, orion/prime/intention.py).
 """
 
 from __future__ import annotations
@@ -26,7 +30,10 @@ from orion.wants.story import as_time, fold_wants, held_wants
 MOVE_KIND = "take_up_want"
 HEADER = "WANTS YOU COULD TAKE UP"
 LIST_PATH = "/wants/to-take-up"
-SHOWN = 6
+SHOWN = 8
+_RING = 2 ** 64
+_WANT_STEP = 11400714819323198485   # the golden ratio of the ring, so the wants lie evenly on it however many there are
+_DAY_STEP = 7640891576956012808     # the square root of 2, less 1: so do the starts of any run of days, and never in step with the wants
 WORDS_SHOWN = 240
 CONCERN_WORDS = 400
 _LONG_AGO = datetime(1970, 1, 1, tzinfo=timezone.utc)
@@ -61,13 +68,21 @@ def _one_line(text: Any) -> str:
     return " ".join(str(text or "").split())
 
 
-def draw(events: Iterable[Mapping[str, Any]], *, busy: Collection[str], day: date, limit: int = SHOWN) -> WantsToTakeUpV1:
-    """``events``: every want event. ``busy``: wants with a live pursuit or an offer of the last day, which reach Prime another way.
+def _place(nth: int, day: date) -> int:
+    """How far along the ring the nth want ever said is from where the day starts."""
+    return (nth * _WANT_STEP - day.toordinal() * _DAY_STEP) % _RING
+
+
+def draw(events: Iterable[Mapping[str, Any]], *, busy: Collection[str], day: date, offers: Iterable[Mapping[str, Any]] = (),
+         limit: int = SHOWN) -> WantsToTakeUpV1:
+    """``events``: every want event. ``offers``: (want_id, offered_at), so a plan that came due no longer counts as waiting. ``busy``: wants with a live pursuit or an offer of the last day, which reach Prime another way.
     A held want that waits for a plan is left out too: Orion said when to come back to it."""
     events = [dict(e) for e in events]
-    held = {w.want_id: w for w in held_wants(events)}
+    held = {w.want_id: w for w in held_wants(events, offers)}
     open_: list[WantToTakeUpV1] = []
-    for w in fold_wants(events):
+    wants = fold_wants(events)
+    nth = {str(w["want_id"]): n for n, w in enumerate(sorted(wants, key=lambda w: (as_time(w["origin"].get("at")) or _LONG_AGO, str(w["want_id"]))))}
+    for w in wants:
         want_id, words = str(w["want_id"]), _one_line(w["current"].get("words"))
         mine = held.get(want_id)
         if w["current"].get("status") != "active" or want_id in busy or not words or not WANT_ID_RE.fullmatch(want_id):
@@ -76,7 +91,7 @@ def draw(events: Iterable[Mapping[str, Any]], *, busy: Collection[str], day: dat
             continue
         open_.append(WantToTakeUpV1(want_id=want_id, words=words, held=mine is not None, said_at=as_time(w["origin"].get("at"))))
     held_first = sorted((w for w in open_ if w.held), key=lambda w: (held[w.want_id].held_at or _LONG_AGO, w.want_id))
-    drawn = sorted((w for w in open_ if not w.held), key=lambda w: hashlib.sha256(f"{day.isoformat()}:{w.want_id}".encode()).hexdigest())
+    drawn = sorted((w for w in open_ if not w.held), key=lambda w: _place(nth[w.want_id], day))
     return WantsToTakeUpV1(wants=[*held_first, *drawn][:limit], open_wants=len(open_))
 
 
@@ -86,14 +101,14 @@ def offer_ref(want_id: str, thought_id: str) -> str:
     return f"{WANT_REF}{want_id}:wantoffer_{hashlib.sha256(f'{MOVE_KIND}:{thought_id}:{want_id}'.encode()).hexdigest()[:12]}"
 
 
-def without_held(listed: WantsToTakeUpV1, refs: Iterable[Optional[str]]) -> list[WantToTakeUpV1]:
-    """Not the wants Prime already has among its concerns or its events."""
-    mine = {want_id_of(r) for r in refs}
+def without_held(listed: WantsToTakeUpV1, refs: Iterable[Optional[str]], goals: Collection[str] = ()) -> list[WantToTakeUpV1]:
+    """Not the wants Prime already has among its concerns or its events, nor those it took on lately (``goals``: want:<id>)."""
+    mine = {want_id_of(r) for r in refs} | {g.removeprefix(WANT_REF) for g in goals}
     return [w for w in listed.wants if w.want_id not in mine]
 
 
-def frame_lines(wants: Sequence[WantToTakeUpV1], open_wants: int, now: datetime) -> Optional[list[str]]:
-    """None: there is none to show, and the section is left out."""
+def frame_lines(wants: Sequence[WantToTakeUpV1], more: int, now: datetime) -> Optional[list[str]]:
+    """``more``: open wants the draw left for another day. None: there is none to show, and the section is left out."""
     if not wants:
         return None
     out = []
@@ -101,13 +116,13 @@ def frame_lines(wants: Sequence[WantToTakeUpV1], open_wants: int, now: datetime)
         said = f", said {max(0, (now - w.said_at).days)} days ago" if w.said_at else ""
         words = w.words if len(w.words) <= WORDS_SHOWN else w.words[:WORDS_SHOWN - 3] + "..."
         out.append(f"- {w.want_id} ({'held' if w.held else 'not held'}{said}): > {words}")
-    if (more := open_wants - len(wants)) > 0:
+    if more > 0:
         out.append(f"- {more} more not shown today. Which are shown is a draw, not a ranking")
     return out
 
 
-def problem(move: TakeUpWantMoveV1, known: Mapping[str, WantToTakeUpV1], *, free_slots: int) -> Optional[str]:
-    """Why this move can not go as it is written, or None."""
+def problem(move: TakeUpWantMoveV1, known: Mapping[str, WantToTakeUpV1], *, free_slots: int, promises_waiting: int = 0) -> Optional[str]:
+    """Why this move can not go as it is written, or None. ``promises_waiting``: promises that wait for a slot. They go first."""
     want_id = move.want_id.strip() if isinstance(move.want_id, str) else ""
     if want_id not in known:
         return f"there is no want {want_id[:40]!r} under {HEADER}" if want_id else "the move names no want"
@@ -115,6 +130,8 @@ def problem(move: TakeUpWantMoveV1, known: Mapping[str, WantToTakeUpV1], *, free
         return "the move does not say why"
     if free_slots < 1:
         return "every slot for a concern is full, and a want you take up needs one. Drop a concern first"
+    if free_slots <= promises_waiting:
+        return "a promise waits for a slot, and it goes before a want you take up"
     return None
 
 

@@ -367,7 +367,7 @@ def _want_check() -> tuple[str, bool, str]:
     lines = [ln for ln in frame.splitlines() if "DECIDE IN THIS THOUGHT" in ln]
     kw = {"events": True, "take_on": True, "evidence_clock": True, "decide_in": rule.words, "to_juniper": True}
     grew = len(system_prompt(None, **kw, wants=shows_want(state, inputs))) - len(system_prompt(None, **kw))
-    ways = ("take it on, now or later", "ask Juniper", "wait: take it on", "let it go with why", "The want stays held")
+    ways = ("take it on, now or later", "ask Juniper", "wait: take it on", "let it go with why", "The want stays as it is")
     ok = (len(lines) == 7 and all(way in ln for ln in lines for way in ways) and len(frame) <= FRAME_CHAR_CAP and 0 < grew <= WANT_RULE_CHAR_CAP
           and not shows_want(PrimeStateV1(), inputs))
     return "wants", ok, f"{len(lines)} of 7 due wants offer the four answers; {len(frame)} chars (cap {FRAME_CHAR_CAP}); the prompt grows by {grew} (cap {WANT_RULE_CHAR_CAP})"

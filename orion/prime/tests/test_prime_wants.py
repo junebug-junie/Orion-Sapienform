@@ -167,7 +167,7 @@ def due_line(c, **kw):
 def test_a_due_want_has_its_four_answers_and_another_concern_keeps_its_three():
     line = due_line(held(), tells_juniper=True)
     places = [line.index(x) for x in ("take it on, now or later", "ask Juniper", "wait: take it on", "let it go with why")]
-    assert places == sorted(places) and "The want stays held" in line and "curiosity" not in line
+    assert places == sorted(places) and "The want stays as it is" in line and "curiosity" not in line
     other = due_line(held(event_ref=LETTER), tells_juniper=True)
     assert "ask curiosity about it" in other and "want" not in other
 
@@ -187,7 +187,7 @@ def test_the_rule_is_shown_only_with_a_want_in_the_frame():
     base = system_prompt(None, **kw)
     said = " ".join(system_prompt(None, **kw, wants=True)[len(base):].split())
     assert system_prompt(None, **kw, wants=True).startswith(base)
-    for words in ("- take it on:", "- ask Juniper:", "- wait:", "- let it go:", "cannot store that plan", "the want stays held", "does not make a want met"):
+    for words in ("- take it on:", "- ask Juniper:", "- wait:", "- let it go:", "cannot store that plan", "the want stays as it is", "does not make a want met"):
         assert words in said
     assert "to_juniper" not in said and '"to_juniper"' in system_prompt(None, **kw, to_juniper=True, wants=True)[len(base):]
     assert system_prompt(None, wants=True) == system_prompt(None)   # no take-on, no such answers
@@ -237,13 +237,13 @@ def test_the_turn_opens_the_want_and_is_asked_what_is_true_at_the_end():
 
 def test_every_command_the_turn_is_given_is_one_dig_want_takes():
     """The words are read by orion/dig/wants.py itself, so a renamed command fails here and not in a turn."""
-    prompt = turn_prompt(ref()).replace("<touch_id>", "wanttouch_0123456789ab")
+    prompt = turn_prompt(ref()).replace("<touch_id>", "wanttouch_0123456789ab").replace("<ref>", "project:town")
     given = [shlex.split(c) for c in re.findall(r"`python -P -m orion\.dig want ([^`]+)`", prompt)]
     read = [parse_want(args) for args in given]
-    assert len(read) == 12 and len({verb for verb, _ in read}) == 10
+    assert len(read) == 14 and len({verb for verb, _ in read}) == 11
     assert {f["about_this"] for verb, f in read if verb == "mark"} == {True, False}
     assert next(f for args, (_, f) in zip(given, read) if args[0] == "try")["expect"] == "<what is expected>"
-    assert all(f["want_id"] == TOWN for verb, f in read if verb != "mark")
+    assert all(f["want_id"] == TOWN for verb, f in read if verb not in ("mark", "refs"))
     assert parse_want(["wait", TOWN, "--until", "juniper-chat", "--because", "w"])[1]["wait_for"] == "juniper_chat"
 
 
@@ -259,7 +259,7 @@ def test_the_turn_is_told_how_a_want_goes_on_and_dig_takes_each_command():
     args = shlex.split(opens.replace("<thing|question|make>", "question"))
     pursue(args, call=call, environ={"ORION_TURN_CORRELATION_ID": "t1"})
     assert asked[0]["want_id"] == TOWN and asked[0]["op"] == "open"
-    assert "never after a person" in prompt and prompt.index("want hold") < prompt.index("orion.dig pursue")
+    assert "never after a person" in prompt and "has to be held for a pursuit" in prompt
 
 
 @pytest.mark.parametrize("other", [LETTER, "want:not-a-want", "prime_concern:x"])

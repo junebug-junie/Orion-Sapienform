@@ -4,7 +4,7 @@ Set ORION_ADMISSION_TEST_DSN to a disposable database (CI provides one)."""
 from __future__ import annotations
 
 import sys
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import httpx
@@ -55,6 +55,17 @@ def test_a_want_that_was_offered_today_or_has_a_live_pursuit_is_left_to_that():
         assert ids(await read_menu(w.pool, w.now)) == [POND]
         await w.sql("UPDATE orion_pursuit SET state = 'let_go', ended_at = state_at")
         assert set(ids(await read_menu(w.pool, w.now + timedelta(days=2)))) == {POND, WALL, TOWN}
+    run(go)
+
+
+def test_a_plan_that_came_due_long_ago_no_longer_hides_a_held_want():
+    async def go(w):
+        await three(w)
+        await w.want("waiting", T, want_id=POND, wait_for="next_touch")
+        assert POND not in ids(await read_menu(w.pool, w.now))
+        await w.sql("INSERT INTO orion_want_offer (offer_id, want_id, reason, offered_at) VALUES ('wantoffer_000000000002', %s, 'plan', now())", POND)
+        assert POND not in ids(await read_menu(w.pool, datetime.now(timezone.utc)))         # offered just now
+        assert POND in ids(await read_menu(w.pool, datetime.now(timezone.utc) + timedelta(days=3)))
     run(go)
 
 

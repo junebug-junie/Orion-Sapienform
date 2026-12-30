@@ -177,7 +177,7 @@ def test_a_story_counts_the_thoughts_that_showed_each_offer_and_never_guesses():
         await thought(w, "late", T + 14 * H, ["want:other"])
         assert "was not recorded then" in await said()                              # its first row is younger than the offer
         await thought(w, "early", T, [])
-        assert "; never shown:" in await said()
+        assert "; in no thought on record:" in await said()
         await thought(w, "blank", T + 15 * H, None)
         await thought(w, "blank-later", T + 60 * H, None)                           # the offer had ended by then
         assert "in no list that was kept, and 1 thought of that day kept none" in await said()

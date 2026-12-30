@@ -3317,7 +3317,7 @@ class PrimeRuntime(DecideSide, GateSide, RunNowSide, LookSide, PursuitSide, Want
         now_ids, stretch_ids = reply.context.get("now_event_ids"), self._stretch_note_ids
         processes_shown = reply.context.get("shown_processes")
         citable = None if now_ids is None and not stretch_ids else list(dict.fromkeys([*(now_ids or ()), *stretch_ids]))
-        asked, (answer, taken_ref, not_taken) = answer.move, self._take_up(answer, thought_id)
+        asked, (answer, taken_ref, not_taken) = answer.move, self._take_up(answer, thought_id, event_ids(inputs))
         take_on_check = self._take_on_check(now) if self._intentions_on() else None
         listed = [*event_ids(inputs), *([taken_ref] if taken_ref else [])]
         applied = apply_answer(self.state, answer, now=now, arc_ids=inputs.arc_ids, focus_pending=focus_pending,
@@ -3349,10 +3349,14 @@ class PrimeRuntime(DecideSide, GateSide, RunNowSide, LookSide, PursuitSide, Want
         held_before, in_view = {c.concern_id: c.text for c in self.state.concerns}, test_in_view(self.state)
         promises = {c.concern_id: c.promise_text for c in (*self.state.concerns, *applied.state.concerns) if c.promise_text}
         self.state = applied.state.model_copy(update={"last_thought_id": thought_id})
-        await self._keep_reading(build_reading(
-            thought_id=thought_id, act_id=act.act_id, at=now, reading=self.state.last_reading, before=held_before,
-            after={c.concern_id: c.text for c in self.state.concerns}, added=applied.added, dropped=applied.dropped,
-            in_view=in_view, promises=promises))
+        async def keep_reading() -> None:
+            await self._keep_reading(build_reading(
+                thought_id=thought_id, act_id=act.act_id, at=now, reading=self.state.last_reading, before=held_before,
+                after={c.concern_id: c.text for c in self.state.concerns}, added=applied.added, dropped=applied.dropped,
+                in_view=in_view, promises=promises))
+        wants_a_want = applied.took_up is not None
+        if not wants_a_want:
+            await keep_reading()
         if self._intentions_on():
             await self._let_go_dropped(answer, now)
             if chore_refusal is not None:
@@ -3429,6 +3433,9 @@ class PrimeRuntime(DecideSide, GateSide, RunNowSide, LookSide, PursuitSide, Want
             await self._gate_answer(words=answer.to_juniper, took_on=took_on and words is not None, moved=applied.move is not None and not_sent is None,
                                     refused_move=answer.move if not_sent and not applied.move_malformed else None, reason=not_sent,
                                     thought_id=thought_id, act=act, now=now)
+        if wants_a_want:        # what was taken up is known only now
+            self._settle_take_up(applied, not_sent)
+            await keep_reading()
         await self._take_on_more(answer, applied, thought_id=thought_id, act=act, now=now)
         if applied.also_taken and self._thought_attention is not None:
             self._thought_attention["did_something"] = True

@@ -140,7 +140,7 @@ def test_an_offer_says_how_often_prime_saw_it_and_an_unread_count_is_not_never(s
     s.life["prime_thought_attention"][0]["event_refs"] = ["want:other"]
     assert "was not recorded then" in line()
     s.life["prime_thought_attention"].append({"thought_at": T - timedelta(days=1), "event_refs": []})
-    assert "; never shown:" in line()
+    assert "; in no thought on record:" in line()
     s.life["prime_thought_attention"][0]["event_refs"] = None
     assert "1 thought of that day kept none" in line() and "never shown" not in line()
     s.denied = {"prime_thought_attention"}

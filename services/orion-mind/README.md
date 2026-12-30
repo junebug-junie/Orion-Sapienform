@@ -463,12 +463,14 @@ Rules: `orion/prime/pursuits.py`. Loop side: `app/prime_pursuit_side.py`. Design
 `PRIME_WANTS_MENU_ENABLED` (default `false`, `true` in `.env_example`). Rules: `orion/prime/wants_menu.py`. Loop side: `app/prime_wants_side.py`. Design: the
 amendment of 2026-12-30 in `docs/superpowers/specs/2026-12-25-orion-pursuit-design.md`. It needs `PRIME_INTENTION_TAKE_ON_ENABLED` and `PRIME_CONCERNS_FROM_EVENT_WANTS`.
 
-- **What Prime reads.** Once a thought, `GET /wants/to-take-up` on orion-durable-runs: at most 6 open wants, held ones first, the rest drawn by a hash of the want's
-  id and the day. It is not a ranking. A want with a live pursuit, one offered in the last day, one that waits for a plan and one Prime already holds are left out.
+- **What Prime reads.** Once a thought, `GET /wants/to-take-up` on orion-durable-runs: at most 8 open wants, held ones first, the rest in the order they
+  were said from another start each day. It is not a ranking. A want with a live pursuit, one offered in the last day, one that waits for a plan, one Prime already
+  holds and one whose take-on just ended (`cooling_goals`) are left out.
 - **The one move**, `take_up_want` `{want_id, why}`, becomes a concern and a take-on of it in the same thought. The act gate, the one-at-a-time rule and the email
-  are the take-on's. With every slot full it is refused, and Prime is told.
+  are the take-on's. With every slot full, or a promise waiting for the free one, it is refused, and Prime is told. When the gate or the
+  act ledger refuses it, no concern stays behind.
 - **Prime opens no pursuit and writes no want.** The turn does, or says no. The thought's note says `took up <want_id>`.
-- **Off:** the prompt and the frame are the same to the letter, and nothing is read. Deploy orion-durable-runs before orion-mind: without its page the section says it could not be read.
+- **Off:** the frame has no such section, the prompt no such move, and nothing is read. Deploy orion-durable-runs before orion-mind: without its page the section says it could not be read.
 
 ### Prime's concerns from funded event wants (2026-11-04, patch 2)
 

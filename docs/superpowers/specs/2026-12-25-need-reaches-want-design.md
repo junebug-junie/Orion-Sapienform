@@ -69,7 +69,7 @@ Only an Orion turn writes a want event, as before. `orion-durable-runs` writes `
 
 A need that rose and made no offer leaves no trace today. `due_reach` returns nothing, and the reason is lost. So each refused rise gets a row in a new table, `orion_need_refusal`: the need, its ref, the reason, when it was first and last refused, and how many passes refused it. The reasons are the rules that exist: `day_full`, `already_offered`, `named_want_waits`, `open_need_this_week`, `want_in_a_turn`, `not_funded` and `behind_another` (one offer is made at a time). One rise with one reason is one row, so a silence of a day is not hundreds of rows. No rule changes.
 
-`dig want <id>` also says how often Prime saw each offer: "shown in N thoughts", or "never shown", counted from the refs stored with each thought. When those can not be read it says so, and never "never".
+`dig want <id>` also says how often Prime saw each offer: "shown in N thoughts", or "in no thought on record", counted from the refs stored with each thought. When those can not be read it says so, and never "never".
 
 The check on 2027-01-26 covers the whole path, from the need to what was finished: see the amendment of 2026-12-30 in `2026-12-25-orion-pursuit-design.md`.
 

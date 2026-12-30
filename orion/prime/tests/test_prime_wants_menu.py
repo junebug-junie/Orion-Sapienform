@@ -36,6 +36,22 @@ def test_held_wants_come_first_and_the_rest_come_round_by_the_day():
     assert {i for got in days for i in ids(got)} == {wid(n) for n in range(40)}     # none is left out for good
 
 
+def test_with_five_held_every_other_want_still_comes_round():
+    events = [*(event(n) for n in range(234)), *(event(n, "held", at=T - timedelta(days=1)) for n in range(5))]
+    seen = [set(ids(wm.draw(events, busy=(), day=DAY + timedelta(days=d)))) for d in range(180)]
+    assert all({wid(n) for n in range(5)} < got and len(got) == 8 for got in seen)
+    assert set().union(*seen) == {wid(n) for n in range(234)}
+    # A want said or settled meanwhile moves the others by its own place only.
+    assert len(set(ids(wm.draw([*events, event(999, at=T)], busy=(), day=DAY))) & seen[0]) >= 7
+
+
+def test_a_held_want_whose_plan_came_due_is_listed_again():
+    events = [event(5), event(5, "held", at=T - timedelta(days=9)),
+              event(5, "waiting", at=T - timedelta(days=8), wait_for="next_touch", supersedes_event_id="e5-held")]
+    assert ids(wm.draw(events, busy=(), day=DAY)) == []
+    assert ids(wm.draw(events, busy=(), day=DAY, offers=[{"want_id": wid(5), "offered_at": T - timedelta(days=5)}])) == [wid(5)]
+
+
 def test_what_is_over_waits_or_comes_another_way_is_not_listed():
     events = [event(1), event(2), event(2, "met", "met"), event(3), event(3, "dropped", "dropped"), event(4), event(5),
               event(5, "held", at=T - timedelta(days=2)), event(5, "waiting", at=T - timedelta(days=1), wait_for="next_touch", supersedes_event_id="e5-held")]
@@ -45,9 +61,9 @@ def test_what_is_over_waits_or_comes_another_way_is_not_listed():
 
 def test_a_long_or_odd_want_stays_one_quoted_line_and_the_rest_are_counted():
     listed = wm.draw([event(n, words="look\nat   this " + "x" * 900) for n in range(9)], busy=(), day=DAY)
-    lines = wm.frame_lines(listed.wants, listed.open_wants, T)
+    lines = wm.frame_lines(listed.wants, listed.open_wants - len(listed.wants), T)
     assert len(lines) == wm.SHOWN + 1 and all("\n" not in line and len(line) < 340 for line in lines)
-    assert ": > look at this" in lines[0] and lines[-1].startswith("- 3 more not shown today")
+    assert ": > look at this" in lines[0] and lines[-1].startswith("- 1 more not shown today")
     assert wm.frame_lines([], 0, T) is None
 
 
@@ -56,6 +72,7 @@ def test_its_concern_has_the_form_every_offer_of_a_want_has():
     assert want_id_of(ref) == wid(1) and goal_ref_of(ref) == f"want:{wid(1)}" and ref != wm.offer_ref(wid(1), "thought-2")
     listed = wm.draw(SAID[:3], busy=(), day=DAY)
     assert wid(1) not in [w.want_id for w in wm.without_held(listed, [ref, None, "turn:x"])]
+    assert wid(1) not in [w.want_id for w in wm.without_held(listed, [], {f"want:{wid(1)}"})]
 
 
 @pytest.mark.parametrize("move,free,says", [
@@ -65,3 +82,6 @@ def test_what_can_not_go_is_said(move, free, says):
     known = {w.want_id: w for w in wm.draw(SAID[:3], busy=(), day=DAY).wants}
     got = wm.problem(wm.TakeUpWantMoveV1(**move), known, free_slots=free)
     assert got is None if says is None else says in got
+    if says is None:        # a promise that waits for a slot goes first, and leaves the next free one
+        move = wm.TakeUpWantMoveV1(**move)
+        assert "a promise waits" in wm.problem(move, known, free_slots=1, promises_waiting=1) and wm.problem(move, known, free_slots=2, promises_waiting=1) is None

@@ -72,7 +72,7 @@ def test_every_reason_has_words():
 
 
 @pytest.mark.parametrize("seen, no_list, before, words", [
-    (1, 0, False, "shown in 1 thought"), (6, 3, True, "shown in 6 thoughts"), (0, 0, False, "never shown"),
+    (1, 0, False, "shown in 1 thought"), (6, 3, True, "shown in 6 thoughts"), (0, 0, False, "in no thought on record"),
     (0, 0, True, "what a thought was shown was not recorded then"), (0, 2, False, "in no list that was kept, and 2 thoughts of that day kept none")])
 def test_never_shown_is_said_only_when_every_list_was_there_to_read(seen, no_list, before, words):
     assert shown_words({"id": "x", "seen": seen, "no_list": no_list, "before_records": before}) == words
@@ -90,7 +90,7 @@ def test_a_story_line_says_how_often_and_a_reader_that_does_not_ask_says_nothing
         return next(x.text for x in fold_story(LIFE, offers=[OFFER], **kw) if x.what == "offered")
 
     assert line() == "to Prime, because something touched it"
-    assert line(shown={OFFER["offer_id"]: "never shown"}).endswith("; never shown") and line(shown={}).endswith(f"; {SHOWN_UNREAD}")
+    assert line(shown={OFFER["offer_id"]: "in no thought on record"}).endswith("; in no thought on record") and line(shown={}).endswith(f"; {SHOWN_UNREAD}")
 
 
 def pursuit(state="finished", opened=4, ended=20):

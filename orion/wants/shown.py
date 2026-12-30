@@ -39,7 +39,7 @@ def shown_words(row: Optional[Mapping[str, Any]]) -> str:
         return "what a thought was shown was not recorded then"
     if no_list:
         return f"in no list that was kept, and {no_list} thought{'' if no_list == 1 else 's'} of that day kept none"
-    return "never shown"
+    return "in no thought on record"        # a thought whose own row was lost can not be counted
 
 
 def shown_by_id(rows: Iterable[Mapping[str, Any]]) -> dict[str, str]:

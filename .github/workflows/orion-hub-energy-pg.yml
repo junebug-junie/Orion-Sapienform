@@ -42,7 +42,10 @@ on:
       - "services/orion-sql-db/manual_migration_emergence_v1.sql"
       - "services/orion-sql-db/manual_migration_emergence_unlock_v1.sql"
       - "services/orion-sql-db/manual_migration_emergence_sighting_path_refs_index.sql"
+      - "services/orion-sql-db/manual_migration_emergence_moment_hidden_v1.sql"
+      - "services/orion-hub/scripts/emergence_moments.py"
       - "orion/emergence/door.py"
+      - "orion/emergence/moments.py"
       - "orion/schemas/emergence.py"
       - ".github/workflows/orion-hub-energy-pg.yml"
   push:
@@ -80,7 +83,10 @@ on:
       - "services/orion-sql-db/manual_migration_emergence_v1.sql"
       - "services/orion-sql-db/manual_migration_emergence_unlock_v1.sql"
       - "services/orion-sql-db/manual_migration_emergence_sighting_path_refs_index.sql"
+      - "services/orion-sql-db/manual_migration_emergence_moment_hidden_v1.sql"
+      - "services/orion-hub/scripts/emergence_moments.py"
       - "orion/emergence/door.py"
+      - "orion/emergence/moments.py"
       - "orion/schemas/emergence.py"
       - ".github/workflows/orion-hub-energy-pg.yml"
 

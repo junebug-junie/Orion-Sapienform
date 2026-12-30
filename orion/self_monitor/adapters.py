@@ -34,6 +34,8 @@ Vocabulary found live (2026-11-03, 7 days), kept here so a reader can check the 
   ``answer_key`` = the bill (``record.py`` counts it once).
 * ``vision_percept_expectation`` (``services/orion-sql-writer/app/vision_rhythm.py``): ``status``
   ``met``/``missed``/``open``/``unscorable``; ``confidence`` stored at emit time.
+* ``street_band_forecast`` (``services/orion-prediction/app/street_bands.py``): the same four words; ``p`` is the
+  stated chance that a kind of thing comes by in a part of the day.
 * ``orion_ask`` camera guesses (``services/orion-sql-writer/app/vision_individuals.py``,
   ``_open_person_confirm_asks`` and ``_open_face_asks``): only two of the camera ask kinds carry a
   guess of Orion's. ``vision_person_confirm`` asks "Is this <name>?" (``source_ref`` =
@@ -405,6 +407,25 @@ def percept_expectation(row: Row) -> Optional[SettledBetV1]:
         outcome="upheld" if status == "met" else "refuted",
         settled_by="world",
         evidence_ref=f"vision_percept_expectation:{row['expectation_id']}",
+    )
+
+
+def street_band(row: Row) -> Optional[SettledBetV1]:
+    scored = _aware(row.get("scored_at"))
+    status = row.get("status")
+    if scored is None or status not in ("met", "missed"):
+        return None
+    return SettledBetV1(
+        bet_id=f"street_band_forecast:{row['forecast_id']}",
+        faculty="vision.street_bands",
+        source="street_band_forecast",
+        made_at=_aware(row["issued_at"]),
+        settled_at=scored,
+        claim_kind="event",
+        stated=_float(row.get("p")),
+        outcome="upheld" if status == "met" else "refuted",
+        settled_by="world",
+        evidence_ref=f"street_band_forecast:{row['forecast_id']}",
     )
 
 

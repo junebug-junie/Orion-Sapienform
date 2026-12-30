@@ -133,6 +133,7 @@ services:
     # grammar_acts is the table in public, read by orion/self_monitor/gate.py. Not the orion_scope view.
     reads:
     - public.grammar_acts
+    - public.street_band_forecast
     - public.vision_percept_expectation
     - public.vision_rollup
     - public.vision_scene_inventory
@@ -459,6 +460,7 @@ services:
     - public.substrate_durable_run_state
     - public.substrate_endogenous_curiosity_candidates
     - public.substrate_field_state
+    - public.street_band_forecast
     - public.vision_events
     - public.vision_handoff
     - public.vision_handoff_street_outbox
@@ -1492,6 +1494,11 @@ services:
       privileges: [INSERT, UPDATE, SELECT]
       ref: services/orion-hub/scripts/emergence_routes.py
       primary_basis: migration REQUIRED-BY
+    # Stories Juniper hid on her /emergence page. Orion may look them up (Juniper, 2026-12-30).
+    - name: public.emergence_moment_hidden
+      privileges: [INSERT, UPDATE, SELECT]
+      ref: services/orion-hub/scripts/emergence_routes.py
+      primary_basis: migration REQUIRED-BY
     - name: public.emergence_unlock
       privileges: [INSERT, UPDATE, SELECT]
       ref: services/orion-hub/scripts/emergence_routes.py
@@ -2056,6 +2063,9 @@ services:
       ref: services/orion-prediction/app/scouts/store.py
     - name: public.self_answer_check_reading
       privileges: [INSERT, SELECT]
+      ref: services/orion-prediction/app/store.py
+    - name: public.street_band_forecast
+      privileges: [INSERT, UPDATE, SELECT]
       ref: services/orion-prediction/app/store.py
   orion-recall:
     writer: true

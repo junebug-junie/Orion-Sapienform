@@ -6,11 +6,9 @@
     python3 scripts/backfill_walkway_grade_nights.py 2026-12-29 --check         # read back entry + act, sends nothing
     python3 scripts/backfill_walkway_grade_nights.py 2026-12-29 --correct       # dry run of a correction beside an entry
 
-Who can run it: anything with psql and ORION_CURIOSITY_PG_DSN (role orion_readonly) for the reads; --write
-also needs ORION_BUS_URL. No docker: reads go over TCP with the same role and the same query guard as
-scripts/orion_sql_read.py, only without its container door. That is not a widened grant: ORION_CURIOSITY_PG_DSN
-connects as the same role ``orion_readonly`` the container door uses (verified live 2026-12-30), and the DSN is
-never printed -- when psql refuses, the run prints psql's words, not the command it ran.
+Who can run it: reads go as role orion_readonly, over TCP when ORION_CURIOSITY_PG_DSN is set, otherwise through
+the container door of scripts/orion_sql_read.py; both use its query guard. --write also needs ORION_BUS_URL. The
+DSN is never printed: when psql refuses, the run prints psql's words, not the command it ran.
 
 The scheduler never reopens a closed night. This builds the night with the real builder and sends the trigger that
 orion-actions already accepts (orion:actions:trigger:journal.v1, already in the bus catalog -- its producer_services
@@ -30,13 +28,13 @@ live first, then the nights.
 - Only nights up to 2026-12-29: a later one also has parts of the day, which this does not read.
 - ``--correct`` writes a second entry about a night in ``CORRECTIONS``, under ``<source_ref>:correction``. It never
   edits the first one, and is refused when there is no first one or a correction already stands. One night then has
-  two entries: ``dig days`` files both under the day they were WRITTEN (created_at), never under the night, and
-  recall sees two separate entries; the night lives only in ``source_ref``, which the code-built title carries.
+  two entries: ``dig days`` files both under the night they are about and says the first one is corrected; recall
+  sees two separate entries.
 - A night that already has an entry is refused. A scheduler-written entry is reported as covered, not as unmarked:
   ``--check`` demands the ``written_late`` marker only on an entry this script wrote (``source_kind=manual``).
   One night per run: while this act's record is failing the self-monitor gate allows one new try per 6 hours, so
   leave the 6 hours before 05:30 UTC to the nightly run. A correction counts as a run too. Run ``--check`` after
-  every --write, and do not run the next night until it shows ``written_late`` on that act.
+  every --write (``--check --correct`` after a correction), and do not run the next night until it shows ``written_late`` on that act.
 - Exit 0 means that night is cleared -- an entry this script wrote plus a closed act whose note carries
   ``written_late``, or a nightly entry that needs nothing. Exit 1 means it is not, and says which in its own word:
   ``MISSING`` (no entry AND no act stand for the night), ``NOT MARKED``, an act still open, a failed compose, or a
@@ -47,7 +45,6 @@ from __future__ import annotations
 
 import argparse
 import asyncio
-import inspect
 import json
 import os
 import re
@@ -62,14 +59,16 @@ from zoneinfo import ZoneInfo
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "services" / "orion-actions"), str(ROOT)]
 
-from app import walkway_forecast as wf  # noqa: E402
+from app import act_emit, walkway_forecast as wf  # noqa: E402
 from orion.journaler import JournalTriggerV1  # noqa: E402
-from scripts.orion_sql_read import check  # noqa: E402
+from orion.journaler.worker import cooldown_key_for_trigger  # noqa: E402
+from scripts.orion_sql_read import argv, check  # noqa: E402
 
 STREAM, TZ = "walkway", ZoneInfo("America/Denver")
 LAST_NIGHT = date(2026, 12, 29)
 # What a stored entry got wrong. Orion asked for this one to be corrected beside it (thread 56a1805d332e, 2026-12-30).
-CORRECTIONS = {date(2026, 12, 29): "It gave 90 as the number confirmed, but 90 was every verdict together."}
+# The quote must stand in the stored entry, or nothing is sent.
+CORRECTIONS = {date(2026, 12, 29): ({"confirmed": 90}, "90 confirmed rows", "but 90 was every verdict together")}
 CHANNEL, KIND = "orion:actions:trigger:journal.v1", "orion.actions.trigger.journal.v1"
 DSN_ENV = "ORION_CURIOSITY_PG_DSN"
 ACT_TABLE = "orion_scope.grammar_acts"  # the act lane this read role can open (checked live 2026-12-30)
@@ -79,23 +78,18 @@ PROBE_FILE = "/app/app/walkway_forecast.py"  # the consumer's own builder: the m
 
 
 def read(query: str) -> list[dict]:
-    """Rows of one read-only query, over TCP as role orion_readonly.
+    """Rows of one read-only query, always as role orion_readonly and behind the one-statement guard (``check``).
 
-    Same role and same one-statement guard (``check``) as scripts/orion_sql_read.py, but no docker: that
-    door's ``argv`` execs into the DB container, and a session denied docker cannot run this tool at all.
-    ``ORION_CURIOSITY_PG_DSN`` connects as orion_readonly; through it journal_entries,
-    vision_percept_expectation and grammar_acts are readable (verified live 2026-12-30)."""
-    dsn = os.environ.get(DSN_ENV, "").strip()
-    if not dsn:
-        raise SystemExit(f"{DSN_ENV} must be set: the read-only Postgres DSN (it connects as orion_readonly)")
+    Over TCP when ``ORION_CURIOSITY_PG_DSN`` is set (a session denied docker), otherwise through the same
+    container door as scripts/orion_sql_read.py (a coding session has no DSN in its shell)."""
     sql = check(f"SELECT coalesce(json_agg(q), '[]') FROM ({query}) q")
+    dsn = os.environ.get(DSN_ENV, "").strip()
+    cmd = ["psql", dsn, "-X", "-q", "-v", "ON_ERROR_STOP=1", "-At", "-c", "SET statement_timeout = '60s'",
+           "-c", "BEGIN READ ONLY", "-c", sql, "-c", "ROLLBACK"] if dsn else argv(sql)
     try:
-        out = subprocess.run(["psql", dsn, "-X", "-q", "-v", "ON_ERROR_STOP=1", "-At",
-                              "-c", "SET statement_timeout = '60s'", "-c", "BEGIN READ ONLY",
-                              "-c", sql, "-c", "ROLLBACK"],
-                             capture_output=True, text=True, timeout=90, check=True).stdout
+        out = subprocess.run(cmd, capture_output=True, text=True, timeout=90, check=True).stdout
     except subprocess.CalledProcessError as exc:
-        # the command line is held back on purpose: it carries the DSN; psql's own words are enough
+        # the command line is held back on purpose: it can carry the DSN; psql's own words are enough
         raise SystemExit(f"psql refused the query: {(exc.stderr or '').strip()[:400]}") from None
     return json.loads(out)
 
@@ -122,6 +116,7 @@ def then_sql(night: date, written_at: str) -> str:
     """How the night stood when its first entry was written."""
     counts = ", ".join(f"count(*) FILTER (WHERE status = '{s}' AND scored_at <= '{_ts(written_at)}') AS {w}"
                        for s, w in wf.VERDICT_BY_STATUS.items())
+    counts += f", count(*) FILTER (WHERE scored_at IS NULL OR scored_at > '{_ts(written_at)}') AS \"not scored yet\""
     return f"SELECT {counts} FROM ({rows_sql(night).replace(wf._EXPECTATION_COLUMNS, 'status, window_start, scored_at', 1)}) n"
 
 
@@ -134,10 +129,9 @@ def _safe(value: str) -> str:
 
 
 def _ts(value: str) -> str:
-    """A timestamp read back from Postgres, checked against its own shape (or SystemExit). ``_safe`` rejects
-    these on purpose: psql prints a created_at as ``2026-12-30 05:31:33.202745+00``, with a space -- every
-    real value in this lane looks like exactly that, and anything else did not come from the lane."""
-    if not re.fullmatch(r"\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}(\.\d{1,6})?([+-]\d{2}(:\d{2})?)?", value):
+    """A timestamp read back from Postgres, checked against its own shape (or SystemExit). ``read`` goes through
+    json_agg, which gives ``2026-12-30T05:31:33.202745+00:00``; a bare psql column has a space instead of the T."""
+    if not re.fullmatch(r"\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}(\.\d{1,6})?([+-]\d{2}(:\d{2})?)?", value):
         raise SystemExit(f"refusing to put {value!r} in a query: not the shape Postgres prints for a timestamp")
     return value
 
@@ -171,7 +165,7 @@ def _fit_to_cap(seed: dict, night: date, cap: int) -> bool:
 
 
 def _entry_sql(ref: str) -> str:
-    return f"SELECT entry_id, created_at, source_kind FROM journal_entries WHERE source_ref = '{_safe(ref)}'"
+    return f"SELECT entry_id, created_at, source_kind, body FROM journal_entries WHERE source_ref = '{_safe(ref)}'"
 
 
 def build_trigger(night: date, rows: list[dict], calibration: list[dict], *, counted_at: datetime,
@@ -179,17 +173,15 @@ def build_trigger(night: date, rows: list[dict], calibration: list[dict], *, cou
     """``corrects``: when the first entry was written, and the night's verdicts at that moment."""
     written_on = counted_at.astimezone(TZ).date()
     parsed = [{**r, **{k: datetime.fromisoformat(r[k]) for k in ("window_start", "window_end") if r.get(k)}} for r in rows]
-    if "as_of" in inspect.signature(wf.build_grade_seed).parameters:  # deployed >= #6078: count only what was scored then
-        seed = wf.build_grade_seed(parsed, calibration, day=night, tz=TZ, as_of=counted_at)
-    else:  # main predates #6078: the four lost nights were all scored long before this runs either way
-        seed = wf.build_grade_seed(parsed, calibration, day=night, tz=TZ)
+    seed = wf.build_grade_seed(parsed, calibration, day=night, tz=TZ, as_of=counted_at)
     if seed is None:
         raise SystemExit(f"{night}: no expectation was stated for this night, so there is nothing to grade")
     if corrects:
         first_at, then = datetime.fromisoformat(corrects[0]).astimezone(TZ), corrects[1]
-        late = (f"This corrects the entry for {night.isoformat()}, written on {first_at:%Y-%m-%d at %H:%M}. {CORRECTIONS[night]} "
+        late = (f"This corrects the entry for {night.isoformat()}, written on {first_at:%Y-%m-%d at %H:%M}. "
+                f"It said '{CORRECTIONS[night][1]}', {CORRECTIONS[night][2]}. "
                 "When it was written: " + ", ".join(f"{n} {w}" for w, n in then.items()) + ".")
-        seed["correction"], seed["totals_when_written"] = True, then
+        seed["correction"], seed["misstated"], seed["totals_when_written"] = True, CORRECTIONS[night][0], then
     else:
         late = (f"This entry is written late, on {written_on.isoformat()}. "
                 f"The entry for {night.isoformat()} failed that night and was never written.")
@@ -197,8 +189,16 @@ def build_trigger(night: date, rows: list[dict], calibration: list[dict], *, cou
              f"no parts-of-the-day block, because no part-of-the-day expectation existed before {LAST_NIGHT.isoformat()}.")
     seed["written_late"] = True
     seed["say_first"] = late
-    seed["lines"] = [late, rules, *seed["lines"]]
-    _fit_to_cap(seed, night, wf.GRADE_SEED_MAX_CHARS)
+    seed["title"] = (f"Walkway grade correction · {night.isoformat()}" if corrects
+                     else f"Walkway grade · {night.isoformat()} (written late)")
+    if corrects:
+        # A correction whose prose is refused falls back to its two exact lines, not to the whole list of the day.
+        seed["lines"] = [late, seed["say_last"]]
+        if _seed_chars(seed) > wf.GRADE_SEED_MAX_CHARS:
+            raise SystemExit(f"{night}: the correction's seed is over {wf.GRADE_SEED_MAX_CHARS} chars, nothing is sent")
+    else:
+        seed["lines"] = [late, rules, *seed["lines"]]
+        _fit_to_cap(seed, night, wf.GRADE_SEED_MAX_CHARS)
     trigger = wf.build_walkway_trigger("walkway_grade", seed, stream_id=STREAM)
     # The entry keeps the trigger's source_kind, and build_walkway_trigger hard-codes "scheduler" — so both
     # copies here restamp it "manual" (a legal JournalSourceKind). That is the structural mark: nightly
@@ -271,8 +271,8 @@ def consumer_may_mark() -> None:
 # Every journal act is actor actions.journal, nightly or hand-run alike, so the only thing separating a
 # backfill act from a nightly one in the record is the marker on its outcome note -- which is why --write
 # never trusts that its send landed, and reads the entry and its act back. The act is matched exactly: by
-# the entry_id in its note once the entry is visible, and until then by the correlation id send() returned
-# -- the consumer stamps the act with str(parent.correlation_id) (services/orion-actions/app/main.py).
+# the entry_id in its note once the entry is visible, and until then by ``act_corr``, the id the consumer
+# derives for its act (not the envelope's own id).
 # "Newest walkway act opened after I sent" is NOT a match: another night's act can open in that window
 # (the nightly job fires at 05:30 UTC), and a wrong match would report someone else's marker as this send's
 # verdict -- in both directions.
@@ -288,6 +288,11 @@ def _act_sql(*, entry_id: str | None = None, corr: str | None = None) -> str:
     return (f"SELECT act_id, outcome_value, coalesce(outcome_note, '') AS outcome_note, opened_at, closed_at "
             f"FROM {ACT_TABLE} WHERE object_ref = 'journal_trigger:walkway_grade' AND {where} "
             "ORDER BY opened_at DESC LIMIT 1")
+
+
+def act_corr(trigger: JournalTriggerV1, sent: str) -> str:
+    """The correlation id on the act of this send: the consumer's own derivation (``_dispatch_journal_attempt``)."""
+    return act_emit.compose_correlation_id(cooldown_key_for_trigger(trigger), sent)
 
 
 # What it means when neither lane holds a trace of a send. All three paths return from ``_dispatch_journal_attempt``
@@ -335,6 +340,8 @@ def _report_entry(night: date, ref: str, entry: dict, act: dict | None) -> int:
         print(f"    MISSING: nothing stands for this night -- no journal_entries row for {ref} and no walkway act "
               "for it. It is not cleared, and the next night must not run until --check shows an entry and its "
               "marked act.")
+        print("    An act that failed before it wrote an entry cannot be found from here: only the --write run that "
+              "sent it knows its id.")
         _no_act_causes()
         return 1
     if not act["closed_at"]:
@@ -353,12 +360,12 @@ def _report_entry(night: date, ref: str, entry: dict, act: dict | None) -> int:
     return 0
 
 
-def check_night(night: date) -> int:
-    """Read back what stands for one night (plain entry and correction), sending nothing."""
+def check_night(night: date, *, correction: bool = False) -> int:
+    """Read back what stands for one night, sending nothing. ``correction``: its correction has to stand too."""
     ref, rc = f"walkway_grade:{STREAM}:{night.isoformat()}", 0
     for candidate in (ref, f"{ref}:correction"):
         entry = read(_entry_sql(candidate))
-        if not entry and candidate.endswith(":correction"):
+        if not entry and candidate != ref and not correction:
             continue
         act = read(_act_sql(entry_id=entry[0]["entry_id"])) if entry else []
         rc = max(rc, _report_entry(night, candidate, entry[0] if entry else {}, act[0] if act else None))
@@ -368,9 +375,8 @@ def check_night(night: date) -> int:
 def verify_write(night: date, ref: str, *, corr: str, wait_sec: int) -> int:
     """After a send: wait for the entry and its act, then report as --check does.
 
-    Matched by the entry_id in the act note once the entry is visible; until then by the correlation id
-    send() returned -- the consumer stamps its act with str(parent.correlation_id), which is the id on the
-    envelope this script itself published. No time window is involved, so a concurrent nightly act cannot
+    Matched by the entry_id in the act note once the entry is visible; until then by ``corr``, from
+    ``act_corr``. No time window is involved, so a concurrent nightly act cannot
     be read as this send's act (or the other way round).
 
     A timeout says which of three states it found -- an act still open, an entry with no act, or MISSING (nothing
@@ -381,7 +387,7 @@ def verify_write(night: date, ref: str, *, corr: str, wait_sec: int) -> int:
     while True:
         entry = read(_entry_sql(ref))
         act = read(_act_sql(entry_id=entry[0]["entry_id"] if entry else None, corr=None if entry else corr))
-        if (entry and act and act[0]["closed_at"]) or (act and str(act[0]["outcome_value"]) != "1"):
+        if act and act[0]["closed_at"] and (entry or str(act[0]["outcome_value"]) != "1"):
             return _report_entry(night, ref, entry[0] if entry else {}, act[0] if act else None)
         if time.monotonic() >= deadline:
             # Three different states, and they get different words: "still not closed" is only true of an act that
@@ -395,7 +401,7 @@ def verify_write(night: date, ref: str, *, corr: str, wait_sec: int) -> int:
                       f"--check {night} before running any other night")
                 return 1
             print(f"  after {wait_sec}s nothing stands for this send: no journal_entries row for {ref}, and no act "
-                  f"carrying the correlation id this script published ({corr}).")
+                  f"carrying the id this send's act would have ({corr}).")
             _no_act_causes()
             print(f"  MISSING: {night} is not cleared -- do not run the next night until --check clears it")
             return 1
@@ -410,8 +416,8 @@ def main() -> int:
     ap.add_argument("--check", action="store_true", help="read back entry + act; sends nothing, needs no bus")
     ap.add_argument("--wait", type=int, default=VERIFY_WAIT_SEC, help="seconds to wait for the act after --write")
     args = ap.parse_args()
-    if args.check and (args.write or args.correct):
-        ap.error("--check sends nothing; run it on its own")
+    if args.check and args.write:
+        ap.error("--check sends nothing; run it without --write")
     if args.write and len(args.nights) != 1:
         ap.error("--write takes exactly one night")
     if args.write and not os.environ.get("ORION_BUS_URL"):
@@ -423,13 +429,16 @@ def main() -> int:
     rc = 0
     for night in args.nights:
         if args.check:
-            rc = max(rc, check_night(night))
+            rc = max(rc, check_night(night, correction=args.correct))
             continue
         ref, corrects = f"walkway_grade:{STREAM}:{night.isoformat()}", None
         have = read(_entry_sql(ref))
         if args.correct:
             if not have:
                 print(f"{night}: no entry to correct")
+                continue
+            if CORRECTIONS[night][1] not in (have[0].get("body") or ""):
+                print(f"{night}: the entry does not say '{CORRECTIONS[night][1]}', so there is nothing to correct")
                 continue
             corrects = (have[0]["created_at"], read(then_sql(night, have[0]["created_at"]))[0])
             ref += ":correction"
@@ -446,6 +455,7 @@ def main() -> int:
                   for v in ("confirmed", "disconfirmed", "unscored")}
         print(f"{night}: {wf.grade_seed_note(trigger)} chars={len(trigger.prompt_seed or '')}/"
               f"{wf.GRADE_SEED_MAX_CHARS} {counts}")
+        print(f"  title: {seed['title']}")
         print(f"  summary: {trigger.summary}")
         for line in seed["lines"]:
             print(f"  {line[:240]}{'...' if len(line) > 240 else ''}")
@@ -455,9 +465,10 @@ def main() -> int:
                   "does not undo it -- that is why the pre-check above must pass first")
             corr = asyncio.run(send(trigger, os.environ["ORION_BUS_URL"]))
             print(f"  sent, correlation {corr}")
-            rc = max(rc, verify_write(night, ref, corr=corr, wait_sec=args.wait))
+            rc = max(rc, verify_write(night, ref, corr=act_corr(trigger, corr), wait_sec=args.wait))
             if rc:
-                print(f"  STOP: {night} is not cleared in the record; do not run the next night until --check clears it")
+                print(f"  STOP: {night} is not cleared in the record; do not run the next night until --check"
+                      f"{' --correct' if args.correct else ''} clears it")
                 return rc
     if not args.write:
         print("dry run: nothing was sent")

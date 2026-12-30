@@ -22,6 +22,8 @@ _EXACT: dict[str, str] = {
     "turn.self.asks_question": "guesses that I'll ask a question",
     "turn.self.fetches_outside": "guesses that I'll look something up outside",
     "vision.percept_expectation": "guesses about what I'll see next",
+    # A counting model states these chances, and the grade asks only if they hold. The row's flat guess is not read here.
+    "vision.street_bands": "counting model's guesses about who comes down the street in each part of the day",
     "vision.person_confirm": "guesses about who a camera saw",
     "vision.person_confirm.camera_prior": "office-camera guesses that it is the usual person",
     "vision.same_person": "guesses that two camera faces are the same person",

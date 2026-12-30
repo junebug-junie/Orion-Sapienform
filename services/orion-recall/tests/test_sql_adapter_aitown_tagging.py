@@ -42,7 +42,8 @@ class _FakeConn:
 
 
 def _fetch_chat_only(monkeypatch, rows):
-    monkeypatch.setattr(sql_adapter, "_connect", lambda: _FakeConn(rows))
+    # The last column is who spoke the row: not recorded here.
+    monkeypatch.setattr(sql_adapter, "_connect", lambda: _FakeConn([(*row, None) for row in rows]))
     return sql_adapter.fetch_sql_fragments(include_chat=True, include_mirrors=False)
 
 

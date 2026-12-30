@@ -5,6 +5,11 @@ from __future__ import annotations
 import re
 from typing import List
 
+try:
+    from .chat_source_tagging import SOMEONE_LABEL, TO_THEM_LABEL
+except ImportError:  # pragma: no cover - test harness path
+    from chat_source_tagging import SOMEONE_LABEL, TO_THEM_LABEL  # type: ignore
+
 _WS = re.compile(r"\s+")
 
 
@@ -36,6 +41,10 @@ def transcript_snippet_user_lean(snippet: str, *, max_user: int = 280) -> str | 
     raw = (snippet or "").strip()
     if not raw:
         return None
+    if raw.startswith(SOMEONE_LABEL):
+        said = " ".join(raw.split()).partition(f" {TO_THEM_LABEL}:")[0]
+        cap = len(SOMEONE_LABEL) + max_user
+        return said if max_user <= 0 or len(said) <= cap else said[: cap - 1].rstrip() + "…"
     if "exactusertext:" not in raw.lower() or "orionresponse:" not in raw.lower():
         return None
     m = _TRANSCRIPT_PAIR_RE.search(" ".join(raw.split()))

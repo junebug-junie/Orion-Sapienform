@@ -84,7 +84,7 @@ orion-mind (the frame, one move, one call after a thought), orion-durable-runs (
 orion/prime, orion/mindloop, orion/wants, orion/pursuit, orion/dig -> 2732 passed, 3 skipped
 services/orion-mind/tests                                          -> 1093 passed
 tests/test_agents_wiki.py, tests/test_d1_swing1_role_sql.py        -> 22 passed
-services/orion-durable-runs/tests (real Postgres)                  -> running when this was opened; the result is added here
+services/orion-durable-runs/tests (real Postgres)                  -> 2730 passed, 3 skipped
 ```
 
 One test follows one id on a real Postgres from a need to a want, a pursuit, its end and the want's answer (`test_need_refusal_postgres.py`). One test compares the prompts of the choosing call with the real charter files and finds nothing of them there (`test_prime_values_loop.py`).
@@ -152,6 +152,6 @@ scripts/safe_docker_build.sh orion-mind up -d --build
 
 ## PR link
 
-Added when it is open.
+https://github.com/junebug-junie/Orion-Sapienform/pull/6079
 
 🤖 Generated with [Claude Code](https://claude.com/claude-code)

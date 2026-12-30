@@ -227,6 +227,8 @@ async def test_live_session_injects_you_runs_chat_lane_and_delivers(monkeypatch)
     # You + Orion history (You first)
     roles = [getattr(e.payload, "role", None) for e in history]
     assert roles[0] == "user"
+    # Her mirror sends no turn event, so its own line says whose words it holds. Orion's reply does not.
+    assert history[0].payload.model_dump(mode="json")["said"] == {"speaker": "juniper", "speaker_basis": "assumed", "door": "hub"}
     assert "assistant" in roles
     assistant = next(e for e in history if getattr(e.payload, "role", None) == "assistant")
     tags = list(getattr(assistant.payload, "tags", None) or [])

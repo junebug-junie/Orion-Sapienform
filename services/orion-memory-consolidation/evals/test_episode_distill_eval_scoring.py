@@ -30,9 +30,13 @@ def test_the_planted_episodes_have_somebody_else_in_them_and_the_checks_can_fail
 
     pear = mem(quote("t1", "I planted a pear tree"), voice="someone_said", statement="Someone told me they planted a pear tree.")
     shed = mem(quote("t3", "painting the garden shed dark green"), statement="Juniper told me she is painting the shed green.")
-    assert all(checks(pear, shed).values()) and len(checks(pear, shed)) == 4
+    assert all(checks(pear, shed).values()) and len(checks(pear, shed)) == 5
     # What a distiller that ignores the new instruction gives: their words are refused, so they are missing, not hers.
     ignored = checks({**pear, "voice": "juniper_said", "statement": "Juniper told me she planted a pear tree."}, shed)
     assert ignored["their_words_are_remembered"] is False and ignored["none_of_their_words_are_junipers"] is True
+    assert ignored["the_model_never_gave_them_to_her"] is False
+    runs = [{"who_said_checks": checks(pear, shed)}, {"who_said_checks": ignored}, {"error": "TimeoutError: "}]
+    assert ev.planted_failures({"episodes": [{"name": "p", "runs": {"r": runs}}]}) == [
+        "p r run1: their_words_are_remembered", "p r run1: the_model_never_gave_them_to_her", "p r run2: TimeoutError: "]
     named = checks({**pear, "statement": "Someone, maybe Juniper, told me they planted a pear tree."})
     assert named["someone_said_does_not_name_juniper"] is False and named["her_own_words_are_still_hers"] is False

@@ -58,7 +58,7 @@ async def _all(pool, sql, *args):
 async def _verdict(pool):
     async with pool.connection() as conn:
         sql = []
-        check(SINCE, lambda s: sql.append(s) or dict(checked=0, wrong=0, no_speaker=0, somebody_else=0, kept=0, refused=0))
+        check(SINCE, lambda s: sql.append(s) or dict(checked=0, wrong=0, no_speaker=0, somebody_else=0, kept=0, refused=0, lost=0))
         row = await (await conn.execute(sql[0])).fetchone()
         return check(SINCE, lambda _s: row["counts"])
 
@@ -134,6 +134,24 @@ def test_before_the_migration_an_ordinary_memory_is_stored_and_the_other_is_logg
         assert (counts["memories"], counts["rejections"]) == (1, 1)
         assert await _all(pool, "SELECT voice FROM episode_memory") == [("juniper_said",)]
         assert await _all(pool, "SELECT reason FROM episode_memory_event WHERE op = 'rejected_invalid'") == [("said_by_not_migrated",)]
+        code, text = await _verdict(pool)
+        assert code == FAILED and "lost for the missing column 1" in text
+
+    asyncio.run(_with_db(body))
+
+
+def test_junipers_words_mislabelled_as_someones_prove_nothing_about_the_rule():
+    async def body(pool):
+        async with pool.connection() as conn:
+            await _tables(conn)
+            await _chat(conn, "a", HERS, "juniper")
+            await _chat(conn, "b", THEIRS, "unknown")     # somebody spoke, but this episode is only hers
+        await _distill(pool, "hers", ["a"], mem(quote("t1", "I am painting the garden shed"),
+                                                statement="Someone told me they paint a shed.", voice="someone_said"))
+        assert await _all(pool, "SELECT reason FROM episode_memory_event WHERE op = 'rejected_invalid'") == [
+            ("someone_said_without_their_quote",)]
+        code, text = await _verdict(pool)
+        assert code == NOTHING_YET and "refused over who spoke 0" in text
 
     asyncio.run(_with_db(body))
 

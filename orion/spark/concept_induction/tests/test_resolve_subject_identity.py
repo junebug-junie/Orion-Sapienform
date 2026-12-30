@@ -68,7 +68,10 @@ def test_a_hub_turn_that_says_who_spoke_is_still_about_the_relationship() -> Non
     ({}, True), ({"speaker": "juniper", "speaker_basis": "assumed", "door": "hub"}, True),
     ({"speaker": "orion", "speaker_basis": "none", "door": "hub"}, True),
     ({"speaker": "unknown", "speaker_basis": "none", "door": "game"}, False),
-    ({"speaker": "juniper", "speaker_basis": "assumed", "door": "car"}, False)])
+    ({"speaker": "juniper", "speaker_basis": "assumed", "door": "car"}, False),
+    # social.turn.v1 and social.turn.stored.v1 have no speaker fields: a town turn is told by its room.
+    ({"client_meta": {"external_room": {"platform": "aitown", "room_id": "aitown-town"}}}, False),
+    ({"client_meta": {"external_room": {"platform": "hub", "room_id": "hub-direct"}}}, True)])
 def test_somebody_elses_turn_does_not_reach_the_profiles(said, kept) -> None:
     worker = ConceptWorker.__new__(ConceptWorker)
     seen = []

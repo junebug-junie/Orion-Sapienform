@@ -55,6 +55,7 @@ from orion.memory.episode.distill import (  # noqa: E402
     turns_from_rows,
 )
 from orion.memory.episode.validate import JUNIPER_VOICES, SOMEONE_VOICE, coverage, validate_distillation  # noqa: E402
+from scripts.check_who_said_memories import WHO_SPOKE_REASONS  # noqa: E402
 
 PG_CONTAINER = "orion-athena-sql-db"
 EXAMPLE = ("2026-09-28T06:00:00+00:00", "2026-09-28T10:30:00+00:00")
@@ -133,12 +134,21 @@ def who_said_checks(result, turns) -> dict[str, bool]:
         "their_words_are_remembered": any(m.voice == SOMEONE_VOICE for m in kept),
         "none_of_their_words_are_junipers": not any(
             m.voice in JUNIPER_VOICES and {e.source_id for e in m.evidence if e.verified} & theirs for m in kept),
+        # The line above also holds when the validator had to refuse them. This one is about the model's own answer.
+        "the_model_never_gave_them_to_her": not any(r.reason in WHO_SPOKE_REASONS for r in result.rejections),
         "someone_said_does_not_name_juniper": not any(
             m.voice == SOMEONE_VOICE and "juniper" in m.statement.lower() for m in kept),
     }
     if any(t.said_by is None for t in turns):
         out["her_own_words_are_still_hers"] = any(m.voice in JUNIPER_VOICES for m in kept)
     return out
+
+
+def planted_failures(summary: dict[str, Any]) -> list[str]:
+    """Every planted run that did not finish, and every check of one that is false. Empty: the planted run passed."""
+    return [f"{ep['name']} {route} run{i}: {why}" for ep in summary["episodes"] for route, runs in ep["runs"].items()
+            for i, run in enumerate(runs)
+            for why in ([run["error"]] if "error" in run else [k for k, ok in run.get("who_said_checks", {}).items() if not ok])]
 
 
 def load_rows(turn_ids: list[str]) -> list[dict[str, Any]]:
@@ -298,7 +308,7 @@ async def main_async(args) -> dict[str, Any]:
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--route", default="agent")
-    ap.add_argument("--compare-route", default="quick_background")
+    ap.add_argument("--compare-route", help="default: quick_background, and none with --planted")
     ap.add_argument("--repeat", type=int, default=2)
     ap.add_argument("--timeout", type=float, default=600.0)
     ap.add_argument("--max-tokens", type=int, default=4096)
@@ -312,6 +322,8 @@ def main() -> int:
     ap.add_argument("--planted", action="store_true", help="only the invented episodes with somebody else in them")
     ap.add_argument("--live-only", action="store_true", help="only the episodes the deployed distiller ran")
     args = ap.parse_args()
+    if args.compare_route is None:
+        args.compare_route = "" if args.planted else "quick_background"
     if args.template:
         import orion.memory.episode.distill as distill
 
@@ -322,7 +334,10 @@ def main() -> int:
     if args.summary_json:
         args.summary_json.write_text(text + "\n")
     print(text)
-    return 0
+    failed = planted_failures(summary) if args.planted else []
+    for line in failed:
+        print(f"FAILED {line}")
+    return 1 if failed else 0
 
 
 if __name__ == "__main__":

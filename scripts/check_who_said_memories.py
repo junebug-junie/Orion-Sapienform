@@ -9,7 +9,8 @@ after --since (give the time the first pull request went live):
   no speaker  chat messages stored without a speaker, whatever their source. Must be 0. A row with no prompt has no words
               to give anybody. Without a speaker a row reads as Juniper's, so this is how a lost one is seen afterwards
   kept        memories stored as "someone said"
-  refused     memories the validator refused because of who spoke
+  refused     memories the validator refused because they gave somebody else's words to Juniper or Orion
+  lost        "someone said" memories thrown away because episode_memory.said_by is missing. Must be 0
 
 While nobody else has spoken, or no memory was kept or refused from their words, there is nothing to judge. That is
 never a pass: "no wrong memory" and "the rule never ran" are two different answers.
@@ -36,9 +37,10 @@ from orion.schemas.said import SPEAKER_ORION, words_are_junipers_sql  # noqa: E4
 
 PASSED, FAILED, NOTHING_YET, UNREADABLE = 0, 1, 2, 3
 _VOICES = ", ".join(f"'{v}'" for v in sorted(JUNIPER_VOICES))
-# The reasons orion/memory/episode/validate.py gives when who spoke is why a memory is refused.
+# The reasons orion/memory/episode/validate.py gives only when somebody else's words are in the memory. Not
+# someone_said_without_their_quote: the distiller can put that label on Juniper's own words, with nobody else there.
 WHO_SPOKE_REASONS = ("quotes_from_two_speakers", "somebody_elses_words_labelled_as_junipers",
-                     "somebody_elses_words_labelled_as_orions", "someone_said_without_their_quote", "said_by_not_migrated")
+                     "somebody_elses_words_labelled_as_orions")
 _REASONS = ", ".join(f"'{r}'" for r in WHO_SPOKE_REASONS)
 _SOMEBODY = f"(c.speaker IS DISTINCT FROM '{SPEAKER_ORION}' AND NOT {words_are_junipers_sql('c')})"
 COUNTS_SQL = f"""
@@ -58,6 +60,8 @@ SELECT json_build_object(
   'kept', (SELECT count(*) FROM episode_memory WHERE voice = '{SOMEONE_VOICE}' AND created_at >= '{{since}}'::timestamptz),
   'refused', (SELECT count(*) FROM episode_memory_event WHERE op = 'rejected_invalid' AND reason IN ({_REASONS})
               AND created_at >= '{{since}}'::timestamptz),
+  'lost', (SELECT count(*) FROM episode_memory_event WHERE op = 'rejected_invalid' AND reason = 'said_by_not_migrated'
+           AND created_at >= '{{since}}'::timestamptz),
   'somebody_else', (SELECT count(*) FROM said c WHERE {_SOMEBODY})) AS counts
 """
 
@@ -65,8 +69,8 @@ SELECT json_build_object(
 def judge(counts: dict[str, int]) -> tuple[int, str]:
     numbers = (f"checked {counts['checked']}, wrong {counts['wrong']}, chat messages with no speaker {counts['no_speaker']}, "
                f"messages from somebody else {counts['somebody_else']}, memories kept as someone said {counts['kept']}, "
-               f"refused over who spoke {counts['refused']}")
-    if counts["wrong"] or counts["no_speaker"]:
+               f"refused over who spoke {counts['refused']}, lost for the missing column {counts['lost']}")
+    if counts["wrong"] or counts["no_speaker"] or counts["lost"]:
         return FAILED, f"FAILED: {numbers}"
     if not counts["somebody_else"]:
         return NOTHING_YET, f"nothing to judge yet, nobody else has spoken: {numbers}"

@@ -1751,6 +1751,7 @@ def _ensure_chat_history_from_message(
     reply_run_id: str | None = None,
     reply_attempt: int | None = None,
     reply_turn_id: str | None = None,
+    said: Any = None,
 ) -> bool:
     """Merge a single chat message into its turn's chat_history_log row.
 
@@ -1799,10 +1800,9 @@ def _ensure_chat_history_from_message(
             values.update(speaker=said.speaker, speaker_basis=said.speaker_basis, door=said.door)
     else:
         return True
-    # Juniper's own mirror, shown in the chat as hers, has no turn event either (Hub collapse_mirror_chat_reply.py).
-    if role == "user" and isinstance(client_meta, dict) and client_meta.get("collapse_mirror_you") is True:
-        said = said_at_door(source=None, prompt=content, client_meta=client_meta)
-        values.update(speaker=said.speaker, speaker_basis=said.speaker_basis, door=said.door)
+    # A failed turn and Juniper's mirror send no turn event, so a person's line says who spoke. A turn event overrides it.
+    if role == "user" and isinstance(said, dict) and said.get("speaker"):
+        values.update({k: said.get(k) for k in ("speaker", "speaker_basis", "door")})
     if session_id:
         values["session_id"] = str(session_id)
     if memory_status:
@@ -2273,6 +2273,7 @@ def _write_row(sql_model_cls, data: dict) -> bool | None:
                         reply_run_id=data.get("reply_run_id"),
                         reply_attempt=data.get("reply_attempt"),
                         reply_turn_id=data.get("reply_turn_id"),
+                        said=data.get("said"),
                     )
                     if not accepted:
                         # The merge below replaces by message id: it would swap the text Juniper saw.

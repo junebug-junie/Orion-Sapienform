@@ -59,10 +59,11 @@ def chat(monkeypatch):
                 "id": cid, "correlation_id": cid, "source": "hub_orion", "prompt": prompt, "response": "hello",
                 "session_id": "s1", "client_meta": client_meta, "turn_origin": "typed", **said})
 
-        def message(self, cid, role, content, client_meta=None):
+        def message(self, cid, role, content, client_meta=None, said=None):
             return worker._write_row(worker.ChatMessageSQL, {
                 "message_id": f"{cid}:{role}", "correlation_id": cid, "session_id": "s1", "role": role,
-                "speaker": "user" if role == "user" else "orion-hub", "content": content, "client_meta": client_meta})
+                "speaker": "user" if role == "user" else "orion-hub", "content": content, "client_meta": client_meta,
+                "said": said})
 
         def row(self, cid, columns, table="chat_history_log"):
             with engine.connect() as conn:
@@ -107,13 +108,24 @@ def test_orions_outreach_has_only_a_message_event_and_still_says_orion(chat):
     assert chat.row("plain", SAID) == (None, None, None)
 
 
-def test_junipers_mirror_has_only_a_message_event_and_still_says_juniper(chat):
+def test_a_line_whose_turn_event_never_comes_still_says_who_spoke(chat):
+    """A turn that failed, and Juniper's mirror, send only the message."""
     chat.migrate()
-    chat.message("mirror", "user", "### Collapse Mirror", {"collapse_mirror_you": True})
-    assert chat.row("mirror", SAID) == tuple(HERS.values())
-    # Any other line of a person's waits for its turn event. If that is lost, the live check counts the row.
-    chat.message("alone", "user", "hi", {"mode": "orion"})
-    assert chat.row("alone", SAID) == (None, None, None)
+    chat.message("failed", "user", "hi", said=HERS)
+    assert chat.row("failed", SAID) == tuple(HERS.values())
+    # An event from an older Hub says nothing: the row stays empty and the live check counts it.
+    chat.message("old", "user", "hi")
+    assert chat.row("old", SAID) == (None, None, None)
+
+
+@pytest.mark.parametrize("turn_first", [True, False])
+def test_the_turn_event_is_right_when_the_message_says_otherwise(chat, turn_first):
+    chat.migrate()
+    guest = {"speaker": "unknown", "speaker_basis": "none", "door": "game"}
+    events = [lambda: chat.turn("c", **guest), lambda: chat.message("c", "user", "hi", said=HERS)]
+    for event in events if turn_first else reversed(events):
+        event()
+    assert chat.row("c", SAID) == tuple(guest.values())
 
 
 def test_a_row_from_before_the_columns_is_junipers(chat):

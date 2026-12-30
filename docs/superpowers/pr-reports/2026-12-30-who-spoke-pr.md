@@ -43,7 +43,8 @@ It closes no ticket.
 - `orion-prediction`'s database login gets read access to `chat_history_log`. It has none today. The pull applies it.
 - The distiller prompt is version 7: it names the speaker of each line.
 - The step that repairs a draft reply no longer runs recall. In December 2026 recall ran on 152 of 347 repairs, and 95 of those were given lines from the AI Town chat table. It is in the approved design. Whether repairs get better without it is not proven.
-- A turn from the AI Town now says that it is not Juniper's. Memory cards and profiles read that event and took a townsperson's words for hers.
+- A turn from the AI Town now says that it is not Juniper's. Memory cards and profiles read that event and took a townsperson's words for hers. Each town turn is also sent a second time, as a social turn without speaker fields; the profiles leave that one out by its room.
+- A person's message now carries its speaker too, not only the turn. A turn that failed never sent the turn event, so its row had no speaker and read as Juniper's.
 - A way "from Juniper" was refused for every turn, because the check read a column the live table does not have. Fixed.
 
 ## Outcome moved
@@ -57,7 +58,7 @@ rows spoken at the car                 0
 rows from a game guest                 0
 ```
 
-After the deploy, `python3 scripts/check_who_said_memories.py --since <time it went live>` counts new memories that break the rule. It must say 0. It also counts memories kept as "someone said", memories refused over who spoke, and chat rows that lost their speaker. While nobody else has spoken, or no memory was kept or refused from their words, it says "nothing to judge yet", which is not a pass.
+After the deploy, `python3 scripts/check_who_said_memories.py --since <time it went live>` counts new memories that break the rule. It must say 0. It also counts memories kept as "someone said", memories refused over who spoke, and chat rows that lost their speaker. It fails when a "someone said" memory was thrown away because the second migration is missing. While nobody else has spoken, or no memory was kept or refused from their words, it says "nothing to judge yet", which is not a pass.
 
 ## Current architecture
 
@@ -84,7 +85,7 @@ After the deploy, `python3 scripts/check_who_said_memories.py --since <time it w
 
 ## Schema / bus / API changes
 
-- Added: `chat_history_log.speaker`, `speaker_basis`, `door`. `episode_memory.said_by`, and the voice `someone_said`. The same three fields, optional, on the chat turn event. `initiated_by = someone_else` on `memory.turn.persisted`.
+- Added: `chat_history_log.speaker`, `speaker_basis`, `door`. `episode_memory.said_by`, and the voice `someone_said`. The same three fields, optional, on the chat turn event, and together as `said` on the chat message event (`ChatHistoryMessageV1`, which ignores fields it does not know, so the order of the deploy does not matter for it). `initiated_by = someone_else` on `memory.turn.persisted`.
 - Removed: none
 - Renamed: none
 - Behavior changed: `orion-cortex-orch` is now declared as a reader of `orion:chat:history:turn`. It already was one.
@@ -116,6 +117,10 @@ After merging main:
   orion-hub, self-now sitting and outreach                                    37 passed
   repo-wide checks                                                            247 passed
   metric lineage and drift, table writers, migrations, host reach, env parity all pass
+After the second review:
+  orion-sql-writer 1705 passed without Postgres; its who-spoke, one-reply and identity files on Postgres 76 passed
+  orion-embodiment 210 passed; orion-memory-consolidation tests and evals 709 passed; orion/memory/episode who-said files 43 passed
+  orion-hub, the two changed files 22 passed; concept_induction 97 passed, 2 failed (test_falkor_materialization.py; same 2 on main)
 The new and changed CI steps were replayed here in fresh environments built from their own install lines: all pass
 Not run whole: orion-cortex-exec and orion-topic-foundry can not be collected on this host, on main either. Their changed files pass alone.
 ```
@@ -123,13 +128,14 @@ Not run whole: orion-cortex-exec and orion-topic-foundry can not be collected on
 ## Evals run
 
 ```text
-run_episode_distill_eval.py --planted --route memory_distill --repeat 3    (prompt version 7, the live distiller's model)
+run_episode_distill_eval.py --planted --route memory_distill --compare-route "" --repeat 3    (prompt version 7, the live distiller's model)
 Three invented episodes: a visitor, a clip at the car, and both speakers in one episode. 9 runs:
   somebody else's words kept as "someone said"     9 of 9
   any of their words in Juniper's voice            0 of 9
   "someone said" names Juniper                     0 of 9
   her own words still hers (the mixed episode)     3 of 3
   memories refused                                 0 of 26
+  the model itself gave their words to her         0 of 9   (added later, scored on the same saved answers)
 Counts: services/orion-memory-consolidation/evals/results/2026-12-30-who-said-planted.json
 Not shown: a real visitor's episode. Nobody has spoken yet.
 ```
@@ -185,6 +191,23 @@ Orion's first review found four more:
 - Finding: the reason given for the repair step was wrong ("all five runs had recall on").
   - Fix: the real count is in the verb file, the design page and here.
   - Evidence: `cognition_traces`, read 2026-12-30
+
+A second review in a subagent, of the commits that answered Orion, found five more:
+
+- Finding: an AI Town turn is sent twice. The second event has no speaker, so it still reached the relationship profile.
+  - Fix: the shared rule tells a town turn by its room, in either event.
+  - Evidence: `test_resolve_subject_identity.py`, `test_worker_conversation_memory.py`
+- Finding: the live check could pass on a refusal that proves nothing: Juniper's own words mislabelled, or a missing column.
+  - Fix: the first is not counted. The second is a failure.
+  - Evidence: `test_who_said_pg.py`
+- Finding: a chat turn that failed left a row without a speaker, and the live check would then fail for good.
+  - Fix: the person's message says who spoke. The turn event still wins when both arrive.
+  - Evidence: `test_chat_speaker_pg.py`, `test_chat_history_speaker.py`, `test_collapse_mirror_chat_reply.py`
+- Finding: the eval command written here also ran a second model route.
+  - Fix: the command is corrected, and `--planted` runs one route unless told otherwise.
+- Finding: one eval check could not fail while the validator worked, and a failed check still exited 0.
+  - Fix: a new check looks at what the model itself proposed, and a planted run that fails exits 1.
+  - Evidence: `test_episode_distill_eval_scoring.py`
 
 After the review, PR #6073 landed on main with three new places in the look-back pages that call a chat row Juniper's. All three use the shared rule now. Rows from a guest and from the car are planted in `test_look_back_sheets_postgres.py`, and the test fails when any of the three loses the rule.
 

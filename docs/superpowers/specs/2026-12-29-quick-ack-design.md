@@ -3,12 +3,12 @@
 - **Date:** 2026-12-29
 - **Status:** design. Juniper drives it, and she approved the build of parts 1 to 4 on 2026-12-29. A material change needs her yes. Views of Orion and of a session are advice to her.
 - **Replaces:** the short reply of `2026-12-25-car-low-latency-chat-design.md` (stance plus reply, Fluid mode, "thin turn"). The chime from that design stays.
-- **Prompts:** `orion/cognition/prompts/quick_ack.j2`, `quick_mutter.j2`. **Juniper reads them before anything goes live.** She approved `quick_mutter.j2` on 2026-12-30, and set the frame of `quick_ack.j2`: "You just received a message, let them know you hear them and are working on a response." The reworded file waits for her eye.
+- **Prompts:** `orion/cognition/prompts/quick_ack.j2`, `quick_mutter.j2`. **Juniper reads them before anything goes live.** She approved `quick_mutter.j2` on 2026-12-30, and set the frame of `quick_ack.j2`: Orion got a message, and lets her know that they hear her and are working on a response. The reworded file waits for her eye.
 - **Privacy:** every example is invented.
 
 ## The intent
 
-Someone deep in a coding session is asked something and says "uh-huh, yeah, just give me a sec". It takes no tools, no memory and no weighing. It can be wrong. Later they turn around properly: "sorry, I wasn't listening, no, I didn't actually do that."
+Someone deep in a coding session is asked something and mumbles that they will be right there. It takes no tools, no memory and no weighing. It can be wrong. Later they turn around properly, and take back what they said without listening.
 
 ## The four parts
 

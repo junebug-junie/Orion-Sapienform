@@ -1,8 +1,8 @@
 # Carry what woke me: attention wins as intentions
 
 Date: 2026-12-20. Status: proposal (docs only). Nothing is built. It gives Orion a new act path, so it needs
-Juniper's yes before any code (CLAUDE.md 0A, proposal mode). Juniper, 2026-12-20: "I'm fine with you writing up a
-design doc and blasting it out to PR review."
+Juniper's yes before any code (CLAUDE.md 0A, proposal mode). Juniper agreed on 2026-12-20 to a design
+doc and a PR review.
 
 ## In plain words
 

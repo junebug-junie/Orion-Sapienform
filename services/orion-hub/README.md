@@ -153,7 +153,7 @@ The home tab shows things in this order:
 1. **Top bar.** Three buttons with counts: attention, notifications, schedules. Each opens a pop-up that holds the full old panel.
 2. **World Pulse ticker.** One line of headlines, with the day the digest was made, and its age once it is over a day and a half old. "Read all" opens a reader with one card per story and a filter per section.
 3. **Inner Sky beside the chat.** In the chat card, action-only buttons sit in the three-dot menu, and Recall, No-write, TTS and Social room fold into one "Turn settings" line. A dot on the three-dot menu means a turn is running and its Cockpit button is inside.
-4. **Eight tiles over one row of cards:** Orion's questions, chores, people, memory pages, projects, work in play, wants, pursuits. "Open larger" gives the row the whole screen.
+4. **Ten tiles over one row of cards:** Orion's questions, chores, people, who was it (the sitting), memory pages, scratch wiki, projects, work in play, wants, pursuits. "Open larger" gives the row the whole screen.
 5. **Orion's Vision,** with walkway stories and walkway history as two tabs of one card.
 
 `hub-home.js` fetches nothing. World Pulse comes from `app.js` (event `orion:world-pulse`), which looks for a newer run every 30 minutes while the page is in view and the reader is closed. Every count is read from what the older modules (`app.js`, `vision-asks.js`, `chores.js`, `people.js`, `memory-pages.js`, `projects.js`, `arcs.js`, `wants.js`, `pursuits.js`) wrote into the page, so those modules still own their lists. A count it cannot read shows as `–`, never as `0`.
@@ -715,46 +715,6 @@ message was stopped or declined: `manual_migration_chat_turn_path_v3.sql`. Apply
 
 Ordinary live chat never touches the table. Submit a message once: a failed claim lets live chat answer, and Hub
 can not know about an earlier submit. Table: `services/orion-sql-db/manual_migration_chat_turn_path_v1.sql`.
-
-### 4.0d The thin turn: Fluid and the car's clock lines (`HUB_THIN_TURN_DESK_ENABLED`, `HUB_THIN_TURN_CAR_ENABLED`)
-
-A short reply in seconds, from Orion, with a real stance and a working no. Both switches ship **false**: in the test of
-2026-12-29 a reply took about 25 s, and half of the short-only turns should have looked something up first
-(`docs/superpowers/specs/2026-12-29-fluid-main-model-test.md`).
-
-**The path** (`orion/hub/thin_turn.py`, one module for both doors). Stance on the `thin_turn` route, which is Orion's main model at chat priority, then one of three:
-
-| Path | When | What she gets |
-|---|---|---|
-| `thin_reply` | Orion proceeds and needs nothing more, or refuses | One or two sentences, shown and spoken |
-| `thin_then_deep` | Orion needs a tool or memory | The short reply now. The unified turn runs behind it, and its reply is a second bubble linked to the first |
-| `escalate` | A look, a move, an attachment, a sensitive turn, a deferred, failed or late stance, or any doubt | The unified turn alone, as in Orion mode |
-
-**Fluid** is in the Mode picker, and on the embodiment page as "Short answer first (Fluid)", only while the desk switch is on.
-With the switch off a turn sent as `fluid` runs as Orion mode. The deeper reply is spoken only if she has sent nothing newer
-and the speaker is free. If Orion's longer answer changes the first, the first bubble says "Orion revised this".
-
-**One slot.** The main model answers one call at a time and never cuts one short. A short turn waits for the call that is running:
-a step of the deeper turn, a thought of Prime's, or background work. Hub marks her short turn at orion-mind (`POST /turns/live`), so
-Prime starts nothing new in front of it. The mark ends with the short path, on every exit; after an escalate it stays 15 s, until the full
-turn has set its own.
-
-**It can not move the car.** The path has no motor and is not in `live_turns`. The deep turn behind a reply is refused
-a move, a roam start and a new aim for a roam too, with that reason. It can stop a roam, and it has every other right of her chat
-turn, such as `dig pursue` (`LiveTurn.deeper_turn`).
-
-**What keeps the deeper reply quiet:** a newer word from her, on any connection, from the moment it arrives. A clip with no words, a
-message she took back before an answer, a guest who is stated as the player at the game page, and a car that reconnects do not count.
-
-**Deploy order:** orion-recall, orion-cortex-exec, orion-thought, orion-harness-governor, orion-memory-consolidation, orion-sql-writer,
-orion-durable-runs and orion-body-runtime (on the Pi: its new talk client also works with an old Hub), then Hub. **Rollback order:**
-Hub first, then the others in reverse. An old cortex-exec behind a new Hub does not
-know the surface `hub_embodiment`, and a Quick or Story turn from that page then loses its time, presence and place. A new page with
-an old Hub is safe: the page sends that surface only when Hub names it in `connection_ready`.
-
-**Stored.** Her message is on the first row only. The deep row has an empty prompt and, in `client_meta`, `turn_depth`,
-`parent_correlation_id` and `revises_parent`. The path and its reason are in the cockpit stage `turn_depth`, with the time to
-the first sound. Log lines start with `thin_turn`. Design: `docs/superpowers/specs/2026-12-25-car-low-latency-chat-design.md`.
 
 ### 4.1 Endogenous outreach — Orion speaks first
 
@@ -2863,7 +2823,7 @@ every clip, and `{"kind": "tts_finished"}` when no more clips will come, also af
 
 - As soon as Hub has the words of a spoken message, it sends one short chime to the surface that heard her: the
   Hub chat, the Embodiment panel, or the car. Her message also gets a small mark, "Hub got your words". It is not a
-  reply, never speech, and not in chat history or in any prompt: nothing speaks as Orion before Orion has read the message.
+  reply, never speech, and not in chat history or in any prompt. The first words come from the quick ack, below.
 - The sound is computed in code when Hub loads, so it plays also when the speech service can not make speech.
 - It plays at once or not at all. A reply that arrives cuts it, and it never waits in the queue. A newer one replaces an older one.
 - What she says at the car runs as Orion's full turn in her open thread, whatever the car's program asks for. Hub
@@ -2871,7 +2831,7 @@ every clip, and `{"kind": "tts_finished"}` when no more clips will come, also af
   remote and the panel's STOP are the fast ones.
 - Clips are written out one at a time on a connection, in the order she spoke. `HUB_STT_TIMEOUT_SEC` counts from a clip's turn.
 - At the car, the quiet clock waits up to `HUB_EXPLORE_TALK_PLAYBACK_REPORT_TIMEOUT_SEC` (300 s) for a playback report after a spoken
-  line, then starts anyway. This holds with every thin switch off too, and is intended: a lost report used to leave it closed.
+  line, then starts anyway. This is intended: a lost report used to leave it closed.
 - Each spoken message leaves one row in `hub_spoken_continuer`. To see how long she waits for a first sound, and why
   a chime stayed silent. Times by the surface's clock and times from the message's arrival are printed apart:
 
@@ -2881,11 +2841,35 @@ every clip, and `{"kind": "tts_finished"}` when no more clips will come, also af
 
   A chime no surface reported on is closed as `no_report` after 2 minutes, when its connection ends, or when Hub starts
   again. It means "nobody knows". The report says when a surface is over its ceiling and the chime should go back off.
-- `POSTGRES_URI=... python3 scripts/analysis/report_lost_thin_records.py` counts answered short turns whose decision, or what
-  was held for them, never reached its table.
-
 - Browser check, in Chromium, Firefox and WebKit: `python services/orion-hub/evals/continuer_browser.py`. Firefox needs
   a sound device; on a server, start PulseAudio with a null sink first.
+
+**The quick ack, the mutters and what she says mid-turn** (`orion/hub/quick_ack.py`, `scripts/interjections.py`,
+`static/js/quick-ack.js`; design `docs/superpowers/specs/2026-12-29-quick-ack-design.md`):
+
+- Every message of hers that Orion's full turn answers gets one line at once from the 9B (route `quick_turn`, verb
+  `quick_ack`). It runs beside the full turn, never in front of it. It has no stance, recall or tools, so it can be wrong,
+  and nothing checks it. The full turn is told what was said and corrects it. No line within 5 s means no ack.
+- The page shows it under her message, marked "on autopilot". It is spoken when she spoke. Hub adds it to no chat
+  history; the saved row carries it in `client_meta.quick_ack` with `autopilot: true`. A reader must not take it for
+  something Orion weighed.
+- While the turn runs, every `HUB_QUICK_MUTTER_EVERY_SEC` one line (verb `quick_mutter`) about the step Orion is on. Only
+  when there are new steps.
+- When the judge says that the reply adds nothing to the ack (`adds_to_first_reply: false`), the page folds it into a small
+  note and does not speak it.
+- A message she sends in the same thread while her turn runs is offered to that turn (`HUB_INTERJECT_ENABLED`). The final
+  frame names the ones Orion read, in `interjections`; those get no turn of their own and end with `answered_in`. Any other
+  runs as its own turn. Both messages are saved in one row, under each other, and as two lines in the message log.
+  A message with pictures, over 8000 characters, from another connection or in another mode waits for its own turn. So does
+  one sent after Orion wrote something unprompted during the turn.
+- When the page drops, Hub takes offered messages back. One it could not take back is reported on reconnect in `maybe_read`
+  of `turns_resumed`: the page says "maybe read", then "answered below" or "not answered" when the turn ends. When Hub had not
+  seen the old connection go (`waiting`), it says "not answered yet": the message can still get its own turn there.
+- Off switches: `HUB_QUICK_ACK_ENABLED` (also ends the mutters) and `HUB_INTERJECT_ENABLED`.
+
+  ```bash
+  docker logs orion-athena-hub 2>&1 | grep -E "quick_line_failed|quick_ack_failed|interject_"
+  ```
 
 ### Runtime activity marquee ("Running right now")
 
@@ -5638,9 +5622,9 @@ Orion's questions about people (`source_kind=person_fact`) appear in "Orion is a
 
 ### The sitting: was it who Orion thinks it was?
 
-`GET /sitting` (linked from this card; `templates/sitting.html`, `static/js/sitting.js`, routes in `scripts/sitting_routes.py`, contract `docs/superpowers/specs/2026-12-24-recognize-anyone-build-contract.md`). Juniper checks past camera visits one card at a time: up to six pictures (the close-up of a face and the whole figure of one crop are one picture), the camera, Denver time, and "Is this X?". Yes / No / Can't tell, after No who it was, one-step undo, keys Y N T U. Every answer is saved as it is given, so a sitting can be left and resumed on another device.
+The "Who was it?" tile on the Hub home. Its card says how many are left to check, and its button opens the pop-up `#hubPopSitting` (`templates/index.html`). `GET /sitting` (`templates/sitting.html`) is the same thing on a page of its own. Both use `static/js/sitting.js` and `static/css/sitting.css`. A closed pop-up answers to no key and keeps the card it was on (routes in `scripts/sitting_routes.py`, contract `docs/superpowers/specs/2026-12-24-recognize-anyone-build-contract.md`). Juniper checks past camera visits one card at a time: up to six pictures (the close-up of a face and the whole figure of one crop are one picture), the camera, Denver time, and "Is this X?". Yes / No / Can't tell, after No who it was, one-step undo, keys Y N T U. Every answer is saved as it is given, so a sitting can be left and resumed on another device. **A card that has an answer keeps it:** a different one is refused with 409 `already_answered` (a double tap, an old tab, two devices), until undo empties the card. The same answer twice is fine. Every refusal is a log line, `sitting_answer_refused ... before= asked= reason=`, never with a name. "Look again" sends `again: true`; that never changes a verdict.
 
-- `GET /api/sitting`: the unfinished sitting's progress, or how many visits a new one would hold. Writes nothing.
+- `GET /api/sitting`: the unfinished sitting's progress, or how many visits a new one would hold, and `last_looked`, when a visit was last decided (so a 0 can be told from a writer that stopped), and always `gate`, how far the names from faces are over all cameras (`checked` of `needed`, `wrong` against `allowed`). It gives up after 20 s as a whole. Writes nothing.
 - `POST /api/sitting/start`: resumes, or picks a new one (with `{sitting_id}` it gives that sitting, finished or not, and never picks): up to 70 visits a clue named (`vision_visit_belief`, at most 10 per person, cameras in turn) and up to 30 random visits today's body rule named. The page is not told which is which. After them come up to 10 "Who is this?" cards (`vision_who_card`): visits no camera could name, either close to somebody (`near_miss`, `best` of 0.35 or more) or seen on other days (`familiar`). They look different, show no name, and never count for or hold back the gate, which reads `vision_belief_check` only.
 - `POST /api/sitting/checks/{check_id}/answer` `{verdict: right|wrong|unsure, who?: {kind: known|other|stranger, person_id?, name?}}` and `.../undo`. "wrong" writes one `vision_name_correction`; a changed or undone answer withdraws it. A typed name that is not in the list makes a `person` row (needs `INSERT` on `person` for `orion_hub`) and is in the correction Orion reads, when the check that keeps private names off GitHub knows every word of it: capitals, and no remark. Anything else stays on her `vision_belief_check` row. A typed name is never logged.
   - A "Who is this?" card takes `{verdict: "who", who}` or `unsure`. No correction is written: no name was said. What Orion is told goes to `vision_who_told` (Juniper's yes of 2026-12-29), one row per answer: `answer` (`named`, `stranger`, `mixed`), `names` (only names Orion may read, by the same rule as a correction) and `other_people` (somebody on the card has no name there). A name Orion may not read is never in that table. Undo or another answer sets `withdrawn_at`; "can't tell" tells nothing; an answer that tells the same as before changes nothing. orion-durable-runs makes one moment of it in Orion's record (`temporal_self_event`, kind `who_told`).

@@ -1,6 +1,7 @@
-"""Eval: what the curiosity replica reads before a plan, built from live inputs captured 2026-11-04.
+"""Eval: what the curiosity replica reads before a plan, built from inputs captured live 2026-11-04.
 
-The fixture is the real live-prior pool (FalkorDB ``orion_worldview``, Hub's own LIVE_PRIORS_CYPHER), 90 days
+The fixture is the prior pool as captured (FalkorDB ``orion_worldview``, Hub's own LIVE_PRIORS_CYPHER), except in the
+rows marked ``redacted``: those use brackets or a placeholder id, so they are not the live rows word for word. It also holds 90 days
 of scored tests (``curiosity_run_outcomes``), Hub's ``/curiosity/api/runs`` (3 days of investigate runs) with
 their scores, Prime's concerns view built from the live ``orion:prime:state`` (the view Prime publishes from
 this patch on), the live regulate hash on curiosity, and the newest chat-history digest's metadata. The
@@ -40,10 +41,16 @@ from orion.curiosity.worldview import WorldviewSnapshot, fresh_priors, select_pr
 from orion.prime.state import PrimeConcernsViewV1
 from orion.schemas.curiosity_replica import MAX_CANDIDATES, CuriosityOfferPickV1, CuriosityOfferPlanRequestV1
 
-FIXTURE = Path(__file__).resolve().parent / "fixtures" / "replica_inputs_live_2026-11-04.json"
+FIXTURE = Path(__file__).resolve().parent / "fixtures" / "replica_inputs_redacted_2026-12-29.json"
 FRAME_TOKEN_CAP = 6000
 SAMPLE, STALE_AFTER, COVERAGE = 8, 3, 2  # Hub's live HUB_CURIOSITY_PRIOR_SAMPLE / _STALE_PRIOR_TESTS / _COVERAGE_SLOTS
 RUN_ID = "eval0replica"
+
+
+def pool_line(rows: list[dict]) -> str:
+    """How many rows are as captured on 2026-11-04. The live graph has moved on since, and nothing here compares with it."""
+    redacted = sum(bool(r.get("redacted")) for r in rows)
+    return f"{len(rows) - redacted} as captured, {redacted} redacted"
 
 
 def run() -> list[tuple[str, bool, str]]:
@@ -62,13 +69,15 @@ def run() -> list[tuple[str, bool, str]]:
                              expected_nats_for=lambda p: model.expected_nats(p.prior_id, valid_confidence(p.confidence)),
                              moves=last_moves(history))
     ids = [c.prior_id for c in cands]
+    redacted = {r["prior_id"] for r in rows if r.get("redacted")}
     stale_ids = sorted({p.prior_id for p in fresh_priors(WorldviewSnapshot(prior_rows=tuple(rows)), stale_after=0)}
                        - {p.prior_id for p in fresh})
     top_unc = [p.prior_id for p in select_priors(rows, sample=UNCERTAIN_N, stale_after=STALE_AFTER,
                                                  rotate_seed=RUN_ID)[0]]
     results.append(("candidates", len(ids) <= MAX_CANDIDATES and len(set(ids)) == len(ids)
                     and not set(ids) & set(stale_ids) and set(top_unc) <= set(ids) and ids[:6] != top_unc[:6],
-                    f"{len(ids)} of {len(fresh)} fresh ({len(rows)} live, {len(stale_ids)} stale); top 30 uncertain in"))
+                    f"{len(ids)} of {len(fresh)} fresh ({pool_line(rows)}, {len(stale_ids)} stale); "
+                    f"{sum(i in redacted for i in ids)} of the {len(ids)} candidates are redacted rows; top 30 uncertain in"))
 
     try:
         req = CuriosityOfferPlanRequestV1(run_id=RUN_ID, correlation_id="c", deadline_at=now + timedelta(seconds=90),

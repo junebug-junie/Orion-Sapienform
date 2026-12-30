@@ -7,7 +7,6 @@ from typing import Any, Dict
 from orion.core.bus.async_service import OrionBusAsync
 from orion.core.bus.bus_schemas import ServiceRef
 from orion.schemas.context_provenance import CONTEXT_PROVENANCE_REGISTRY
-from orion.llm.routes import is_thin_turn_route
 from orion.memory.pages.anchor import CTX_KEY_ANCHOR as CORE_PAGE_ANCHOR_CTX_KEY, anchor_page_from_payload
 from orion.memory.pages.juniper import CTX_KEY_JUNIPER as CORE_PAGE_JUNIPER_CTX_KEY, core_page_from_payload
 from orion.memory.pages.origin import CTX_KEY_ORIGIN as CORE_PAGE_ORIGIN_CTX_KEY
@@ -32,6 +31,7 @@ from orion.self_state.reader import (
 from orion.curiosity.self_showing import SHOWING_CHAT_CONCEPT_ID
 from orion.substrate.relational.adapters.self_definition_ctx import hydrated_definition_stamp
 from orion.curiosity.self_question_pool import is_voice_question
+from orion.curiosity.wonder_shown import POSITIONS_CTX_KEY
 from orion.thought.json_extract import extract_first_json_object_text
 from orion.thought.stance_quality import stance_flag_supplied
 
@@ -387,6 +387,7 @@ def build_grounding_capsule(
         showing_note=showing_note,
         self_body=self_body,
         operational_self=operational_self,
+        positions=list((ctx.get(POSITIONS_CTX_KEY) or {}).get("lines") or []),
         identity_summary=_str_list(ctx.get("orion_identity_summary")),
         relationship_summary=_str_list(ctx.get("juniper_relationship_summary")),
         response_policy_summary=_str_list(ctx.get("response_policy_summary")),
@@ -447,8 +448,7 @@ async def assemble_stance_grounding(
     lived_task = asyncio.create_task(
         run_lived_relevance(
             ctx,
-            # Only the unified turn's motor reads the pick, and a thin stance is waited on for seconds.
-            enabled=bool(getattr(cfg, "lived_relevance_enabled", False)) and not is_thin_turn_route(ctx.get("llm_route")),
+            enabled=bool(getattr(cfg, "lived_relevance_enabled", False)),
             embed_url=str(getattr(cfg, "lived_relevance_embed_url", "") or ""),
             redis=redis,
         )

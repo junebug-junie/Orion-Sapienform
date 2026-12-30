@@ -1995,6 +1995,13 @@ class Settings(BaseSettings):
     # A continuer that could not start within this time of its arrival is dropped. A late one would sound like an answer.
     HUB_CONTINUER_PLAY_WITHIN_SEC: float = Field(default=3.0, gt=0.0, alias="HUB_CONTINUER_PLAY_WITHIN_SEC")
 
+    # One line at once from the small model, before the full turn has read the message (orion/hub/quick_ack.py), and a
+    # mutter about the running step every so many seconds. 0 seconds: no mutters.
+    HUB_QUICK_ACK_ENABLED: bool = Field(default=True, alias="HUB_QUICK_ACK_ENABLED")
+    HUB_QUICK_MUTTER_EVERY_SEC: float = Field(default=60.0, ge=0.0, alias="HUB_QUICK_MUTTER_EVERY_SEC")
+    # A message she sends while her turn runs is offered to that turn (scripts/interjections.py). Off: it waits, as before.
+    HUB_INTERJECT_ENABLED: bool = Field(default=True, alias="HUB_INTERJECT_ENABLED")
+
     # --- Hub Prompt Context (UI-side rolling history) ---
     # Number of *turns* (user+assistant pairs) to include as inline context
     HUB_CONTEXT_TURNS: int = Field(default=12, alias="HUB_CONTEXT_TURNS")
@@ -2275,12 +2282,6 @@ class Settings(BaseSettings):
     # Sensitive turns stay judge-first in the governor regardless.
     # False restores judge-before-display for every turn.
     HUB_UNIFIED_DRAFT_FIRST_ENABLED: bool = Field(default=True, alias="HUB_UNIFIED_DRAFT_FIRST_ENABLED")
-    # The thin turn: Orion answers in seconds first (docs/superpowers/specs/2026-12-25-car-low-latency-chat-design.md).
-    # Both are off: a reply takes about 25 s, and half of the short-only turns should have looked something up first
-    # (docs/superpowers/specs/2026-12-29-fluid-main-model-test.md). A switch goes on when that test and its own surface's
-    # attended check pass. Off: the turn runs as Orion mode.
-    HUB_THIN_TURN_CAR_ENABLED: bool = Field(default=False, alias="HUB_THIN_TURN_CAR_ENABLED")
-    HUB_THIN_TURN_DESK_ENABLED: bool = Field(default=False, alias="HUB_THIN_TURN_DESK_ENABLED")
     ORION_HARNESS_GOVERNOR_ENABLED: bool = Field(default=True, alias="ORION_HARNESS_GOVERNOR_ENABLED")
     # 8300, raised from 2960 on 2026-09-19 alongside the motor's own
     # HARNESS_FCC_TIMEOUT_SEC 2400 -> 7200. Finalize is now substrate 5 +
@@ -2391,6 +2392,10 @@ class Settings(BaseSettings):
     CHANNEL_HARNESS_RUN_CANCEL: str = Field(
         default="orion:harness:run:cancel",
         alias="CHANNEL_HARNESS_RUN_CANCEL",
+    )
+    CHANNEL_HARNESS_RUN_INTERJECT: str = Field(
+        default="orion:harness:run:interject",
+        alias="CHANNEL_HARNESS_RUN_INTERJECT",
     )
     CHANNEL_HARNESS_RUN_DRAFT_PREVIEW: str = Field(
         default="orion:harness:run:draft_preview",

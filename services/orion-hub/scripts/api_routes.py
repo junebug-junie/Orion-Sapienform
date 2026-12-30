@@ -3241,9 +3241,6 @@ async def handle_chat_request(
     # through the plain cortex_client.chat() path below instead (a
     # different, untested behavior change, not the FCC fix this PR claims)
     # -- caught before merge, fixed here to match.
-    if str(payload.get("mode") or "").strip().lower() == "fluid":
-        # Fluid needs the socket: a second reply comes later. Over HTTP it is Orion mode.
-        payload = {**payload, "mode": "orion"}
     _chat_mode = str(payload.get("mode") or "").strip().lower()
     if _chat_mode in ("orion", "agent"):
         from .pr_review_claim_chat import handle_pr_review_claim_chat

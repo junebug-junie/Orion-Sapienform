@@ -1,19 +1,37 @@
 """dig wonder: read pages, take one back (`withdraw`), close a thread (`close`).
 
 Design: docs/superpowers/specs/2026-12-25-orion-wonders-design.md (section 9).
-Positions, meetings, and turn words stay closed to Orion until test 2 is read.
+Positions stay closed to Orion until test 2 is read (POSITIONS_OPEN in orion/curiosity/wonder_mine.py). Then the ones that
+are *mine* are shown, never half of one. Meetings and turn words are never printed here.
 """
 from __future__ import annotations
 
+import csv
+import io
 import json
 import os
 import urllib.error
 import urllib.request
+from datetime import datetime
 from typing import Any, Callable, Mapping, Optional
+
+from orion.curiosity.wonder_mine import MEETINGS_SQL, STANDS_SQL, Mine, mine_from_rows
+from orion.curiosity.wonder_shown import position_line
 
 DEFAULT_HUB_URL = "http://host.docker.internal:8080"
 HUB_URL_ENV = "ORION_DIG_HUB_URL"
 TURN_ID_ENV = "ORION_TURN_CORRELATION_ID"
+
+# What the line's state means, for the states that keep every sitting from starting.
+_REFUSED = {"governor_lacks_wonder_binding": "at that check no sitting could start: the harness governor did not answer, or is older than Hub needs",
+            "dispatch_failed": "at that check a sitting was asked for, and the durable-runs service did not take it"}
+# A sitting that ended with a page, a position, "not yet" or a no has finished. One that never got the GPU or broke has not.
+WEEK_SQL = """
+SELECT count(*) AS asked, count(*) FILTER (WHERE started_at IS NOT NULL) AS started,
+       count(*) FILTER (WHERE outcome IN ('page', 'stand', 'not_yet', 'declined')) AS finished,
+       (SELECT max(queued_at) FROM wonder_sitting) AS last_asked
+FROM wonder_sitting WHERE queued_at > now() - interval '7 days'
+"""
 
 PostFn = Callable[[str, Mapping[str, Any]], tuple[int, dict[str, Any]]]
 
@@ -45,6 +63,14 @@ def _format_unreadable(raw: Any) -> str:
     return " ".join(parts)
 
 
+def week_line(week: Optional[Mapping[str, Any]]) -> str:
+    """How many sittings finish, so "none could start" never looks like "none were due"."""
+    if week is None:
+        return "sittings in the last 7 days: could not be read"
+    return (f"sittings in the last 7 days: {week['finished']} finished ({int(week['finished']) / 7:.1f} a day), {week['started']} started, "
+            f"{week['asked']} asked for; the last was asked for {week['last_asked'] or 'never'}")
+
+
 def render(
     pages: list[dict[str, Any]],
     line: dict[str, Any] | None,
@@ -54,6 +80,8 @@ def render(
     state = (line or {}).get("state") or "off"
     at = (line or {}).get("at") or ""
     lines = [f"wonder line: {state} {at}".strip()]
+    if state in _REFUSED:
+        lines.append(_REFUSED[state])
     if sittings:
         receipt_lines: list[str] = []
         for s in sittings[:10]:
@@ -74,6 +102,35 @@ def render(
         lines.append(f"{p.get('created_at')} {p.get('thread_id')} [{pid}]{withdrawn}")
         lines.append(str(p.get("words") or "")[:400])
     return "\n".join(lines)
+
+
+def read_positions(runner: Any, *, now: datetime) -> tuple[Optional[list[Mine]], str]:
+    """(the positions that are *mine*, "") or (None, why they could not be read)."""
+    read = []
+    for sql in (STANDS_SQL, MEETINGS_SQL):
+        out, err, code = runner.run_csv(sql, ["--csv"])
+        if code != 0:
+            return None, " ".join((err or out or "no reason given").split())[:200]
+        read.append(list(csv.DictReader(io.StringIO(out))))
+    stands = [{**r, "created_at": datetime.fromisoformat(r["created_at"])} for r in read[0]]
+    meetings = [{**r, "second_reading": r["second_reading"] or None,
+                 "occurred_at": datetime.fromisoformat(r["occurred_at"]) if r["occurred_at"] else None} for r in read[1]]
+    return mine_from_rows(stands, meetings, now=now), ""
+
+
+def position_lines(mine: Optional[list[Mine]], why: str, *, room: Optional[int] = None) -> list[str]:
+    """All of them. With ``room`` (the screen), only those that fit whole, and how many are in the file alone."""
+    if mine is None:
+        return [f"positions you hold as yours: could not be read ({why})"]
+    if not mine:
+        return ["positions you hold as yours: none yet"]
+    out, used = ["positions you hold as yours:"], 0
+    for line in map(position_line, mine):
+        if room is None or used + len(line) <= room:
+            out.append(line)
+            used += len(line)
+    left = len(mine) + 1 - len(out)
+    return out + ([f"({left} more did not fit here. The file below holds them whole.)"] if left else [])
 
 
 def _default_post(url: str, body: Mapping[str, Any]) -> tuple[int, dict[str, Any]]:

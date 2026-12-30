@@ -13,6 +13,7 @@ import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
+import yaml
 from sqlalchemy import create_engine, inspect
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import sessionmaker
@@ -35,6 +36,7 @@ from app.settings import DEFAULT_ROUTE_MAP, Settings  # noqa: E402
 
 MIGRATION = REPO_ROOT / "services/orion-sql-db/manual_migration_bus_traffic_rollup_5m_v1.sql"
 TRACT_MIGRATION = REPO_ROOT / "services/orion-sql-db/manual_migration_mind_atlas_tract_v1.sql"
+DROPS_MIGRATION = REPO_ROOT / "services/orion-sql-db/manual_migration_bus_traffic_rollup_5m_writes_dropped_v1.sql"
 START = datetime(2026, 11, 13, 2, 15, tzinfo=timezone.utc)
 END = datetime(2026, 11, 13, 2, 20, tzinfo=timezone.utc)
 
@@ -98,14 +100,50 @@ def test_migration_declares_the_same_columns_and_header() -> None:
     assert text.splitlines()[0] == "-- ORION-MIGRATION-REQUIRED-BY: orion-sql-writer"
     body = re.search(r"CREATE TABLE IF NOT EXISTS bus_traffic_rollup_5m \((.*?)\);", text, re.S).group(1)
     cols = {ln.split()[0] for ln in body.strip().splitlines() if ln.strip()}
-    alter = TRACT_MIGRATION.read_text()
-    assert alter.splitlines()[0] == "-- ORION-MIGRATION-REQUIRED-BY: orion-sql-writer"
+    alters = [TRACT_MIGRATION.read_text(), DROPS_MIGRATION.read_text()]
+    assert {a.splitlines()[0] for a in alters} == {"-- ORION-MIGRATION-REQUIRED-BY: orion-sql-writer"}
+    alter = "\n".join(alters)
     added = set(re.findall(r"ADD COLUMN IF NOT EXISTS (\w+)", alter))
     # The original CREATE does not change a live table. The new columns live
     # in the later ALTER file. Together they match the model.
     assert cols | added == set(BUS_TRAFFIC_ROLLUP_SQL_COLUMNS)
     assert "DO $$" not in text and "GRANT" not in text.upper()
     assert "DO $$" not in alter and "GRANT" not in alter.upper()
+
+
+def test_a_rollup_the_old_mirror_sends_is_still_stored_and_the_new_count_is_kept(monkeypatch) -> None:
+    """The deploy order is column, sql-writer, mirror: in between, the old mirror sends no writes_dropped."""
+    import app.worker as worker
+
+    engine = create_engine("sqlite://")
+    BusTrafficRollupSQL.__table__.create(bind=engine)
+    Session = sessionmaker(bind=engine)
+    monkeypatch.setattr(worker, "get_session", lambda: Session())
+    monkeypatch.setattr(worker, "remove_session", lambda: None, raising=False)
+    old = _rollup().model_dump(mode="json")
+    del old["writes_dropped"]
+    new = _rollup(rollup_id="athena:new", writes_dropped=7).model_dump(mode="json")
+    for wire in (old, new):
+        worker._write_row(BusTrafficRollupSQL, BusTrafficRollupV1.model_validate(wire).model_dump())
+    sess = Session()
+    try:
+        rows = {r.rollup_id: r.writes_dropped for r in sess.query(BusTrafficRollupSQL)}
+    finally:
+        sess.close()
+    assert rows == {old["rollup_id"]: 0, "athena:new": 7}
+
+
+def test_the_writer_starts_before_the_mirror() -> None:
+    """An old writer refuses a row with a field it does not know and it never reaches the table."""
+    paths = yaml.safe_load((REPO_ROOT / "scripts/service_rebuild_paths.yaml").read_text())
+    assert "orion-bus-mirror" in paths["start_before"]["orion-sql-writer"]
+
+
+def test_the_pull_can_apply_the_new_column_by_itself() -> None:
+    from orion import sql_migration_drift as drift
+
+    assert drift.auto_apply_refusals(DROPS_MIGRATION.read_text(), None) == []
+    assert drift.auto_apply_refusals("GRANT SELECT ON bus_traffic_rollup_5m TO x;", None)  # the check can say no
 
 
 def test_row_dict_passes_through() -> None:

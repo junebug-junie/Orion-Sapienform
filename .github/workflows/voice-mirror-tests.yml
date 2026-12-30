@@ -30,6 +30,10 @@ on:
       - "services/orion-cortex-exec/app/settings.py"
       - "services/orion-cortex-exec/app/chat_stance.py"
       - "services/orion-cortex-exec/tests/test_voice_note_render.py"
+      - "services/orion-cortex-exec/tests/test_positions_reach_motor_prompt.py"
+      - "orion/curiosity/wonder_mine.py"
+      - "orion/curiosity/wonder_shown.py"
+      - "orion/schemas/thought.py"
       - "services/orion-cortex-exec/tests/test_core_page_grounding.py"
       - "services/orion-hub/scripts/voice_readout.py"
       - "services/orion-hub/scripts/curiosity_investigation.py"
@@ -130,4 +134,4 @@ jobs:
         run: PYTHONPATH=${{ github.workspace }} python -m pytest -q -p no:cacheprovider orion/substrate/tests/test_felt_state_voice_note_lane.py orion/hub/tests/test_cockpit_motor_boot_voice_note.py
       - name: Real-path render, flag, lane, cut; lived lines still render (#4138)
         working-directory: services/orion-cortex-exec
-        run: PYTHONPATH=${{ github.workspace }}/services/orion-cortex-exec:${{ github.workspace }} python -m pytest -q -p no:cacheprovider tests/test_voice_note_render.py tests/test_lived_answers_reach_motor_prompt.py tests/test_core_page_grounding.py
+        run: PYTHONPATH=${{ github.workspace }}/services/orion-cortex-exec:${{ github.workspace }} python -m pytest -q -p no:cacheprovider tests/test_voice_note_render.py tests/test_lived_answers_reach_motor_prompt.py tests/test_positions_reach_motor_prompt.py tests/test_core_page_grounding.py

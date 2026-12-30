@@ -172,6 +172,11 @@
             "type": "command",
             "command": "python3 \"$CLAUDE_PROJECT_DIR/scripts/hooks/pull_request_brief_gate.py\"",
             "timeout": 15
+          },
+          {
+            "type": "command",
+            "command": "python3 \"$CLAUDE_PROJECT_DIR/scripts/hooks/public_text_gate.py\"",
+            "timeout": 150
           }
         ]
       },

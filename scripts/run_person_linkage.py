@@ -82,7 +82,7 @@ class Graph:
 def collapse_same_question(decisions: list) -> list:
     """Review cards that ask the same question become one card: same anchor and
     same folded candidate label (a graph node and a mention cluster both reading
-    "juniper feld"; a "Zed" split card and the "zed" node merge that depends on
+    "juniper quill"; a "Zed" split card and the "zed" node merge that depends on
     it). The kept card (a split card first, then a graph node) lists the others,
     and an exported answer applies to all of them."""
     review = [d for d in decisions if d.group == "needs_your_call"]

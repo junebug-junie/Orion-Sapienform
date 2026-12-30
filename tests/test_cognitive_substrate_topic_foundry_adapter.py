@@ -251,12 +251,12 @@ def test_mention_edge_produces_entity_node_and_associated_with_edge() -> None:
         run_id="run-1",
         topics=_topics(),
         keywords_by_topic=_keywords_by_topic(),
-        mention_edges=[{"segment_id": "seg-a", "object": "Juniper Feld", "confidence": 0.6}],
+        mention_edges=[{"segment_id": "seg-a", "object": "Juniper Quill", "confidence": 0.6}],
         segment_topic_id_map={"seg-a": 0},
     )
     entity_nodes = [n for n in out.nodes if n.node_kind == "entity"]
     assert len(entity_nodes) == 1
-    assert entity_nodes[0].label == "Juniper Feld"
+    assert entity_nodes[0].label == "Juniper Quill"
 
     mention_edges = [e for e in out.edges if e.predicate == "associated_with"]
     assert len(mention_edges) == 1
@@ -272,8 +272,8 @@ def test_mention_edge_deduplicates_entity_by_normalized_label() -> None:
         topics=_topics(),
         keywords_by_topic=_keywords_by_topic(),
         mention_edges=[
-            {"segment_id": "seg-a", "object": "Juniper Feld", "confidence": 0.6},
-            {"segment_id": "seg-a", "object": "  juniper feld  ", "confidence": 0.9},
+            {"segment_id": "seg-a", "object": "Juniper Quill", "confidence": 0.6},
+            {"segment_id": "seg-a", "object": "  juniper quill  ", "confidence": 0.9},
         ],
         segment_topic_id_map={"seg-a": 0},
     )

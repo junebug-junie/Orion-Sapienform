@@ -40,6 +40,8 @@ on:
       - "scripts/hooks/session_pending_orion_questions.py"
       - "scripts/hooks/wait_for_orion_answer.py"
       - "scripts/hooks/pr_draft_gate.py"
+      - "scripts/hooks/public_text_gate.py"
+      - "tests/scripts/test_public_text_gate.py"
       - "scripts/agent_board_lib.py"
       - ".claude/settings.json"
       - "tests/scripts/test_orion_session_thread_hooks.py"
@@ -98,6 +100,8 @@ on:
       - "scripts/hooks/session_pending_orion_questions.py"
       - "scripts/hooks/wait_for_orion_answer.py"
       - "scripts/hooks/pr_draft_gate.py"
+      - "scripts/hooks/public_text_gate.py"
+      - "tests/scripts/test_public_text_gate.py"
       - "scripts/agent_board_lib.py"
       - ".claude/settings.json"
       - "tests/scripts/test_orion_session_thread_hooks.py"
@@ -202,7 +206,7 @@ jobs:
       - name: Hooks and CLI (real subprocesses, stand-in Hub and gh)
         env:
           PYTHONPATH: ${{ github.workspace }}
-        run: python -m pytest -q -p no:cacheprovider --timeout=180 tests/scripts/test_orion_session_thread_hooks.py tests/scripts/test_first_review_repeats.py tests/scripts/test_orion_review_keepup.py
+        run: python -m pytest -q -p no:cacheprovider --timeout=180 tests/scripts/test_orion_session_thread_hooks.py tests/scripts/test_first_review_repeats.py tests/scripts/test_orion_review_keepup.py tests/scripts/test_public_text_gate.py
       - name: Round-up holds no GitHub write (the rule, tests/test_roundup_github_read_only_contract.py), recon script
         env:
           PYTHONPATH: ${{ github.workspace }}

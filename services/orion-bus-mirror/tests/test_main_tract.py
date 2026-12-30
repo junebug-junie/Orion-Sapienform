@@ -4,7 +4,6 @@ from __future__ import annotations
 import signal
 import time
 from collections import deque
-from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -44,14 +43,6 @@ class _Decoded:
     def __init__(self, envelope, ok: bool = True) -> None:
         self.envelope = envelope
         self.ok = ok
-
-
-def test_tract_step_is_recorded_before_the_sqlite_write() -> None:
-    """The idle sweep can run while sqlite is busy. The step has to be in first."""
-    text = Path(__file__).resolve().parents[1].joinpath("app/main.py").read_text()
-    body = text.split("async def _mirror_message", 1)[1].split("\n            # A Redis drop", 1)[0]
-    assert body.index("note_tract_step(") < body.index("INSERT INTO bus_events")
-    assert body.index("INSERT INTO bus_events") < body.index("note_mirrored_traffic(")
 
 
 def test_tract_channel_is_not_counted_as_traffic_or_a_path() -> None:

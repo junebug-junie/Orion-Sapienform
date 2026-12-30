@@ -13,7 +13,7 @@ import app.main as main_mod
 from app.graph_writer import ChainTracker
 from app.main import (
     _flush_traffic_rollup_once,
-    _record_graph_event,
+    _note_graph_event,
     _rollup_envelope,
     mirror_bus,
 )
@@ -51,15 +51,14 @@ def test_rollup_setting_ships_on() -> None:
     assert type(settings).model_fields["MIRROR_TRAFFIC_ROLLUP_ENABLED"].default is True
 
 
-@pytest.mark.asyncio
-async def test_cross_organ_hop_feeds_rollup_without_a_graph_writer() -> None:
+def test_cross_organ_hop_feeds_rollup_without_a_graph_writer() -> None:
     rollup = TrafficRollupAccumulator(node="athena")
     tracker = ChainTracker(ttl_sec=60.0)
     first = _Decoded(_Env(source=_Src("cortex-exec"), correlation_id="c1"))
     second = _Decoded(_Env(source=_Src("llm-gateway"), correlation_id="c1"))
 
-    await _record_graph_event(None, tracker, first, "orion:a", T0 + 1.0, set(), rollup)
-    await _record_graph_event(None, tracker, second, "orion:b", T0 + 3.5, set(), rollup)
+    _note_graph_event(tracker, first, "orion:a", T0 + 1.0, set(), rollup)
+    _note_graph_event(tracker, second, "orion:b", T0 + 3.5, set(), rollup)
 
     [event] = rollup.flush_closed(T0 + 300)
     [hop] = event.hops
@@ -67,24 +66,11 @@ async def test_cross_organ_hop_feeds_rollup_without_a_graph_writer() -> None:
     assert hop.latency_mean_sec == pytest.approx(2.5)
 
 
-@pytest.mark.asyncio
-async def test_hop_still_feeds_rollup_when_graph_write_fails() -> None:
-    writer = MagicMock()
-    writer.record_publish.side_effect = RuntimeError("falkor down")
-    rollup = TrafficRollupAccumulator(node="athena")
-    tracker = ChainTracker(ttl_sec=60.0)
-    await _record_graph_event(writer, tracker, _Decoded(_Env(_Src("a"), "c1")), "orion:a", T0, set(), rollup)
-    await _record_graph_event(writer, tracker, _Decoded(_Env(_Src("b"), "c1")), "orion:b", T0 + 1, set(), rollup)
-    [event] = rollup.flush_closed(T0 + 300)
-    assert [(h.from_organ, h.to_organ) for h in event.hops] == [("a", "b")]
-
-
-@pytest.mark.asyncio
-async def test_same_organ_repeat_is_not_a_hop() -> None:
+def test_same_organ_repeat_is_not_a_hop() -> None:
     rollup = TrafficRollupAccumulator(node="athena")
     tracker = ChainTracker(ttl_sec=60.0)
     for t in (0.0, 1.0):
-        await _record_graph_event(None, tracker, _Decoded(_Env(_Src("a"), "c1")), "orion:a", T0 + t, set(), rollup)
+        _note_graph_event(tracker, _Decoded(_Env(_Src("a"), "c1")), "orion:a", T0 + t, set(), rollup)
     assert rollup.flush_closed(T0 + 300) == []
 
 

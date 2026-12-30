@@ -31,8 +31,8 @@ happen, not *whether* it could.
 
 **Fixed**: `MIRROR_SQLITE_RETENTION_HOURS` (default 24) + `MIRROR_SQLITE_PRUNE_INTERVAL_SEC`
 (default 3600) -- rows older than the retention window are deleted by a loop that waits
-that interval *after* each prune. A prune takes about 45 minutes at today's size, so prunes come about 1.5 to 1.8 h
-apart, and a row lives 24 h to about 26.5 h (an estimate; oldest row seen 2026-12-25: 25 h 33 min). Nothing is pruned while the
+that interval *after* each prune. A prune took about 45 minutes on 2026-12-25 and 2 h 46 min on 2026-12-30 (537,900 rows). A row lives 24 h plus
+at most one pause and one prune, so up to about 28 h at that speed. Nothing is pruned while the
 service is stopped. That is how long a query finds a row. Its bytes can stay longer, see "How long a message really stays" below
 (`app/main.py::_prune_old_bus_events`/`_run_sqlite_retention_loop`). This bounds
 row *growth* going forward. It does **not** shrink the already-bloated file on
@@ -55,7 +55,7 @@ shrink.
 **One exception:** what the body car saw, and which place it was. Orion can forget or refuse a place, so those messages
 are recorded without it (`app/private_payloads.py` names the channels and the fields that stay).
 
-- **As a row:** 24 h to about 26.5 h, as above.
+- **As a row:** 24 h to about 28 h, as above.
 - **In the free pages of the main file:** the pages are zeroed when a row is deleted. Of 3,000 free pages drawn at random on
   2026-12-25, 12 were not zeros, and all 12 had been taken for new rows by the time the list was read again. That comes
   from how this image's SQLite is built (`PRAGMA secure_delete` is 1 there, from the compile option `SECURE_DELETE`).
@@ -276,8 +276,8 @@ in cognition reads it yet.
 
 What happens:
 
-1. Every message the mirror receives is counted after its SQLite commit, except
-   messages on `orion:bus:tract`. Those stay in the raw log and stay out of
+1. Every message the mirror receives is counted as soon as it is read, before any
+   store is written, except messages on `orion:bus:tract`. Those stay in the raw log and stay out of
    `message_count`. The mirror counts them in `self_published` instead.
    Undecodable messages count too, and also count as `decode_failures`.
 2. The channel name is normalized against `orion/bus/channels.yaml` (dynamic reply
@@ -296,10 +296,11 @@ What happens:
 Honest edges:
 
 - `partial = true` marks a bucket the mirror did not hear in full: the bucket the process
-  started in, and the buckets on both sides of any silence longer than 30 s (the mirror
-  hears its own 10 s heartbeat, so a healthy subscription is never that quiet; a longer
-  silence is a Redis drop and resubscribe, or a slow first connect). Its counts are an
-  undercount, not a traffic dip. Readers exclude partial rows. Buckets wholly inside a
+  started in, and the buckets on both sides of a gap. A gap is any failed subscription,
+  however short, or any silence longer than 5 s (the longest healthy silence measured on
+  2026-12-30 was 2.1 s). Its counts are an undercount, not a traffic dip. Rows from before
+  this rule used 30 s and counted messages late whenever a store was slow (issue #5940), so
+  an old row with `partial = false` can still be wrong. Readers exclude partial rows. Buckets wholly inside a
   gap get no row. The open bucket at shutdown is lost.
 - A bucket is published 5 s after it ends, so a message stamped just before the
   boundary still lands in it. A message observed after its bucket was published is
@@ -313,6 +314,11 @@ Honest edges:
   previous rollup message, so it never has an empty bucket. A missing row always means
   no data (mirror down, or the bucket dropped after an hour of failed publishes), never
   zero traffic.
+
+- The listener never waits for a store. SQLite rows and graph writes each wait in their own
+  queue of 10,000 (about 4 minutes of traffic). A full queue drops the new write, never a
+  count, and logs `bus_mirror <store> queue full: dropped N writes`. On stop, waiting writes
+  get 5 s, and what is left is logged. Load test: `evals/run_stalled_store_eval.py`.
 
 Config: `MIRROR_TRAFFIC_ROLLUP_ENABLED` (default `true`). Table:
 `services/orion-sql-db/manual_migration_bus_traffic_rollup_5m_v1.sql` (also created by

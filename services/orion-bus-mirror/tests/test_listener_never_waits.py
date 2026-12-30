@@ -1,0 +1,176 @@
+"""The listener counts a message when it arrives, whatever the stores are doing (issue #5940).
+
+Live 2026-12-30: one sqlite prune batch held the shared connection for 4 to 98 s, the
+listener waited behind it, and every message of that time was counted late, all at once.
+"""
+from __future__ import annotations
+
+import asyncio
+import sqlite3
+import threading
+from contextlib import asynccontextmanager
+from unittest.mock import AsyncMock, MagicMock, patch
+
+import pytest
+
+import app.main as main_mod
+from app.main import WriteQueue, mirror_bus
+from app.rate_rollup import TrafficRollupAccumulator
+from app.settings import settings
+from orion.core.bus.bus_schemas import BaseEnvelope, ServiceRef
+from orion.core.bus.bus_service_chassis import HeartbeatOnly
+from orion.core.bus.codec import OrionCodec
+
+STALL_MESSAGES = 60 * 40  # a 60 s stall at the live rate
+
+
+class _Bus:
+    """Delivers one list of messages per subscribe; a list that ends in an error drops the line."""
+
+    def __init__(self, *sessions: list) -> None:
+        self._sessions = list(sessions)
+        self.codec = OrionCodec()
+        self.connect = AsyncMock()
+        self.close = AsyncMock()
+        self.publish = AsyncMock()
+
+    @asynccontextmanager
+    async def subscribe(self, *channels: str, patterns: bool = False):
+        self._now = list(self._sessions.pop(0)) if self._sessions else []
+        yield self
+
+    async def get_message(self, ignore_subscribe_messages=True, timeout=1.0):
+        await asyncio.sleep(0 if self._now else 0.01)
+        if not self._now:
+            return None
+        item = self._now.pop(0)
+        if isinstance(item, Exception):
+            raise item
+        return item
+
+
+def _messages(n: int) -> list[dict]:
+    env = BaseEnvelope(kind="test.event.v1", source=ServiceRef(name="t"), payload={})
+    return [{"type": "pmessage", "channel": b"orion:test", "data": OrionCodec().encode(env)}] * n
+
+
+@pytest.fixture
+def mirror(tmp_path, monkeypatch):
+    """Runs mirror_bus() on a fake bus; yields the rollup, the sqlite path and the graph writer."""
+    monkeypatch.setattr(settings, "MIRROR_PARQUET_DIR", str(tmp_path / "parquet"))
+    monkeypatch.setattr(settings, "MIRROR_SQLITE_PATH", str(tmp_path / "mirror.sqlite"))
+    graph = MagicMock()
+    monkeypatch.setattr(main_mod, "_build_graph_writer", lambda: graph)
+    built: list[TrafficRollupAccumulator] = []
+
+    def _rollup(**kw):
+        built.append(TrafficRollupAccumulator(node=kw["node"], catalog_names=kw["catalog_names"]))
+        return built[-1]
+
+    monkeypatch.setattr(main_mod, "TrafficRollupAccumulator", _rollup)
+
+    @asynccontextmanager
+    async def run(bus):
+        with patch("app.main.OrionBusAsync", return_value=bus), patch(
+            "app.main.build_heartbeat_chassis", return_value=AsyncMock(spec=HeartbeatOnly)
+        ):
+            task = asyncio.create_task(mirror_bus())
+            try:
+                yield
+            finally:
+                task.cancel()
+                with pytest.raises(asyncio.CancelledError):
+                    await task
+
+    run.graph = graph
+    run.counted = lambda: sum(b.message_count for b in built[0]._buckets.values()) if built else 0
+    run.partial = lambda: bool(built[0]._partial_starts)
+    run.rows = lambda: sqlite3.connect(tmp_path / "mirror.sqlite").execute("SELECT count(*) FROM bus_events").fetchone()[0]
+    return run
+
+
+async def _until(predicate, timeout=20.0):
+    loop = asyncio.get_running_loop()
+    end = loop.time() + timeout
+    while not predicate():
+        assert loop.time() < end, "condition not reached"
+        await asyncio.sleep(0.02)
+
+
+@pytest.mark.asyncio
+async def test_a_stalled_graph_store_loses_no_count_no_row_and_no_graph_write(mirror) -> None:
+    release = threading.Event()
+    mirror.graph.record_publish.side_effect = lambda fact: release.wait(30)
+    try:
+        async with mirror(_Bus(_messages(STALL_MESSAGES))):
+            await _until(lambda: mirror.counted() == STALL_MESSAGES)
+            assert mirror.graph.record_publish.call_count == 1  # still stuck on the first
+            await _until(lambda: mirror.rows() == STALL_MESSAGES)  # one stalled store does not hold the other
+            release.set()
+            await _until(lambda: mirror.graph.record_publish.call_count == STALL_MESSAGES)
+    finally:
+        release.set()
+
+
+@pytest.mark.asyncio
+async def test_a_prune_that_holds_the_sqlite_connection_loses_no_count_and_no_row(mirror, monkeypatch) -> None:
+    held, release = threading.Event(), threading.Event()
+
+    async def _slow_prune(conn, **_) -> int:
+        await conn.create_function("hold", 0, lambda: held.set() or release.wait(30))
+        await conn.execute("SELECT hold()")
+        return 0
+
+    monkeypatch.setattr(main_mod, "_prune_old_bus_events", _slow_prune)
+    try:
+        async with mirror(_Bus(_messages(STALL_MESSAGES))):
+            await _until(lambda: mirror.counted() == STALL_MESSAGES)
+            assert held.is_set() and not release.is_set()
+            release.set()
+            await _until(lambda: mirror.rows() == STALL_MESSAGES)
+    finally:
+        release.set()
+
+
+@pytest.mark.asyncio
+async def test_a_dropped_subscription_flags_the_bucket_however_short_the_drop(mirror) -> None:
+    bus = _Bus(_messages(3) + [ConnectionError("Connection closed by server.")], _messages(3))
+    async with mirror(bus):
+        await _until(lambda: mirror.counted() == 3)
+        assert not mirror.partial()
+        await _until(lambda: mirror.counted() == 6)
+        assert mirror.partial()
+
+
+@pytest.mark.asyncio
+async def test_waiting_rows_are_saved_on_stop(mirror) -> None:
+    async with mirror(_Bus(_messages(200))):
+        await _until(lambda: mirror.counted() == 200)
+    assert mirror.rows() == 200
+
+
+@pytest.mark.asyncio
+async def test_a_full_queue_drops_counts_and_says_so(monkeypatch) -> None:
+    monkeypatch.setattr(main_mod, "WRITE_QUEUE_MAX", 2)
+    warnings: list[str] = []
+    monkeypatch.setattr(main_mod.logger, "warning", lambda msg, *a: warnings.append(msg.format(*a)))
+    queue = WriteQueue("graph")
+    for i in range(5):
+        queue.put(i)
+    assert queue.dropped == 3
+    monkeypatch.setattr(main_mod, "WRITE_DROP_LOG_INTERVAL_SEC", 0.0)
+    written: list[int] = []
+
+    async def write(item: int) -> None:
+        written.append(item)
+
+    task = asyncio.create_task(queue.run(write))
+    await queue.drain()
+    queue.put(9)  # the next message that fits still reports the rest of the drop
+    await queue.drain()
+    task.cancel()
+    assert written == [0, 1, 9]
+    assert warnings == [
+        "bus_mirror graph queue full: dropped 1 writes, 1 since start",
+        "bus_mirror graph queue full: dropped 2 writes, 3 since start",
+    ]

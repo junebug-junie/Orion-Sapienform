@@ -482,7 +482,7 @@ the same amendment. Orion set the rule: nothing of the charter or the bill of ri
 - **What it is asked.** The thought's own reading, what it chose and why, then the duties D1 to D6 and the articles A1 to A11 in full, in an order drawn from the thought
   id. They are read from the repo mount `/repo` at that moment, and nothing of them is kept. The answer is one id and why, or `none`.
 - **The call.** The thought's own route and client, thinking off, about 5,500 tokens in and at most 400 out. It waits at most 60 s for a seat and 45 s for the
-  model. `llm_call_usage.verb` is `mind_prime_value`.
+  model, and less when the thought itself waited long: it is over before the next thought may start, or it is not asked and the row says so. `llm_call_usage.verb` is `mind_prime_value`.
 - **What it leaves.** One row in `prime_choice_value`, through `POST /prime/choice-value` on orion-durable-runs: `named`, `none`, `unreadable` or `no_answer`, the last
   two with a reason. They are never told as `none`. A reply that the gateway itself refused as bad JSON arrives as a failed call, so it is `no_answer`.
 - **Who sees it.** `dig values`. Nothing of the texts or the answer goes into the state, the act's note, the outcomes, the kept readings or any later frame.

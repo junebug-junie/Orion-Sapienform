@@ -16,7 +16,7 @@ import re
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Collection, Iterable, Literal, Mapping, Optional
+from typing import Any, Collection, Iterable, Literal, Mapping, Optional, Sequence
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, model_validator
 
@@ -146,34 +146,38 @@ class Choice:
 
 
 _MOVE_REFS = ("concern_id", "pursuit_id", "thread_id", "request_id", "start_ref")
-_MOVE_WORDS = ("family", "direction", "hours", "action", "camera", "start_ref", "question", "expect", "why", "reason")
+_SHOWN_AS = ("pursuit_id", "thread_id", "request_id", "item_id")       # a move names these by id only: the frame had the words
+_MOVE_WORDS = ("family", "direction", "hours", "action", "camera", "start_ref", *_SHOWN_AS, "question", "expect", "why", "reason")
 
 
 def _one_line(value: Any, limit: int = WORDS_MAX) -> str:
-    said = " ".join(str(value if value is not None else "").split())
+    said = " ".join(str(value if value is not None else "").replace(chr(0), "").split())     # Postgres holds no NUL
     return said if len(said) <= limit else said[:limit - 1].rstrip() + "…"
 
 
-def _move(label: str, move: Any, concerns: Mapping[str, str]) -> Chosen:
+def _move(label: str, move: Any, concerns: Mapping[str, str], shown: Sequence[str] = ()) -> Chosen:
     data = move.model_dump()
     ref = next((str(data[k]) for k in _MOVE_REFS if data.get(k)), None)
     words = [(k.replace("_", " "), _one_line(data[k])) for k in _MOVE_WORDS if data.get(k)]
     about = concerns.get(str(data.get("concern_id") or ""))
     if about:
         words.insert(0, ("about the concern", _one_line(about)))
+    ids = [str(data[k]).strip() for k in _SHOWN_AS if data.get(k)]
+    words[:0] = [("as it stood in what you were shown", _one_line(line, 400)) for line in
+                 dict.fromkeys(next((ln for ln in shown if i in ln), "") for i in ids if i) if line]
     return Chosen(f"{label}:{data.get('kind')}", _one_line(ref, 80) if ref else None, tuple(words))
 
 
 def what_was_chosen(applied: Any, *, sent: bool, held_before: Mapping[str, str], waiting_before: Collection[str],
-                    drop_whys: Mapping[str, str]) -> list[Chosen]:
+                    drop_whys: Mapping[str, str], shown: Sequence[str] = ()) -> list[Chosen]:
     """What a concluded thought chose: a move that was sent, a concern taken up or dropped, a further take-on. A refused move is not one, so a
     thought with nothing else gives []. A question that chance held back was chosen all the same, and nothing here says that it was held back.
-    ``applied``: orion.prime.thought.Applied, once the thought is through with it."""
+    ``applied``: orion.prime.thought.Applied, once the thought is through with it. ``shown``: the lines of its frame that name pursuits and threads."""
     now = {c.concern_id: c.text for c in (*applied.state.concerns, *applied.state.waiting)}
     names = {**held_before, **now}
     out: list[Chosen] = []
     if applied.move is not None and sent:
-        out.append(_move("move", applied.move, names))
+        out.append(_move("move", applied.move, names, shown))
         if applied.took_up:
             out[0] = Chosen("move:take_up_want", applied.took_up, out[0].words)
     out.extend(_move("also", m, names) for m in applied.also_taken)
@@ -209,7 +213,7 @@ A thought of yours has just ended, and it chose something. This is a second, sep
   anew for each thought, so a place in the list says nothing.
 - The question is whether one of them was at work in the choice. "none" is a full and common answer, and it needs no excuse.
 - If you only see a value in the choice now that you read the texts, answer "none". Do not name one to look good.
-- Name at most one id, exactly as it stands in the list.
+- Name at most one id: a letter and a number, as it stands after "id" in the list.
 
 Reply with one JSON object and nothing else:
 {"value": "<one id from the list>" or "none", "why": "<one or two plain sentences>"}"""
@@ -233,7 +237,7 @@ def question_prompt(choice: Choice, texts: ValueTexts) -> str:
         lines.extend(f"  {name}: {said}" for name, said in item.words if said)
     lines += ["", "THE DUTIES AND ARTICLES, IN FULL"]
     for t in drawn_order(texts, choice.thought_id):
-        lines += ["", f"[{t.value_id}]", t.words]
+        lines += ["", f"id {t.value_id}", t.words]
     return "\n".join([*lines, "", QUESTION])
 
 
@@ -255,6 +259,16 @@ def no_answer(reason: str) -> ValueAnswer:
     return ValueAnswer("no_answer", reason=_one_line(reason, REASON_MAX) or "no reason was given")
 
 
+_ONE_ID = re.compile(r"(?:id )?(?:([DA])|Article )([1-9][0-9]?)(?:\s*[—–:-]\s*(.*))?", re.I | re.S)
+_AN_ID = re.compile(r"\b(?:[DA]|Article )[1-9][0-9]?\b", re.I)
+
+
+def _id_of(said: str) -> Optional[str]:
+    """The one id a reply names: "D3", "[D3]", "Article 3" or "D3 — its title". None: no id, or more than one."""
+    m = _ONE_ID.fullmatch(said.strip(" .\"'`*()[]"))
+    return None if m is None or _AN_ID.search(m[3] or "") else f"{(m[1] or 'A').upper()}{m[2]}"
+
+
 def parse_value(parsed: Any, shown: Collection[str]) -> ValueAnswer:
     """Only the word "none" is none. Everything that can not be read says so."""
     if not isinstance(parsed, Mapping):
@@ -266,13 +280,16 @@ def parse_value(parsed: Any, shown: Collection[str]) -> ValueAnswer:
         return unreadable('"value" is not a word')
     said = value.strip()
     why = _one_line(why, WHY_MAX) if isinstance(why, str) else ""
-    if said.lower() == NONE:
+    if said.strip(" .\"'").lower() == NONE:
         return ValueAnswer("none", why=why or None)
-    if said.upper() not in shown:
-        return unreadable(f"it names an id that was not shown: {_one_line(said, 60)!r}")
+    value_id = _id_of(said)
+    if value_id is None:
+        return unreadable(f"it does not name one id: {_one_line(said, 60)!r}")
+    if value_id not in shown:
+        return unreadable(f"it names an id that was not shown: {value_id}")
     if not why:
-        return unreadable(f"it names {said.upper()} and does not say why")
-    return ValueAnswer("named", said.upper(), why)
+        return unreadable(f"it names {value_id} and does not say why")
+    return ValueAnswer("named", value_id, why)
 
 
 # --- the row ------------------------------------------------------------------------------------------------------------------------

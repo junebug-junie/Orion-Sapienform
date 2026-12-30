@@ -46,13 +46,13 @@ def test_the_counts_the_share_of_none_the_newest_and_each_version_of_the_text():
                       count("unreadable", 2), count("no_answer", 1, version=None)],
                      [row(29), row(28, "none", None, "it was only interest"), row(27, "unreadable", None, None, "it names an id that was not shown: 'D9'"),
                       row(26, "no_answer", None, None, "the call failed (no_seat)"), row(25), row(24, why="the sixth one")]))
-    assert "23 thought(s) that chose something" in text and "named: 15   none: 5 of 20 answers (25%)   unreadable: 2   no answer: 1" in text
+    assert "23 row(s), one for each thought that chose something" in text and "named: 15   none: 5 of 20 answers (25%)   unreadable: 2   no answer: 1" in text
     assert "by id: D3 7, A2 4, A11 4" in text and "No id has more than half of the 15 named rows (the most is D3, 7)" in text
     assert "text version bbbbbbbbbbbb: 5 row(s)" in text and "text version aaaaaaaaaaaa: 17 row(s), 2026-12-20 10:00 to 2026-12-29 10:00 UTC" in text
     assert text.index("bbbbbbbbbbbb") < text.index("aaaaaaaaaaaa")      # the newest text first
     assert "D3: I said I was not sure" in text and "none: it was only interest" in text and "unreadable: it names an id" in text
     assert "no answer: the call failed (no_seat)" in text and "the sixth one" not in text
-    assert "a reading of the choice, and no proof of its cause" in text
+    assert "a reading of the choice, and no proof of its cause" in text and "No thought is shown these rows" in text
     kept = json.loads(Path(text.rsplit(": ", 1)[1].strip()).read_text())
     assert len(kept["newest"]) == 6 and len(kept["counts"]) == 6
 

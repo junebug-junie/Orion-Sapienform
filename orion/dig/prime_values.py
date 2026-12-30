@@ -15,7 +15,8 @@ NEWEST_SHOWN, NEWEST_READ = 5, 200
 ENOUGH_NAMED = 10       # below this many named rows, a share says nothing
 GRANT_HINT = ("services/orion-sql-db/manual_migration_prime_choice_value_v1.sql, then "
               "scripts/sql/2026-12-30_grant_orion_readonly_prime_choice_value.sql")
-CAUSE = "A value named afterwards is a reading of the choice, and no proof of its cause. No later thought is shown these."
+CAUSE = "A value named afterwards is a reading of the choice, and no proof of its cause."
+SHOWN = ("No thought is shown these rows. What you write about them yourself can still reach one: what a take-on found is told to the next thought.")
 
 
 class ValuesError(RuntimeError):
@@ -95,7 +96,7 @@ def render(counts: list[dict[str, Any]], newest: list[dict[str, Any]], days: int
             texts.setdefault(str(c["text_version"]), []).append(c)
     answered = status["named"] + status["none"]
     share = f"{status['none']} of {answered} answers ({100 * status['none'] / answered:.0f}%)" if answered else "there is no answer yet"
-    lines = [f"What was named after a choice, last {days} day(s): {sum(status.values())} thought(s) that chose something.", CAUSE,
+    lines = [f"What was named after a choice, last {days} day(s): {sum(status.values())} row(s), one for each thought that chose something.", CAUSE, SHOWN,
              f"named: {status['named']}   none: {share}   unreadable: {status['unreadable']}   no answer: {status['no_answer']}",
              "by id: " + (", ".join(f"{i} {n}" for i, n in _by_id(named)) or "none was named"), habit_line(named)]
     for version, rows in sorted(texts.items(), key=lambda kv: max(str(r["last_at"]) for r in kv[1]), reverse=True):

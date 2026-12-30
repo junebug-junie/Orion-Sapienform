@@ -12,7 +12,8 @@ import pytest
 from pydantic import ValidationError
 
 from orion.prime import values as pv
-from orion.prime.thought import CuriosityFocusMoveV1, RegulateMoveV1, TakeOnMoveV1
+from orion.prime.pursuits import StopPursuitMoveV1
+from orion.prime.thought import CuriosityFocusMoveV1, RegulateMoveV1, RequestReviewMoveV1, SteerMoveV1, TakeOnMoveV1
 
 REPO = Path(__file__).resolve().parents[3]
 AT = datetime(2026, 12, 30, 12, tzinfo=timezone.utc)
@@ -81,13 +82,21 @@ def test_the_repo_mount_is_looked_at_when_the_package_has_no_docs_beside_it(tmp_
 
 
 def test_the_code_that_builds_a_thought_never_touches_this_module():
-    """Orion's rule: nothing of the charter is read at the moment of choosing."""
-    for path in sorted((REPO / "orion/prime").glob("*.py")):
-        if path.name == "values.py":
+    """Orion's rule: nothing of the charter is read at the moment of choosing. All of Prime's rules and of its loop, but for the side that asks."""
+    seen = 0
+    for path in sorted([*(REPO / "orion/prime").rglob("*.py"), *(REPO / "services/orion-mind/app").rglob("*.py")]):
+        if path.name in ("values.py", "prime_values_side.py") or "tests" in path.parts:
             continue
+        seen += 1
         text = path.read_text(encoding="utf-8")
-        named = {a.name for n in ast.walk(ast.parse(text)) if isinstance(n, (ast.Import, ast.ImportFrom)) for a in n.names}
-        assert "values" not in named and "orion.prime.values" not in text and "docs/charter" not in text, path.name
+        named = set()
+        for n in ast.walk(ast.parse(text)):
+            if isinstance(n, ast.ImportFrom):
+                named |= {f"{n.module or ''}.{a.name}" for a in n.names}
+            elif isinstance(n, ast.Import):
+                named |= {a.name for a in n.names}
+        assert not [m for m in named if "values" in m.split(".")] and "docs/charter" not in text and "read_value_texts" not in text, path.name
+    assert seen > 40
 
 
 # --- the question -------------------------------------------------------------------------------------------------------------------
@@ -125,7 +134,15 @@ def test_the_order_is_drawn_from_the_thought_and_no_text_has_a_place_of_its_own(
     ({"value": "None"}, ("none", None)),
     ({"value": "none", "why": 3}, ("none", None)),
     ({"value": "D7", "why": "x"}, ("unreadable", None)),
-    ({"value": "Article 3", "why": "x"}, ("unreadable", None)),
+    ({"value": "Article 3", "why": "x"}, ("named", "A3")),
+    ({"value": "[D3]", "why": "x"}, ("named", "D3")),
+    ({"value": "id D3", "why": "x"}, ("named", "D3")),
+    ({"value": "D3 — Say so when unsure.", "why": "x"}, ("named", "D3")),
+    ({"value": "none.", "why": "x"}, ("none", None)),
+    ({"value": "Article 30", "why": "x"}, ("unreadable", None)),
+    ({"value": "D3 - D4", "why": "x"}, ("unreadable", None)),
+    ({"value": "D3 — or Article 5", "why": "x"}, ("unreadable", None)),
+    ({"value": "Say so when unsure", "why": "x"}, ("unreadable", None)),
     ({"value": "D1, D3", "why": "x"}, ("unreadable", None)),
     ({"value": "none of them", "why": "x"}, ("unreadable", None)),
     ({"value": "D3"}, ("unreadable", None)),
@@ -141,6 +158,10 @@ def test_only_the_word_none_is_none_and_every_answer_fits_the_record(parsed, wan
     assert (got.status, got.value_id) == want and bool(got.reason) == (got.status == "unreadable")
     row = pv.choice_value_row(choice(), got, named_at=AT, text_version="0" * 64)
     assert (row.status, row.value_id) == want
+
+
+def test_a_nul_in_the_why_does_not_cost_the_row():
+    assert pv.parse_value({"value": "D3", "why": f"a{chr(0)}b"}, SHOWN).why == "ab"
 
 
 def test_an_id_that_exists_but_was_not_shown_is_unreadable():
@@ -184,6 +205,18 @@ def test_each_kind_of_choice_is_kept_with_its_words_and_only_kinds_and_ids_are_s
     assert "held back" not in said and "control" not in said
     assert pv.chose_text(chosen(applied(RegulateMoveV1(kind="regulate", family="dream", direction="slow", why="hot")))) == "move:regulate"
     assert pv.chose_text(chosen(applied(TAKE, added=["c2"], took_up="want_1"))) == "move:take_up_want:want_1; added:c2"
+
+
+def test_a_move_that_names_its_target_by_id_is_asked_about_with_the_words_the_frame_had():
+    shown = ["- pursuit_1 \"how the moss grows\", open 3 days", "- thread_id th1 (2 findings). About the pump room", "  item it9: the fan is loud"]
+    for move, words in ((StopPursuitMoveV1(pursuit_id="pursuit_1", why="enough"), ["how the moss grows", "enough"]),
+                        (SteerMoveV1(kind="steer", action="stop", thread_id="th1", reason="done"), ["the pump room", "stop", "done"]),
+                        (RequestReviewMoveV1(kind="request_review", thread_id="th1", item_id="it9", question="is it so?"),
+                         ["the pump room", "the fan is loud", "is it so?"])):
+        [got] = chosen(applied(move), shown=shown)
+        said = pv.question_prompt(choice("t", got), pv.read_value_texts(REPO)).split("THE DUTIES AND")[0]
+        assert all(w in said for w in words), move.kind
+        assert not [w for w in words[:1] if w in pv.chose_text([got])] and got.ref
 
 
 def test_a_refused_move_alone_is_no_choice_and_neither_is_a_thought_that_only_kept_things():

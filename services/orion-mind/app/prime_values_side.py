@@ -7,8 +7,11 @@ starts after the thought is over, and it keeps nothing of them: the next thought
 **Where it sits, and why.** ``tick`` starts it as its last step. By then the act is closed, the bid is given back, the thought's own records are
 posted and the state is saved, so there is nothing left that it could change, fail or hold back. It is a task of its own, not a part of the tick:
 the pool and Juniper's turns may keep a call waiting, and the tick also hears turns, settles acts and saves. It asks for its own seat in the
-pool, on the route of the thought it is about, and gives up after LIMIT_SEC. That is well inside the 5 minutes between two thoughts
-(PRIME_REFRACTORY_SEC), so it does not stand in the line in front of the next one.
+pool, on the route of the thought it is about, and gives up after LIMIT_SEC.
+
+**It is over before the next choice may begin.** Two thoughts start at least PRIME_REFRACTORY_SEC apart, and that counts from the start of the first,
+its own wait for a seat included. So the question only gets the time that is left of it. With too little left it is not asked, and the row says so: a
+call can not be taken back from the pool, and it would stand in the line in front of the next thought, with the texts in it.
 """
 
 from __future__ import annotations
@@ -16,7 +19,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from datetime import datetime
-from typing import Any, Collection, Mapping, Optional
+from typing import Any, Collection, Mapping, Optional, Sequence
 
 from orion.mindloop.backoff import classify_try
 from orion.prime import values as pv
@@ -28,6 +31,7 @@ SEAT_WAIT_SEC = 60.0        # for a place in the pool. Prime's own call may wait
 CALL_SEC = 45.0             # for the model: about 5,500 tokens in, one or two sentences out
 MARGIN_SEC = 15.0           # the bus waits this much longer, so that the gateway's own answer arrives first (app/llm_client.py)
 LIMIT_SEC = SEAT_WAIT_SEC + CALL_SEC + MARGIN_SEC
+SEAT_WAIT_LEAST_SEC = 5.0   # with less than this left for the wait, it is not asked
 MAX_TOKENS = 400            # thinking is switched off in the request, as in Prime's own call, so none of this goes to it
 POST_TIMEOUT_SEC = 3.0
 VERB = "mind_prime_value"   # llm_call_usage.verb: its cost can be told from the cost of thinking
@@ -45,7 +49,7 @@ class ValuesSide:
 
     # --- what the thought chose (reads only) ---------------------------------------------------------------------------------------
     def _note_choice(self, applied: Applied, answer: PrimeAnswerV1, *, thought_id: str, now: datetime, route: str, not_sent: Optional[str],
-                     held_before: Mapping[str, str], waiting_before: Collection[str]) -> None:
+                     held_before: Mapping[str, str], waiting_before: Collection[str], shown: Sequence[str] = ()) -> None:
         """The last step of a thought that concluded. It changes nothing, and a fault in it never reaches the thought."""
         self._value_choice = None
         if not self._values_on():
@@ -55,7 +59,7 @@ class ValuesSide:
             if isinstance(applied.move, RegulateMoveV1) and self.state.open_regulations:
                 sent = sent and self.state.open_regulations[-1].written is not False
             chosen = pv.what_was_chosen(applied, sent=sent, held_before=held_before, waiting_before=waiting_before,
-                                        drop_whys={d.concern_id: d.why for d in answer.concerns.drop})
+                                        drop_whys={d.concern_id: d.why for d in answer.concerns.drop}, shown=shown)
             if chosen:
                 self._value_choice = pv.Choice(thought_id=thought_id, thought_at=now, route=route, reading=answer.reading, chosen=chosen)
         except Exception as exc:  # noqa: BLE001
@@ -87,10 +91,12 @@ class ValuesSide:
                 answer = pv.no_answer("not asked: Prime was switched off")
             elif self.turns.active():
                 answer = pv.no_answer("not asked: a Juniper turn was running")
+            elif (seat := self._value_seat_wait(choice)) < SEAT_WAIT_LEAST_SEC:
+                answer = pv.no_answer("not asked: the next thought could have begun before there was an answer")
             else:
                 texts = await asyncio.to_thread(pv.read_value_texts)
                 version = texts.version
-                answer = await self._ask_value(choice, texts)
+                answer = await self._ask_value(choice, texts, seat)
         except pv.ValuesUnread as exc:
             answer = pv.no_answer(f"not asked: the duties and articles could not be read: {exc}")
         except asyncio.CancelledError:
@@ -100,15 +106,20 @@ class ValuesSide:
             answer = pv.no_answer(f"the question failed: {type(exc).__name__}")
         await self._store_value(choice, answer, version)
 
-    async def _ask_value(self, choice: pv.Choice, texts: pv.ValueTexts) -> pv.ValueAnswer:
+    def _value_seat_wait(self, choice: pv.Choice) -> float:
+        """How long it may wait for a seat, so that the whole question ends before the next thought may start (orion/prime/state.py ``wants_to_think``)."""
+        left = float(getattr(self.s, "PRIME_REFRACTORY_SEC", 0.0)) - (self.clock() - choice.thought_at).total_seconds()
+        return min(SEAT_WAIT_SEC, left - CALL_SEC - MARGIN_SEC)
+
+    async def _ask_value(self, choice: pv.Choice, texts: pv.ValueTexts, seat: float) -> pv.ValueAnswer:
         """The same client, route and settings as Prime's own call (orion/mindloop/runtime.py ``_call``), with short limits."""
         try:
             parsed, err, meta = await asyncio.wait_for(asyncio.to_thread(
                 self.llm.request_json, system_prompt=pv.SYSTEM_PROMPT, user_prompt=pv.question_prompt(choice, texts), route=choice.route,
                 max_tokens=MAX_TOKENS, temperature=self.identity.temperature, thinking=False, timeout_sec=CALL_SEC,
-                pool_wait_sec=SEAT_WAIT_SEC, extra_options={"verb": VERB}), LIMIT_SEC)
+                pool_wait_sec=seat, extra_options={"verb": VERB}), min(LIMIT_SEC, seat + CALL_SEC + MARGIN_SEC))
         except asyncio.TimeoutError:
-            return pv.no_answer(f"no answer within {LIMIT_SEC:g} s")
+            return pv.no_answer(f"no answer within {min(LIMIT_SEC, seat + CALL_SEC + MARGIN_SEC):.0f} s")
         except Exception as exc:  # noqa: BLE001
             return pv.no_answer(f"the call failed: {type(exc).__name__}: {exc}")
         gateway = (meta or {}).get("gateway_error") if isinstance(meta, dict) else None

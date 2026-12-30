@@ -92,7 +92,7 @@ def test_the_route_names_the_missing_table_then_stores_each_answer_once(monkeypa
             text = await dig_values(conn)
         assert [pv.PrimeChoiceValueV1(**{k: v for k, v in r.items() if k != "recorded_at"}) for r in rows] == FOUR
         assert {*rows[0]} == {*pv.PrimeChoiceValueV1.model_fields, "recorded_at"}
-        assert "4 thought(s) that chose something" in text and "none: 1 of 2 answers (50%)   unreadable: 1   no answer: 1" in text
+        assert "4 row(s), one for each thought" in text and "none: 1 of 2 answers (50%)   unreadable: 1   no answer: 1" in text
         assert "by id: D3 1" in text and f"text version {TEXTS.version[:12]}: 3 row(s)" in text and "Too few" in text
 
     with_db(go)
@@ -153,7 +153,7 @@ def test_the_writer_adds_and_changes_nothing_and_orion_only_reads():
             await refused("DELETE FROM prime_choice_value")
             await conn.execute("RESET ROLE")
             await conn.execute("SET LOCAL ROLE choice_value_orion_readonly")
-            assert "4 thought(s) that chose something" in await dig_values(conn)
+            assert "4 row(s), one for each thought" in await dig_values(conn)
             await refused("INSERT INTO prime_choice_value (thought_id) VALUES ('x')")
 
     with_db(go)

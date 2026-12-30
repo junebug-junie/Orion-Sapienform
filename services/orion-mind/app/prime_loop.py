@@ -783,7 +783,6 @@ class PrimeRuntime(DecideSide, GateSide, RunNowSide, LookSide, PursuitSide, Want
             await asyncio.gather(self._findings_listener, return_exceptions=True)
             self._findings_listener = None
         await super().stop()
-        await self._stop_values()
         if self.agenda is not None:
             await self._save_agenda()
         if listening and self._turn_inbox:
@@ -797,6 +796,7 @@ class PrimeRuntime(DecideSide, GateSide, RunNowSide, LookSide, PursuitSide, Want
                 await self.save()
             except Exception as exc:  # noqa: BLE001
                 logger.warning("prime_handback_final_fold_failed err=%s", type(exc).__name__)
+        await self._stop_values()       # after the saves: it may wait for a row to be stored
 
     async def _listen_turns(self) -> None:
         async def heard(data: Any) -> None:
@@ -3489,7 +3489,7 @@ class PrimeRuntime(DecideSide, GateSide, RunNowSide, LookSide, PursuitSide, Want
         logger.info("prime_thought thought=%s route=%s need=%s choice=%s now_use=%s %s reading=%r", thought_id,
                     reply.route, f"{need.name}:{need.ref}" if need else "-", choice, use, note, answer.reading[:200])
         self._note_choice(applied, answer, thought_id=thought_id, now=now, route=reply.route, not_sent=not_sent,
-                          held_before=held_before, waiting_before=waiting_before)
+                          held_before=held_before, waiting_before=waiting_before, shown=[*(inputs.pursuits or ()), *(inputs.processes or ())])
         return True, note
 
     async def _keep_reading(self, record: PrimeReadingV1) -> None:

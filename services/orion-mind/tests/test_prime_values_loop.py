@@ -273,7 +273,7 @@ def test_a_slow_answer_holds_back_neither_the_tick_nor_the_next_one():
 
 
 def test_an_answer_that_does_not_come_in_time_is_given_up(monkeypatch):
-    monkeypatch.setattr(side, "LIMIT_SEC", 0.05)
+    monkeypatch.setattr(side, "LIMIT_SEC", 0.2)
     release = threading.Event()
     rt = ready(runtime(answer=MOVE), second=lambda kw: (release.wait(10), NAMED)[1])
 
@@ -284,8 +284,27 @@ def test_an_answer_that_does_not_come_in_time_is_given_up(monkeypatch):
     assert rt.rows[0][1]["status"] == "no_answer" and "no answer within" in rt.rows[0][1]["reason"]
 
 
-def test_the_limits_end_well_before_the_next_thought_may_start():
-    assert side.LIMIT_SEC <= Settings.model_fields["PRIME_REFRACTORY_SEC"].default / 2
+@pytest.mark.parametrize("waited,seat", [(0, 60), (100, 60), (180, 60), (200, 40), (235, 5), (236, None), (310, None), (600, None)])
+def test_the_question_is_over_before_the_next_thought_may_start_however_long_the_first_one_waited(waited, seat):
+    """The 5 minutes between two thoughts count from the start of the first, and that one may wait 10 minutes for its seat."""
+    rt = ready(runtime(answer=MOVE))
+    rt.s.PRIME_REFRACTORY_SEC = Settings.model_fields["PRIME_REFRACTORY_SEC"].default
+    plain = rt._start_value_question
+
+    def later():
+        rt.clock_box["now"] = T0 + timedelta(seconds=waited)
+        plain()
+    rt._start_value_question = later
+    asyncio.run(through(rt))
+    [(_, row)] = rt.rows
+    if seat is None:
+        assert rt.llm.asked == [] and row["status"] == "no_answer" and "next thought could have begun" in row["reason"]
+        return
+    [call] = rt.llm.asked
+    assert call["pool_wait_sec"] == seat and waited + seat + call["timeout_sec"] + side.MARGIN_SEC <= rt.s.PRIME_REFRACTORY_SEC
+
+
+def test_the_bus_waits_past_the_gateway_s_own_answer():
     from app.llm_client import POOL_WAIT_RPC_MARGIN_SEC
     assert side.MARGIN_SEC >= POOL_WAIT_RPC_MARGIN_SEC
 

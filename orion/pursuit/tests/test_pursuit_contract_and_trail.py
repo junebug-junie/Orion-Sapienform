@@ -134,6 +134,35 @@ def test_a_turn_that_starts_from_marked_words_is_marked_by_its_own_prompt(marked
     assert seen.reasons() == ([f"trail:{PID}"] if marked else [])
 
 
+def test_a_self_started_turn_with_a_want_is_told_the_four_answers_and_one_without_is_not():
+    import re
+    import shlex
+
+    from orion.dig.wants import parse_want
+    from orion.prime.wants import carry_words
+
+    claim = OrionPursuitTurnV1(run_id="r", pursuit_id=PID, claim_no=1, choice_at=T, next_kind="now", due_at=T)
+
+    def told(**over):
+        return turn_prompt(pursuit(**over), claim, "PURSUIT", marked=False, in_row=1, in_row_max=3, today=1, today_max=6)
+
+    commands = re.findall(r"`([^`]*dig want [^`]*)`", told(want_id=WANT))
+    assert "dig want" not in told()
+    got = [parse_want(shlex.split(c.split("dig want ", 1)[1])) for c in commands]       # the very commands are ones dig can read
+    assert [c for c, _ in got] == ["met", "change", "still-open", "drop"] and all(f["want_id"] == WANT for _, f in got)
+    assert all(f"`{c}`" in "".join(carry_words(WANT)) for c in commands)                # one form of each command, wherever it is said
+
+
+def test_an_ended_trail_says_when_its_want_has_no_answer():
+    def text(state="finished", answered=False, **over):
+        return trail_text(pursuit(**{"state": state, "want_id": WANT, "active_turn_id": None, **over}), [moment("opened")], [], want_answered=answered)
+
+    said = "The pursuit ended and the want has no answer."
+    assert all(said in text(s) for s in ("finished", "let_go", "stopped"))
+    assert said not in text(answered=True) and said not in text("paused") and said not in text(want_id=None)
+    assert "could not be read just now" in text(answered=None) and said not in text(answered=None)
+
+
 def test_a_skill_step_names_its_page_or_says_that_none_is_named():
     def text(refs):
         return trail_text(pursuit(), [moment("opened")], [step(1, "made the picture smaller", kind="skill", refs=refs)])

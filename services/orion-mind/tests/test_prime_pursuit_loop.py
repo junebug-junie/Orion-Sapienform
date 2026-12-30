@@ -43,7 +43,7 @@ class RunsBus(Bus):
         return {"data": reply.model_dump(mode="json")}
 
 
-def think(says=STORED, listed=LIST, answer=STOP):
+def think(says=STORED, listed=LIST, answer=STOP, prepare=lambda rt: None):
     rt = runtime(answer=answer, bus=RunsBus(says))
     rt.state = PrimeStateV1()
     plain = rt.get_json
@@ -55,6 +55,7 @@ def think(says=STORED, listed=LIST, answer=STOP):
             return listed
         return plain(url)
     rt.get_json = get_json
+    prepare(rt)
     asyncio.run(rt.tick())
     note = [a["outcome"]["note"] for k, a in rt.bus.acts() if k == "act_closed" and a["verb"] == "infer"][-1]
     return rt, note

@@ -1514,6 +1514,8 @@ from app.project_session_loop import build_project_session_router
 app.include_router(build_project_session_router(lambda: project_sessions))
 from app.pursuit_routes import build_pursuit_router
 app.include_router(build_pursuit_router(lambda: pursuits))
+from app.want_menu import build_want_menu_router
+app.include_router(build_want_menu_router(lambda: pursuits.pool if pursuits is not None else None))
 from app.understanding_shadow import build_understanding_router
 app.include_router(build_understanding_router(lambda: understanding))
 from app.expecting_threads import build_expecting_router
@@ -2490,10 +2492,38 @@ async def prime_thought_attention(body: dict) -> dict[str, bool]:
     except (UndefinedColumn, InvalidColumnReference) as exc:  # an older table, which IF NOT EXISTS keeps as it was
         raise HTTPException(503, "prime_thought_attention has an old shape (a missing column or key); compare it with "
                                  "services/orion-sql-db/manual_migration_prime_thought_attention_v1.sql and "
-                                 "manual_migration_prime_thought_attention_reads_v1.sql") from exc
+                                 "manual_migration_prime_thought_attention_reads_v1.sql and "
+                                 "manual_migration_prime_thought_attention_wants_v1.sql") from exc
     except (UndefinedTable, InsufficientPrivilege) as exc:
         raise HTTPException(503, "apply services/orion-sql-db/manual_migration_prime_thought_attention_v1.sql, then "
                                  "scripts/sql/2026-12-16_grant_orion_durable_runs_prime_thought_attention.sql") from exc
+
+
+@app.post("/prime/choice-value")
+async def prime_choice_value(body: dict) -> dict[str, bool]:
+    """The value Prime named after a thought that made a choice, or none, or why there is no answer (``PrimeChoiceValueV1``), one row per
+    thought in ``prime_choice_value``. Idempotent: the first write wins. Records only: this service's own login can not read the table, and
+    tests/test_prime_values_stay_records.py refuses a new reader."""
+    from psycopg.errors import InsufficientPrivilege, UndefinedColumn, UndefinedTable
+    from pydantic import ValidationError
+
+    from app.prime_choice_value import store_choice_value
+    from orion.prime.values import PrimeChoiceValueV1
+
+    if _checkpointer_cm is None:
+        raise HTTPException(503, "no database pool yet (service starting or durable runs disabled)")
+    try:
+        rec = PrimeChoiceValueV1.model_validate(body)
+    except ValidationError as exc:
+        raise HTTPException(422, exc.errors(include_url=False, include_context=False)) from exc
+    try:
+        return {"stored": await store_choice_value(_checkpointer_cm, rec)}
+    except UndefinedColumn as exc:
+        raise HTTPException(503, "prime_choice_value has another shape (a missing column); compare it with "
+                                 "services/orion-sql-db/manual_migration_prime_choice_value_v1.sql") from exc
+    except (UndefinedTable, InsufficientPrivilege) as exc:
+        raise HTTPException(503, "apply services/orion-sql-db/manual_migration_prime_choice_value_v1.sql, then the grants for "
+                                 "orion_durable_runs (scripts/apply_service_grants.py)") from exc
 
 
 def _looks_are_on() -> None:

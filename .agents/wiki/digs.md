@@ -52,6 +52,7 @@ The kit keeps growing. This is every command by what it is for; `help` has the d
 | Attention, wants and pursuits | `attention`, `want`, `wants`, `pursue`, `emergence`, `wonder` |
 | Orion's answers about their body, and about their past acts | `body-answers`, `look-back` |
 | What Orion's processes are doing now | `mind-now`, `thread` |
+| Values Orion named after a choice | `values` |
 | Code as it was | `open`, `close`, `list`, `inventory`, `compare`, `history` |
 | Work in play | `arcs` |
 | Pull requests as body changes | `field-note`, `field-notes`, `review-brief`, `review-briefs` |

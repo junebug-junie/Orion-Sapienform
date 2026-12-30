@@ -297,7 +297,7 @@ def test_the_holdback_report_reads_what_the_two_groups_chose():
 
     async def scenario(pool):
         await reaching(pool)
-        await apply(pool, "personality_graph_v1", "personality_choice_v1", "prime_thought_attention_v1", "prime_thought_attention_reads_v1")
+        await apply(pool, "personality_graph_v1", "personality_choice_v1", "prime_thought_attention_v1", "prime_thought_attention_reads_v1", "prime_thought_attention_wants_v1")
         await rows(pool, "UPDATE understanding_claim SET concern_id = 'aaa' RETURNING claim_id")
         a, b = (option_key(ShownConcern(concern_id=c, text=c, family=f), {}) for c, f in (("aaa", "hub.world_pulse_read"), ("bbb", None)))
         assert a != "aaa" and b == "bbb", "a real key names the family too"
@@ -331,7 +331,7 @@ def test_a_thought_with_no_mark_to_hold_it_back_is_found_from_the_turn_record():
     spec.loader.exec_module(report)
 
     async def scenario(pool):
-        await apply(pool, "personality_graph_v1", "personality_choice_v1", "prime_thought_attention_v1", "prime_thought_attention_reads_v1")
+        await apply(pool, "personality_graph_v1", "personality_choice_v1", "prime_thought_attention_v1", "prime_thought_attention_reads_v1", "prime_thought_attention_wants_v1")
         async with pool.connection() as conn:
             await conn.execute("""CREATE TABLE cockpit_turn_sighting (correlation_id varchar, seq int, ts timestamp, stage varchar, status varchar,
                 raw jsonb, PRIMARY KEY (correlation_id, seq))""")

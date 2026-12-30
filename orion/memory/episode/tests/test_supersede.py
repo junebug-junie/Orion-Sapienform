@@ -6,6 +6,8 @@ import json
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 
+import pytest
+
 from orion.memory.episode import supersede as s
 
 T0 = datetime(2026, 10, 1, 12, 0, tzinfo=timezone.utc)
@@ -771,3 +773,8 @@ def test_plan_carries_its_start_time_for_the_audit_row():
     from datetime import datetime
     plan = asyncio.run(s.plan_for_new_rows([NEW], corpus(OLD, NEW), ask=None))  # dense off: no model call
     assert datetime.fromisoformat(plan["started_at"]).tzinfo is not None
+
+
+@pytest.mark.parametrize("voice,corrects", [("juniper_said", True), ("orion_thought", True), ("someone_said", False)])
+def test_somebody_elses_words_never_retire_a_memory(voice, corrects):
+    assert s.can_correct(replace(row("new", "The kiln is green now."), voice=voice)) is corrects

@@ -12,10 +12,11 @@ import hashlib
 import logging
 import os
 import uuid
+from dataclasses import replace
 from datetime import datetime, timezone
 from typing import Any, Optional
 
-from orion.memory.episode.validate import MEMORY_ID_NAMESPACE, ValidationResult
+from orion.memory.episode.validate import MEMORY_ID_NAMESPACE, Rejection, ValidationResult
 
 ACTOR = "memory.episode_distill"
 DREAM_ACTOR = "dream.day"
@@ -80,6 +81,27 @@ ON CONFLICT (episode_id) DO NOTHING
 """
 
 
+_SAID_BY_READY = """
+SELECT EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = to_regclass('episode_memory')
+               AND attname = 'said_by' AND NOT attisdropped) AS ready
+"""
+
+
+async def _storable(conn: Any, result: ValidationResult) -> ValidationResult:
+    """``result`` without somebody else's words when the database cannot hold them yet
+    (manual_migration_episode_memory_said_by_v1.sql): those are logged as rejected, and the rest still stores."""
+    if not any(m.said_by for m in result.memories):
+        return result
+    if (await (await conn.execute(_SAID_BY_READY)).fetchone())["ready"]:
+        return result
+    held = [m for m in result.memories if m.said_by]
+    logger.error("episode_memory_said_by_not_migrated held=%s", len(held))
+    return replace(result, memories=[m for m in result.memories if not m.said_by], rejections=result.rejections + [
+        Rejection("someone_said", i, "said_by_not_migrated",
+                  {"memory_id": m.memory_id, "statement": m.statement, "said_by": m.said_by})
+        for i, m in enumerate(held)])
+
+
 def _event_id(episode_id: str, key: str) -> str:
     return str(uuid.uuid5(MEMORY_ID_NAMESPACE, f"{episode_id}|event|{key}"))
 
@@ -116,6 +138,7 @@ async def persist_episode(
     now = now or datetime.now(timezone.utc)
     async with pool.connection() as conn:
         async with conn.transaction():
+            result = await _storable(conn, result)
             await _insert_memories(conn, episode_id, run_id, result, model_route, prompt_version, now)
             for r in result.rejections:
                 await conn.execute(
@@ -168,6 +191,8 @@ async def _insert_memories(conn: Any, episode_id: str, run_id: str, result: Vali
                 m.due_after, m.expires_at, model_route, prompt_version, run_id, now, now,
             ),
         )
+        if m.said_by:   # its own statement, so an ordinary memory never needs the column
+            await conn.execute("UPDATE episode_memory SET said_by = %s WHERE memory_id = %s", (m.said_by, m.memory_id))
         for ev in m.evidence:
             await conn.execute(_INSERT_EVIDENCE, (m.memory_id, ev.source_kind, ev.source_id, ev.quote,
                                                   hashlib.sha256(ev.quote.encode("utf-8")).hexdigest(),
@@ -273,14 +298,16 @@ async def _persist_referents(conn: Any, episode_id: str, result: ValidationResul
         return None
     from orion.memory.referents.store import MemoryReferents, persist_referents
 
-    episode_quotes = [(ev.source_id, ev.quote) for m in result.memories for ev in m.evidence
-                      if ev.verified and ev.source_kind == "chat_prompt"]
+    def hers(ev: Any) -> bool:
+        return ev.verified and ev.source_kind == "chat_prompt" and ev.said_by is None
+
+    episode_quotes = [(ev.source_id, ev.quote) for m in result.memories for ev in m.evidence if hers(ev)]
     inputs = [
         MemoryReferents(
             memory_id=m.memory_id, episode_id=episode_id, created_at=now, referents=list(m.referents),
             aliases_by_key=dict(m.referent_aliases), name_kinds=dict(m.referent_name_kinds),
             prompt_quotes=episode_quotes,
-            own_prompt_quotes=[ev.quote for ev in m.evidence if ev.verified and ev.source_kind == "chat_prompt"],
+            own_prompt_quotes=[ev.quote for ev in m.evidence if hers(ev)],
         )
         for m in result.memories if m.referents
     ]

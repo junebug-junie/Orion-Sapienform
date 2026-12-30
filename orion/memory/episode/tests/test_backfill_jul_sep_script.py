@@ -31,7 +31,8 @@ def _sql_writer_initiator():
     src = (ROOT / "services" / "orion-sql-writer" / "app" / "worker.py").read_text(encoding="utf-8")
     fn = next(n for n in ast.parse(src).body
               if isinstance(n, ast.FunctionDef) and n.name == "_memory_turn_initiator")
-    ns: dict = {"json": json, "Any": object}
+    from orion.schemas.said import SPEAKER_ORION, speaker_is_juniper
+    ns: dict = {"json": json, "Any": object, "SPEAKER_ORION": SPEAKER_ORION, "speaker_is_juniper": speaker_is_juniper}
     exec(compile(ast.Module(body=[fn], type_ignores=[]), "worker.py", "exec"), ns)  # noqa: S102
     return ns["_memory_turn_initiator"]
 
@@ -310,7 +311,7 @@ def test_not_asked_is_supersedable_but_never_corrects_and_is_hedged():
     from orion.memory.episode import supersede as S
     from orion.memory.voice_render import VoicedMemory, render_memory
 
-    row = SimpleNamespace(confirmation_state="not_asked", purpose="happened", statement="x")
+    row = SimpleNamespace(confirmation_state="not_asked", purpose="happened", statement="x", voice="juniper_said")
     assert S.can_be_superseded(row)          # nobody will ever settle it: not held immune
     assert not S.can_correct(row)            # unsettled: never retires anything
     vm = VoicedMemory(voice="juniper_said", channel="chat", statement="s", confirmation_state="not_asked",

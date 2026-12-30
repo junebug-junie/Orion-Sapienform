@@ -1,0 +1,169 @@
+"""Two speakers and a car clip, from the chat rows to the stored memories, on a disposable Postgres.
+
+Acceptance check 3 of the design (2026-12-30, "someone else is here"), planted: both episodes give someone_said rows and
+no memory in Juniper's voice rests on the other person's words. Every row is invented.
+Set ORION_MEMORY_EPISODE_TEST_DATABASE_URL (admin DSN of a throwaway server)."""
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import os
+import uuid
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+import pytest
+
+from orion.memory.episode.distill import LOAD_TURNS_SQL, turns_from_rows, turns_from_state, turns_to_state
+from orion.memory.episode.store import persist_episode
+from orion.memory.episode.tests.test_store_pg import _with_db
+from orion.memory.episode.tests.test_who_said import REPLY, SAID, mem, quote
+from orion.memory.episode.validate import coverage, quote_is_junipers_sql, validate_distillation
+from orion.schemas.memory_episode import EpisodeDistillationV1
+from scripts.check_who_said_memories import FAILED, NOTHING_YET, PASSED, check
+
+pytestmark = pytest.mark.skipif(not os.environ.get("ORION_MEMORY_EPISODE_TEST_DATABASE_URL"),
+                                reason="ORION_MEMORY_EPISODE_TEST_DATABASE_URL not set")
+SQL = Path(__file__).resolve().parents[4] / "services" / "orion-sql-db"
+SAID_BY = (SQL / "manual_migration_episode_memory_said_by_v1.sql").read_text()
+SPEAKER = (SQL / "manual_migration_chat_history_speaker_v1.sql").read_text()
+SINCE = datetime.now(timezone.utc) - timedelta(hours=1)
+HERS = "I am painting the garden shed this weekend."
+THEIRS = "My sister is selling her boat in Marlow."
+RUN = dict(model_route="memory_distill", model=None, prompt_version="memory_episode_distill.v7", usage={},
+           llm_latency_ms=None, hold_wait_ms=None)
+
+
+async def _chat(conn, corr, prompt, kind):
+    await conn.execute("INSERT INTO chat_history_log (id, correlation_id, source, prompt, response, created_at, speaker, "
+                       "speaker_basis, door) VALUES (%s, %s, 'hub_orion', %s, 'I can look for a kiln repair shop.', "
+                       "now() AT TIME ZONE 'UTC', %s, %s, %s)", (corr, corr, prompt, *SAID[kind][0]))
+
+
+async def _distill(pool, episode, corrs, *memories):
+    """What the durable run does around the model: load, checkpoint, validate, store."""
+    async with pool.connection() as conn:
+        rows = await (await conn.execute(LOAD_TURNS_SQL, (corrs,))).fetchall()
+    turns = turns_from_state(turns_to_state(turns_from_rows([dict(r) for r in rows])))
+    result = validate_distillation(EpisodeDistillationV1.model_validate({"memories": list(memories)}), turns, episode_id=episode)
+    return await persist_episode(pool, episode_id=episode, run_id=f"r-{episode}", result=result,
+                                 coverage=coverage(result, turns)["coverage"], **RUN)
+
+
+async def _all(pool, sql, *args):
+    async with pool.connection() as conn:
+        return [tuple(r.values()) for r in await (await conn.execute(sql, args)).fetchall()]
+
+
+async def _verdict(pool):
+    async with pool.connection() as conn:
+        sql = []
+        check(SINCE, lambda s: sql.append(s) or dict(checked=0, wrong=0, no_speaker=0, somebody_else=0))
+        row = await (await conn.execute(sql[0])).fetchone()
+        return check(SINCE, lambda _s: row["counts"])
+
+
+async def _tables(conn, *, said_by=True):
+    await conn.execute("CREATE TABLE chat_history_log (id text, correlation_id text, source text, prompt text, "
+                       "response text, created_at timestamp)")
+    await conn.execute(SPEAKER)
+    if said_by:
+        await conn.execute(SAID_BY)
+
+
+def test_two_speakers_and_a_car_clip_give_someone_said_and_the_live_check_passes():
+    async def body(pool):
+        async with pool.connection() as conn:
+            await _tables(conn)
+            await _chat(conn, "two-1", HERS, "juniper")
+        # Only her own words so far: nothing to judge, and that is not a pass.
+        code, text = await _verdict(pool)
+        assert code == NOTHING_YET and "nothing to judge yet" in text
+        async with pool.connection() as conn:
+            await _chat(conn, "two-2", THEIRS, "unknown")
+            await _chat(conn, "car-1", THEIRS, "car, assumed")
+        shed = quote("t1", "I am painting the garden shed")
+        boat = dict(text="My sister is selling her boat")
+        await _distill(pool, "two", ["two-1", "two-2"],
+                       mem(shed, statement="Juniper told me she is painting the garden shed."),
+                       mem(quote("t2", **boat), statement="Juniper told me her sister is selling a boat.", purpose="about_juniper"),
+                       mem(shed, quote("t2", **boat), statement="Juniper paints a shed while her sister sells a boat."))
+        await _distill(pool, "car", ["car-1"],
+                       mem(quote("t1", **boat), {**REPLY, "quote": "I can look for a kiln repair shop"},
+                           voice="worked_out_together", statement="Juniper and I talked about her sister's boat."))
+        assert await _all(pool, "SELECT episode_id, voice, said_by, purpose FROM episode_memory ORDER BY episode_id, voice") == [
+            ("car", "someone_said", "unknown", "happened"), ("two", "juniper_said", None, "happened"),
+            ("two", "someone_said", "unknown", "happened")]
+        assert await _all(pool, "SELECT op, reason, count(*) FROM episode_memory_event WHERE op <> 'created' GROUP BY 1, 2 "
+                                "ORDER BY 1, 2") == [("downgraded_voice", "quote_is_somebody_elses", 2),
+                                                     ("purpose_changed", "rests_on_somebody_elses_words", 1),
+                                                     ("rejected_invalid", "quotes_from_two_speakers", 1)]
+        code, text = await _verdict(pool)
+        assert code == PASSED and "checked 1, wrong 0" in text and "somebody else 2" in text
+        # The check can fail: her voice put on the stranger's row, then a message nobody signed.
+        await _all(pool, "UPDATE episode_memory SET voice = 'juniper_said' WHERE episode_id = 'car' RETURNING 1")
+        code, text = await _verdict(pool)
+        assert code == FAILED and "checked 2, wrong 1" in text
+        await _all(pool, "UPDATE episode_memory SET voice = 'someone_said' WHERE episode_id = 'car' RETURNING 1")
+        await _all(pool, "UPDATE chat_history_log SET speaker = NULL WHERE id = 'two-1' RETURNING 1")
+        code, text = await _verdict(pool)
+        assert code == FAILED and "no speaker 1" in text
+
+    asyncio.run(_with_db(body))
+
+
+def test_before_the_migration_an_ordinary_memory_is_stored_and_the_other_is_logged():
+    async def body(pool):
+        async with pool.connection() as conn:
+            await _tables(conn, said_by=False)
+            await _chat(conn, "a", HERS, "juniper")
+            await _chat(conn, "b", THEIRS, "unknown")
+        counts = await _distill(pool, "early", ["a", "b"], mem(quote("t1", "I am painting the garden shed"), statement="Juniper told me she paints the shed."),
+                                mem(quote("t2", "My sister is selling her boat"), statement="Someone told me about a boat for sale."))
+        assert (counts["memories"], counts["rejections"]) == (1, 1)
+        assert await _all(pool, "SELECT voice FROM episode_memory") == [("juniper_said",)]
+        assert await _all(pool, "SELECT reason FROM episode_memory_event WHERE op = 'rejected_invalid'") == [("said_by_not_migrated",)]
+
+    asyncio.run(_with_db(body))
+
+
+def test_a_quote_counts_as_hers_only_when_its_chat_row_is():
+    """The readers that pin or count "her words" from stored evidence (core pages, the report, the alias backfill)."""
+    async def body(pool):
+        async with pool.connection() as conn:
+            await _tables(conn)
+            for kind in SAID:
+                await _chat(conn, kind, HERS, kind)
+            for source, sid in [*(("chat_prompt", k) for k in SAID), ("orion_ask", "her card")]:
+                await conn.execute("INSERT INTO episode_memory_evidence VALUES (%s, %s, %s, 'q', %s, true)",
+                                   (uuid.uuid4(), source, sid, hashlib.sha256(sid.encode()).hexdigest()))
+        found = await _all(pool, f"SELECT source_id FROM episode_memory_evidence WHERE {quote_is_junipers_sql('episode_memory_evidence')}")
+        assert {f[0] for f in found} == {"not recorded", "juniper", "juniper said so at the car", "her card"}
+
+    asyncio.run(_with_db(body))
+
+
+def test_somebody_elses_quote_never_grounds_a_name_as_junipers(monkeypatch):
+    from orion.memory.referents import store as referents
+
+    seen = []
+
+    async def persist(_conn, inputs, **_kw):
+        seen.extend(inputs)
+        return {"resolved": 0}
+
+    monkeypatch.setattr(referents, "persist_referents", persist)
+
+    async def body(pool):
+        async with pool.connection() as conn:
+            await _tables(conn)
+            await _chat(conn, "a", HERS, "juniper")
+            await _chat(conn, "b", THEIRS, "unknown")
+        monkeypatch.setitem(RUN, "referent_policy", object())
+        named = {"referents": [{"key": "place:marlow", "aliases": ["Marlow"]}]}
+        await _distill(pool, "names", ["a", "b"], mem(quote("t1", "I am painting the garden shed"), statement="Juniper told me she paints the shed.", **named),
+                       mem(quote("t2", "My sister is selling her boat"), statement="Someone told me about a boat in Marlow.", **named))
+        assert [(m.own_prompt_quotes, m.prompt_quotes) for m in seen] == [
+            (["I am painting the garden shed"], [("a", "I am painting the garden shed")]), ([], [("a", "I am painting the garden shed")])]
+
+    asyncio.run(_with_db(body))

@@ -17,6 +17,7 @@ than what the writer would have kept:
 * Anything on an internal channel (reverie, curiosity, dream, journal,
   topic_model) renders as Orion's own private thought, whatever its voice
   says: an informed prior, never something Juniper said or discussed.
+* ``someone_said`` renders as somebody not known to be Juniper, and is never put to her to check.
 * Everything else falls back to "My own note…, not Juniper's words".
 * A memory Juniper rejected or corrected never renders as current truth.
 * An ``own_thought`` memory (Orion's own thought, never put to Juniper: issue #3840) renders as
@@ -32,7 +33,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import date, datetime
 
-from orion.memory.episode.validate import INTERNAL_CHANNELS, _supported_voice
+from orion.memory.episode.validate import INTERNAL_CHANNELS, SOMEONE_VOICE, _supported_voice
 
 
 @dataclass(frozen=True)
@@ -63,13 +64,15 @@ def _day(value: date | datetime | None) -> str:
 def speaker(item: VoicedMemory) -> str:
     """Whose words the rendered line attributes the statement to.
 
-    One of ``juniper``, ``together``, ``orion_to_juniper``, ``orion_private``
+    One of ``juniper``, ``together``, ``someone``, ``orion_to_juniper``, ``orion_private``
     (internal channel) or ``orion_note`` (anything else). Tests key on this.
     """
     if item.channel in INTERNAL_CHANNELS:
         return "orion_private"
     if item.channel != "chat":
         return "orion_note"
+    if item.voice == SOMEONE_VOICE:
+        return "someone"
     voice = _supported_voice(item.voice, item.has_verified_juniper_quote, item.has_verified_orion_quote)
     if voice == "worked_out_together":
         return "together"
@@ -98,6 +101,8 @@ def render_memory(item: VoicedMemory) -> str:
         line = f"Juniper told me ({when}): {statement}"
     elif who == "together":
         line = f"Juniper and I worked out ({when}): {statement}"
+    elif who == "someone":
+        return f"Someone told me ({when}), and I do not know that it was Juniper: {statement}"
     elif who == "orion_to_juniper":
         line = f"I told Juniper ({when}): {statement}"
     elif who == "orion_private":

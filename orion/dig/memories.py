@@ -29,7 +29,7 @@ MAX_CHARS = 11_000
 # scripts/backfill_episode_memory_jul_sep.py RUN_PREFIX (a test keeps them equal). That backfill set created_at
 # to the time of the chat; the true write time of its rows is memory_episode_shadow.created_at.
 BACKFILL_RUN_PREFIX = "backfill3537-"
-VOICES = ("orion_thought", "orion_self_knowledge", "orion_read", "worked_out_together", "juniper_said")
+VOICES = ("orion_thought", "orion_self_knowledge", "orion_read", "worked_out_together", "juniper_said", "someone_said")
 # the left-out counts, always printed, also when 0
 LEFT_OUT = ("rejected", "corrected", "replaced", "taken back")
 UUID_RE = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")

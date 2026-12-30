@@ -243,6 +243,29 @@ def test_loads_first_waits_for_the_hold_then_distills_and_persists_validated_mem
     asyncio.run(run())
 
 
+def test_an_episode_whose_every_memory_is_rejected_finishes_after_one_answer():
+    """Somebody at the car spoke and the distiller wrote it all as Juniper's: nothing to keep, nothing to try again."""
+    async def run():
+        world, saver = World(), InMemorySaver()
+        d = Distiller(world, [GOOD])
+
+        async def load(brief):
+            said = {"speaker": "juniper", "speaker_basis": "assumed", "door": "car"}
+            return {"turns": turns_to_state(turns_from_rows([{**row, **said} for row in ROWS])), "candidate_referents": []}
+
+        d.load = load
+        await asyncio.wait_for(graph(world, saver, d).ainvoke(initial(), CFG), 1)
+        world.grant()
+        result = await graph(world, saver, d).ainvoke(Command(resume={}), CFG)
+        assert (result["status"], result["attempt"], len(d.calls), len(d.persisted)) == ("completed", 1, 1, 1)
+        assert [r.reason for r in d.persisted[0]["result"].rejections] == [
+            "somebody_elses_words_labelled_as_junipers", "no_verified_quote"]
+        assert d.persisted[0]["coverage"] is None                 # no turn of Juniper's to cover
+        assert (finish_detail(result)["memories"], finish_detail(result)["rejections"]) == (0, 2)
+
+    asyncio.run(run())
+
+
 def _regranting_release(world):
     async def release(state, reason, keep_requeued=False):
         world.releases.append(reason)

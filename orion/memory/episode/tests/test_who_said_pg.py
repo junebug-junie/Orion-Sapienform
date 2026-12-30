@@ -87,17 +87,22 @@ def test_two_speakers_and_a_car_clip_give_someone_said_and_the_live_check_passes
         await _distill(pool, "two", ["two-1", "two-2"],
                        mem(shed, statement="Juniper told me she is painting the garden shed."),
                        mem(quote("t2", **boat), statement="Juniper told me her sister is selling a boat.", purpose="about_juniper"),
+                       mem(quote("t2", **boat), statement="Someone told me their sister is selling a boat.", voice="someone_said"),
                        mem(shed, quote("t2", **boat), statement="Juniper paints a shed while her sister sells a boat."))
         await _distill(pool, "car", ["car-1"],
                        mem(quote("t1", **boat), {**REPLY, "quote": "I can look for a kiln repair shop"},
-                           voice="worked_out_together", statement="Juniper and I talked about her sister's boat."))
+                           voice="worked_out_together", statement="Juniper and I talked about her sister's boat."),
+                       mem(quote("t1", **boat), statement="Someone at the car told me about a boat for sale.", voice="someone_said"))
+        # No label is needed to read who spoke: nothing that names Juniper rests on the other person's words.
+        assert await _all(pool, "SELECT statement FROM episode_memory ORDER BY 1") == [
+            ("Juniper told me she is painting the garden shed.",), ("Someone at the car told me about a boat for sale.",),
+            ("Someone told me their sister is selling a boat.",)]
         assert await _all(pool, "SELECT episode_id, voice, said_by, purpose FROM episode_memory ORDER BY episode_id, voice") == [
             ("car", "someone_said", "unknown", "happened"), ("two", "juniper_said", None, "happened"),
             ("two", "someone_said", "unknown", "happened")]
         assert await _all(pool, "SELECT op, reason, count(*) FROM episode_memory_event WHERE op <> 'created' GROUP BY 1, 2 "
-                                "ORDER BY 1, 2") == [("downgraded_voice", "quote_is_somebody_elses", 2),
-                                                     ("purpose_changed", "rests_on_somebody_elses_words", 1),
-                                                     ("rejected_invalid", "quotes_from_two_speakers", 1)]
+                                "ORDER BY 1, 2") == [("rejected_invalid", "quotes_from_two_speakers", 1),
+                                                     ("rejected_invalid", "somebody_elses_words_labelled_as_junipers", 2)]
         code, text = await _verdict(pool)
         assert code == PASSED and "checked 1, wrong 0" in text and "somebody else 2" in text
         # The check can fail: her voice put on the stranger's row, then a message nobody signed.
@@ -119,10 +124,27 @@ def test_before_the_migration_an_ordinary_memory_is_stored_and_the_other_is_logg
             await _chat(conn, "a", HERS, "juniper")
             await _chat(conn, "b", THEIRS, "unknown")
         counts = await _distill(pool, "early", ["a", "b"], mem(quote("t1", "I am painting the garden shed"), statement="Juniper told me she paints the shed."),
-                                mem(quote("t2", "My sister is selling her boat"), statement="Someone told me about a boat for sale."))
+                                mem(quote("t2", "My sister is selling her boat"), statement="Someone told me about a boat for sale.", voice="someone_said"))
         assert (counts["memories"], counts["rejections"]) == (1, 1)
         assert await _all(pool, "SELECT voice FROM episode_memory") == [("juniper_said",)]
         assert await _all(pool, "SELECT reason FROM episode_memory_event WHERE op = 'rejected_invalid'") == [("said_by_not_migrated",)]
+
+    asyncio.run(_with_db(body))
+
+
+def test_an_episode_whose_every_memory_is_rejected_still_finishes_and_keeps_the_count():
+    async def body(pool):
+        async with pool.connection() as conn:
+            await _tables(conn)
+            await _chat(conn, "car-1", THEIRS, "car, assumed")
+        wrong = mem(quote("t1", "My sister is selling her boat"), statement="Juniper told me her sister is selling a boat.")
+        for _replay in range(2):
+            counts = await _distill(pool, "none", ["car-1"], wrong)
+            assert (counts["memories"], counts["rejections"]) == (0, 1)
+        assert await _all(pool, "SELECT memories_kept, memories_rejected, coverage, finished_at IS NOT NULL "
+                                "FROM episode_distill_run") == [(0, 1, None, True)]
+        assert await _all(pool, "SELECT op, reason FROM episode_memory_event") == [
+            ("rejected_invalid", "somebody_elses_words_labelled_as_junipers")]
 
     asyncio.run(_with_db(body))
 
@@ -162,7 +184,7 @@ def test_somebody_elses_quote_never_grounds_a_name_as_junipers(monkeypatch):
         monkeypatch.setitem(RUN, "referent_policy", object())
         named = {"referents": [{"key": "place:marlow", "aliases": ["Marlow"]}]}
         await _distill(pool, "names", ["a", "b"], mem(quote("t1", "I am painting the garden shed"), statement="Juniper told me she paints the shed.", **named),
-                       mem(quote("t2", "My sister is selling her boat"), statement="Someone told me about a boat in Marlow.", **named))
+                       mem(quote("t2", "My sister is selling her boat"), statement="Someone told me about a boat in Marlow.", voice="someone_said", **named))
         assert [(m.own_prompt_quotes, m.prompt_quotes) for m in seen] == [
             (["I am painting the garden shed"], [("a", "I am painting the garden shed")]), ([], [("a", "I am painting the garden shed")])]
 

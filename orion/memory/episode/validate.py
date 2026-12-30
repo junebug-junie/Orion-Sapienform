@@ -15,9 +15,10 @@ lists, no "memorability" rules). It only checks things code can check exactly:
   a Juniper voice on an internal channel (reverie, curiosity, dream, ...) is rejected. The channel
   is never rewritten.
 * **Whose prompt it is.** A prompt quote is Juniper's only when the turn's row says so
-  (``orion/schemas/said.py``). Quotes from somebody else's prompt make the memory ``someone_said``, with
-  ``said_by`` from the row, whatever voice the distiller wrote. A memory that puts one voice over quotes from
-  two speakers is rejected.
+  (``orion/schemas/said.py``). A memory in Juniper's voice, or a thought of Orion's, that rests only on somebody
+  else's prompt is rejected: its statement is written that way too, and many readers show it with no label. Only a
+  memory the distiller itself wrote as ``someone_said`` is kept, with ``said_by`` from the row. A memory that puts
+  one voice over quotes from two speakers is rejected.
 * **Structure.** Workflow-command turns produce no memories; a statement of five words or fewer,
   or a duplicate statement within the episode, is rejected.
 * **Names must come from Juniper or the quotes.** A statement that names a known person, place,
@@ -387,16 +388,18 @@ def _supported_voice(voice: str, has_prompt: bool, has_response: bool) -> Option
 def _voice_and_speaker(voice: str, speakers: set[Optional[str]], has_response: bool) -> tuple[Optional[str], Optional[str], str]:
     """(voice, said_by, reject reason). ``speakers``: whose prompts the verified quotes are from, None = Juniper.
 
-    Words somebody else said take their voice, whatever the distiller wrote. One voice over quotes from two people
-    would be wrong about one of them, so that is rejected. A thought of Orion's that also quotes their own reply,
-    or Juniper, stays their thought."""
+    One voice over quotes from two people would be wrong about one of them. "Juniper told me" or "I think" over
+    somebody else's words would be wrong in the statement itself, which a new voice does not rewrite. Both are
+    rejected. A thought of Orion's that also quotes their own reply, or Juniper, stays their thought."""
     others = speakers - {None}
     if voice == SOMEONE_VOICE and not others:
         return None, None, "someone_said_without_their_quote"
-    if others and (voice in HEARD_VOICES or (voice == OWN_THOUGHT_VOICE and not has_response and None not in speakers)):
-        if len(speakers) > 1:
-            return None, None, "quotes_from_two_speakers"
-        return SOMEONE_VOICE, next(iter(others)), ""
+    if others and voice in HEARD_VOICES and len(speakers) > 1:
+        return None, None, "quotes_from_two_speakers"
+    if voice == SOMEONE_VOICE:
+        return voice, next(iter(others)), ""
+    if others and (voice in JUNIPER_VOICES or (voice == OWN_THOUGHT_VOICE and not has_response and None not in speakers)):
+        return None, None, "somebody_elses_words_labelled_as_" + ("orions" if voice == OWN_THOUGHT_VOICE else "junipers")
     return _supported_voice(voice, None in speakers, has_response), None, "voice_unsupported_by_evidence"
 
 
@@ -522,8 +525,8 @@ def validate_distillation(
             rejections.append(Rejection("memory", idx, "internal_channel_labelled_as_juniper", raw))
             continue
         if voice != cand.voice:
-            reason = "quote_is_somebody_elses" if said_by else f"{cand.voice}_not_supported_by_evidence"
-            events.append(MemoryEvent("downgraded_voice", reason, {"from": cand.voice, "to": voice}))
+            events.append(MemoryEvent("downgraded_voice", f"{cand.voice}_not_supported_by_evidence",
+                                      {"from": cand.voice, "to": voice}))
         purpose = cand.purpose
         only_somebody_else = all(turn.said_by not in (None, SPEAKER_ORION) for _, turn, _ in verified)
         if (said_by and purpose in ("about_juniper", "orion_view")) or (purpose == "about_juniper" and only_somebody_else):

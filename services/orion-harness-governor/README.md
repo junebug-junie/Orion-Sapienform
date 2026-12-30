@@ -30,6 +30,8 @@ sandbox checkout is already a supported, pre-existing case, not a new risk this 
 | `CHANNEL_POST_TURN_CLOSURE` | `orion:substrate:post_turn_closure` | Step 7 learning closure |
 | `CHANNEL_HARNESS_RUN_DRAFT_PREVIEW` | `orion:harness:run:draft_preview` | Draft-first display: grounded draft published before the finalize judge when the request sets `draft_preview` (see below) |
 
+| `CHANNEL_HARNESS_RUN_INTERJECT` | `orion:harness:run:interject` | Hub hands over a message Juniper sent while a turn runs (see below) |
+
 Also publishes a bus-native `SystemHealthV1` heartbeat to `orion:system:health` every
 `HEARTBEAT_INTERVAL_SEC` (default 10s), independent of the request/cancel bus workers above.
 `GET /health` reports `lane_chat_alive` / `lane_agent_alive` so a dispatch loop that dies
@@ -189,6 +191,25 @@ shipped: Kev failed the replay gate (`docs/reports/2026-12-09-turn-end-review-ke
 docker logs orion-athena-harness-governor 2>&1 | grep turn_end_review
 docker exec orion-athena-sql-db psql -U postgres -d conjourney -c \
   "select correlation_id, run_artifact->'turn_end_review' from harness_turn_trace where workflow='chat' order by created_at desc limit 5"
+```
+
+## What Juniper says while a turn runs
+
+The motor has no bus. So `app/interject_listener.py` puts her message in a folder that the motor's hooks read
+(`orion/fcc/interject.py`, under `/mnt/orion-fcc/state/interjections/`).
+
+1. The governor opens the mailbox when a chat turn starts. Before that, Hub is told `not_started` and asks again.
+2. A PostToolUse hook gives the running turn what is there, with the result of the step that just ended.
+3. The Stop hook looks once more when Orion wants to end. If nothing is left it closes the mailbox, and Hub is told `closed`.
+4. `HarnessRunV1.interjections` names the messages that were read. Hub gives those no turn of their own.
+
+Taking a message is one rename, so it is read once. A later attempt at the same chat message gets the ones read before again.
+
+The turn is also told what the quick ack said (`HarnessRunRequestV1.first_reply`), and the judge says whether the reply
+revises it or adds to it (`revises_first_reply`, `adds_to_first_reply`).
+
+```bash
+docker logs orion-athena-harness-governor 2>&1 | grep "interject "
 ```
 
 ## Health

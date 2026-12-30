@@ -2819,7 +2819,7 @@ every clip, and `{"kind": "tts_finished"}` when no more clips will come, also af
 
 - As soon as Hub has the words of a spoken message, it sends one short chime to the surface that heard her: the
   Hub chat, the Embodiment panel, or the car. Her message also gets a small mark, "Hub got your words". It is not a
-  reply, never speech, and not in chat history or in any prompt: nothing speaks as Orion before Orion has read the message.
+  reply, never speech, and not in chat history or in any prompt. The first words come from the quick ack, below.
 - The sound is computed in code when Hub loads, so it plays also when the speech service can not make speech.
 - It plays at once or not at all. A reply that arrives cuts it, and it never waits in the queue. A newer one replaces an older one.
 - What she says at the car runs as Orion's full turn in her open thread, whatever the car's program asks for. Hub
@@ -2827,7 +2827,7 @@ every clip, and `{"kind": "tts_finished"}` when no more clips will come, also af
   remote and the panel's STOP are the fast ones.
 - Clips are written out one at a time on a connection, in the order she spoke. `HUB_STT_TIMEOUT_SEC` counts from a clip's turn.
 - At the car, the quiet clock waits up to `HUB_EXPLORE_TALK_PLAYBACK_REPORT_TIMEOUT_SEC` (300 s) for a playback report after a spoken
-  line, then starts anyway. This holds with every thin switch off too, and is intended: a lost report used to leave it closed.
+  line, then starts anyway. This is intended: a lost report used to leave it closed.
 - Each spoken message leaves one row in `hub_spoken_continuer`. To see how long she waits for a first sound, and why
   a chime stayed silent. Times by the surface's clock and times from the message's arrival are printed apart:
 
@@ -2839,6 +2839,29 @@ every clip, and `{"kind": "tts_finished"}` when no more clips will come, also af
   again. It means "nobody knows". The report says when a surface is over its ceiling and the chime should go back off.
 - Browser check, in Chromium, Firefox and WebKit: `python services/orion-hub/evals/continuer_browser.py`. Firefox needs
   a sound device; on a server, start PulseAudio with a null sink first.
+
+**The quick ack, the mutters and what she says mid-turn** (`orion/hub/quick_ack.py`, `scripts/interjections.py`,
+`static/js/quick-ack.js`; design `docs/superpowers/specs/2026-12-29-quick-ack-design.md`):
+
+- Every message of hers that Orion's full turn answers gets one line at once from the 9B (route `quick_turn`, verb
+  `quick_ack`). It runs beside the full turn, never in front of it. It has no stance, recall or tools, so it can be wrong,
+  and nothing checks it. The full turn is told what was said and corrects it. No line within 5 s means no ack.
+- The page shows it under her message, marked "on autopilot". It is spoken when she spoke. Hub adds it to no chat
+  history; the saved row carries it in `client_meta.quick_ack` with `autopilot: true`. A reader must not take it for
+  something Orion weighed.
+- While the turn runs, every `HUB_QUICK_MUTTER_EVERY_SEC` one line (verb `quick_mutter`) about the step Orion is on. Only
+  when there are new steps.
+- When the judge says that the reply adds nothing to the ack (`adds_to_first_reply: false`), the page folds it into a small
+  note and does not speak it.
+- A message she sends in the same thread while her turn runs is offered to that turn (`HUB_INTERJECT_ENABLED`). The final
+  frame names the ones Orion read, in `interjections`; those get no turn of their own and end with `answered_in`. Any other
+  runs as its own turn. Both messages are saved in one row, under each other, and as two lines in the message log.
+  A message with pictures, from another connection or in another mode waits for its own turn.
+- Off switches: `HUB_QUICK_ACK_ENABLED` (also ends the mutters) and `HUB_INTERJECT_ENABLED`.
+
+  ```bash
+  docker logs orion-athena-hub 2>&1 | grep -E "quick_line_failed|quick_ack_failed|interject_"
+  ```
 
 ### Runtime activity marquee ("Running right now")
 

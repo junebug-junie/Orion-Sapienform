@@ -124,6 +124,14 @@ Not run. No image was built. The journal text was built from real data, but no m
 - Finding: other readers go quiet, and the design did not say so.
   - Fix: written in the design, with the check to do after the deploy.
 
+Found by CI after the pull request was opened, both fixed:
+
+- Finding: five tests of the ask market used unnamed cars as the ask that is held, and cars are no longer asked about.
+  - Fix: they hold people instead. A car in the seed proves that a car is never bid.
+  - Evidence: `test_ask_bind_integration.py` passes on a scratch Postgres (191 with its neighbours), and `ask_bind_mutations.py` kills every mutant
+- Finding: the new Postgres job pulled its image from Docker Hub.
+  - Fix: it pulls the GHCR copy, like the other jobs.
+
 Accepted: someone already in view when a part of the day opens is not a new arrival, so "no one" can be wrong. It happened in 1 of 140 people bands.
 
 ## Restart required

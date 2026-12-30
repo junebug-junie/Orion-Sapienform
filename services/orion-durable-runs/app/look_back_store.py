@@ -7,11 +7,12 @@
 """
 from __future__ import annotations
 
+import asyncio
 from datetime import date, datetime, timezone
 from pathlib import Path
 from typing import Any, Awaitable, Callable
 
-from orion.look_back import core
+from orion.look_back import core, story
 from orion.look_back.draw import day_for
 
 
@@ -36,6 +37,14 @@ class LookBackStore:
         if found is None:
             raise FileNotFoundError(f"no sheet {n} for {day}")
         return found
+
+    def cover_until(self, day: date) -> datetime:
+        """When the day's window ends, and with it every cover."""
+        self._mounted()
+        drawn = core.load_day(self.dir, day)
+        if drawn is None:
+            raise FileNotFoundError(f"no sheets for {day}")
+        return datetime.fromisoformat(drawn.cover_until)
 
     def firsts(self, day: date) -> set[int]:
         self._mounted()
@@ -95,12 +104,12 @@ class LookBackStore:
         saved = [a for (d, n), a in sorted(core.newest_lines(self.dir)[0].items()) if d == day.isoformat() and n not in no]
         return ([a.act_id for a in saved], max(a.written_at for a in saved)) if saved else None
 
-    def story_lines(self, since: datetime, until: datetime) -> list[dict[str, str]]:
+    async def story_lines(self, fetch: Callable[..., Awaitable[Any]], since: datetime, until: datetime) -> tuple[list[dict[str, str]], int]:
+        """(the lines for the "Who am I now?" text, how many answers could not be cleaned of quoted chat). A chat table that cannot be read
+        raises: without it nobody can say that a line holds no quote."""
         self._mounted()
-        out = []
-        for a in core.load_answers(self.dir)[0]:
-            at = datetime.fromisoformat(a.written_at)
-            text = core.story_line(a) if since <= at < until else None
-            if text:
-                out.append({"at": a.written_at, "ref": f"looked_back:{a.answer_id}", "label": f"looked back at {a.act_name}", "text": text})
-        return out
+        answers = story.due(self.dir, since, until)
+        if not answers:
+            return [], 0
+        rows = await fetch(story.CHAT_SQL, {})
+        return await asyncio.to_thread(story.story_lines, answers, rows)

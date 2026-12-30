@@ -213,6 +213,7 @@ class Told:
     label: str
     text: str
     share: tuple[tuple[str, str], ...] = ()
+    whole: bool = False  # told whole or not at all, so its id is on record only when all of it was shown
 
 
 def _json(value: Any) -> Any:
@@ -502,12 +503,13 @@ class Room:
 ROOMS = (Room(CHAT_CHARS_PER_DAY, None), Room(4_000, None), Room(2_500, 240), Room(1_200, 140))
 
 
-#: (since, until) -> the look-back answers as lines, already in Orion's own words: {"at", "ref", "label", "text"}.
-LookedBack = Callable[[datetime, datetime], Awaitable[Sequence[Mapping[str, Any]]]]
+#: (since, until) -> {"lines": the look-back answers in Orion's own words, each {"at", "ref", "label", "text"}, "left_out": how many are
+#: not among them because they quote chat (orion/look_back/story.py)}. A reply without the second is an error: nobody looked for quotes.
+LookedBack = Callable[[datetime, datetime], Awaitable[Mapping[str, Any]]]
 
 
 def _looked_back(row: Mapping[str, Any]) -> Told:
-    return Told(datetime.fromisoformat(row["at"]), str(row["ref"]), str(row["label"]), clean(row["text"]))
+    return Told(datetime.fromisoformat(row["at"]), str(row["ref"]), str(row["label"]), " ".join(clean(row["text"]).split()), whole=True)
 
 
 async def gather_self_now(
@@ -522,8 +524,6 @@ async def gather_self_now(
 
     async def read(source: str, sql: str, *args: Any) -> list[Mapping[str, Any]]:
         try:
-            if source == "looked_back":
-                return list(await looked_back(*args))
             if source == "mine":
                 return mine_from_rows(await fetch(STANDS_SQL), await fetch(MEETINGS_SQL), now=now)
             return list(await fetch(sql, *args))
@@ -568,8 +568,15 @@ async def gather_self_now(
         *build("letter_corrections", await read("letter_corrections", DAY_CORRECTIONS_SQL, since, now), _letter_correction),
         *build("lived", await read("lived", LIVED_SQL, since, now), _lived),
     ]
+    quoting = 0
     if looked_back is not None:
-        events += build("looked_back", await read("looked_back", "", since, now), _looked_back)
+        try:
+            got = await looked_back(since, now)
+            answers, quoting = [_looked_back(r) for r in got["lines"]], int(got["left_out"])
+            events += answers
+        except Exception as exc:  # noqa: BLE001 -- named in the text, never dropped
+            logger.warning("self_now_source_unreadable source=looked_back", exc_info=exc)
+            unreadable["looked_back"] = type(exc).__name__
     held = build("mine", await read("mine", ""), _held) if positions_open() else None
     titles: tuple[str, ...] = ()
     sha = ""
@@ -587,7 +594,7 @@ async def gather_self_now(
     def render() -> StoryWriter:
         return _render(room=room, left_out=left_out, pages=pages, letters=letters, holes=holes, events=events, held=held, first_day=first_day, today=today,
                        first_story=first_story, titles=titles, sha=sha, unreadable=unreadable,
-                       letters_read="letters" not in unreadable, wants=bool(wants), chats=bool(chats) and with_her, unnamed=unnamed)
+                       letters_read="letters" not in unreadable, wants=bool(wants), chats=bool(chats) and with_her, unnamed=unnamed, quoting=quoting)
 
     # Too long: a day's letter already tells that day, so its small events give way first and the letter last.
     story = render()
@@ -618,8 +625,9 @@ async def gather_self_now(
 
 def _render(*, room: Room, left_out: set[date], pages: Mapping[str, Mapping[str, Any]], letters: Mapping[date, str], holes: Mapping[date, str],
             events: Sequence[Told], held: Optional[Sequence[Told]], first_day: date, today: date, first_story: bool, titles: Sequence[str], sha: str,
-            unreadable: Mapping[str, str], letters_read: bool, wants: bool, chats: bool, unnamed: int) -> StoryWriter:
+            unreadable: Mapping[str, str], letters_read: bool, wants: bool, chats: bool, unnamed: int, quoting: int) -> StoryWriter:
     out = StoryWriter()
+    too_long = 0  # look-back answers that did not fit whole
     for source, heading in (("origin", "WHERE YOU COME FROM"), ("lately", "LATELY"), ("juniper", "WHO JUNIPER IS TO YOU")):
         row = pages.get(source)
         if row is None:
@@ -643,7 +651,9 @@ def _render(*, room: Room, left_out: set[date], pages: Mapping[str, Mapping[str,
         by_day.setdefault(_local(e.at).date(), []).append(e)
     day = first_day
     while day <= today:
-        told = by_day.get(day, [])
+        its = room if day in letters else ROOMS[0]
+        told = [e for e in by_day.get(day, []) if not (e.whole and its.line_chars and len(e.text) > its.line_chars)]
+        too_long += len(by_day.get(day, [])) - len(told)
         out.say(_day_words(day))
         if day == today:
             out.say("This is today. It has no letter yet.")
@@ -658,7 +668,6 @@ def _render(*, room: Room, left_out: set[date], pages: Mapping[str, Mapping[str,
             out.say("What else happened on this day is left out because the whole text grew too long.", "")
             day += timedelta(days=1)
             continue
-        its = room if day in letters else ROOMS[0]
         parts = [words for e in told for _, words in e.share]
         cap = _water_fill_cap([len(p) for p in parts], its.chat_chars) if parts else 0
         when = ""
@@ -695,6 +704,10 @@ def _render(*, room: Room, left_out: set[date], pages: Mapping[str, Mapping[str,
     if unnamed:
         out.say(f"{unnamed} {'thing' if unnamed == 1 else 'things'} you took on or let go of had no name on record, so "
                 f"{'it is' if unnamed == 1 else 'they are'} not told.")
+    for n, why in ((quoting, "all you said in {} quotes chat"), (too_long, "the whole text grew too long")):
+        if n:
+            out.say(f"{n} of your answers from looking back at what you had done {'is' if n == 1 else 'are'} left out, because "
+                    + why.format("it" if n == 1 else "each of them") + ".")
     out.say(
         "A correction Juniper makes in plain talk has no record of its own, and neither does a no you say in a reply. They are "
         "here only if the talk itself is.",

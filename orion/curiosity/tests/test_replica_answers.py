@@ -11,8 +11,6 @@ from orion.curiosity.replica.answers import (
     answer_act,
     answer_blocker,
     answer_note,
-    answer_produced,
-    draw_answer_arm,
     focus_target,
     prime_thought_act_id,
     question_act_id,
@@ -31,20 +29,19 @@ NOW = datetime(2026, 11, 4, 12, 0, tzinfo=timezone.utc)
 SIG = TargetV1(kind="signal", target_id="sig1", prime_act_id="act_r1", about="slow curiosity: five runs")
 
 
-def rec(prime_act_id="act_r1", *, stance="refuse", arm="treated", delivered=True, at=NOW, kind="signal"):
+def rec(prime_act_id="act_r1", *, stance="refuse", delivered=True, at=NOW, kind="signal"):
     return AnswerRecordV1(answer_act_id=f"ans_{prime_act_id}", prime_act_id=prime_act_id, kind=kind, target_id="t",
-                          stance=stance, reason="a reason", arm=arm, delivered=delivered, at=at, about="about")
+                          stance=stance, reason="a reason", delivered=delivered, at=at, about="about")
 
 
-def test_the_holdback_draw_is_deterministic_near_its_fraction_and_never_holds_a_support():
-    ids = [f"act_{i}" for i in range(4000)]
-    for stance in ("refuse", "challenge"):
-        arms = [draw_answer_arm(i, stance, refusal_fraction=0.2, challenge_fraction=0.2) for i in ids]
-        assert arms == [draw_answer_arm(i, stance, refusal_fraction=0.2, challenge_fraction=0.2) for i in ids]
-        assert 0.18 < arms.count("control") / len(ids) < 0.22
-    assert {draw_answer_arm(i, "support", refusal_fraction=1.0, challenge_fraction=1.0) for i in ids} == {"treated"}
-    assert draw_answer_arm("a", "refuse", refusal_fraction=1.0, challenge_fraction=0.0) == "control"
-    assert draw_answer_arm("a", "challenge", refusal_fraction=1.0, challenge_fraction=0.0) == "treated"
+def test_a_saved_answer_that_still_carries_an_arm_loads():
+    """The live state in Redis was saved with an ``arm``. If it did not load, the replica would start empty and lose its open plans."""
+    from orion.curiosity.replica.state import CuriosityReplicaStateV1
+
+    saved = CuriosityReplicaStateV1(answers=[rec()]).model_dump(mode="json")
+    saved["answers"][0]["arm"] = "treated"
+    [a] = CuriosityReplicaStateV1.model_validate(saved).answers
+    assert a == rec() and "arm" not in a.model_dump()
 
 
 def test_targets_name_primes_own_acts_and_only_primes_focus_is_one():
@@ -61,9 +58,10 @@ def test_targets_name_primes_own_acts_and_only_primes_focus_is_one():
 
 
 def test_one_act_per_prime_act_whatever_the_stance():
-    a, b = answer_act(SIG, arm="treated"), answer_act(SIG, arm="control")
-    assert a.act_id == b.act_id and a.parent_act_id == "act_r1" and a.actor == "curiosity.replica.answer" and a.verb == "ask"
-    assert (a.test_before, b.test_before) == ("holdback:treated", "holdback:control")
+    a = answer_act(SIG)
+    assert a.act_id == answer_act(SIG.model_copy(update={"about": "other words"})).act_id
+    assert a.parent_act_id == "act_r1" and a.actor == "curiosity.replica.answer" and a.verb == "ask"
+    assert a.test_before is None and "control" not in a.expect.basis   # no arm: every answer is delivered
 
 
 def test_the_blocker_rules():
@@ -96,19 +94,17 @@ def test_two_answers_of_one_thought_skip_the_refractory_but_count_against_the_ca
 
 
 def test_prime_hears_only_delivered_challenges_and_refusals_of_the_last_48_h():
-    answers = [rec("a1"), rec("a2", stance="challenge"), rec("a3", arm="control"), rec("a4", stance="support"),
+    answers = [rec("a1"), rec("a2", stance="challenge"), rec("a4", stance="support"),
                rec("a5", delivered=False), rec("a6", at=NOW - timedelta(hours=49))]
     v = replies_view(answers, NOW)
     assert [r.prime_act_id for r in v.replies] == ["a1", "a2"] and v.as_of == NOW
 
 
-def test_the_act_note_starts_with_the_stance_and_produced_follows_the_arm():
-    for r, produced, tail in ((rec(), True, "delivered"), (rec(delivered=False), False, "not delivered"),
-                              (rec(arm="control", delivered=False), True, "recorded, not applied"),
-                              (rec(stance="challenge", arm="control", delivered=False), True, "not shown to Prime"),
-                              (rec(stance="support"), True, "recorded")):
+def test_the_act_note_starts_with_the_stance_and_says_what_happened():
+    for r, tail in ((rec(), "| delivered"), (rec(delivered=False), "| not delivered: unknown"),
+                    (rec(stance="challenge"), "| delivered"), (rec(stance="support"), "| recorded")):
         note = answer_note(r)
-        assert stance_from_note(note) == r.stance and tail in note and answer_produced(r) is produced
+        assert stance_from_note(note) == r.stance and note.endswith(tail)
     assert stance_from_note("plan for run x | ...") is None and stance_from_note(None) is None
 
 
@@ -139,7 +135,7 @@ def test_the_reply_frame_and_prompt():
     off = build_reply_frame(ReplyFrameInputs(now=NOW, target=SIG, answers_on=False))
     assert "answering Prime is switched off" in off
     text = reply_system_prompt(per_day=3, refractory_min=30)
-    assert "never refused" in text and "at most 3 times a day" in text
+    assert "never refused" in text and "at most 3 times a day" in text and "held back" not in text
     ans, err = parse_reply({"stance": "refuse", "reason": "r", "extra": 1})
     assert err is None and ans.stance == "refuse"
     assert parse_reply({"stance": "veto", "reason": "r"})[1].startswith("invalid_answer")

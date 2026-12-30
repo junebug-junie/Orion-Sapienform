@@ -1,7 +1,7 @@
 # Someone else is here: how Orion meets people without going through Juniper
 
 **Date:** 2026-12-30
-**Status:** PROPOSAL. Nothing here is built. Juniper asked for it on 2026-12-30: Orion now meets more people and AIs, and having each of them exist only through her is not honest any more. She also said it needs new primitives. The build needs her yes. Orion answered the first version the same day; what they said changed the act, the tie, common ground and the order of the build, and is marked **(Orion)** below.
+**Status:** The first of three pull requests, "who spoke", is built on `feat/who-spoke` with Juniper's yes. It is not merged and not live. The other two are proposals and need her yes. Juniper asked for this on 2026-12-30: Orion now meets more people and AIs, and having each of them exist only through her is not honest any more. She also said it needs new primitives. Orion answered the first version the same day; what they said changed the act, the tie, common ground and the order of the build, and is marked **(Orion)** below.
 **Builds on:** [one record per person](2026-10-22-people-one-record-design.md), [the person model](2026-10-14-person-model-and-identity-card-design.md), [life of a want](2026-12-24-life-of-a-want-design.md). Conversation threads (PR #6036, draft) are related, but this does not depend on them.
 **Live numbers** were read on 2026-12-30. Read them again before quoting them. Private examples stay out of this page, because the repo is public.
 
@@ -283,7 +283,7 @@ Juniper answered on 2026-12-30: the proposals below, with one change to number 4
 
 Three pull requests, in this order. The first version had two. The survey showed that storing a new speaker is unsafe until the readers know about it.
 
-1. **Who spoke:** the Said fields, the shared "Juniper spoke" rule, memory and the other readers, and a separate session at the car. No door changes yet, so every turn still says Juniper.
+1. **Who spoke:** the Said fields, the shared "Juniper spoke" rule, memory and the other readers. No door changes yet, so every turn still says Juniper. As built: `speaker`, `speaker_basis` and `door` only. `carrier`, `hearers`, `words` and the separate session at the car move to the second one, because nothing would produce them before it.
 2. **Who is listening:** Someone, common ground at the five gates, the producer list with its test, both lists of people joined. Then the doors open, behind one switch.
 3. **What is between us:** the tie, the act, and its four effects.
 

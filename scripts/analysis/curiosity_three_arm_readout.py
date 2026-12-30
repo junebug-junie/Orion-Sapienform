@@ -613,7 +613,7 @@ def render(report: dict[str, Any]) -> str:
     if a is None:
         lines.append("Answers to Prime: UNKNOWN (could not read them).")
     else:
-        lines.append(f"Answers to Prime: {a['answers']} {a['by_stance_arm']}; {a['verdict']}")
+        lines.append(f"Answers to Prime: {a['answers']} {a['by_stance']}; {a['verdict']}")
     if "e9" in report:
         e = report["e9"]
         if e is None:

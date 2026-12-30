@@ -12,8 +12,7 @@ run is shown it. A focus Juniper asked for, or one Orion chose in a conversation
 in ``organ_refusal_blocker``, in the UPDATE's own WHERE, and in the table's CHECK. ``ok`` false means nothing
 was written. Same reply rule as the introspect responders: only to exactly ``...:result:<correlation_id>``.
 
-Only APPLIED refusals reach here; the replica keeps its held-back ones (the holdback arm) on its own act. A
-request past its ``not_after`` (the replica stopped waiting) is refused without writing, so a replica that lost
+A request past its ``not_after`` (the replica stopped waiting) is refused without writing, so a replica that lost
 the reply can trust the focus row.
 """
 

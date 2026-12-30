@@ -60,15 +60,45 @@ def test_every_record_shown_is_numbered_once_and_no_number_is_in_the_writing_tex
     assert "⟦" not in plain(story.text) and not re.search(r"\[\d+\]", plain(story.text))
 
 
+def _answer(day: int, words: str, n: int = 1) -> dict:
+    return {"at": at(day, 15).isoformat(), "ref": f"looked_back:lb:2027-02-{day:02d}:{n}:0", "label": f"looked back at painting {n}",
+            "text": f'You looked back at painting {n}. You said it was partly worth doing: "{words}"'}
+
+
+def test_a_look_back_answer_is_told_whole_or_not_at_all_and_only_a_told_one_is_on_record(charter) -> None:
+    """The record says "this line was in the text": it may not say so of a line that was cut or left out for length."""
+    long = "I liked the light. " * 30
+
+    async def lines(since, until):
+        return {"lines": [_answer(2, long, 1), _answer(2, "Short.", 2)], "left_out": 0}
+
+    def tell(letter):
+        life = Life(rows={g.LETTERS_SQL: [_letter(2, letter, at(3, 8))]})
+        return asyncio.run(g.gather_self_now(life.fetch, now=NOW, since=SINCE, first_story=False, charter_file=charter, looked_back=lines))[0]
+
+    def refs(story):
+        return [r.ref for r in story.records if r.ref.startswith("looked_back:")]
+
+    roomy = tell("A quiet day.")
+    assert len(refs(roomy)) == 2 and " ".join(long.split()) in roomy.text and "left out" not in roomy.text
+    tight = tell("w" * (STORY_MAX_CHARS - len(roomy.text) + 100))       # the small events give way to the letter: lines of 240 characters
+    assert refs(tight) == ["looked_back:lb:2027-02-02:2:0"] and "Short." in tight.text and "I liked the light" not in tight.text
+    assert "1 of your answers from looking back at what you had done is left out, because the whole text grew too long." in tight.text
+    none = tell("w" * STORY_MAX_CHARS)                                    # the day's small events go altogether
+    assert refs(none) == [] and "painting 2" not in none.text
+
+
 def test_the_look_back_answers_are_told_only_when_a_reader_is_given(charter) -> None:
     """LOOK_BACK_IN_STORY off passes no reader: the text is the same, byte for byte. On adds one line an answer, on its day."""
     async def lines(since, until):
         assert (since, until) == (SINCE, NOW)
-        return [{"at": at(3, 15).isoformat(), "ref": "looked_back:lb:2027-02-03:1:0123456789", "label": "looked back at a painting",
-                 "text": 'You looked back at a painting. You said it was partly worth doing: "I liked the light."'}]
+        return {"lines": [_answer(3, "I liked\nthe light.")], "left_out": 1}
 
     async def broken(since, until):
         raise RuntimeError("away")
+
+    async def unchecked(since, until):       # a service that does not look for quoted chat
+        return {"lines": [_answer(3, "I liked the light.")]}
 
     def tell(**kw):
         return asyncio.run(g.gather_self_now(Life().fetch, now=NOW, since=SINCE, first_story=False, charter_file=charter, **kw))
@@ -76,7 +106,11 @@ def test_the_look_back_answers_are_told_only_when_a_reader_is_given(charter) -> 
     off, on, away = tell(), tell(looked_back=lines), tell(looked_back=broken)
     assert off == _tell(charter) == tell(looked_back=None) and "looked back" not in off[0].text
     added = [ln for ln in plain(on[0].text).splitlines() if ln not in plain(off[0].text).splitlines()]
-    assert len(added) == 1 and "I liked the light." in added[0]
+    assert len(added) == 2 and "I liked the light." in added[0]
+    assert added[1] == ("1 of your answers from looking back at what you had done is left out, because all you said in it quotes chat.")
+    assert "looked_back:lb:2027-02-03:1:0" in {r.ref for r in on[0].records} and on[0].unreadable == off[0].unreadable
+    old = tell(looked_back=unchecked)[0]
+    assert old.unreadable["looked_back"] == "KeyError" and "I liked the light." not in old.text and "looked_back" not in str(old.records)
     assert away[0].unreadable["looked_back"] == "RuntimeError" and "what you said when you looked back" in away[0].text
 
 

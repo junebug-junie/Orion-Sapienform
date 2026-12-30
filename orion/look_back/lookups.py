@@ -106,11 +106,10 @@ def _records(text: str) -> list[str]:
     return [json.dumps(x, ensure_ascii=False) for x in data] if isinstance(data, list) else [text]
 
 
-def _marks_in(c: _Call, act_id: str, run_id: Optional[str]) -> Touched:
+def _marks_in(c: _Call, mine: set[str]) -> Touched:
     """"cannot_tell" for no result, a cut one, a helper's, and for a mark, or words that tell one, that names no act or run."""
     if c.result is None or c.name in _HELPERS or _CUT.search(c.result):
         return "cannot_tell"
-    mine = {act_id, run_id} - {None, ""}
     given = "\n".join(_text(v) for v in c.input.values())
     unsure, another, looked_up = bool(_PAGES.search(given)), False, None
     for rec in _records(c.result):
@@ -195,9 +194,10 @@ def _earlier_in(c: _Call, passages: Sequence[str]) -> Known:
 
 
 def summarize(calls: dict[str, _Call], act_id: str, run_id: Optional[str] = None, *, earlier: Optional[Sequence[str]] = None,
-              known: Sequence[str] = ()) -> Lookups:
+              known: Sequence[str] = (), work: Sequence[str] = ()) -> Lookups:
+    mine = {act_id, run_id, *work} - {None, ""}
     looked = [c for c in calls.values() if c.saves is None and c.name not in _NOT_A_LOOK]
-    seen = {_marks_in(c, act_id, run_id) for c in looked}
+    seen = {_marks_in(c, mine) for c in looked}
     again: Optional[Known] = None
     if earlier is not None:
         passages = _passages(earlier, known)
@@ -207,8 +207,8 @@ def summarize(calls: dict[str, _Call], act_id: str, run_id: Optional[str] = None
 
 
 def of_answer(home: Path, day: date, n: int, act_id: str, run_id: Optional[str] = None, *, earlier: Optional[Sequence[str]] = None,
-              known: Sequence[str] = (), wait_s: float = WAIT_S) -> Lookups:
-    """What the turn that is saving number ``n`` right now looked up so far. ``act_id``, ``run_id``: the act it was asked about.
+              known: Sequence[str] = (), work: Sequence[str] = (), wait_s: float = WAIT_S) -> Lookups:
+    """What the turn that is saving number ``n`` right now looked up so far. ``act_id``, ``run_id``: the act it was asked about; ``work``: the acts that were its work.
     ``earlier``: on a second asking, the ids and words of the first answer (core.earlier_words); ``known``: texts Orion was given anyway."""
     end = time.monotonic() + wait_s
     keys = [f"{look_back_run_id(day)}{suffix}:{LOOK_BACK_TAG_PREFIX}{n}" for suffix in RUN_SUFFIXES]
@@ -221,7 +221,7 @@ def of_answer(home: Path, day: date, n: int, act_id: str, run_id: Optional[str] 
             return NOT_KNOWN
         calls = {k: v for part in ran for k, v in part.items()}
         if any(c.saves == n and c.result is None for c in ran[-1].values()):
-            return summarize(calls, act_id, run_id, earlier=earlier, known=known)
+            return summarize(calls, act_id, run_id, earlier=earlier, known=known, work=work)
         if time.monotonic() >= end:
             return NOT_KNOWN
         time.sleep(0.2)

@@ -146,8 +146,9 @@ def test_a_reply_to_somebody_else_is_no_reading_of_a_chat_with_her(conn):
     conn.execute("INSERT INTO recall_telemetry (corr_id, created_at, lived_status, lived_trace) VALUES (%s, %s, 'ok', %s)",
                  (TURN, NOW, f'{{"injected_ids": ["{world.KILN}"], "candidate_ids": ["{world.KILN}"]}}'))
     turns = lambda: conn.execute(marks_sql.TURNS_SQL, MARKS).fetchall()  # noqa: E731
-    assert counted(conn, turns) == SHE_SPOKE
-    assert counted(conn, lambda: conn.execute(marks_report.TURNS_OFFERED_SQL, MARKS).fetchall()) == SHE_SPOKE
+    # The reader is shown the message as "Juniper: ...", so its words have to be hers.
+    assert counted(conn, turns) == SHE_SAID
+    assert counted(conn, lambda: conn.execute(marks_report.TURNS_OFFERED_SQL, MARKS).fetchall()) == SHE_SAID
 
     # The lines before it are labelled "Juniper" too.
     seen = set()
@@ -157,7 +158,7 @@ def test_a_reply_to_somebody_else_is_no_reading_of_a_chat_with_her(conn):
         put(conn, kind, corr=OTHER, at=NOW - timedelta(minutes=5), prompt="And the glaze?")
         if turns()[0]["earlier"]:
             seen.add(kind)
-    assert seen == SHE_SPOKE
+    assert seen == SHE_SAID
 
 
 def test_the_chronicle_names_another_speaker_guest_and_never_her(conn):

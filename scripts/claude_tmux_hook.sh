@@ -127,11 +127,19 @@ __orion_cc_show_brief() {
 case "${1:-}" in
   track)
     name="$2" pid="$3"
+    # /clear gives the same terminal a new session id. The earlier ones stay as was= lines, so
+    # "universe touched" still finds what was typed here before it. keeps=was says this tracker does
+    # that: one started before an install goes on with the older text it was started from.
+    last="" was=""
     while kill -0 "$pid" 2>/dev/null; do
       f="$sessions/$pid.json"
       if [ -f "$f" ]; then
         sid=$(field "$f" sessionId) cwd=$(field "$f" cwd)
-        [ -n "$sid" ] && printf 'session=%s\ncwd=%s\n' "$sid" "$cwd" > "$dir/$name.live.tmp" && mv "$dir/$name.live.tmp" "$dir/$name.live"
+        if [ -n "$sid" ]; then
+          [ -n "$last" ] && [ "$last" != "$sid" ] && was="${was}was=$last"$'\n'
+          last="$sid"
+          printf 'session=%s\ncwd=%s\nkeeps=was\n%s' "$sid" "$cwd" "$was" > "$dir/$name.live.tmp" && mv "$dir/$name.live.tmp" "$dir/$name.live"
+        fi
       fi
       sleep 5
     done

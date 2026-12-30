@@ -47,6 +47,7 @@ def test_a_feeling_reaches_orion_and_comes_back_in_their_words(tmp_path, workflo
     assert "0.55" not in line and "0.35" not in line
     assert hook.take("turn-1", now=NOW, root=tmp_path) is None
 
+    hook.mark_given("turn-1", now=NOW, root=tmp_path)
     hook.keep_words("turn-1", WORDS, now=NOW, root=tmp_path)
     payload = noticed_payload(won, _files(tmp_path), NOW)
     assert [r["where"] for r in payload["reached"]] == [where] and payload["why_none"] is None and payload["words"] == WORDS

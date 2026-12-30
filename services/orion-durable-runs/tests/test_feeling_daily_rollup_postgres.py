@@ -17,7 +17,6 @@ import os
 import socket
 import subprocess
 import uuid
-from dataclasses import replace
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from urllib.parse import unquote, urlparse
@@ -32,7 +31,6 @@ from orion.schemas.feeling import EVIDENCE_FAMILIES  # noqa: E402
 
 REPO = Path(__file__).resolve().parents[3]
 MIGRATION = REPO / "services/orion-sql-db/manual_migration_feeling_daily_rollup_v1.sql"
-NO_LIMIT = REPO / "services/orion-sql-db/manual_migration_feeling_daily_rollup_no_limit_v1.sql"
 GRANT = REPO / "scripts/sql/2026-12-21_grant_feeling_daily_rollup.sql"
 DSN_ENV = "TEST_POSTGRES_DSN"
 DAY = "2026-12-21"
@@ -67,8 +65,6 @@ def _prepare(c: dict) -> None:
     _run(c, ROLES)
     _run(c, MIGRATION.read_text(encoding="utf-8"))
     _run(c, MIGRATION.read_text(encoding="utf-8"))  # idempotent
-    _run(c, NO_LIMIT.read_text(encoding="utf-8"))
-    _run(c, NO_LIMIT.read_text(encoding="utf-8"))
     _run(c, GRANT.read_text(encoding="utf-8"))
 
 
@@ -187,25 +183,6 @@ def test_upsert_adds_keeps_a_retired_family_key_and_matches_the_python_mirror(ro
     pg = feeling_store.deserialize_daily_rollup(after)
     assert {**feeling_store.serialize_daily_rollup(mirror), "updated_at": None} == {
         **feeling_store.serialize_daily_rollup(pg), "updated_at": None}
-
-
-def test_a_day_without_a_daily_limit_reads_null_and_an_old_day_keeps_its_number(rollup_db):
-    _run(rollup_db, "INSERT INTO feeling_daily_rollup (day_id, ticks_evaluated, ticks_unknown, suppressed_by_cap) VALUES ('2026-12-20', 1, 1, 185)")
-    at = datetime(2026, 12, 21, 18, 0, tzinfo=timezone.utc)
-    limited, free = _delta(failed=False, at=at), replace(_delta(failed=False, at=at), suppressed_by_cap=None)
-
-    async def writes(pool):
-        out = []
-        for delta in (limited, free, free, limited):  # the switch went on, and off again, on one day
-            await feeling_store.record_daily_rollup(pool, delta)
-            out.append((await feeling_store.load_daily_rollup(pool, DAY)).suppressed_by_cap)
-        return out, await feeling_store.load_daily_rollup(pool, "2026-12-20")
-
-    seen, old = asyncio.run(_with_pool(rollup_db, writes))
-    assert seen == [0, None, None, None] and _fetch_row(rollup_db, DAY)["suppressed_by_cap"] is None
-    assert old.suppressed_by_cap == 185
-    merged = feeling_store.merge_daily_rollups(limited, free)
-    assert merged.suppressed_by_cap is None and feeling_store.serialize_daily_rollup(merged)["suppressed_by_cap"] is None
 
 
 def test_orion_readonly_reads_every_granted_column(rollup_db):

@@ -618,12 +618,12 @@ _CATCHUP_CLOSED = """closed AS (
 # rounds of one pull request over read and unread together. lived_shown: the latest lived time already shown.
 CATCHUP_ROWS_SQL = f"""
 WITH {_CATCHUP_CLOSED}
-SELECT event_id, source_kind, occurred_at, ingested_at, n_moved, n_formed, pr_number, round_index, reached, closed, lived_shown
+SELECT event_id, source_kind, occurred_at, ingested_at, n_moved, n_formed, pr_number, round_index, reached, no_daily_limit, closed, lived_shown
 FROM (
   SELECT e.event_id, e.source_kind, e.occurred_at, e.ingested_at,
     e.payload_json->'n_moved' AS n_moved, e.payload_json->'n_formed' AS n_formed,
     e.payload_json->'pr_number' AS pr_number, e.payload_json->'round_index' AS round_index,
-    e.payload_json->'reached' AS reached,
+    e.payload_json->'reached' AS reached, e.payload_json->'no_daily_limit' AS no_daily_limit,
     (c.at IS NOT NULL AND e.ingested_at <= c.at) AS closed,
     max(e.occurred_at) FILTER (WHERE c.at IS NOT NULL) OVER () AS lived_shown
   FROM temporal_self_event e LEFT JOIN closed c ON c.id = e.event_id
@@ -811,7 +811,7 @@ class ExperienceStore:
                     "reader": CATCHUP_READER_KEY, "lo": lo, "as_of": as_of, "kinds": sorted(kinds)})).fetchall()
         out = [{"event_id": r["event_id"], "source_kind": r["source_kind"], "occurred_at": r["occurred_at"],
                 "ingested_at": r["ingested_at"], "closed": bool(r["closed"]),
-                "payload": {k: r[k] for k in ("n_moved", "n_formed", "pr_number", "round_index", "reached")}} for r in rows]
+                "payload": {k: r[k] for k in ("n_moved", "n_formed", "pr_number", "round_index", "reached", "no_daily_limit")}} for r in rows]
         return out, (rows[0]["lived_shown"] if rows else None)
 
     async def catchup_gaps(self, spans: list[tuple[datetime, datetime]], *, lo: datetime, as_of: datetime,

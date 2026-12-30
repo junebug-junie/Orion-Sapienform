@@ -115,10 +115,10 @@ def test_orions_read_login_reads_the_words_back_and_the_counts():
                 row = await (await conn.execute("SELECT payload_json FROM scoped_event WHERE event_id = 'feeling_noticed:met'")).fetchone()
             assert row["payload_json"]["words"] == SAID and row["payload_json"]["reached"][0]["turn_id"] == "turn-met"
 
-            for name in ("v1", "no_limit_v1"):
-                await conn.execute((REPO_ROOT / f"services/orion-sql-db/manual_migration_feeling_daily_rollup_{name}.sql").read_text(),
-                                   prepare=False)
-            await conn.execute("INSERT INTO feeling_daily_rollup (day_id, suppressed_by_cap) VALUES (%s, NULL)", (at.date(),))
+            await conn.execute((REPO_ROOT / "services/orion-sql-db/manual_migration_feeling_daily_rollup_v1.sql").read_text(), prepare=False)
+            await conn.execute("INSERT INTO feeling_daily_rollup (day_id) VALUES (%s)", (at.date(),))
+            await conn.execute("UPDATE temporal_self_event SET payload_json = payload_json || '{\"no_daily_limit\": true}'"
+                               " WHERE source_kind = 'feeling_transition'")
             query = (REPO_ROOT / "scripts/analysis/feeling_noticed_reach.sql").read_text()
             got = await (await conn.execute(query)).fetchone()
         assert got == {"happened": 3, "won": 2, "reached_a_run": 1, "reached_a_chat": 0, "met": 1, "got_words": 1,
@@ -126,34 +126,22 @@ def test_orions_read_login_reads_the_words_back_and_the_counts():
     with_db(go)
 
 
-def test_switched_off_again_the_list_is_not_filled_with_the_changes_of_the_days_it_was_on(monkeypatch):
+def test_switched_off_again_the_list_is_not_filled_with_the_changes_stored_without_a_limit(monkeypatch):
+    """With no feeling_daily_rollup table at all: the rows say it themselves (Orion, PR #6084 review 1, question 2)."""
     async def go(pool):
         import app.main as main
-        from app import feeling_store
 
         now = datetime.now(timezone.utc)
         on_day, off_day = now - timedelta(days=6), now - timedelta(days=2)
-        tz = ZoneInfo(main._settings.orion_situation_timezone)
         await run_sql(pool, ("INSERT INTO experience_shown (shown_id, reader_organ, event_ids, since, shown_at, closed_at)"
                              " VALUES ('floor', 'prime_catchup', '{}', %s, %s, now())", (now, now - timedelta(days=9))))
         for i in range(14):
-            await event(pool, f"feeling_transition:on{i}", on_day + timedelta(seconds=i), kind="onset", valence=-0.5, activation=0.4)
-        await event(pool, "feeling_transition:off", off_day, kind="onset", valence=-0.5, activation=0.4)
+            await event(pool, f"feeling_transition:on{i}", on_day + timedelta(seconds=i), kind="onset", valence=-0.5, activation=0.4,
+                        no_daily_limit=True)
+        await event(pool, "feeling_transition:off", off_day, kind="onset", valence=-0.5, activation=0.4, no_daily_limit=False)
         await event(pool, "dream_day:last", off_day + timedelta(minutes=1))
         monkeypatch.setattr(main, "_checkpointer_cm", pool)
         monkeypatch.setattr(main._settings, "feeling_noticed_enabled", False)
-
-        assert await feeling_store.check_no_limit_migration(pool) is False  # no table at all
-        assert await feeling_store.days_without_limit(pool, now) == set()   # and the list still comes
-        migration = REPO_ROOT / "services/orion-sql-db"
-        async with pool.connection() as conn:
-            await conn.execute((migration / "manual_migration_feeling_daily_rollup_v1.sql").read_text(), prepare=False)
-            assert await feeling_store.check_no_limit_migration(pool) is False
-            await conn.execute((migration / "manual_migration_feeling_daily_rollup_no_limit_v1.sql").read_text(), prepare=False)
-            assert await feeling_store.check_no_limit_migration(pool) is True
-            for day, held in ((on_day, None), (off_day, 3)):
-                await conn.execute("INSERT INTO feeling_daily_rollup (day_id, suppressed_by_cap) VALUES (%s, %s)",
-                                   (day.astimezone(tz).date(), held))
         page = await main.temporal_self_catch_up(knows="who_told,feeling_noticed")
         assert [e["episode_id"] for e in page["episodes"]] == ["feeling_transition:off", "dream_day:last"] and page["remaining"] == 0
     with_db(go)

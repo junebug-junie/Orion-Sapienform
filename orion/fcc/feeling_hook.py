@@ -61,6 +61,7 @@ _CAUSES = {
     "outcome_realized:juniper_answered": "an answer from Juniper",
     "outcome_missed:juniper_answered": "a question to Juniper with no answer yet",
     "outcome_realized:motor_applied": "a move that went through", "outcome_missed:motor_applied": "a move that did not go through",
+    "outcome_realized:motion_witnessed": "a move that was seen to happen", "outcome_missed:motion_witnessed": "a move that was not seen to happen",
     "turn_shift:topic": "the talk changed subject", "turn_shift:stance": "the talk changed tone",
     "turn_shift:repair": "something in the talk was being repaired",
     "embodied_engaged": "your body was awake and busy", "embodied_strained": "your body was strained",
@@ -235,6 +236,8 @@ def cause_words(code: Any) -> str:
         return "something you rely on was not working well"
     if head == "faculty_recovered":
         return "something you rely on worked again"
+    if head == "learned_relief" and (need := what.rpartition(":")[2]) in _NEEDS:
+        return f"an act of a kind that has moved {_NEEDS[need]} before"
     return ""
 
 
@@ -343,6 +346,15 @@ def _hand_out(folder: Path, token: str, taken: str, record: Mapping[str, Any], s
     return True
 
 
+def mark_given(turn_id: str, *, now: Optional[datetime] = None, root: Path = DEFAULT_ROOT) -> None:
+    """The line went out. Until this is written the row does not say that the feeling reached this turn: a step can die in between."""
+    for name in ("run.json", "chat.json"):
+        for path in (root / "offers").glob(f"[!.]*/{name}"):
+            record = read_json(path)
+            if record.get("turn_id") == str(turn_id) and not record.get("given_at"):
+                write_json(path, {**record, "given_at": (now or datetime.now(timezone.utc)).isoformat()})
+
+
 def main(stdin_text: Optional[str] = None, argv: Optional[list[str]] = None) -> int:
     """The PostToolUse hook. Whatever goes wrong here, the step goes on."""
     args = list(sys.argv[1:] if argv is None else argv)
@@ -358,6 +370,8 @@ def main(stdin_text: Optional[str] = None, argv: Optional[list[str]] = None) -> 
         if text:
             sys.stdout.write(json.dumps({"hookSpecificOutput": {
                 "hookEventName": str(event.get("hook_event_name") or "PostToolUse"), "additionalContext": text}}))
+            sys.stdout.flush()
+            mark_given(turn_id, root=root)
     except Exception as exc:  # noqa: BLE001
         sys.stderr.write(f"feeling hook: {type(exc).__name__}\n")
     return 0

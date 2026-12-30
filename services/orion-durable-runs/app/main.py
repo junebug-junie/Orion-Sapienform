@@ -1118,10 +1118,6 @@ async def lifespan(app: FastAPI):
                 cooling_act = CoolingAct(settings=_settings, store=CoolingActStore.from_uri(_checkpoint_dsn()),
                                          market_getter=lambda: market, bus_getter=lambda: rpc_bus)
                 _cooling_act_task = asyncio.create_task(cooling_act.run(_stop))
-        if _checkpointer_cm is not None and _settings.feeling_shadow_enabled and _settings.feeling_noticed_enabled:
-            from app import feeling_store
-
-            await feeling_store.check_no_limit_migration(_checkpointer_cm)
         if _settings.attention_win_offers_enabled:
             if market is None or _checkpointer_cm is None:
                 logger.warning("attention_win_reader_not_started reason=%s", "no_market" if market is None else "no_db")
@@ -2089,8 +2085,8 @@ async def _feeling_daily_rollup_today() -> Optional[dict]:
     if rollup is None:
         return None
     out = feeling_store.serialize_daily_rollup(rollup)
-    if rollup.suppressed_by_cap is None or (_settings.feeling_noticed_enabled and rollup.updated_at is None):
-        out["suppressed_by_cap"] = "no limit"
+    if _settings.feeling_noticed_enabled:
+        out["suppressed_by_cap"] = "no limit"  # the stored 0 would read as "never held back"
     return out
 
 
@@ -2364,7 +2360,6 @@ async def temporal_self_catch_up(run_ref: Optional[str] = None, knows: Optional[
         kinds_for,
         plan_stretch,
         sensing_for,
-        without_uncounted_days,
     )
 
     noticed = _settings.feeling_noticed_enabled
@@ -2375,11 +2370,6 @@ async def temporal_self_catch_up(run_ref: Optional[str] = None, knows: Optional[
     floor = await _now_read(store.catchup_floor(as_of))
     lo = max(floor.astimezone(timezone.utc), as_of - timedelta(days=NOW_MAX_LOOKBACK_DAYS))
     rows, lived_shown = await _now_read(store.catchup_rows(lo=lo, as_of=as_of, kinds=kinds))
-    if not noticed:
-        from app import feeling_store
-
-        rows = without_uncounted_days(rows, await feeling_store.days_without_limit(_checkpointer_cm, lo),
-                                      _settings.orion_situation_timezone)
     plan = plan_stretch(rows, lived_shown=lived_shown)
     ids = [str(r["event_id"]) for r in plan.frame]
     full = {str(r["event_id"]): r for r in await _now_read(store.by_id(ids, own_kinds=()))} if ids else {}

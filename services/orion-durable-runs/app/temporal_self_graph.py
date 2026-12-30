@@ -627,7 +627,6 @@ def build_temporal_self_graph(deps: TemporalSelfDeps, checkpointer: Any):
         # Held outside run() so the timeout/exception returns can still report store problems and
         # whether today's rollup write committed (Orion PR #5639 r3 Q2). None = no rollup recorder.
         problems: list[str] = []
-        no_limit = deps.feeling_news_config is not None and deps.feeling_news_config.max_events_per_day is None
         rollup: dict[str, Optional[bool]] = {
             "written": None if deps.record_feeling_rollup is None else False,
             "attempted": False,
@@ -740,8 +739,7 @@ def build_temporal_self_graph(deps: TemporalSelfDeps, checkpointer: Any):
                     empty_daily_rollup(today_str),
                     f,
                     delta_gap=delta_gap,
-                    # No daily limit: there is nothing it could have held back.
-                    delta_cap=None if no_limit else delta_cap,
+                    delta_cap=delta_cap,
                     emitted_transition=emitted,
                     arousal_read_failed=bundle.arousal_read_failed,
                     elapsed_ms=round((time.monotonic() - t_start) * 1000.0, 1),

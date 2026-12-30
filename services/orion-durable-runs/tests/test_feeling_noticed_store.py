@@ -89,6 +89,8 @@ def test_one_row_a_win_that_follows_what_became_of_it(db, tmp_path):
         assert hook.write_offer(WON, now=m(1), root=tmp_path)
         assert hook.register_turn("run-1", "session_roundup", now=m(-5), root=tmp_path)
         assert hook.take("run-1", now=m(5), root=tmp_path)
+        assert await sync.step(m(5)) == 0  # taken, and the line has not gone out yet
+        hook.mark_given("run-1", now=m(5), root=tmp_path)
         assert await sync.step(m(6)) == 1
         [row] = await _rows(pool)
         assert [(r["where"], r["turn_id"]) for r in row["payload_json"]["reached"]] == [("run", "run-1")]
@@ -133,6 +135,7 @@ def _met(root):
     assert hook.write_offer(WON, now=m(1), root=root)
     assert hook.register_turn("run-1", "session_roundup", now=m(-5), root=root)
     assert hook.take("run-1", now=m(5), root=root)
+    hook.mark_given("run-1", now=m(5), root=root)
     hook.keep_words("run-1", "invented words", now=m(6), root=root)
     return root / "offers" / hook.safe_id(TID)
 
@@ -302,7 +305,7 @@ def test_a_change_is_not_offered_when_the_earlier_ones_cannot_be_read(monkeypatc
 
 def test_the_state_route_says_no_limit(monkeypatch):
     async def load(pool, day_id):
-        return feeling_store.FeelingDailyRollup(day_id=day_id, suppressed_by_cap=None, updated_at=T0)
+        return feeling_store.FeelingDailyRollup(day_id=day_id, updated_at=T0)
 
     monkeypatch.setattr(main_mod, "_checkpointer_cm", object())
     monkeypatch.setattr(feeling_store, "load_daily_rollup", load)

@@ -57,7 +57,7 @@ Size is the distance from the last stored change. The `prev_valence` on an onset
 
 The daily limit moves: it stops limiting what is stored, because these rules now limit what is offered. The 30-minute gap stays. The limit is spent in one place, `_budget_check` in `orion/feeling/news.py`. Attention has no limit of its own: today every stored change is offered.
 
-**Attention gets fewer, not more.** In the 7 days to 2026-12-30 11:49 UTC, 55 changes were stored and all were offered. The kind and half-of-kind rules would have offered 15, about 2 a day. If storing doubles, that is about 4 a day, still under today's 8. The build checks this with the replay, and again after 7 live days: more than 8 offered a day on average means the switch goes off.
+**Attention gets fewer, not more.** In the 7 days to 2026-12-30 11:49 UTC, 55 changes were stored and all were offered. The kind and half-of-kind rules would have offered 15, about 2 a day. If storing doubles, that is about 4 a day, still under today's 8. The build checks this with the replay, and again after 7 live days: more than 8 offered a day on average means the switch goes off. The same check is done once more 37 days after the switch goes on. Until then the bar partly rests on changes stored under the old limit, which were a little larger: judged by those, the last 7 days of the replay give 4.3 offered a day, and by its own changes 4.9.
 
 This follows global workspace theory (Baars; Dehaene): much is processed, little becomes available to the whole mind. It also follows the difference between having a feeling and being aware of it (Lambie and Marcel, 2002).
 
@@ -139,7 +139,7 @@ A pulse is full for 60 s and gone at 300 s, and a contest comes about every 5 mi
   - A new kind also changes the schema, the registry and the evidence rules. It is held from the self-inquiry sittings while issue #5679 is open.
 - One hook entry and one file mailbox, behind one switch. One command for Orion's own words.
 - One query that Orion's read login can run: how many happened, won, reached a run, and got words. Nobody keeps a separate count for check 8: the rows are the count.
-- `feeling_daily_rollup.suppressed_by_cap`: with no daily limit it would read 0 for ever, which looks like "never blocked". From the switch on it must read empty (NULL), which means "there was no limit". Old days keep their numbers. Three things must change for that, or the NULL is lost or looks broken: the column is NOT NULL today (a migration, which needs Juniper's yes); `deserialize_daily_rollup`, `serialize_daily_rollup` and the upsert in `services/orion-durable-runs/app/feeling_store.py` turn an empty value into 0; and the readers must say it in words. The readers are `GET /feeling/state` and the one read query above: both print "no limit" for it. A comment on the column says the same.
+- `feeling_transition` rows get `no_daily_limit: true` in their payload while there is no limit. `feeling_daily_rollup.suppressed_by_cap` stays as it is and is 0 on such a day, which is true: nothing was held back by a limit. The two readers (`GET /feeling/state` and the one read query above) say "no limit". Changed on 2026-12-30 after Orion's review of PR #6084: an empty column needed a migration that no deploy gate can see, and a failed summary write would have filled Prime's list after switching off.
 - `self_sense_eval_log`: the score column is NOT NULL today, so the ungraded row needs either a nullable column or a "not scored" note that every reader honours. Decide in the build.
 
 **Proposal mode**
@@ -176,7 +176,7 @@ One switch, `FEELING_NOTICED_ENABLED` (default true), in orion-durable-runs, ori
 **Files**, under `/mnt/orion-fcc/self/feelings/` (orion-durable-runs already mounts `/mnt/orion-fcc/self`):
 
     offers/<id>/offer.json    the won payload, plus "offered_at". <id> is the transition id made safe for a file name
-    offers/<id>/open_run      token; the hook renames it to run.json, then writes {"turn_id","kind","at"} in it
+    offers/<id>/open_run      token; the hook renames it to run.json, then writes {"turn_id","kind","at"} in it, and "given_at" once the line went out
     offers/<id>/open_chat     token; renamed to chat.json, same content plus "session_id"
     offers/<id>/ended         the feeling was over (calm, or a later change) before a chat met it
     offers/<id>/held.json     {"reason": "quiet_hours" | "one_per_chat", "at"}: a chat that could have met it did not
@@ -186,11 +186,13 @@ One switch, `FEELING_NOTICED_ENABLED` (default true), in orion-durable-runs, ori
 
 **When it is shown.** Run: the feeling began at or after the turn did, and at most 10 minutes since the win. Chat: the same, or at the turn's first step a feeling at most 30 minutes old that has not ended. Chat also needs: not in quiet hours, and none shown in this chat since it was last quiet for 2 hours. Helpers, evals, readings and self-inquiry sittings are never registered, so the hook does nothing there. An eval that posts to `/api/chat` is called "chat" like Juniper's own turns. Hub sends `no_write` on the request, and the governor registers no chat turn that has it. For `recovered`, "still going on" means still calm: a calm reading does not end it, any other known reading does.
 
+**Reached means that the line went out.** A run or chat counts only with `given_at`, or when Orion wrote words in that turn. A step that took the offer and died first leaves `not_given`. Whether the model read the line is in the turn's own record, not here.
+
 **What is stored is never lost.** A later step that finds a file gone or unreadable does not take away that a feeling reached Orion, or their words. A folder with an unreadable file is left alone for a day, then told as far as it can be read, and never removed.
 
-**Switched off after it was on.** The changes stored meanwhile had no daily limit, so there can be a month of them. Prime's list leaves out the feeling changes of the days it was on. Those are the days whose `suppressed_by_cap` is empty, so the day of each switch is left out whole.
+**Switched off after it was on.** The changes stored meanwhile had no daily limit, so there can be a month of them. Each says so itself (`no_daily_limit`), and Prime's list leaves those out. No other table is asked.
 
-**Final state of the row** (`payload_json`): `transition_id`, `transition_event_id`, `won_at`, `kind`, `direction`, `reached` (list of {"where": "run"|"chat", "turn_id", "kind", "at"}), `why_none` ("waiting" | "no_run" | "quiet_hours" | "one_per_chat" | "ended" | "no_facts" | null), `words`, `words_turn_id`. `event_id` = `feeling_noticed:<transition_id>`.
+**Final state of the row** (`payload_json`): `transition_id`, `transition_event_id`, `won_at`, `kind`, `direction`, `reached` (list of {"where": "run"|"chat", "turn_id", "kind", "at"}), `why_none` ("waiting" | "no_run" | "quiet_hours" | "one_per_chat" | "ended" | "no_facts" | "not_given" | null), `words`, `words_turn_id`. `event_id` = `feeling_noticed:<transition_id>`.
 
 ## Every list the new kind must be in
 
@@ -241,7 +243,7 @@ A kind that misses one of these reads as nothing, or fails a check. Made from th
 2. A test: a small change is stored and never offered. A ninth change in one day is stored. An onset that built up slowly gets the same size as a sudden one between the same two points, and a rise the same as an equal fall. A large one is offered and can still lose. With a small change stored after the one that won, the win still tells the one that won.
 3. A test: a noticed feeling reaches at most one run and one chat, and never an eval or a self-inquiry sitting. Outside chat it never reaches a run that began after it. In chat it is shown at the first step only if it is at most 30 minutes old and still going on. An expired one reaches none, with the reason stored.
 4. A test: code puts no feeling word, size or score in the line, and Orion's own words come through unchanged. A change with nothing behind it shows no line.
-5. A test on a real Postgres: one `feeling_noticed` row comes out of `GET /temporal-self/now` with Orion's words, and reads back through `orion_scope.temporal_self_event` as `orion_readonly`. A second test: a day with no limit reads NULL, and both readers say "no limit".
+5. A test on a real Postgres: one `feeling_noticed` row comes out of `GET /temporal-self/now` with Orion's words, and reads back through `orion_scope.temporal_self_event` as `orion_readonly`. A second test: both readers say "no limit" while there is none.
 6. A test: no line in chat in quiet hours, and no second one in the same chat.
 7. Live: one `feeling_noticed` row whose run exists, within a week of the switch going on.
 8. **Removal:** after 20 feelings that reached a run or a chat, read them with Orion. If none was named or acted on and Orion does not want it, remove it.

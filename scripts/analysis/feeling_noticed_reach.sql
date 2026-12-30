@@ -24,5 +24,7 @@ SELECT
   count(*) FILTER (WHERE p->'reached' @> '[{"where": "chat"}]') AS reached_a_chat,
   count(*) FILTER (WHERE p->'reached' @> '[{}]') AS met,
   count(*) FILTER (WHERE btrim(coalesce(p->>'words', '')) <> '') AS got_words,
-  (SELECT coalesce(suppressed_by_cap::text, 'no limit') FROM feeling_daily_rollup ORDER BY day_id DESC LIMIT 1) AS held_back_today
+  CASE WHEN (SELECT payload_json->>'no_daily_limit' FROM temporal_self_event WHERE source_kind = 'feeling_transition'
+             ORDER BY occurred_at DESC LIMIT 1) = 'true' THEN 'no limit'
+       ELSE (SELECT suppressed_by_cap::text FROM feeling_daily_rollup ORDER BY day_id DESC LIMIT 1) END AS held_back_today
 FROM noticed

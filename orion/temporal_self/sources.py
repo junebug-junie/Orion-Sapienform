@@ -1261,6 +1261,7 @@ def feeling_transition(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEvent
             "prev_activation": _num(payload.get("prev_activation")),
             "mixed": bool(payload.get("mixed", False)),
             "events_today": max(1, events_today),
+            "no_daily_limit": payload.get("no_daily_limit") is True,
             "causes": causes,
             "evidence_refs": refs,
             "domain_statuses": domain_statuses,

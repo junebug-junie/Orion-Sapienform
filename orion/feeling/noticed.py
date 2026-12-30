@@ -122,13 +122,15 @@ def reach_ends_at(won: Mapping[str, Any]) -> datetime:
 
 def noticed_payload(won: Mapping[str, Any], files: Mapping[str, Mapping[str, Any]], now: datetime) -> dict[str, Any]:
     """The payload of one ``feeling_noticed`` row. ``files``: what the offer's folder holds, by name; empty when there is none."""
-    reached = []
-    for where, name in (("run", "run.json"), ("chat", "chat.json")):
-        met = files.get(name) or {}
-        if met.get("turn_id"):  # taken but not written down: the step died before the line was given
-            reached.append({"where": where, "turn_id": str(met["turn_id"]), "kind": met.get("kind"), "at": met.get("at")})
     words = files.get("words.json") or {}
     text = words.get("text") if str(words.get("text") or "").strip() else None
+    reached, taken = [], False
+    for where, name in (("run", "run.json"), ("chat", "chat.json")):
+        met = files.get(name)
+        taken = taken or met is not None
+        # Taken is not given: a step can die before its line goes out. Words from that turn say that it did go out.
+        if met and met.get("turn_id") and (met.get("given_at") or (text and words.get("turn_id") == met["turn_id"])):
+            reached.append({"where": where, "turn_id": str(met["turn_id"]), "kind": met.get("kind"), "at": met.get("at")})
     held = str((files.get("held.json") or {}).get("reason") or "")
     if reached:
         why = None
@@ -136,6 +138,8 @@ def noticed_payload(won: Mapping[str, Any], files: Mapping[str, Mapping[str, Any
         why = "no_facts"
     elif utc(now) <= reach_ends_at(won):
         why = "waiting"
+    elif taken:
+        why = "not_given"
     elif held in HELD_REASONS:
         why = held
     else:
@@ -167,7 +171,7 @@ def keep_known(stored: Mapping[str, Any], fresh: Mapping[str, Any]) -> dict[str,
     known = stored.get("why_none")
     if out["reached"]:
         out["why_none"] = None
-    elif known not in (None, "waiting") and not (known == "no_run" and fresh["why_none"] in HELD_REASONS):
+    elif known not in (None, "waiting") and not (known == "no_run" and fresh["why_none"] in HELD_REASONS | {"not_given"}):
         out["why_none"] = known    # "no_run" may only mean that the files could not be seen then
     if stored.get("words") and not (fresh.get("words") and fresh.get("words_turn_id") == stored.get("words_turn_id")):
         out["words"], out["words_turn_id"] = stored["words"], stored.get("words_turn_id")

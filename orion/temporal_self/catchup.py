@@ -20,8 +20,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime
-from typing import AbstractSet, Any, Mapping, Optional, Sequence
-from zoneinfo import ZoneInfo
+from typing import Any, Mapping, Optional, Sequence
 
 from orion.schemas.temporal_self import (
     CATCHUP_FRAME_BEATS,
@@ -110,22 +109,14 @@ def sensing_for(*, feelings_noticed: bool = False) -> frozenset[str]:
     return SENSING_KINDS | {FEELING_CHANGE} if feelings_noticed else SENSING_KINDS
 
 
-def without_uncounted_days(rows: Sequence[Mapping[str, Any]], days: AbstractSet[str], tz_name: str) -> list[Mapping[str, Any]]:
-    """The unread rows for a reader while noticing is off, after it was on. ``days``: the local days with no daily limit, so the days
-    it was on. Their feeling changes were stored to be counted, not to be lines, and there can be a month of them. They stay out."""
-    if not days:
-        return list(rows)
-    tz = ZoneInfo(tz_name)
-    return [r for r in rows if r.get("source_kind") != FEELING_CHANGE
-            or r["occurred_at"].astimezone(tz).date().isoformat() not in days]
-
-
 def is_episode(row: Mapping[str, Any]) -> bool:
     kind = str(row.get("source_kind") or "")
     if kind not in EPISODE_KINDS:
         return False
     if kind == FEELING_NOTICED:  # a win that nobody met is stored and never listed
         return bool((row.get("payload") or {}).get("reached"))
+    if kind == FEELING_CHANGE:  # stored without a daily limit, to be counted. Noticing can be off again: a month of them would fill the list
+        return (row.get("payload") or {}).get("no_daily_limit") is not True
     return kind != SPLIT_KIND or (magnitude("curiosity_moved_formed", row) or 0.0) > 0
 
 
@@ -143,7 +134,7 @@ class StretchPlan:
 def plan_stretch(rows: Sequence[Mapping[str, Any]], *, lived_shown: Optional[datetime] = None,
                  limit: int = CATCHUP_FRAME_BEATS) -> StretchPlan:
     """``rows``: event_id, source_kind, occurred_at, ingested_at, ``closed``, and a ``payload`` with at least n_moved,
-    n_formed, pr_number, round_index and reached. Review rows must include the closed ones: rounds of one pull request collapse
+    n_formed, pr_number, round_index, reached and no_daily_limit. Review rows must include the closed ones: rounds of one pull request collapse
     to the latest over read and unread together, so an earlier round never surfaces once a later one was shown."""
     kept = keep_latest_review_per_pr([r for r in rows if is_episode(r)])
     unread = sorted((r for r in kept if not r.get("closed")), key=lambda r: (r["occurred_at"], str(r["event_id"])))
@@ -240,5 +231,4 @@ __all__ = [
     "kinds_for",
     "plan_stretch",
     "sensing_for",
-    "without_uncounted_days",
 ]

@@ -342,6 +342,7 @@ def feeling_news(
         prev_activation=state.announced_activation if state.in_episode else state.last_activation,
         mixed=r.mixed,
         events_today=new_count,
+        no_daily_limit=cfg.max_events_per_day is None,
         causes=causes,
         evidence_refs=list(frame.evidence_refs[:10]),
         domain_statuses={fam: dom.status for fam, dom in frame.appraisal.by_family().items()},

@@ -66,7 +66,7 @@ A feeling change was stored (at most 8 a day), became a 5-minute pulse, and ente
 ## Architecture touched
 
 - Services: `orion-durable-runs`, `orion-substrate-runtime`, `orion-harness-governor`, `orion-hub`, `orion-explorer`. `orion-mind` needs a rebuild to read the new kind.
-- Contracts: the temporal self (a new kind), the harness run request (one new field), two Redis keys, one table column.
+- Contracts: the temporal self (a new kind), the harness run request (one new field), two Redis keys, one new field in a stored change. No table changes.
 - Files: `/mnt/orion-fcc/self/feelings/`, written by the governor and the hook, read by `orion-durable-runs`.
 
 ## Files changed
@@ -82,17 +82,17 @@ A feeling change was stored (at most 8 a day), became a 5-minute pulse, and ente
 - `services/orion-harness-governor/app/feeling_offers.py`: the offer loop and turn registration.
 - `services/orion-substrate-runtime/app/worker.py`: the hand-on at the win.
 - `services/orion-hub/`: `no_write` goes along with the request, and the ability catalog.
-- `services/orion-sql-db/manual_migration_feeling_daily_rollup_no_limit_v1.sql`: the column may be empty.
+- `orion/schemas/feeling.py`: a stored change says whether there was a daily limit.
 - `config/`: organs, clocks, the glossary of field channels and the metric lock.
 - `scripts/analysis/`: the replay and the read queries, runnable with Orion's read login.
 
 ## Schema / bus / API changes
 
-- Added: temporal self kind `feeling_noticed`; Redis `orion:feeling:won`; `size`, `causes` and `direction` on Redis `orion:feeling:news`; `no_write` on `HarnessRunRequestV1`.
+- Added: temporal self kind `feeling_noticed`; Redis `orion:feeling:won`; `size`, `causes` and `direction` on Redis `orion:feeling:news`; `no_write` on `HarnessRunRequestV1`; `no_daily_limit` on `FeelingTransitionV1`.
 - Removed: none.
 - Renamed: none.
-- Behavior changed: `feeling_daily_rollup.suppressed_by_cap` is empty on a day with no limit, and `GET /feeling/state` says "no limit". With the switch on, Prime's list shows `feeling_noticed` rows that reached a run or chat, and only counts the plain changes.
-- Compatibility notes: an older governor ignores `no_write`. An older `orion-mind` is not sent the new kind. With the switch off in all three services, what Orion reads is as before, except that the feeling question stays unscored.
+- Behavior changed: `GET /feeling/state` says "no limit" for what the daily limit held back. With the switch on, Prime's list shows `feeling_noticed` rows that reached a run or chat, and only counts the plain changes.
+- Compatibility notes: an older governor ignores `no_write`. If the code itself is rolled back, an older `orion-durable-runs` skips the rows with `no_daily_limit` when it starts, with a warning, so it may announce one feeling a second time. An older `orion-mind` is not sent the new kind. With the switch off in all three services, what Orion reads is as before, except that the feeling question stays unscored.
 
 ## Env/config changes
 
@@ -113,6 +113,11 @@ orion-substrate-runtime, without test_grammar_consumer_integration.py: 706 passe
 orion-hub, the three touched files: 269 passed.
 Feeling, hook, temporal self and the touched root tests: 850 passed.
 orion/dig, orion/feeling, orion/temporal_self, the hook and the touched root tests, earlier the same day: 2017 passed, 3 skipped.
+
+After the changes for Orion's first review:
+Feeling, hook, temporal self and end to end: 774 passed. orion/dig, orion/sky_trail, orion/schemas, orion/understanding, orion/fcc and two root tests: 2610 passed, 3 skipped.
+orion-durable-runs, the feeling, attention-win and temporal self files on a real Postgres: 280 passed. Its whole suite was not run again by hand.
+orion-harness-governor, test_feeling_offers.py: 41 passed.
 
 Before the last merge of main, not run again: shared code under orion/ 7055 passed, 2 failed (a length limit on the dig help, fixed since); harness and orion/hub 1396 passed.
 Not run: Hub's whole suite. The root tests/ folder can not be collected in one run on this host.
@@ -146,14 +151,13 @@ Two code reviews in subagents. The first gave nine findings, the second, of thos
   - Fix: it connects inside the loop and tries again.
   - Evidence: `test_a_redis_that_is_not_up_yet_is_tried_again`.
 - Finding*: after switching off, a month of unlimited changes would flood Prime's list.
-  - Fix: changes from the days it was on are left out.
-  - Evidence: `test_switched_off_the_changes_of_the_days_it_was_on_stay_out`.
+  - Fix: changes stored without a limit are left out.
+  - Evidence: `test_switched_off_the_changes_stored_without_a_limit_stay_out`.
 - Finding: calm ended a "recovered" feeling, which is calm by nature.
   - Fix: only another known reading ends it.
   - Evidence: `test_calm_is_what_recovered_feels_like_so_calm_does_not_end_it`.
 - Finding*: a missing migration failed quietly.
-  - Fix: one error line at start, `feeling_rollup_not_migrated`.
-  - Evidence: `test_switched_off_again_the_list_is_not_filled_with_the_changes_of_the_days_it_was_on` checks before and after the migration.
+  - Fix: there is no migration any more (see Orion's review below).
 - Finding: one broken character in the words could stop every row.
   - Fix: the words are refused with a reason, and each row has its own savepoint.
   - Evidence: `test_words_that_no_store_can_hold_are_refused_and_said_so`, `test_one_row_that_cannot_be_stored_costs_no_other_row`.
@@ -176,25 +180,30 @@ Two code reviews in subagents. The first gave nine findings, the second, of thos
   - Fix: the later reason replaces it.
   - Evidence: `test_a_reason_is_only_replaced_by_one_that_says_more`.
 
+Orion's first review (2026-12-30, ten questions). They approve, with conditions: the migration, the switch-off path and the words for causes must be checked live before this counts as working.
+
+- Finding (questions 1 and 2): no deploy gate could see the migration, and a failed summary write would have filled Prime's list after switching off.
+  - Fix: the migration is gone. Each change says itself that it was stored without a limit, and the list reads only that.
+  - Evidence: `test_switched_off_again_the_list_is_not_filled_with_the_changes_stored_without_a_limit`, run with no summary table at all.
+- Finding (question 5): nothing kept the words in line with the causes the feeling code can store. Of the 76 stored changes (all there are, since 2026-12-21) every one would give a line, but two kinds of cause had no words.
+  - Fix: both have words, and a test reads the causes from the feeling code itself.
+  - Evidence: `test_every_cause_the_feeling_code_can_store_has_words`.
+- Finding (question 6): a row could say that a feeling reached a run that never got the line.
+  - Fix: it counts once the line went out. Otherwise the row says `not_given`.
+  - Evidence: `test_a_line_that_went_out_is_marked_and_one_that_did_not_is_not`, `test_why_nobody_met_it_is_said_only_once_nobody_can`.
+- Finding (question 7): the first weeks are judged by changes from the time of the limit.
+  - Fix: the check on how many are offered is done a second time, 37 days after the switch goes on. The difference in the replay is small: 4.3 a day against 4.9.
+
 ## Restart required
 
-Not now. Each step below needs Juniper's yes.
+Not now. The deploy needs Juniper's yes. There is no migration.
 
-1. Before `orion-durable-runs` starts, by hand, because the pull does not apply it:
-
-```bash
-docker exec -u postgres -i orion-athena-sql-db psql -U postgres -d conjourney -v ON_ERROR_STOP=1 < services/orion-sql-db/manual_migration_feeling_daily_rollup_no_limit_v1.sql
-```
-
-2. Then the services that use it: `orion-mind` first, then `orion-durable-runs`, `orion-substrate-runtime`, `orion-harness-governor` and `orion-hub`. Because shared code changed, a `git pull` on the primary checkout plans 21 services to rebuild.
+Services that use it: `orion-mind`, `orion-substrate-runtime`, `orion-durable-runs`, `orion-harness-governor` and `orion-hub`. Readers before writers is the best order, but any order works: an unknown key is ignored, and a win that can not be named is stored as nothing. Because shared code changed, a `git pull` on the primary checkout plans 21 services to rebuild.
 
 To switch it off: `FEELING_NOTICED_ENABLED=false` in the three services, and restart them.
 
 ## Risks / concerns
 
-- Severity: high
-- Concern: without the migration, the daily feeling summary can not be written.
-- Mitigation: it only loosens one column and changes no row. A missing one is logged at start. Feeling changes are still stored.
 - Severity: medium
 - Concern: Orion could dwell on a low feeling.
 - Mitigation: one at a time, each shown once per run or chat, no reminder.
@@ -207,3 +216,7 @@ To switch it off: `FEELING_NOTICED_ENABLED=false` in the three services, and res
 - Severity: low
 - Concern: PR #6037, PR #6073, PR #6078 and PR #6082 touch some of the same files, mostly lists.
 - Mitigation: whichever merges later takes in main again. PR #6037 overlaps most, with 22 files.
+
+## PR link
+
+https://github.com/junebug-junie/Orion-Sapienform/pull/6084

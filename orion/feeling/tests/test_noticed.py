@@ -90,7 +90,8 @@ def test_the_news_gains_what_the_line_needs_only_with_an_offer():
 
 WON = {"transition_id": "feeling_tx:onset:x", "kind": "onset", "at": T0.isoformat(), "won_at": (T0 + timedelta(minutes=2)).isoformat(),
        "direction": "down", "causes": TALK}
-RUN = {"turn_id": "r1", "kind": "session_roundup", "at": (T0 + timedelta(minutes=3)).isoformat()}
+TAKEN = {"turn_id": "r1", "kind": "session_roundup", "at": (T0 + timedelta(minutes=3)).isoformat()}
+RUN = {**TAKEN, "given_at": TAKEN["at"]}
 SOON, LATER = T0 + timedelta(minutes=5), T0 + timedelta(minutes=33)
 
 
@@ -103,12 +104,18 @@ def test_a_run_and_a_chat_that_met_it_are_both_named():
 
 @pytest.mark.parametrize("files,why", [
     ({}, "no_run"), ({"ended": {}}, "ended"), ({"held.json": {"reason": "quiet_hours"}}, "quiet_hours"),
-    ({"held.json": {"reason": "one_per_chat"}, "ended": {}}, "one_per_chat"), ({"run.json": {}}, "no_run"),
+    ({"held.json": {"reason": "one_per_chat"}, "ended": {}}, "one_per_chat"), ({"run.json": {}}, "not_given"),
+    ({"run.json": TAKEN}, "not_given"),
 ])
 def test_why_nobody_met_it_is_said_only_once_nobody_can(files, why):
     assert noticed_payload(WON, files, SOON)["why_none"] == "waiting"
     late = noticed_payload(WON, files, LATER)
     assert late["why_none"] == why and is_final(late, LATER)
+
+
+def test_words_from_the_turn_say_that_the_line_went_out():
+    words = {"text": "mine", "turn_id": "r1"}
+    assert [r["turn_id"] for r in noticed_payload(WON, {"run.json": TAKEN, "words.json": words}, SOON)["reached"]] == ["r1"]
 
 
 def test_a_change_with_nothing_beside_it_says_so_at_once():
@@ -136,13 +143,13 @@ def test_the_first_turn_and_its_words_stay_and_only_that_turn_can_say_them_again
     again = noticed_payload(WON, {**said, "words.json": {"text": "again", "turn_id": "r1"}}, SOON)
     assert keep_known(stored, again) == again and keep_known({}, again) == again
     # A chat that met it later is added, and takes nothing away.
-    chat = noticed_payload(WON, {"chat.json": {"turn_id": "c1", "kind": "chat", "at": RUN["at"]}}, SOON)
+    chat = noticed_payload(WON, {"chat.json": {**RUN, "turn_id": "c1", "kind": "chat"}}, SOON)
     both = keep_known(stored, chat)
     assert [r["turn_id"] for r in both["reached"]] == ["r1", "c1"] and both["words"] == "first"
 
 
 @pytest.mark.parametrize("known, fresh, said", [
-    ("waiting", "no_run", "no_run"), ("no_run", "quiet_hours", "quiet_hours"), ("no_run", "ended", "no_run"),
+    ("waiting", "no_run", "no_run"), ("no_run", "quiet_hours", "quiet_hours"), ("no_run", "ended", "no_run"), ("no_run", "not_given", "not_given"),
     ("quiet_hours", "no_run", "quiet_hours"), ("ended", "waiting", "ended")])
 def test_a_reason_is_only_replaced_by_one_that_says_more(known, fresh, said):
     base = noticed_payload(WON, {}, LATER)

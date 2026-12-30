@@ -1309,7 +1309,8 @@ def test_with_no_daily_limit_the_ninth_change_of_a_day_is_stored_and_the_rollup_
         _tick(d)
         w.now += timedelta(minutes=31)
     assert len(w.persisted_rows) > 8 and len({r["day_id"] for r in w.persisted_rows}) == 1
-    assert {x.suppressed_by_cap for x in deltas} == {None} and len(synced) == 12
+    assert {x.suppressed_by_cap for x in deltas} == {0} and len(synced) == 12
+    assert all(json.loads(r["payload"])["no_daily_limit"] is True for r in w.persisted_rows)
 
 
 def test_daily_rollup_store_sql_round_trip_and_migration_grant_column_parity():

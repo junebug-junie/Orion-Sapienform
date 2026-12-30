@@ -177,6 +177,40 @@ def test_no_cause_names_a_feeling():
         assert word not in said.replace("slow", ""), word
 
 
+def test_every_cause_the_feeling_code_can_store_has_words():
+    """Read from the source of orion/feeling/evidence.py, so that a new label without words fails here and not in front of Orion."""
+    import re
+    from pathlib import Path
+
+    from orion.feeling import evidence as e
+
+    text = Path(e.__file__).read_text(encoding="utf-8")
+    labels = {s for line in text.splitlines() if re.search(r"\blabel\s*=", line) for s in re.findall(r'"([a-z_]+(?::[^"]*)?|faculty_\{[^"]*)"', line)}
+    labels -= {"turn_shift:none", "outcome_at_baseline:{act.signal_id}"}    # magnitude 0: never a stored cause
+    fills = {"need": h._NEEDS, "rule.need": h._NEEDS, "act.actor": ["hub.outreach"], "faculty_id": ["act.x:y"], "to_st": e.DEGRADED_FACULTY_STATUSES}
+    codes = []
+    for label in labels:
+        signals = e.VARIABLE_FORECAST_SIGNALS if "_forecast:" in label else e.FIXED_BASELINE_SIGNALS
+        made = [label]
+        for name, values in {**fills, "act.signal_id": signals}.items():
+            made = [m.replace("{" + name + "}", v) for m in made for v in values] if "{" + name + "}" in label else made
+        codes += made
+    assert len(labels) > 20 and not [c for c in codes if "{" in c]
+    assert [c for c in codes if not h.cause_words(c)] == []
+
+
+def test_a_line_that_went_out_is_marked_and_one_that_did_not_is_not(tmp_path):
+    run(tmp_path)
+    h.write_offer(won(), root=tmp_path)
+    assert h.take("r1", now=m(7), root=tmp_path)
+    assert "given_at" not in h.read_json(offers(tmp_path) / "run.json")
+    h.mark_given("r2", now=m(7), root=tmp_path)
+    assert "given_at" not in h.read_json(offers(tmp_path) / "run.json")
+    h.mark_given("r1", now=m(7), root=tmp_path)
+    h.mark_given("r1", now=m(9), root=tmp_path)
+    assert h.read_json(offers(tmp_path) / "run.json")["given_at"] == m(7).isoformat()
+
+
 def test_the_hook_as_the_motor_starts_it(tmp_path):
     now = datetime.now(timezone.utc)
     h.register_turn("r1", "intention_carry:1", now=now - timedelta(minutes=5), root=tmp_path)
@@ -193,6 +227,7 @@ def test_the_hook_as_the_motor_starts_it(tmp_path):
     assert step({"agent_id": "helper"}) is None and step({}, FEELING_NOTICED_ENABLED="false") is None
     got = step({"hook_event_name": "PostToolUseFailure"})
     assert got["hookEventName"] == "PostToolUseFailure" and "while you were in this promise" in got["additionalContext"]
+    assert h.read_json(offers(tmp_path) / "run.json")["given_at"]
 
 
 @pytest.mark.parametrize("value, wired", [(None, True), ("true", True), ("false", False)])

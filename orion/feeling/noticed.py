@@ -156,17 +156,20 @@ def noticed_payload(won: Mapping[str, Any], files: Mapping[str, Mapping[str, Any
 
 
 def keep_known(stored: Mapping[str, Any], fresh: Mapping[str, Any]) -> dict[str, Any]:
-    """``fresh``, with what the stored row knows and the files no longer say. Files can go; that a feeling reached Orion, and what
-    they wrote, can not."""
+    """``fresh``, with what the stored row knows and the files no longer say. Files can go, and an offer can be made again; the first
+    turn a feeling reached, and what Orion wrote there, stay. Only the same turn can say its words again."""
     out = dict(fresh)
-    places = {r["where"] for r in fresh["reached"]}
-    kept = [r for r in stored.get("reached") or [] if isinstance(r, Mapping) and r.get("where") not in places]
-    out["reached"] = sorted([*fresh["reached"], *kept], key=lambda r: r.get("where") != "run")
+    places = {r["where"]: r for r in fresh["reached"]}
+    for r in stored.get("reached") or []:
+        if isinstance(r, Mapping) and r.get("where") and r.get("turn_id") != places.get(r["where"], {}).get("turn_id"):
+            places[r["where"]] = dict(r)
+    out["reached"] = sorted(places.values(), key=lambda r: r["where"] != "run")
+    known = stored.get("why_none")
     if out["reached"]:
         out["why_none"] = None
-    elif stored.get("why_none") not in (None, "waiting"):
-        out["why_none"] = stored["why_none"]
-    if not fresh.get("words") and stored.get("words"):
+    elif known not in (None, "waiting") and not (known == "no_run" and fresh["why_none"] in HELD_REASONS):
+        out["why_none"] = known    # "no_run" may only mean that the files could not be seen then
+    if stored.get("words") and not (fresh.get("words") and fresh.get("words_turn_id") == stored.get("words_turn_id")):
         out["words"], out["words_turn_id"] = stored["words"], stored.get("words_turn_id")
     return out
 

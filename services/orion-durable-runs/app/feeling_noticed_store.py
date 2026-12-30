@@ -10,6 +10,7 @@ import asyncio
 import json
 import logging
 import shutil
+from contextlib import suppress
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -27,7 +28,7 @@ logger = logging.getLogger("orion-durable-runs.feeling_noticed")
 STATEMENT_TIMEOUT = "5s"
 KEEP_FILES = timedelta(days=1)       # Orion can still put it in words this long
 FILES = ("run.json", "chat.json", "held.json", "words.json")
-GONE = ".gone-"                      # a folder on its way out: no reader takes a dot-name for an offer
+LEAVING, GONE = ".leaving-", ".gone-"    # a folder on its way out: no reader takes a dot-name for an offer
 
 # Rows whose win has left Redis and whose folder never came: nobody else would end their waiting.
 WAITING_SQL = """
@@ -120,15 +121,30 @@ def read_offers(root: Path) -> list[Offer]:
     return out
 
 
-def remove_folder(folder: Path) -> None:
-    """Out of sight first, in one rename: a stop halfway through never leaves a folder without its run or its words."""
+def remove_folder(folder: Path, words: Optional[Mapping[str, Any]]) -> bool:
+    """``words``: words.json as it was stored. The first rename ends all writing in the folder, so what Orion wrote since then is seen,
+    and the folder stays for the next step. The second one says that it may go: a stop halfway never leaves a part to be read."""
+    leaving = folder.with_name(LEAVING + folder.name)
+    folder.rename(leaving)
+    try:
+        same = _read(leaving / "words.json") == words
+    except (OSError, ValueError):
+        same = False
+    if not same:
+        leaving.rename(folder)
+        return False
     gone = folder.with_name(GONE + folder.name)
     shutil.rmtree(gone, ignore_errors=True)
-    folder.rename(gone)
+    leaving.rename(gone)
     shutil.rmtree(gone, ignore_errors=True)
+    return True
 
 
-def clear_gone(root: Path) -> None:
+def finish_removals(root: Path) -> None:
+    """What a stop left behind: a folder that was only leaving comes back, one that was let go is removed."""
+    for folder in (root / "offers").glob(f"{LEAVING}*"):
+        with suppress(OSError):
+            folder.rename(folder.with_name(folder.name.removeprefix(LEAVING)))
     for folder in (root / "offers").glob(f"{GONE}*"):
         shutil.rmtree(folder, ignore_errors=True)
 
@@ -148,11 +164,11 @@ class NoticedSync:
             return None
 
     async def _step(self, now: datetime) -> int:
-        await asyncio.to_thread(clear_gone, self._root)
+        await asyncio.to_thread(finish_removals, self._root)
         offers = await asyncio.to_thread(read_offers, self._root)
         # A folder that is only half read says nothing this time: what it does not say could be read as "it never happened".
         # After a day the rest of it is told. Such a folder is never removed.
-        unsure = {o.folder.name for o in offers if not o.whole and (o.won is None or now - won_time(o.won) <= KEEP_FILES)}
+        unsure = {o.folder.name for o in offers if not o.whole}
         wins = {o.won["transition_id"]: (o.won, o.files) for o in offers if o.won is not None}
         raw = None
         try:
@@ -166,12 +182,13 @@ class NoticedSync:
         async with self._pool().connection() as conn:
             async with conn.transaction():
                 await conn.execute(f"SET LOCAL statement_timeout = '{STATEMENT_TIMEOUT}'")
-                rows = await (await conn.execute(WAITING_SQL, {"since": now - KEEP_FILES})).fetchall()
+                rows = await (await conn.execute(WAITING_SQL, {"since": now - 2 * KEEP_FILES})).fetchall()
                 for row in rows:
                     old = parse_won(row["payload_json"])
                     if old is not None:
                         wins.setdefault(old["transition_id"], (old, {}))
-                wins = {tid: win for tid, win in wins.items() if safe_id(tid) not in unsure}
+                wins = {tid: win for tid, win in wins.items()
+                        if safe_id(tid) not in unsure or now - won_time(win[0]) > KEEP_FILES}
                 ids = [f"{NOTICED_KIND}:{tid}" for tid in wins]
                 known = {row["payload_json"].get("transition_id"): row["payload_json"]
                          for row in await (await conn.execute(STORED_SQL, {"ids": ids})).fetchall()}
@@ -192,5 +209,5 @@ class NoticedSync:
         for offer in offers:
             payload = stored.get(offer.won["transition_id"]) if offer.whole and offer.won is not None else None
             if payload is not None and is_final(payload, now) and now - won_time(payload) > KEEP_FILES:
-                await asyncio.to_thread(remove_folder, offer.folder)
+                await asyncio.to_thread(remove_folder, offer.folder, offer.files.get("words.json"))
         return changed

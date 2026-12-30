@@ -9,7 +9,7 @@ import pytest
 from orion.feeling.attention import news_from_transition
 from orion.feeling.news import FeelingNewsConfig, FeelingNewsState, _budget_check
 from orion.feeling.noticed import (
-    StoredChange, change_direction, change_size, is_final, noticed_payload, offer_decision, parse_won,
+    StoredChange, change_direction, change_size, is_final, keep_known, noticed_payload, offer_decision, parse_won,
 )
 
 T0 = datetime(2026, 12, 30, 12, 0, tzinfo=timezone.utc)
@@ -126,3 +126,24 @@ def test_orions_words_come_through_unchanged_and_nothing_measures_them():
 @pytest.mark.parametrize("raw", [None, "", "{", "[]", '{"transition_id": "t"}', '{"won_at": "2026-12-30T12:00:00Z"}'])
 def test_an_unreadable_win_is_no_win(raw):
     assert parse_won(raw) is None
+
+
+def test_the_first_turn_and_its_words_stay_and_only_that_turn_can_say_them_again():
+    said = {"run.json": RUN, "words.json": {"text": "first", "turn_id": "r1"}}
+    stored = noticed_payload(WON, said, SOON)
+    other = noticed_payload(WON, {"run.json": {**RUN, "turn_id": "r2"}, "words.json": {"text": "other", "turn_id": "r2"}}, SOON)
+    assert keep_known(stored, other) == stored
+    again = noticed_payload(WON, {**said, "words.json": {"text": "again", "turn_id": "r1"}}, SOON)
+    assert keep_known(stored, again) == again and keep_known({}, again) == again
+    # A chat that met it later is added, and takes nothing away.
+    chat = noticed_payload(WON, {"chat.json": {"turn_id": "c1", "kind": "chat", "at": RUN["at"]}}, SOON)
+    both = keep_known(stored, chat)
+    assert [r["turn_id"] for r in both["reached"]] == ["r1", "c1"] and both["words"] == "first"
+
+
+@pytest.mark.parametrize("known, fresh, said", [
+    ("waiting", "no_run", "no_run"), ("no_run", "quiet_hours", "quiet_hours"), ("no_run", "ended", "no_run"),
+    ("quiet_hours", "no_run", "quiet_hours"), ("ended", "waiting", "ended")])
+def test_a_reason_is_only_replaced_by_one_that_says_more(known, fresh, said):
+    base = noticed_payload(WON, {}, LATER)
+    assert keep_known({**base, "why_none": known}, {**base, "why_none": fresh})["why_none"] == said

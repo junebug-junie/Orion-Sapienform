@@ -185,12 +185,41 @@ def test_a_removal_that_stopped_halfway_is_finished_and_never_read(tmp_path, mon
     from app import feeling_noticed_store as store
 
     folder = _met(tmp_path)
-    monkeypatch.setattr(store.shutil, "rmtree", lambda *a, **k: None)  # the process stops right after the rename
-    store.remove_folder(folder)
+    words = hook.read_json(folder / "words.json")
+    monkeypatch.setattr(store.shutil, "rmtree", lambda *a, **k: None)  # the process stops right after the last rename
+    assert store.remove_folder(folder, words) is True
     monkeypatch.undo()
     assert not folder.exists() and store.read_offers(tmp_path) == [] and hook.waiting_for_chat(tmp_path) == []
-    store.clear_gone(tmp_path)
+    store.finish_removals(tmp_path)
     assert list((tmp_path / "offers").iterdir()) == []
+
+
+def test_words_that_come_while_the_folder_is_leaving_are_kept(tmp_path):
+    from app import feeling_noticed_store as store
+
+    folder = _met(tmp_path)
+    stored = hook.read_json(folder / "words.json")
+    hook.keep_words("run-1", "said again, later", now=m(1441), root=tmp_path)
+    assert store.remove_folder(folder, stored) is False and store.remove_folder(folder, None) is False
+    folder.rename(folder.with_name(store.LEAVING + folder.name))  # the process stopped before it looked
+    store.finish_removals(tmp_path)
+    assert hook.read_json(folder / "words.json")["text"] == "said again, later"
+
+
+def test_a_row_waiting_on_an_offer_that_cannot_be_read_ends_after_a_day(db, tmp_path):
+    redis = Redis()
+    redis.kv[FEELING_WON_REDIS_KEY] = json.dumps(WON)
+
+    async def scenario(pool):
+        sync = NoticedSync(lambda: pool, lambda: redis, TZ, tmp_path)
+        assert hook.write_offer(WON, now=m(1), root=tmp_path) and await sync.step(m(2)) == 1
+        redis.kv.clear()
+        (tmp_path / "offers" / hook.safe_id(TID) / "offer.json").write_text("{cut sho")
+        assert await sync.step(m(60)) == 0
+        assert await sync.step(m(1500)) == 1 and await sync.step(m(1502)) == 0
+        assert _said((await _rows(pool))[0])[1] == "no_run"
+
+    asyncio.run(_with_pool(db, scenario))
 
 
 def test_one_row_that_cannot_be_stored_costs_no_other_row(db, tmp_path):

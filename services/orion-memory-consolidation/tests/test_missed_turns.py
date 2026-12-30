@@ -42,10 +42,7 @@ def _sql_writer_initiator():
 @pytest.mark.parametrize("prompt", ["", "hi"])
 @pytest.mark.parametrize("meta", [None, {}, {"unsolicited": True}, {"unsolicited": "yes"}, {"room_claude": True},
                                   {"room_claude": True, "unsolicited": True}, '{"room_claude": true}',
-                                  '{"unsolicited": true}', "not json",
-                                  {"turn_depth": "thin_then_deep", "parent_correlation_id": "p"},
-                                  '{"turn_depth": "thin_then_deep", "parent_correlation_id": "p"}',
-                                  {"turn_depth": "thin_then_deep"}, {"turn_depth": "thin_reply"}])
+                                  '{"unsolicited": true}', "not json"])
 @pytest.mark.parametrize("origin", [None, "", "car_clock", "hub"])
 def test_rule_matches_the_live_publisher(prompt, meta, origin):
     """sql-writer decides which turns are sent; looking for any other set would invent memories."""
@@ -61,15 +58,6 @@ def test_orions_own_message_is_a_turn_and_a_claude_room_row_is_not():
     turn, _ = missed.turn_from_row(_row(prompt=None, client_meta='{"unsolicited": true}'))
     assert (turn.initiated_by, turn.prompt) == ("orion", "")
     assert missed.turn_from_row(_row(client_meta='{"room_claude": {"prompt": "x"}}')) is None
-
-
-@pytest.mark.parametrize("as_text", [False, True])
-def test_a_deeper_reply_is_orions_turn_and_names_the_first_one(as_text):
-    meta = {"turn_depth": "thin_then_deep", "parent_correlation_id": "p"}
-    turn, _ = missed.turn_from_row(_row(prompt="", client_meta=json.dumps(meta) if as_text else meta))
-    assert (turn.initiated_by, turn.prompt, turn.parent_correlation_id) == ("orion", "", "p")
-    first, _ = missed.turn_from_row(_row(client_meta={"turn_depth": "thin_then_deep"}))
-    assert (first.initiated_by, first.parent_correlation_id) == ("juniper", None)
 
 
 def test_phase_is_recomputed_from_junipers_previous_message_unless_it_was_saved():

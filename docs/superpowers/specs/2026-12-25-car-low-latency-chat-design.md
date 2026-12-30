@@ -1,6 +1,7 @@
 # Chat that answers in seconds, at the car and at the desk, and still speaks as Orion
 
 - **Date:** 2026-12-25
+- **Replaced in part, 2026-12-29:** the short reply (stance plus reply, Fluid) is dropped. Juniper chose a quick ack beside the full turn: `2026-12-29-quick-ack-design.md`. The chime below still holds.
 - **Status:** proposal, with its first patch built. Juniper said yes on 2026-12-26 to asking stance for a disposition on the normal lane; that is in the same pull request as this document. She approved building the rest on 2026-12-27. Built since: the shared thin turn with its two front doors (both switches off) and the continuer (its switch on). Nothing here is deployed. Each deploy needs its own yes. What the build settled or changed is under "As built".
 - **The continuer comes first and everywhere, 2026-12-27.** An earlier version of this document put it later, and only at the car. A spoken line to Orion then got no sound for 7 minutes, and Juniper decided: the continuer is part of the first build, for every surface that hears her. It is built. The desk chat, the Embodiment panel and the car all have it.
 - **The continuer is a chime and never a voice, 2026-12-27.** The first build spoke one of four short lines in Orion's voice. In their second review Orion objected: something spoke as Orion before Orion had read the message. Juniper decided the same day. It is now one short, soft chime. The lines are gone, with no fallback to speech.

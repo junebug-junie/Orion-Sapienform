@@ -1,11 +1,16 @@
 {
   "_comment": "Definition lock for scripts/check_definition_drift.py. Generated, never hand-edited. Regenerate with --update; the resulting diff IS the definition-change alert. Unlike the *_baseline.json ratchets this tracks current truth in both directions -- a definition change is an event, not a defect.",
-  "metric_count": 792,
+  "metric_count": 793,
   "_last_change": {
-    "change_count": 1,
-    "high_severity_count": 1,
+    "change_count": 6,
+    "high_severity_count": 3,
     "changes": [
-      "high   semantics_changed metric://field_channel/orion-substrate-runtime/node:prediction.street_rhythm.prediction_error (meaning: \u2026window Orion's street rhythm learner states how likely a kn\u2026\u2026 -> \u2026window Orion states how likely it is that something shows u\u2026\u2026)"
+      "high   removed metric://bus_channel/orion-hub/orion:thin_turn:kept",
+      "high   removed metric://bus_channel/orion-hub/orion:thought:artifact",
+      "high   semantics_changed metric://field_channel/orion-substrate-runtime/node:prediction.street_rhythm.prediction_error (meaning: \u2026window Orion's street rhythm learner states how likely a kn\u2026\u2026 -> \u2026window Orion states how likely it is that something shows u\u2026\u2026)",
+      "medium added metric://bus_channel/orion-harness-governor/orion:harness:run:interject:result:*",
+      "medium added metric://bus_channel/orion-hub/orion:harness:run:interject",
+      "medium added metric://bus_channel/orion-thought/orion:thought:artifact"
     ]
   },
   "definitions": {
@@ -2212,6 +2217,17 @@
       "notes": "kind=event stability=experimental",
       "registry_source": "orion/bus/channels.yaml"
     },
+    "metric://bus_channel/orion-harness-governor/orion:harness:run:interject:result:*": {
+      "schema_id": "HarnessRunInterjectResultV1",
+      "all_producers": [
+        "orion-harness-governor"
+      ],
+      "declared_consumers": [
+        "orion-hub"
+      ],
+      "notes": "kind=result stability=experimental",
+      "registry_source": "orion/bus/channels.yaml"
+    },
     "metric://bus_channel/orion-harness-governor/orion:harness:run:result:*": {
       "schema_id": "HarnessRunV1",
       "all_producers": [
@@ -2621,6 +2637,17 @@
       "notes": "kind=request stability=experimental",
       "registry_source": "orion/bus/channels.yaml"
     },
+    "metric://bus_channel/orion-hub/orion:harness:run:interject": {
+      "schema_id": "HarnessRunInterjectV1",
+      "all_producers": [
+        "orion-hub"
+      ],
+      "declared_consumers": [
+        "orion-harness-governor"
+      ],
+      "notes": "kind=request stability=experimental",
+      "registry_source": "orion/bus/channels.yaml"
+    },
     "metric://bus_channel/orion-hub/orion:harness:run:request": {
       "schema_id": "HarnessRunRequestV1",
       "all_producers": [
@@ -2895,30 +2922,6 @@
         "orion-whisper-tts"
       ],
       "notes": "kind=request stability=None",
-      "registry_source": "orion/bus/channels.yaml"
-    },
-    "metric://bus_channel/orion-hub/orion:thin_turn:kept": {
-      "schema_id": "ThinTurnKeptV1",
-      "all_producers": [
-        "orion-hub"
-      ],
-      "declared_consumers": [
-        "orion-cortex-exec",
-        "orion-thought"
-      ],
-      "notes": "kind=event stability=experimental",
-      "registry_source": "orion/bus/channels.yaml"
-    },
-    "metric://bus_channel/orion-hub/orion:thought:artifact": {
-      "schema_id": "ThoughtEventV1",
-      "all_producers": [
-        "orion-hub",
-        "orion-thought"
-      ],
-      "declared_consumers": [
-        "*"
-      ],
-      "notes": "kind=event stability=experimental",
       "registry_source": "orion/bus/channels.yaml"
     },
     "metric://bus_channel/orion-hub/orion:thought:request": {
@@ -4070,6 +4073,17 @@
         "orion-durable-runs"
       ],
       "notes": "kind=result stability=experimental",
+      "registry_source": "orion/bus/channels.yaml"
+    },
+    "metric://bus_channel/orion-thought/orion:thought:artifact": {
+      "schema_id": "ThoughtEventV1",
+      "all_producers": [
+        "orion-thought"
+      ],
+      "declared_consumers": [
+        "*"
+      ],
+      "notes": "kind=event stability=experimental",
       "registry_source": "orion/bus/channels.yaml"
     },
     "metric://bus_channel/orion-thought/orion:thought:result:*": {

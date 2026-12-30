@@ -36,7 +36,7 @@ LEGACY_FCC_CONTEXT_CEILING_ERROR_CODE = "fcc_draft_length_ceiling_exceeded"
 # are not cut-short turns -- nothing (or nothing trustworthy) ran.
 # fcc_turn_end_review_ceiling is absent on purpose. That cut keeps the answer
 # written before the review. Adding it here would replace that answer with a
-# findings dump (issue #4968).
+# findings dump (issue #4968). fcc_late_message_cut (orion/fcc/interject.py) is absent for the same reason.
 CUT_SHORT_CODES = frozenset(
     {
         FCC_CONTEXT_CEILING_ERROR_CODE,

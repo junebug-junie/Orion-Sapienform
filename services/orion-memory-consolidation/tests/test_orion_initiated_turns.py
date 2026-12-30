@@ -68,18 +68,6 @@ async def test_orion_turn_goes_only_to_the_episode_tracker(monkeypatch):
     assert args[0].initiated_by == "orion" and args[1] == {} and kwargs["legacy_close_reason"] is None
 
 
-def test_a_deeper_reply_keeps_its_link_inside_the_episode():
-    turn = MemoryTurnPersistedV1(correlation_id="d", prompt="", response="Bench two.", initiated_by="orion",
-                                 parent_correlation_id="p")
-    shadow = episode_shadow.ShadowTurn.from_turn(turn, {}, arrived_at=T0, legacy_close_reason=None)
-    entry = shadow.entry(v2_boundary=False, v2_reason="r")
-    assert entry["parent_correlation_id"] == "p" and entry["initiated_by"] == "orion"
-    assert episode_shadow.ShadowTurn.from_entry(entry, at=T0).parent_correlation_id == "p"
-    plain = episode_shadow.ShadowTurn.from_turn(turn.model_copy(update={"parent_correlation_id": None}), {}, arrived_at=T0,
-                                                legacy_close_reason=None)
-    assert "parent_correlation_id" not in plain.entry(v2_boundary=False, v2_reason="r")
-
-
 def _entry(corr, minutes, initiated_by="juniper", is_command=False):
     return {"correlation_id": corr, "at": (T0 + timedelta(minutes=minutes)).isoformat(), "is_command": is_command,
             "initiated_by": initiated_by}

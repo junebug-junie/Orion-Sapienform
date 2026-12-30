@@ -52,6 +52,7 @@ The projector had its own copy of the wiki's first-line pattern, which refused a
 ## Architecture touched
 
 - Origin check: an unlock through Hub's live-turn API (the table stays closed to `orion_readonly`), a pursuit by its row as `orion_readonly`.
+- Host reach: Juniper approved the read-only wiki mount on 2026-12-30. It is recorded in `config/integration/host_reach.yaml`.
 - Edges: a finding `CITES` `emergence_unlock:<id>` or `pursuit:<id>`; `wiki worked` gives `MARKED_WORKED` from the turn to the page.
 - Where the design did not match the code: `trail.py` names a skill page only through the refs of a step, and `arcs.py` links no wiki page at all. A finding uses the same step refs. Neither file changed.
 

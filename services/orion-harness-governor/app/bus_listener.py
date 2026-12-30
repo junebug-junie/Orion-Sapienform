@@ -13,6 +13,7 @@ from uuid import UUID, uuid4
 from orion.core.bus.async_service import OrionBusAsync
 from orion.core.bus.bus_schemas import BaseEnvelope, ServiceRef
 from orion.core.bus.resilience import run_subscription
+from orion.fcc import interject
 from orion.harness.cortex_client import HarnessCortexClient
 from orion.observability.otel_ids import valid_span_id, valid_trace_id
 from orion.observability.turn_span import motor_span
@@ -52,7 +53,7 @@ from orion.harness.step_stream import publish_harness_run_draft_preview
 from orion.harness.stop_reason import GOVERNOR_RESTART, turn_stop_reason
 from orion.harness.substrate_client import HarnessSubstrateClient
 from orion.llm.routes import DEEP_THINKER_ROUTE, turn_route_for_model_label
-from orion.schemas.harness_finalize import HarnessRunRequestV1, HarnessRunV1
+from orion.schemas.harness_finalize import HarnessInterjectionV1, HarnessRunRequestV1, HarnessRunV1
 
 from .settings import settings
 
@@ -128,7 +129,8 @@ _FCC_PRESPAWN_CODES = frozenset({"fcc_bad_model_label", "fcc_lane_context_too_sm
 # `fcc_draft_length_ceiling_exceeded` is the pre-2026-10-02 name of
 # `fcc_context_ceiling_exceeded`; kept so a mixed-version deploy stays excluded.
 _FCC_SELF_KILL_CODES = frozenset(
-    {"fcc_stream_line_limit", FCC_CONTEXT_CEILING_ERROR_CODE, LEGACY_FCC_CONTEXT_CEILING_ERROR_CODE}
+    {"fcc_stream_line_limit", FCC_CONTEXT_CEILING_ERROR_CODE, LEGACY_FCC_CONTEXT_CEILING_ERROR_CODE,
+     interject.LATE_CUT_ERROR_CODE}
 )
 
 
@@ -181,7 +183,9 @@ def interrupted_for_resume(request: HarnessRunRequestV1, motor: Any) -> bool:
     exit_code = getattr(motor, "exit_code", None)
     if not isinstance(exit_code, int) or exit_code >= 0:
         return False
-    return not is_cut_short_code(str(getattr(motor, "grounding_status", "") or ""))
+    code = str(getattr(motor, "grounding_status", "") or "")
+    # The draft behind a late message's cut is the whole answer from before it: said now, not worked out again.
+    return code != interject.LATE_CUT_ERROR_CODE and not is_cut_short_code(code)
 
 
 def fcc_hop_key(serving_role: str | None, fcc_route: str | None = None, fcc_backend: str | None = None) -> str:
@@ -618,6 +622,7 @@ async def handle_harness_run_request(
     # Skipped for wonder sittings (section 9: no prompt or reply words leave wonder_turn).
     if getattr(request, "wonder_binding", None) is None:
         await _write_turn_end_record(request)
+    await _open_mailbox(request)
     logger.info(
         "harness_motor_span corr=%s otel_trace_id=%s otel_span_id=%s",
         corr,
@@ -634,6 +639,9 @@ async def handle_harness_run_request(
             repair_overlay=repair_overlay,
             recall_debug=recall_debug,
         )
+    if not interrupted_for_resume(request, motor):
+        # What she said while the motor worked is part of the question from here on: the checks and the judge read it.
+        request = await _heard_during_the_turn(request, motor)
     # The reply gate's pairs: none when Juniper's own message says a former name (a turn about the name).
     reply_name_aliases = reply_aliases(name_aliases, _her_message(request))
     user_named_former = bool(name_aliases) and not reply_name_aliases
@@ -1027,6 +1035,82 @@ def _her_message(request: Any) -> str:
     return str((heard if heard is not None else getattr(request, "user_message", "")) or "")
 
 
+def _chat_id(request: Any) -> str:
+    """The id of Juniper's message. A durable attempt has another id of its own."""
+    return str(getattr(request, "chat_correlation_id", None) or getattr(request, "correlation_id", None) or "")
+
+
+def _reads_interjections(request: Any) -> bool:
+    from orion.fcc.turn_end_review_hook import REVIEWED_KINDS
+
+    return (getattr(request, "workflow", None) in REVIEWED_KINDS and getattr(request, "wonder_binding", None) is None
+            and bool(_chat_id(request)) and bool(getattr(request, "correlation_id", None)))
+
+
+async def _open_mailbox(request: Any) -> None:
+    """From here on a message Juniper sends can reach this turn (orion/fcc/interject.py). Never raises: without a mailbox
+    her message waits and runs as its own turn."""
+    if not _reads_interjections(request):
+        return
+    try:
+        await asyncio.to_thread(interject.open_mailbox, str(request.correlation_id), _chat_id(request))
+    except Exception:  # noqa: BLE001
+        logger.warning("interject_mailbox_failed corr=%s", request.correlation_id, exc_info=True)
+
+
+def _answered_by(motor: Any) -> str | None:
+    """Which of the messages the motor read its answer covers. None when the answer never came to an end: a message must not
+    count as answered then, or she would get no reply to it at all."""
+    from orion.fcc.turn_end_review_hook import REVIEW_CEILING_ERROR_CODE
+
+    if not getattr(motor, "draft_text", None) or getattr(motor, "cut_short_reason", None):
+        return None
+    code = str(getattr(motor, "grounding_status", "") or "")
+    if code == interject.LATE_CUT_ERROR_CODE:
+        return interject.BEFORE_THE_HOLD
+    # A cut code without a cut-short draft: the CLI had said that the turn is complete, and only hung on its way out. The
+    # review's ceiling keeps the whole answer from before the review.
+    if (getattr(motor, "compliance_verdict", None) == "completed" or is_cut_short_code(code)
+            or code == REVIEW_CEILING_ERROR_CODE):
+        return interject.ALL
+    return None
+
+
+async def _heard_during_the_turn(request: HarnessRunRequestV1, motor: Any) -> HarnessRunRequestV1:
+    """The motor is done: nothing more is taken, and what its answer covers stands under the message it started with."""
+    if not _reads_interjections(request):
+        return request
+    try:
+        answered = await asyncio.to_thread(
+            interject.settle, str(request.correlation_id), _chat_id(request), _answered_by(motor))
+    except Exception:  # noqa: BLE001 -- Hub runs every one of them as its own turn
+        logger.warning("interject_settle_failed corr=%s", request.correlation_id, exc_info=True)
+        return request
+    later = [str(m["text"]).strip() for m in answered]
+    if not later:
+        return request
+    logger.info("interject_taken corr=%s chat=%s messages=%s", request.correlation_id, _chat_id(request), len(later))
+    update = {"user_message": "\n\n".join([request.user_message, *later])}
+    if request.heard_message is not None:
+        update["heard_message"] = "\n\n".join([request.heard_message, *later])
+    return request.model_copy(update=update)
+
+
+async def _hand_back_interjections(run: HarnessRunV1, request: Any) -> None:
+    """Tell Hub which messages this turn answered (_heard_during_the_turn), and drop the mailbox. An interrupted durable attempt keeps it: the next
+    attempt offers the same messages again. Never raises."""
+    if request is None or run.grounding_status == INTERRUPTED_RESUMABLE or not _reads_interjections(request):
+        return
+    turn_id, chat_id = str(request.correlation_id), _chat_id(request)
+    try:
+        run.interjections = [HarnessInterjectionV1.model_validate(m)
+                             for m in await asyncio.to_thread(interject.answered_messages, turn_id, chat_id)]
+    except Exception:  # noqa: BLE001
+        logger.warning("interject_read_failed corr=%s", turn_id, exc_info=True)
+    with suppress(Exception):
+        await asyncio.to_thread(interject.forget, turn_id, chat_id)
+
+
 async def _write_turn_end_record(request: Any) -> None:
     """The turn-end review hook's per-turn record (orion/fcc/turn_end_review_hook.py). Never raises.
 
@@ -1104,6 +1188,7 @@ async def _reply_and_artifact(
 ) -> None:
     await _collect_turn_end_review(
         run, key=str(getattr(request, "correlation_id", "") or corr) if request is not None else corr)
+    await _hand_back_interjections(run, request)
     # The caller's own label for what kind of turn this was (HarnessRunRequestV1.workflow),
     # copied onto the artifact so sql-writer can store it beside the stop reason (#3255).
     if workflow and run.workflow is None:

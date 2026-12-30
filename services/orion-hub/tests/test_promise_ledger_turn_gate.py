@@ -157,7 +157,7 @@ async def test_a_promise_made_to_her_at_the_car_is_held_and_gives_the_turn_no_ri
     if held:
         assert [p.quote for p in published.await_args.kwargs["reflection"].promises_made] == [words]
     turn = during[0]
-    assert turn.at_the_car and not turn.browser_turn_outside_docker and not turn.deeper_turn
+    assert turn.at_the_car and not turn.browser_turn_outside_docker
 
 
 @pytest.mark.asyncio

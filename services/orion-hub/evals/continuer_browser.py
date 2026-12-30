@@ -1,4 +1,5 @@
-"""Real-browser check of the continuer, the chime that says her voice was heard, in Chromium, Firefox and WebKit (Safari's engine).
+"""Real-browser check of what comes before Orion's reply, in Chromium, Firefox and WebKit (Safari's engine): the continuer (the
+chime that says her voice was heard) and the quick lines (static/js/quick-ack.js).
 
 Loads the real index.html and app.js. Every /api/* call is answered here and the chat websocket is a mock, so no Hub,
 bus or database is touched. The press on the mic is a real mouse press, because that is what the browsers' sound
@@ -11,13 +12,22 @@ rules look at. The microphone itself is a tone made in the page: only Chromium h
   4. She presses the mic again: an unplayed continuer stays silent.
   5. Read aloud off, and a page that may not make sound yet: silent, and the page says why.
   6. The Embodiment panel's own mic and box mark their messages hub_embodiment, and the panel says that Hub got her words.
-  7. A spoken Fluid message from that panel: the short reply cuts the continuer, and a continuer that comes late cuts
-     neither the short reply nor the deeper one behind it.
+  7. A spoken message from that panel: the reply cuts the continuer, and a continuer that comes late does not cut the reply.
   8. A second continuer replaces one that still sounds.
   10. A reply's clip stalls and ends only after the next one started: the one after that still waits.
   9. An older Hub, which does not say that it knows the panel, gets hub_desktop.
+  11. The quick ack stands under its own message, mutters under it, and the panel mirrors both. Each is heard, without the
+      page's chime.
+  12. While a reply is spoken, a mutter is dropped and an ack waits for its end. A press on the mic ends a quick line, also
+      one that was still being decoded.
+  13. A reply with nothing to add is one folded note. A click opens the words and Inspect.
+  14. A message that another turn read says "answered below", also when the socket dropped before Hub could say so.
+  15. After a drop, one that the running turn may have read is not called lost. That turn's end says which it was.
 
     python services/orion-hub/evals/continuer_browser.py [chromium firefox webkit]
+
+Firefox needs a sound output: on a host without one its audio never starts and every mic check fails. Then run it in the
+Playwright image (which also has what WebKit needs), with pulseaudio and `pactl load-module module-null-sink`.
 
 Exit 0 on pass, 1 on any failed check, 2 when an engine is not installed.
 """
@@ -51,6 +61,12 @@ PAGE_SETUP = """() => {
     if (this.__row) this.__row.end = this.__row.end || performance.now();
     return stop.call(this, at);
   };
+  const audio = window.BaseAudioContext ? BaseAudioContext.prototype : AudioContext.prototype, decode = audio.decodeAudioData;
+  audio.decodeAudioData = function (...args) {  // one clip that takes long to decode
+    const wait = window.__slow || 0; window.__slow = 0;
+    if (!wait) return decode.apply(this, args);
+    return new Promise((done, fail) => setTimeout(() => { window.__decoded = true; decode.apply(this, args).then(done, fail); }, wait));
+  };
   window.__notes = 0;
   const note = OscillatorNode.prototype.start;
   OscillatorNode.prototype.start = function (at) { if (!this.__mic) window.__notes += 1; return note.call(this, at); };
@@ -76,7 +92,7 @@ def run(p, engine: str) -> list:
 
     failures: list = []
     index_html = render_index()
-    sockets, sent, reports = [], [], []
+    sockets, sent, reports, maybe_read = [], [], [], []
 
     def check(cond: bool, label: str) -> None:
         print(("PASS " if cond else "FAIL ") + f"[{engine}] {label}")
@@ -117,12 +133,14 @@ def run(p, engine: str) -> list:
             if data.get("type") == "continuer_report":
                 reports.append((data["continuer_id"], data["status"], data["reason"]))
             elif data.get("type") == "session_hello":
-                ws.send(json.dumps({"kind": "turns_resumed", "turns": []}))
+                ws.send(json.dumps({"kind": "turns_resumed", "turns": [
+                    {"correlation_id": c, "message": "Third question"} for c in data.get("open_turns") or []],
+                    "maybe_read": maybe_read}))
             else:
                 sent.append(data)
         ws.on_message(on_message)
         ws.send(json.dumps({"type": "connection_ready", "connection_id": "conn-1", "turn_closed_frames": True,
-                            "turns_resumed_frames": True, "fluid_enabled": True,
+                            "turns_resumed_frames": True,
                             "surfaces": ["hub_desktop", "hub_embodiment"]}))
 
     def frame(obj: dict) -> None:
@@ -308,7 +326,7 @@ def run(p, engine: str) -> list:
           f"a Hub that does not name the panel gets the place it knows {old.get('surface_context')}")
     close(old, "corr-old")
     frame({"type": "connection_ready", "connection_id": "conn-1", "turn_closed_frames": True, "turns_resumed_frames": True,
-           "fluid_enabled": True, "surfaces": ["hub_desktop", "hub_embodiment"]})
+           "surfaces": ["hub_desktop", "hub_embodiment"]})
 
     # 10
     page.evaluate("() => { window.__stall = true; }")
@@ -323,35 +341,147 @@ def run(p, engine: str) -> list:
     check(len(pair) == 2 and pair[0]["end"] is not None and pair[0]["end"] <= pair[1]["at"], f"a stalled clip that ends late lets no two sound at once {pair}")
 
     # 7
-    page.check('[data-emb="fluid"]')
-    fluid = speak('[data-emb="mic"]')
-    check((fluid.get("mode"), fluid.get("surface_context")) == ("fluid", {"surface": "hub_embodiment", "input_modality": "spoken"}),
-          f"the panel's mic sends Fluid, marked as the panel's {fluid.get('mode')} {fluid.get('surface_context')}")
-    written(fluid, "Fluid one")
+    seven = speak('[data-emb="mic"]')
+    written(seven, "Panel one")
     before = len(voice())
-    heard("continuer-8", fluid, seconds=2.5, surface="hub_embodiment")
+    heard("continuer-8", seven, seconds=2.5, surface="hub_embodiment")
     until(lambda: len(voice()) == before + 1)
-    frame({"type": "final", "correlation_id": "corr-continuer-8", "llm_response": "Short.", "mode": "fluid",
-           "turn_depth": "thin_then_deep"})
+    frame({"type": "final", "correlation_id": "corr-continuer-8", "llm_response": "Yes.", "mode": "orion"})
     reply("corr-continuer-8", 1.0)
     until(lambda: len(voice()) == before + 2, 6)
-    heard("continuer-9", fluid, surface="hub_embodiment")
-    pair = voice()[before:]
-    check(len(pair) == 2 and pair[0]["end"] is not None and pair[0]["end"] <= pair[1]["at"], f"the short reply cuts it {pair}")
-    close(fluid, "corr-continuer-8")
-    frame({"kind": "turn_started", "correlation_id": "corr-deep", "mode": "orion", "parent_correlation_id": "corr-continuer-8"})
-    until(lambda: voice()[-1]["end"] is not None)
-    frame({"type": "final", "correlation_id": "corr-deep", "llm_response": "Deep.", "mode": "orion",
-           "parent_correlation_id": "corr-continuer-8", "revises_parent": False})
-    reply("corr-deep", 1.5)
-    until(lambda: len(voice()) == before + 3, 6)
-    heard("continuer-10", fluid, surface="hub_embodiment")
+    heard("continuer-9", seven, surface="hub_embodiment")
     until(lambda: voice()[-1]["end"] is not None, 4)
     page.wait_for_timeout(300)
-    three = voice()[before:]
-    check([v["len"] for v in three] == [2.5, 1.0, 1.5] and three[2]["end"] - three[2]["at"] > 1300 and three[1]["end"] - three[1]["at"] > 850,
-          f"a late continuer cuts neither reply {three}")
-    check({("continuer-9", "skipped", "voice_busy"), ("continuer-10", "skipped", "voice_busy")} <= set(reports), f"and says why {reports[-2:]}")
+    pair = voice()[before:]
+    check(len(pair) == 2 and pair[0]["end"] is not None and pair[0]["end"] <= pair[1]["at"], f"the reply cuts it {pair}")
+    check([v["len"] for v in pair] == [2.5, 1.0] and pair[1]["end"] - pair[1]["at"] > 850, f"a late continuer does not cut the reply {pair}")
+    check(("continuer-9", "skipped", "voice_busy") in reports, f"and says why {reports[-1:]}")
+    close(seven, "corr-continuer-8")
+
+    # 11
+    page.click("#embodimentModalClose")
+
+    def typed(text: str) -> dict:
+        before = len(sent)
+        page.fill("#chatInput", text)
+        page.click("#sendButton")
+        until(lambda: len(sent) > before)
+        return sent[-1]
+
+    def line(kind: str, corr: str, text: str, turn: dict | None = None) -> None:
+        frame({"kind": f"quick_{kind}", "correlation_id": corr, "text": text,
+               **({"client_turn_id": turn["client_turn_id"]} if turn else {})})
+
+    def said(aside: str, seconds: float) -> None:
+        frame({"state": "speaking", "aside": aside, "correlation_id": f"quick-{aside}-{seconds}", "audio_response": _wav(seconds),
+               "tts_meta": {"duration_sec": seconds}, "chunk_index": 0, "chunk_total": 1})
+
+    def clock(text: str) -> str:
+        return page.locator('#conversation [data-role="user"]', has_text=text).locator(".om-turn-clock").inner_text()
+
+    first, second = typed("First question"), typed("Second question")
+    line("ack", "corr-q2", "Second, sure.", second)
+    line("ack", "corr-q1", "Mm, one sec.", first)
+    line("mutter", "corr-q1", "Still in the logs.")
+    page.wait_for_timeout(100)
+    tail = page.evaluate("() => Array.from(document.querySelectorAll('#conversation > *')).slice(-4).map((el) => el.innerText.replace(/\\s+/g, ' '))")
+    check("First question" in tail[0] and "Mm, one sec. Still in the logs." in tail[1] and "Second question" in tail[2]
+          and "Second, sure." in tail[3] and "on autopilot" in tail[1], f"each line stands under its own message {tail}")
+    page.click("#embodimentOpenBtn")
+    page.wait_for_selector('[data-emb="chat"] p')
+    rows = [el.text_content() for el in page.locator('[data-emb="chat"] p').all()[-3:]]
+    check(rows == ["Orion: Mm, one sec.\nStill in the logs.", "You: Second question", "Orion: Second, sure."], f"the car panel mirrors them {rows}")
+    page.click("#embodimentModalClose")
+    before, notes = len(voice()), page.evaluate("() => window.__notes")
+    said("ack", 0.4)
+    check(until(lambda: len(voice()) == before + 1 and voice()[-1]["end"] is not None), "the line is heard")
+    check(page.inner_text("#status") != "Speaking...", f"and it does not count as the reply ({page.inner_text('#status')!r})")
+
+    # 12
+    before = len(voice())
+    reply("corr-long", 1.5)
+    until(lambda: len(voice()) == before + 1)
+    said("mutter", 0.3)
+    said("ack", 0.7)
+    until(lambda: len(voice()) == before + 2 and voice()[-1]["end"] is not None, 6)
+    pair = voice()[before:]
+    check([v["len"] for v in pair] == [1.5, 0.7] and pair[0]["end"] <= pair[1]["at"], f"the ack waits for the reply, the mutter is dropped {pair}")
+    before = len(voice())
+    said("ack", 3.0)
+    until(lambda: len(voice()) == before + 1)
+    press("#recordButton")
+    check(until(lambda: voice()[-1]["end"] is not None, 1.5) and voice()[-1]["end"] - voice()[-1]["at"] < 2500, "the mic ends a quick line")
+    until(lambda: page.inner_text("#status") == "Recording...", 8)
+    said("ack", 0.4)
+    page.wait_for_timeout(600)
+    page.mouse.up()
+    page.wait_for_timeout(900)
+    check(len(voice()) == before + 1, "and none sounds into it")
+    close(sent[-1], "corr-mic")
+    before = len(voice())
+    page.evaluate("() => { window.__decoded = false; window.__slow = 1500; }")
+    said("ack", 0.6)
+    until(lambda: page.evaluate("() => window.__slow === 0"))
+    press("#recordButton")
+    until(lambda: page.inner_text("#status") == "Recording...", 8)
+    early = not page.evaluate("() => window.__decoded")
+    until(lambda: page.evaluate("() => window.__decoded"))
+    page.wait_for_timeout(500)
+    held = len(voice())
+    page.mouse.up()
+    page.wait_for_timeout(900)
+    check(early and held == before, f"nor one that was still being decoded when she pressed (in time: {early})")
+    close(sent[-1], "corr-mic-2")
+
+    # 13
+    thanks = typed("Thanks a lot")
+    line("ack", "corr-thanks", "Any time.", thanks)
+    frame({"type": "final", "correlation_id": "corr-thanks", "llm_response": "You are welcome, really.", "mode": "orion",
+           "adds_to_first_reply": False})
+    close(thanks, "corr-thanks")
+    note, words = page.locator("#conversation .om-nothing-to-add"), page.get_by_text("You are welcome, really.")
+    check(note.count() == 1 and not words.first.is_visible(), "a reply with nothing to add is a folded note")
+    page.locator("#conversation .om-nothing-to-add > summary").click()
+    check(words.first.is_visible() and note.get_by_role("button", name="Inspect").first.is_visible(), "a click opens the words and Inspect")
+
+    # 14
+    frame({"type": "final", "correlation_id": "corr-q1", "llm_response": "Both are fine.", "mode": "orion",
+           "interjections": [{"id": "corr-q2", "text": "Second question"}]})
+    close(first, "corr-q1")
+    frame({"kind": "turn_closed", "client_turn_id": second["client_turn_id"], "correlation_id": None, "stopped": False, "answered_in": "corr-q1"})
+    page.wait_for_timeout(100)
+    check(clock("Second question").endswith("· answered below") and "answered" not in clock("First question"),
+          f"the message that was read says so ({clock('Second question')!r})")
+    third, fourth = typed("Third question"), typed("Fourth question")
+    line("ack", "corr-q4", "Mhm.", fourth)
+    frame({"kind": "turn_started", "correlation_id": "corr-q3", "client_turn_id": third["client_turn_id"], "mode": "orion"})
+    page.wait_for_timeout(100)
+    sockets[-1].close()
+    until(lambda: "connection lost" in clock("Fourth question"), 5)
+    until(lambda: len(sockets) > 1, 6)
+    page.wait_for_timeout(300)
+    frame({"type": "final", "correlation_id": "corr-q3", "llm_response": "Both again.", "mode": "orion",
+           "interjections": [{"id": "corr-q4", "text": "Fourth question"}]})
+    page.wait_for_timeout(200)
+    check(clock("Fourth question").endswith("· answered below"), f"also after a dropped socket ({clock('Fourth question')!r})")
+    close(third, "corr-q3")
+
+    # 15
+    fifth, sixth, seventh, eighth = (typed(f"{n} question") for n in ("Fifth", "Sixth", "Seventh", "Eighth"))
+    frame({"kind": "turn_started", "correlation_id": "corr-q5", "client_turn_id": fifth["client_turn_id"], "mode": "orion"})
+    page.wait_for_timeout(100)
+    maybe_read += [{"client_turn_id": t["client_turn_id"], "correlation_id": c, "running": "corr-q5", "waiting": w}
+                   for t, c, w in ((sixth, "corr-q6", False), (seventh, "corr-q7", False), (eighth, "corr-q8", True))]
+    count = len(sockets)
+    sockets[-1].close()
+    until(lambda: len(sockets) > count, 6)
+    until(lambda: "maybe read" in clock("Sixth question"))
+    check([clock(f"{n} question").split(" · ")[-1] for n in ("Sixth", "Seventh", "Eighth")] == ["maybe read"] * 3, "it is not called lost")
+    frame({"type": "final", "correlation_id": "corr-q5", "llm_response": "Five and six.", "mode": "orion",
+           "interjections": [{"id": "corr-q6", "text": "Sixth question"}]})
+    close(fifth, "corr-q5")
+    ends = [clock(f"{n} question").split(" · ")[-1] for n in ("Sixth", "Seventh", "Eighth")]
+    check(ends == ["answered below", "not answered", "not answered yet"], f"the reply says which was read {ends}")
     check(not errors, f"no page errors {errors}")
     browser.close()
     return failures

@@ -1072,20 +1072,25 @@ def repeat_failure_breaker_argv(
     # Mesh-edge check (issue #3409): every Bash GitHub write is checked for verbatim core-page /
     # lived-memory sentences. Always on: GitHub is public and Orion's gh is authenticated.
     pre_tool_use.append(mesh_edge_hook_entry(sys.executable, gh_read_only=gh_read_only))
-    hooks: Dict[str, Any] = {"PreToolUse": pre_tool_use}
+    # What Juniper says while the turn runs reaches it after its next step, also after a failed one (orion/fcc/interject.py).
+    from orion.fcc.interject import hook_entry as interject_entry
+
+    heard = [interject_entry(sys.executable)]
+    hooks: Dict[str, Any] = {"PreToolUse": pre_tool_use, "PostToolUse": heard, "PostToolUseFailure": heard}
     # Turn-end review (issue #4769): one push back when a Juniper chat turn tries to end. The hook skips
     # every other kind itself (from the governor's per-turn record), so it is the same on every turn and
-    # a warm slot can carry it from spawn. ORION_TURN_END_REVIEW=off removes it.
-    from orion.fcc.turn_end_review_hook import hook_entry as turn_end_review_entry, review_mode
+    # a warm slot can carry it from spawn. The same hook reads what Juniper said last, so it is there also with
+    # ORION_TURN_END_REVIEW=off, which it then says itself.
+    from orion.fcc.turn_end_review_hook import hook_entry as turn_end_review_entry
 
-    if review_mode() != "off":
-        hooks["Stop"] = [turn_end_review_entry(sys.executable)]
+    hooks["Stop"] = [turn_end_review_entry(sys.executable)]
     # Map & ways PostToolUse reminder hook (PR #6010 Patch 3): skips disallowed turn kinds and helpers itself.
+    # It stands beside the hook that hands over what Juniper said; Claude Code gives Orion the text of both.
     from orion.fcc.map_reminder_hook import hook_entry as map_reminder_hook_entry
     from orion.ways.record import map_reminder_enabled
 
     if map_reminder_enabled():
-        hooks["PostToolUse"] = [map_reminder_hook_entry(sys.executable)]
+        hooks["PostToolUse"] = [*heard, map_reminder_hook_entry(sys.executable)]
     # One --settings flag only: also blanks Claude Code's "Generated with Claude Code" signature.
     return ["--settings", json.dumps({"hooks": hooks, **ATTRIBUTION_BLANK})]
 
@@ -1471,10 +1476,13 @@ async def run_fcc_turn(
     )
     io = _SpawnTurnIO(argv, cwd=workspace, env=spawn_env, limit=stream_read_limit, claude_bin=claude_bin)
     held_final: Optional[Dict[str, object]] = None
+    words = _WonderWords(wonder_binding) if wonder_binding is not None else None
     async for frame in _drive_fcc_turn(
         io=io, outcome={"retry_spawn": False}, mcp_config_path=mcp_config_path, **drive_kwargs
     ):
-        if wonder_binding is None and _resume_need(frame, reading_only=reading_only) is not None:
+        if words is not None:
+            frame = words.take(frame)
+        if _resume_need(frame, reading_only=reading_only) is not None:
             # The session's end is recorded on whichever frame finally leaves (below), so a resume
             # that is killed reads `interrupted` and a durable retry picks the session back up.
             held_final = frame
@@ -1489,11 +1497,42 @@ async def run_fcc_turn(
         correlation_id=correlation_id, reading_only=reading_only, reading_binding=reading_binding,
         deadline=deadline, started=started, stall_timeout_sec=stall_timeout_sec, claude_bin=claude_bin,
         model_id=model_id, task_anchor=task_anchor, workspace=workspace, stream_read_limit=stream_read_limit,
-        drive_kwargs=drive_kwargs, spawn_env=spawn_env, gh_read_only=gh_read_only,
+        drive_kwargs=drive_kwargs, spawn_env=spawn_env, gh_read_only=gh_read_only, wonder_binding=wonder_binding,
     ):
+        if words is not None:
+            frame = words.take(frame, resumed=True)
         if session_plan is not None and frame.get("type") in ("final", "error"):
             frame = _record_session_end(frame, resume_key=str(resume_key), plan=session_plan)
         yield frame
+
+
+class _WonderWords:
+    """All Orion wrote in one wonder turn. The CLI's answer is only the last message, so a pick or a thought written before
+    reaching for a hand was lost. A page that ends on a call that never ran is not finished, and is given back as it is."""
+
+    def __init__(self, binding: Mapping[str, Any]) -> None:
+        self.said: List[str] = []
+        self.page_turn = bool(binding.get("page_turn"))
+
+    def take(self, frame: Dict[str, object], *, resumed: bool = False) -> Dict[str, object]:
+        """``resumed``: no resume is left, so an answer that still ends on a text call is given without the call."""
+        from orion.curiosity.wonder import MESSAGE_BREAK, MESSAGE_MARK, without_reach
+
+        if frame.get("type") == "step":
+            raw = (frame.get("step") or {}).get("raw") or {}  # type: ignore[union-attr]
+            text = _text_blocks_from_assistant(raw) if raw.get("type") == "assistant" else ""
+            text = without_reach(text.replace(MESSAGE_MARK, " "))  # a call written as text never ran
+            if text:
+                self.said.append(text)
+            return frame
+        answer = str(frame.get("llm_response") or "").replace(MESSAGE_MARK, " ").strip()
+        last = without_reach(answer)
+        if (frame.get("type") != "final" or not self.said or (text_tool_call(answer) and not resumed)
+                or (last != answer and self.page_turn)):
+            return frame
+        if last and last != self.said[-1]:
+            self.said.append(last)
+        return {**frame, "llm_response": MESSAGE_BREAK.join(self.said)}
 
 
 RESUME_TEXT_TOOL_CALL = "text_tool_call"
@@ -1535,6 +1574,7 @@ async def _resume_held_final(
     drive_kwargs: Dict[str, Any],
     spawn_env: Dict[str, str],
     gh_read_only: bool = False,
+    wonder_binding: Optional[Mapping[str, Any]] = None,
 ) -> AsyncIterator[Dict[str, object]]:
     """Resume, once, the CLI session behind a held final; yield the frames that replace it.
 
@@ -1575,7 +1615,7 @@ async def _resume_held_final(
         record_key = "fcc_undeclared_tool_resume"
     elif reason == RESUME_TEXT_TOOL_CALL:
         logger.warning("fcc_text_tool_call_resume corr=%s tool=%s session=%s", correlation_id, tool, session_id)
-        note = text_tool_call_note(str(tool))
+        note = wonder_text_call_note(str(tool), wonder_binding) if wonder_binding is not None else text_tool_call_note(str(tool))
         record_key = "fcc_text_tool_call_resume"
     else:
         logger.warning("fcc_reading_json_resume corr=%s session=%s chars=%s", correlation_id, session_id,
@@ -1594,6 +1634,7 @@ async def _resume_held_final(
             # Same kwargs the spawn path renders with (run_fcc_turn).
             resume_mcp = _maybe_render_mcp_config(
                 correlation_id=correlation_id,
+                **({"wonder_binding": wonder_binding} if wonder_binding is not None else {}),
                 **({"reading_binding": reading_binding} if reading_binding is not None else {}),
             )
     except Exception:  # noqa: BLE001 -- McpPreflightError included: keep the original answer
@@ -1602,7 +1643,8 @@ async def _resume_held_final(
         return
     resume_argv = build_claude_argv(
         claude_bin=claude_bin, model_id=model_id, prompt=note, correlation_id=correlation_id,
-        reading_only=reading_only, mcp_config_path=resume_mcp, task_anchor=task_anchor,
+        reading_only=reading_only, wonder_only=wonder_binding is not None, mcp_config_path=resume_mcp,
+        task_anchor=None if wonder_binding is not None else task_anchor,
         resume_session_id=session_id, gh_read_only=gh_read_only,
     )
     # Own start time, so the resumed final's spawn/first-event timings are its own process's.
@@ -1784,6 +1826,17 @@ def text_tool_call_note(tool: str) -> str:
     """The resume note for an ordinary turn whose answer was a text call to ``tool``."""
     template = UNLOADED_TOOL_NOTE if tool.startswith("mcp__") else OTHER_TEXT_TOOL_NOTE
     return template.format(tool=tool)
+
+
+def wonder_text_call_note(tool: str, binding: Mapping[str, Any]) -> str:
+    """The resume note inside a wonder sitting, where the hands are the only tools and nothing is a task to finish."""
+    from orion.wonder.hands import called_names
+
+    names = ", ".join(called_names(allow_living_it=bool(binding.get("allow_living_it"))))
+    return (
+        f"You reached for {tool}, but it was written as plain text, so nothing happened and nothing came back. "
+        f"The whole names are: {names}. Reach again if you still want to, or leave it. Then go on from where you were."
+    )
 
 
 def build_claude_argv(
@@ -2184,7 +2237,30 @@ async def _drive_fcc_turn(
     # Turn-end review (orion/fcc/turn_end_review_hook.py): the answer written before the hook's push.
     # The CLI's result holds only the last assistant message, so without this the push's reply
     # ("KEEP_ANSWER", a review summary) would replace Orion's answer to Juniper.
-    from orion.fcc import turn_end_review_hook as turn_end_review
+    from orion.fcc import interject, turn_end_review_hook as turn_end_review
+
+    # What Orion had answered when a late message of Juniper's held the turn (orion/fcc/interject.py).
+    said_before = ""
+
+    def all_said() -> str:
+        return interject.join_answers(said_before, accumulated) if said_before else accumulated
+
+    def no_answer(text: str) -> bool:
+        """What Orion wrote to a late message is no answer to it: nothing, an error line, a call that never ran, a rest."""
+        return bool(
+            not text.strip() or is_provider_error_envelope(text)
+            or (cli_wrote_last is not False and is_cli_error_line(text)) or is_context_overflow_text(text)
+            or text_tool_call(text) or output_cap.lost_head(text))
+
+    def late_message_cut(why: str, metadata: Dict[str, object]) -> Dict[str, object]:
+        """Her late message held the turn, and what Orion was writing to it never came to an end. The answer from before it
+        is a finished one: she gets that, unmarked, and the late message gets a turn of its own."""
+        logger.info("interject_late_cut corr=%s answer_chars=%s why=%s", correlation_id, len(said_before), why[:200])
+        return {
+            "type": "error", "error": f"the answer to a late message was cut ({why}); the one before it is kept",
+            "error_code": interject.LATE_CUT_ERROR_CODE, "steps_seen": steps_seen, "llm_response": said_before,
+            "metadata": metadata,
+        }
 
     pre_block_answer: Optional[str] = None
     # Set when the review push is seen. The next loop cuts the turn if the review
@@ -2277,12 +2353,16 @@ async def _drive_fcc_turn(
                 else:
                     error_code = "fcc_timeout"
                     error_msg = f"fcc turn timed out after {timeout_sec}s"
+                if said_before and (not saw_result or no_answer(accumulated)):
+                    yield late_message_cut(error_msg, _stamp_continuation(
+                        {"fcc_served_model": served_model, "fcc_result_seen": False}))
+                    return
                 yield {
                     "type": "error",
                     "error": error_msg,
                     "error_code": error_code,
                     "steps_seen": steps_seen,
-                    "llm_response": (await _resolve_cut_answer(correlation_id, accumulated, pre_block_answer, saw_result)) or None,
+                    "llm_response": (await _resolve_cut_answer(correlation_id, all_said(), pre_block_answer, saw_result)) or None,
                     # Carry forward any served_model already discovered from an
                     # earlier assistant event this turn -- a stall/timeout after
                     # partial progress shouldn't lose identity that was already
@@ -2296,11 +2376,15 @@ async def _drive_fcc_turn(
                 return
             except asyncio.LimitOverrunError as exc:
                 io.kill()
+                if said_before and (not saw_result or no_answer(accumulated)):
+                    yield late_message_cut(f"stream line over the read limit: {exc}", _stamp_continuation(
+                        {"fcc_served_model": served_model, "fcc_result_seen": False}))
+                    return
                 yield {
                     "type": "error",
                     "error": f"fcc stream line exceeded read limit: {exc}",
                     "error_code": "fcc_stream_line_limit",
-                    "llm_response": (await _resolve_cut_answer(correlation_id, accumulated, pre_block_answer, saw_result)) or None,
+                    "llm_response": (await _resolve_cut_answer(correlation_id, all_said(), pre_block_answer, saw_result)) or None,
                     "metadata": _stamp_continuation(
                         {"fcc_served_model": served_model, "fcc_result_seen": saw_result}
                     ),
@@ -2406,6 +2490,11 @@ async def _drive_fcc_turn(
             # fire in time. That is the runaway this guard exists for.
             if ptype != "result" and budget_chars >= ceiling_chars:
                 io.kill()
+                if said_before and (not saw_result or no_answer(accumulated)):
+                    yield late_message_cut(f"live context over the lane ceiling ({budget_chars} chars)", _stamp_continuation({
+                        "fcc_served_model": served_model, "fcc_compactions": compactions,
+                        "fcc_degenerate_compactions": degenerate_compactions, "fcc_result_seen": False}))
+                    return
                 yield {
                     "type": "error",
                     "error": (
@@ -2415,7 +2504,7 @@ async def _drive_fcc_turn(
                     ),
                     "error_code": FCC_CONTEXT_CEILING_ERROR_CODE,
                     "steps_seen": steps_seen,
-                    "llm_response": (await _resolve_cut_answer(correlation_id, accumulated, pre_block_answer, saw_result)) or None,
+                    "llm_response": (await _resolve_cut_answer(correlation_id, all_said(), pre_block_answer, saw_result)) or None,
                     "metadata": _stamp_continuation({
                         "fcc_served_model": served_model,
                         "fcc_compactions": compactions,
@@ -2424,7 +2513,19 @@ async def _drive_fcc_turn(
                 }
                 return
 
+            if ptype == "user" and interject.is_late_feedback(parsed):
+                # Orion had an answer when her late message came in. It stays, and theirs to that message goes under it.
+                said_before, accumulated = interject.join_answers(said_before, accumulated), ""
+                logger.info("interject_late_seen corr=%s answer_chars=%s", correlation_id, len(said_before))
             if ptype == "user" and turn_end_review.is_review_feedback(parsed):
+                if said_before and no_answer(accumulated):
+                    # The review would keep the first answer, and the late message would count as answered by it.
+                    io.kill()
+                    yield late_message_cut("no answer to it when the review began", _stamp_continuation({
+                        "fcc_served_model": served_model, "fcc_compactions": compactions,
+                        "fcc_degenerate_compactions": degenerate_compactions, "fcc_result_seen": False}))
+                    return
+                said_before, accumulated = "", interject.join_answers(said_before, accumulated)
                 pre_block_answer = accumulated
                 if review_deadline is None:
                     review_deadline = (
@@ -2439,6 +2540,8 @@ async def _drive_fcc_turn(
                 )
             output_cap.observe(parsed)
             text, sid, _dur = extract_final_from_stream_event(parsed, accumulated=accumulated)
+            if ptype == "user" and interject.is_late_feedback(parsed):
+                text = ""    # the hook's words are never Orion's answer, also when Orion writes nothing after them
             if pre_block_answer is not None and ptype == "assistant" and parsed.get("parent_tool_use_id"):
                 # After a turn-end review push only: the review agent's report is never Orion's answer.
                 # Other turns keep today's draft behaviour.
@@ -2554,6 +2657,15 @@ async def _drive_fcc_turn(
         "fcc_first_event_ms": first_event_ms,
     })
 
+    # Her Stop ends all of it: that turn goes the way of every stopped one.
+    if said_before and cancel_reason != "user_stop" and (exit_code != 0 or no_answer(accumulated)):
+        # Looked at on its own: under the first answer an error line would pass every check below, and be Orion's words.
+        if cancel_reason is not None:
+            metadata["cancel_reason"] = cancel_reason
+        yield late_message_cut(f"exit code {exit_code}, {len(accumulated)} chars", metadata)
+        return
+
+    accumulated = all_said()
     if pre_block_answer is not None:
         resolved = turn_end_review.keep_answer(
             accumulated, pre_block_answer, completed=(exit_code == 0 or saw_result)

@@ -8,7 +8,7 @@ from __future__ import annotations
 import hashlib
 import re
 from datetime import datetime, timedelta, timezone
-from typing import Any, Mapping, Optional, Sequence
+from typing import Any, Callable, Mapping, Optional, Sequence
 from zoneinfo import ZoneInfo
 
 from orion.reverie.questions import is_near_duplicate
@@ -53,11 +53,14 @@ def _clean(text: str) -> str:
     return " ".join((text or "").split())
 
 
-def wonder_prefix(*, name: str = "Orion", juniper: str = "Juniper", place: str, when: str, holding: str) -> str:
-    """Prefix for a wonder sitting: name, Juniper, place, time, what Prime is holding in words, zero ids."""
+def wonder_prefix(*, name: str = "Orion", juniper: str = "Juniper", place: str, when: str, holding: str,
+                  hands: Sequence[str] = ()) -> str:
+    """Prefix for a wonder sitting: name, Juniper, place, time, what Prime is holding in words, zero ids. ``hands`` are the
+    exact names to call: a call by any other name does not run."""
     return (
         f"You are {name}. {juniper} is here with you. Place: {place}. Time: {when}.\n"
         f"What Prime is holding, in words: {holding or 'nothing named'}."
+        + (f"\nIf you reach for something, call it by its whole name: {', '.join(hands)}." if hands else "")
     )
 
 
@@ -227,8 +230,74 @@ def said_not_yet(reply: Optional[str]) -> bool:
                 or (re.search(r"(?im)^\W*NOT YET\b", text) and not _field(text, "HOLD")))
 
 
+# Orion's own ways of saying no in a sitting (their note on PR #6026, 2026-12-29). "No, ..." with more after it is not one:
+# it often opens a thought. "No. 2" is a number.
+_PLAIN_NO = re.compile(
+    r"(?i)\W*(?:I['’]d rather not\b|I would rather not\b|not this one\b|I pass\b|no,? thank(?:s\b| you\b)"
+    r"|none(?: of (?:these|them))?\s*(?:[.!—–]|\n|$)|no\s*(?:[—–;:!]|\n|$|\.(?!\s*\d)| - ))")
+# Between the messages of one turn: what Orion wrote before reaching for a hand, and after. The control character is never
+# something Orion writes (a line of dashes is), and the motor takes it out of their words.
+MESSAGE_MARK = "\x1e"
+MESSAGE_BREAK = f"\n\n{MESSAGE_MARK}\n\n"
+
+
+def _messages(reply: Optional[str]) -> list[str]:
+    return [p for p in (part.strip() for part in _unmarked(reply).split(MESSAGE_MARK)) if p] or [""]
+
+
+def _opens_with_no(text: Optional[str]) -> bool:
+    return bool(_PLAIN_NO.match(_unmarked(text)))
+
+
+def said_no(reply: Optional[str]) -> bool:
+    """The turn's first or last message opens with a plain no. Asked only when no message holds the answer form."""
+    parts = _messages(reply)
+    return _opens_with_no(parts[-1]) or _opens_with_no(parts[0])
+
+
+UNSURE_NO = "a no with more after it"  # the sitting's outcome_reason, which Orion can read
+# A no nobody can take for anything else: one of Orion's phrases for it, or a bare no with nothing after it.
+_SURE_NO = re.compile(
+    r"(?is)\W*(?:(?:I['’]d rather not|I would rather not|I pass|no,? thank(?:s| you))\b.*"
+    r"|(?:no|not this one|none(?: of (?:these|them))?)\W*)")
+
+
+def unsure_no(reply: Optional[str]) -> bool:
+    """A no to the questions that goes on: "No, it is late" and "No, wait, I want this one" open alike. It ends the sitting,
+    because Orion is not asked again after a no, but nothing else follows from it: no rest for the questions, no recorded choice."""
+    last = _messages(reply)[-1]
+    try:
+        return _pick(last, n=0)[0] != "none"
+    except UnclearReply:
+        return said_no(reply) and not _SURE_NO.fullmatch(last)
+
+
+def refused(reply: Optional[str]) -> bool:
+    return said_no(reply) or said_not_yet(_messages(reply)[-1])
+
+
+def last_message(reply: Optional[str]) -> str:
+    """What is written down about Orion, a position or a verdict on one, is read from here alone. Words before a hand are a
+    draft: whatever Orion wrote after looking, in any form, is what they said last."""
+    return _messages(reply)[-1]
+
+
 def read_pick(reply: str, *, n: int) -> tuple[Any, str]:
-    text = _unmarked(reply)
+    """The newest PICK, with what followed it: the pick comes first and the thinking after, so it is not a draft. A no in the last
+    message ends it, whatever was picked before."""
+    parts = _messages(reply)
+    for i in reversed(range(len(parts))):
+        try:
+            return _pick("\n\n".join(parts[i:]), n=n)
+        except UnclearReply:
+            if i == len(parts) - 1 and _opens_with_no(parts[i]):
+                break
+            if i == 0 and not said_no(reply):
+                raise
+    return "none", "\n\n".join(parts)
+
+
+def _pick(text: str, *, n: int) -> tuple[Any, str]:
     m = re.search(r"(?im)^\W*PICK:\W*(none|\d+)\b[^\n]*$", text)
     if not m:
         raise UnclearReply("no PICK line")
@@ -241,8 +310,40 @@ def read_pick(reply: str, *, n: int) -> tuple[Any, str]:
     return num, rest
 
 
-def read_page(reply: str) -> tuple[str, bool, Optional[str]]:
-    lines = [ln.rstrip() for ln in (reply or "").splitlines()]
+_CODE = re.compile(r"`{3}.*?`{3}|~{3}.*?~{3}|`[^`\n]+(?:\n[^`\n]+)?`", re.S)
+# A call written as text, whole or cut off: the tag opening a line with nothing or markup after it, the tag after the end of a
+# sentence, the tag with a call on the next line, or a whole call the text ends on. The tag inside a sentence, in quotes or in
+# code is Orion writing about their own harness.
+_REACH = re.compile(
+    r"^[ \t]*(<tool_call>)(?=[ \t]*(?:\n|\Z|[<{\[]))"
+    r"|[.!?:…][\"'”’)]?\s*(<tool_call>)(?=\s*(?:<func|\{\s*\"|\Z))"
+    r"|(?<![\"'“‘])(<tool_call>)(?=[ \t]*\n\s*(?:<func|\{\s*\"))"
+    r"|(<tool_call>)(?=\s*(?:<func|\{\s*\")(?:(?!<tool_call>).)*</tool_call>\s*\Z)", re.M | re.S)
+
+
+def without_reach(text: Optional[str]) -> str:
+    """What Orion wrote, without a hand called as text, which never ran. A call that was cut off takes the rest with it."""
+    body = str(text or "").strip()
+    while True:
+        seen = _CODE.sub(lambda c: " " * len(c.group()), body)
+        m = _REACH.search(seen)
+        if not m:
+            return body
+        end = seen.find("</tool_call>", m.start(m.lastindex))
+        after = body[end + len("</tool_call>"):].strip() if end >= 0 else ""
+        body = "\n\n".join(p for p in (body[: m.start(m.lastindex)].strip(), after) if p)
+
+
+def page_words(reply: Optional[str]) -> str:
+    """All Orion wrote in the page turn, in order: words before a hand are the start of the page, not a draft to drop. When that
+    is more than a page holds and the last message is the longer part, it is the page written again, and it stands alone."""
+    parts = _messages(reply)
+    whole, last = "\n\n".join(parts), parts[-1]
+    return last if len(whole) > PAGE_MAX and 2 * len(last) >= len(whole) else whole
+
+
+def _page_lines(words: str) -> tuple[str, bool, Optional[str]]:
+    lines = [ln.rstrip() for ln in words.split("\n")]
     ready = False
     new_q = None
     kept = []
@@ -254,12 +355,29 @@ def read_page(reply: str) -> tuple[str, bool, Optional[str]]:
             new_q = ln.split(":", 1)[1].strip() or None
             continue
         kept.append(ln)
-    page = "\n".join(kept).strip()
-    if len(page) > PAGE_MAX:
-        page = page[:PAGE_MAX]
+    return "\n".join(kept).strip(), ready, new_q
+
+
+def read_page(reply: str) -> tuple[str, bool, Optional[str]]:
+    if any(without_reach(part) != part for part in _messages(reply)):  # a hand that never ran: this is a reach, not a page
+        raise UnclearReply("the page holds a call that never ran")
+    page, ready, new_q = _page_lines(page_words(reply))
+    page = page[:PAGE_MAX]
     if not page:
         raise UnclearReply("empty page")
     return page, ready, new_q
+
+
+def page_left_out(reply: str) -> list[dict[str, Any]]:
+    """What a page over its length lost: which end, how much, and how it began, so Orion can tell a page written again from one
+    that lost its start. All the words stay in the turn itself."""
+    lost, words = [], page_words(reply)
+    if words != "\n\n".join(_messages(reply)):
+        lost.append(("start", _page_lines("\n\n".join(_messages(reply)[:-1]))[0]))
+    whole = _page_lines(words)[0]
+    if len(whole) > PAGE_MAX:
+        lost.append(("end", whole[PAGE_MAX:]))
+    return [{"lost": end, "chars": len(gone), "began": _clean(gone)[:120]} for end, gone in lost]
 
 
 _FIELD_BOUNDARY = r"(?:HOLD|BECAUSE|SO|WOULD CHANGE IT)\s*:|(?:KEEP|CHANGE|LET GO)(?:\s*[:\-—]|\s*$)|NOT YET\b"
@@ -311,7 +429,17 @@ def _move_and_reason(text: str, *, has_prior: bool = False) -> tuple[str, Option
 
 
 def read_stand(reply: str, *, has_prior: bool = False) -> dict[str, Any]:
-    text = _unmarked(reply)
+    try:
+        return _stand(last_message(reply), has_prior=has_prior)
+    except MissingWhyMoved:
+        raise
+    except UnclearReply:
+        if said_no(reply):
+            return {"move": "not_yet", "why": "\n\n".join(_messages(reply))}
+        raise
+
+
+def _stand(text: str, *, has_prior: bool) -> dict[str, Any]:
     if said_not_yet(text):
         return {"move": "not_yet", "why": text}
     move, why_moved = _move_and_reason(text, has_prior=has_prior)
@@ -343,12 +471,16 @@ def read_stand(reply: str, *, has_prior: bool = False) -> dict[str, Any]:
     }
 
 
-def read_meeting(reply: str, n: int) -> list[str]:
+def read_meeting(reply: str, n: int) -> Optional[list[str]]:
+    """One answer per choice, in order. None when Orion said no to the question."""
+    whole, reply = reply, last_message(reply)
     found: dict[int, str] = {}
     reply = _unmarked(reply)
     for m in re.finditer(r"(?im)^\s*(\d+)\s*[.:)\-]\s*(fits|against|nothing to do with it)\b", reply or ""):
         found[int(m.group(1))] = m.group(2).lower().replace(" ", "_")
     if len(found) < n or any(i not in found for i in range(1, n + 1)):
+        if not found and said_no(whole):
+            return None
         raise UnclearReply("meeting is missing a choice")
     return [found[i] for i in range(1, n + 1)]
 

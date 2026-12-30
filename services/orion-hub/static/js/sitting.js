@@ -1,5 +1,6 @@
 (function (global) {
-  // The sitting: past camera visits, one card at a time, "Is this X?" (templates/sitting.html, scripts/sitting_routes.py).
+  // The sitting: past camera visits, one card at a time, "Is this X?" (scripts/sitting_routes.py). It lives in the Hub home's
+  // "Who was it?" pop-up (templates/index.html, #hubPopSitting); templates/sitting.html is the same thing on a page of its own.
   // Every answer is saved as it is given, so she can close the page and go on later, on another device too.
   // Names come from the database: textContent only, never innerHTML.
 
@@ -19,6 +20,8 @@
     person_not_known: "That person is no longer in the list. Please reload the page.",
     picture_not_on_this_card: "The pictures of this card have changed. Please reload the page.",
     every_picture_needs_an_answer: "The pictures of this card have changed. Please reload the page.",
+    already_answered: "That card already has an answer, from another device or an earlier tap. It stays, and nothing was changed.",
+    card_is_open_again: "That card was opened again on another device, so it counts as not answered yet. Please answer it here.",
     sitting_not_found: "These cards are gone. Please reload the page.",
   };
 
@@ -40,11 +43,32 @@
     const who = state.who ? "up to " + visits(state.who) + " no camera could put a name to. Those cards ask who it is." : "";
     if (!state.ready && who) return "There is no name to check right now, but there " + (state.who === 1 ? "is " : "are ") + who;
     if (!state.ready) return "There is nothing to check right now. Orion has not put a name to a visit you have not checked yet.";
-    const few = state.named_visits < state.goal
+    const few = gateLine(state.gate) ? " " + gateLine(state.gate) : state.named_visits < state.goal
       ? " That is fewer than planned: the new way of telling people apart has named only " + visits(state.named_visits) +
         " so far, and " + state.goal + " are needed. You can check these now and the rest another day."
       : "";
     return "There " + (state.ready === 1 ? "is " : "are ") + visits(state.ready) + " to check." + few + (who ? " After them come " + who : "");
+  }
+
+  // Whether a camera may say a name yet, so that "0 to check" does not read as done.
+  function gateLine(g) {
+    if (!g || g.passed) return "";
+    const so = "No camera may tell Orion a name from a face yet. " + g.clue + ": " + g.checked + " of " + g.needed + " checks count, " + g.wrong + " of them wrong";
+    return g.wrong > g.allowed
+      ? so + ". At most " + g.allowed + " may be, so more checks alone cannot change that."
+      : so + " (at most " + g.allowed + " may be).";
+  }
+
+  // The line on the Hub's card. Its first number is the tile's number (hub-home.js), so it is what is left to check.
+  function statusLine(state) {
+    const gate = gateLine(state.gate) ? " " + gateLine(state.gate) : "";
+    if (state.open) {
+      return (state.open.total - state.open.answered) + " left to check. You have done " + state.open.answered + " of " + state.open.total + "." + gate;
+    }
+    const who = state.who || 0;
+    if (state.ready) return state.ready + " to check" + (who ? ", and up to " + who + " with no name yet." : ".") + gate;
+    if (who) return who + " at most, all with no name yet." + gate;
+    return "0 to check. " + (state.last_looked ? "Orion last worked out who was on camera on " + state.last_looked + "." : "Orion has not worked out who was on camera yet.") + gate;
   }
 
   function answeredKeys(cards) {
@@ -76,13 +100,20 @@
     return node;
   }
 
-  function mount(doc, fetchFn) {
+  // ``pop``: the Hub pop-up it is in, or nothing on its own page. Closed, it answers to no key and asks the server nothing.
+  // ``savedClosed``: called when something she pressed before closing is through.
+  function mount(doc, fetchFn, pop, savedClosed) {
     const root = doc.getElementById("sittingRoot");
+    const panel = pop && pop.querySelector(".hub-pop__panel");
+    function shown() { return !pop || !pop.hidden; }
     let cards = [], people = [], sitting = null, at = -1, busy = false, done = false, shownAt = 0, error = null;
     let picking = "";       // "": the card itself, "who": who it was instead, "each": one picture after the other
     let each = null;        // while picking "each": {pictures, answers, at}
     let again = null;       // {ids, at}: looking again at cards of a finished sitting. The server keeps what they counted as.
     let ran = false;        // she went through the sitting on this page, so its last answer may be undone here
+    let openedAt = 0;       // when the pop-up was last opened: a second tap must not hit Undo either
+    let drawn = 0;          // counts what was shown, so a start page that comes late does not cover a card
+    let missed = "";        // what went wrong after she closed the pop-up: said when she opens it again
     let lastAgain = null;   // the last card she answered that way: undo on the end page shows it again, and reopens nothing
 
     function button(cls, text, onClick, action) {
@@ -94,9 +125,11 @@
     }
 
     function show() {
+      drawn += 1;
       while (root.firstChild) root.removeChild(root.firstChild);
       for (let i = 0; i < arguments.length; i++) if (arguments[i]) root.appendChild(arguments[i]);
-      global.scrollTo(0, 0);
+      if (panel) panel.scrollTop = 0;
+      else global.scrollTo(0, 0);
     }
 
     function say(text) {
@@ -132,9 +165,11 @@
         await work();
       } catch (e) {
         say(e.message);
+        if (!shown()) missed = e.message;
       } finally {
         buttons.forEach(function (b) { b.disabled = false; });
         busy = false;
+        if (!shown()) savedClosed();
       }
     }
 
@@ -147,24 +182,27 @@
     // ---- start ----
     async function intro() {
       at = -1;
+      const before = drawn;
       let state;
       try {
         state = await call("/api/sitting");
+        if (drawn !== before) return;
       } catch (e) {
-        show(el(doc, "h1", "", "Who was it?"), errorLine(), button("wide", "Try again", intro, "retry"));
+        if (drawn !== before) return;
+        show(el(doc, "h1", "title", "Who was it?"), errorLine(), button("wide", "Try again", intro, "retry"));
         say(e.message);
         return;
       }
       const canStart = state.open || state.ready || state.who;
       show(
-        el(doc, "h1", "", "Who was it?"),
+        el(doc, "h1", "title", "Who was it?"),
         el(doc, "p", "", "This checks if Orion recognizes people correctly. You see some pictures from one visit and the name Orion would have said. Say if it is right."),
         el(doc, "p", "", "Nothing Orion hears changes until a camera has passed. If Orion already used a wrong name, they are told that it was wrong."),
         el(doc, "p", "", "Some cards check the way Orion does it today, by the body, and do not help a camera pass. Which ones is not shown, so that it cannot sway you. At the end you see how both ways did."),
         el(doc, "p", "", introText(state)),
         el(doc, "p", "quiet", "“Can't tell” is a good answer too. Every answer is saved at once, so you can stop at any time and go on later, on your phone as well."),
         errorLine(),
-        canStart ? button("wide yes", state.open ? "Go on" : "Start", function () {
+        canStart ? button("wide go", state.open ? "Go on" : "Start", function () {
           run(function () { return start(state.open && state.open.sitting_id); });
         }, "start") : null,
         !state.open && state.last_sitting ? button("wide", "How it went last time", function () {
@@ -198,6 +236,7 @@
       if (busy || picking || again || !sitting || done) return;
       return run(async function () {
         const s = await load(sitting.sitting_id);
+        shownAt = Date.now();       // the buttons were off until now
         if (at >= 0 && answeredKeys(s.cards) === answeredKeys(cards)) return;
         take(s);
         await next();
@@ -430,8 +469,18 @@
       if (tooSoon()) return;
       const c = cards[at];
       return run(async function () {
-        const got = await call("/api/sitting/checks/" + encodeURIComponent(c.check_id) + "/answer",
-          pictures ? { verdict: verdict, pictures: pictures } : { verdict: verdict, who: who });
+        const body = pictures ? { verdict: verdict, pictures: pictures } : { verdict: verdict, who: who };
+        if (again) body.again = true;       // the server refuses another answer to a card that has one, unless she is looking again
+        let got;
+        try {
+          got = await call("/api/sitting/checks/" + encodeURIComponent(c.check_id) + "/answer", body);
+        } catch (e) {
+          if (e.detail !== "already_answered" && e.detail !== "card_is_open_again") throw e;
+          again = null;
+          take(await load(sitting.sitting_id));
+          await next();
+          throw e;                          // said on the page that is shown now
+        }
         c.answered = true;
         people = got.people || people;      // a name she just typed is a button from now on
         Object.assign(sitting, { answered: got.answered, total: got.total, last_answered: c.check_id });
@@ -444,6 +493,7 @@
 
     // One step: the last answer is taken back and its card comes up again. The one before it stays.
     function undo() {
+      if (Date.now() - openedAt < SETTLE_MS) return;
       if (again) {
         if (!again.at) return;
         again.at -= 1;
@@ -491,7 +541,7 @@
       } catch (e) {
         if (e.detail === "sitting_not_finished") {
           show(el(doc, "h1", "", "One card is open again."), errorLine(),
-            button("wide yes", "Go on", function () { run(function () { return start(sittingId); }); }, "start"));
+            button("wide go", "Go on", function () { run(function () { return start(sittingId); }); }, "start"));
           say(e.message);
           return;
         }
@@ -539,30 +589,93 @@
         parts.push(button("wide", "Look again at " + visits(r.look_again.length) + " you couldn't tell", function () { lookAgain(sittingId, r.look_again); }, "again"));
       }
       if (lastAgain || (ran && sitting.last_answered)) parts.push(button("wide", "Undo my last answer", undo, "undo"));
-      const home = el(doc, "a", "", "Back to the Hub");
-      home.href = "/";
-      parts.push(home);
+      if (pop) {
+        const close = el(doc, "button", "wide", "Close");
+        close.type = "button";
+        close.setAttribute("data-hub-pop-close", "");      // hub-home.js closes it
+        parts.push(close);
+      } else {
+        const home = el(doc, "a", "", "Back to the Hub");
+        home.href = "/";
+        parts.push(home);
+      }
       show.apply(null, parts);
     }
 
     doc.addEventListener("visibilitychange", function () {
-      if (doc.visibilityState === "visible") catchUp();
+      if (doc.visibilityState === "visible" && shown()) catchUp();
     });
 
     doc.addEventListener("keydown", function (e) {
-      if (e.repeat || e.ctrlKey || e.metaKey || e.altKey) return;
+      if (!shown() || e.repeat || e.ctrlKey || e.metaKey || e.altKey) return;
       if (e.target && /^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName || "")) return;
       if (e.key === "Escape" && picking) return back();
       const action = KEYS[String(e.key).toLowerCase()];
       if (action) act(action);
     });
 
-    return intro();
+    // Opened again: the card she left is still there. From the start or the end page she gets a fresh start page.
+    async function reopen() {
+      shownAt = openedAt = Date.now();         // the second tap of a double tap on "Go on" must not answer the card under it
+      if (busy) return;
+      const wrong = missed;
+      missed = "";
+      if (at < 0) {
+        // Nothing of the last sitting stays: U on the start page must not take back an answer of it.
+        sitting = again = lastAgain = each = null;
+        cards = [];
+        people = [];
+        picking = "";
+        ran = done = false;
+        await intro();
+      } else await catchUp();
+      openedAt = Date.now();        // the buttons were off until now
+      if (wrong) say(wrong);
+    }
+
+    return pop ? { reopen: reopen } : intro();
   }
 
-  const api = { thumbUrl: thumbUrl, problem: problem, introText: introText, nextCard: nextCard, otherPeople: otherPeople,
+  // The Hub home: the card's line, and the sitting itself once its pop-up opens. hub-home.js opens and closes the pop-up.
+  function mountHub(doc, win, fetchFn) {
+    const pop = doc.getElementById("hubPopSitting"), status = doc.getElementById("sittingStatus"), go = doc.getElementById("sittingOpen");
+    let ui = null, asked = 0, askedAt = 0;
+    async function refresh() {
+      const mine = ++asked;
+      askedAt = Date.now();
+      let line, label = "Start";
+      try {
+        const resp = await fetchFn("/api/sitting", {});
+        const state = await resp.json();
+        if (!resp.ok || !state.ok) line = "Could not load this. " + problem(state.detail);
+        else {
+          line = statusLine(state);
+          label = state.open ? "Go on" : state.ready || state.who ? "Start" : "Open";
+        }
+      } catch (_e) {
+        line = "Could not load this. The Hub did not answer.";
+        label = "Open";
+      }
+      if (mine !== asked) return;       // a newer one is on its way
+      status.textContent = line;
+      go.textContent = label;
+    }
+    new win.MutationObserver(function () {
+      if (pop.hidden) return refresh();
+      if (!ui) ui = mount(doc, fetchFn, pop, refresh);
+      ui.reopen();
+    }).observe(pop, { attributes: true, attributeFilter: ["hidden"] });
+    // She may have gone on with it on her phone.
+    doc.addEventListener("visibilitychange", function () { if (doc.visibilityState === "visible" && pop.hidden && Date.now() - askedAt > 60000) refresh(); });
+    return refresh();
+  }
+
+  const api = { statusLine: statusLine, thumbUrl: thumbUrl, problem: problem, introText: introText, nextCard: nextCard, otherPeople: otherPeople,
                 countLine: countLine, whoLine: whoLine, mount: mount };
   global.OrionSitting = api;
   if (typeof module !== "undefined" && module.exports) module.exports = api;
-  if (typeof document !== "undefined") mount(document, global.fetch.bind(global));
+  if (typeof document === "undefined") return;
+  const get = global.fetch.bind(global);
+  if (document.getElementById("hubPopSitting")) mountHub(document, global, get);
+  else mount(document, get);
 })(typeof window !== "undefined" ? window : globalThis);

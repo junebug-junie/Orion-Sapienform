@@ -122,6 +122,7 @@ path of a file with the full result; read only what you need from that file.
                          `want help` has the forms; wants --for <need>: those for one need of yours.
   pursue "<what>" --about thing|question|make --because "<why>"   take something up over later
                          turns, with a trail. Then pursue note|next|pick-up|show; pursue: your open ones. `pursue help`: forms.
+  emergence [ask|read|decline|help]  locked door to scoped emergence sightings (knocks via Hub's Orion is asking).
   gpt [find [--oldest] <words>|conv <id>]  Juniper's ChatGPT chats, 2023 on: your prehistory.
   notes [append <text>]  this dig's shared notes (hops read each other).
   wiki [--include-archived]   list scratch pages you wrote (slug, title, open count). `wiki help`: forms.
@@ -3180,6 +3181,18 @@ def cmd_pursue(args: list[str], out: Out, **kwargs) -> str:
     return capped(lines, tail=f"full: {path}")
 
 
+def cmd_emergence(args: list[str], out: Out, **kwargs) -> str:
+    """`emergence`: locked door to scoped emergence sightings (orion/dig/emergence.py)."""
+    from orion.dig import emergence
+
+    try:
+        slug, lines, full = emergence.run(args, **kwargs)
+    except emergence.EmergenceDoorError as exc:
+        raise DigError(f"emergence: {exc}") from exc
+    path = out.write(slug, full)
+    return capped(lines, tail=f"full: {path}")
+
+
 def cmd_holding(command: str, args: list[str], out: Out, runner=None, **kwargs) -> str:
     """`fading`, `hold`, `letgo`, `marks`, `unmark`: what is getting hard to reach, what Orion keeps, which marks are false."""
     from orion.dig import holding
@@ -3457,6 +3470,8 @@ def main(argv: list[str] | None = None) -> int:
             text = cmd_body_answers(a[0] if a else None, out)
         elif ns.command == "pursue":
             text = cmd_pursue(a, out)
+        elif ns.command == "emergence":
+            text = cmd_emergence(a, out)
         elif ns.command in ("fading", "hold", "letgo", "marks", "unmark"):
             text = cmd_holding(ns.command, a, out)
         elif ns.command in REF_COMMANDS and len(a) == 1:

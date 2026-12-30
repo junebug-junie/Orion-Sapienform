@@ -166,7 +166,8 @@ def dig_help_cap() -> int:
     # 8600 -> 8700 (2026-12-27): `wonder` added one line (PR #5994; help is at 8620 with it).
     # 8700 -> 9000 (2026-12-29): `body-answers` added one line (PR #6028; help was at 8773 with it), and `body places` and
     # `body place` added two (the house map, PR #6030; help is at 8941 with all three).
-    return 9000
+    # 9000 -> 9150 (2026-12-29): `emergence` locked-door command added one line (Swing 2).
+    return 9150
 
 
 def test_help_fits_and_teaches_the_source_labels(capsys):

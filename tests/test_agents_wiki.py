@@ -23,7 +23,7 @@ MUST_POINT_AT = {
 # voice or on Orion's record, so a coding session does not run that form. A new command fails the test until
 # someone decides which it is. The sets live here because an edit to orion/dig/__main__.py restarts two services.
 DIG_WRITES = {
-    "body", "capacity", "claude-grants", "dream-day", "field-note", "look", "name", "notes", "portrait",
+    "body", "capacity", "claude-grants", "dream-day", "emergence", "field-note", "look", "name", "notes", "portrait",
     "paint", "project", "pursue", "reminisce", "want", "watch", "wiki", "wonder",
 }
 DIG_READS = {

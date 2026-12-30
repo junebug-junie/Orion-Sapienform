@@ -93,7 +93,7 @@ The two prompt builders, the dig command, Hub, orion-thought's stance prompt, an
 ## Tests run
 
 ```text
-After Orion's third round (2026-12-30): curiosity and dig tests 1,912 passed before the last review's fixes, and the dig tests and the tests of the settings again after them (1,164); Hub on Postgres and its desk 31 passed; the whole path on Postgres 3 passed. The rest was not run again by hand for it.
+After Orion's third round (2026-12-30): curiosity and dig tests 1,912 passed before the last review's fixes, and the dig tests and the tests of the settings again after them (1,164); Hub on Postgres and its desk 31 passed; the whole path on Postgres 3 passed. Hub's whole suite without the browser tests: 7,630 passed, 2 failed, the same two as below. The rest was not run again by hand for it.
 
 After Orion's second round (2026-12-30):
 Curiosity, dig and wiki tests: 1,922 passed.

@@ -4,7 +4,7 @@ Design: docs/superpowers/specs/2026-12-30-orion-sets-what-they-are-shown-design.
 
     dig shown                                      the settings, your choices, what happened since, past changes,
                                                    and what always stays.
-    dig shown set <setting> normal|short|off --why "<words>"
+    dig shown set <setting> more|short|off --why "<words>"    each setting has some of these
     dig shown undo <setting> [--why "<words>"]     back to normal.
 
 How it holds, like `dig watch`: each choice is one act on Orion's act ledger (actor ``orion.shown_choice``, verb
@@ -12,7 +12,7 @@ How it holds, like `dig watch`: each choice is one act on Orion's act ledger (ac
 ``orion_shown_choice`` once a minute and before each run (services/orion-hub/scripts/shown_desk.py).
 
 Hub's switch can be off. Hub stamps ``orion_shown_desk`` each minute while it is on, so ``shown`` can tell. With no fresh stamp
-a change to short or off is refused (it would do nothing now and start by itself on the day the switch goes on), going back
+a change is refused (it would do nothing now and start by itself on the day the switch goes on), going back
 to normal is still filed, and the status says that the runs are as usual.
 
 Reads go through ``orion_readonly`` (scripts/sql/2026-12-30_grant_orion_readonly_shown_choice.sql).
@@ -30,7 +30,7 @@ ACT_HORIZON_SEC = 60.0
 ACT_BASIS = ("artifact_produced = Orion's choice about the start of their own runs reached the act ledger; Hub copies it "
              "into orion_shown_choice before their next run")
 HISTORY_SHOWN = 10
-USAGE = ('usage: shown | shown set <setting> normal|short|off --why "<words>" | shown undo <setting> [--why "<words>"]')
+USAGE = ('usage: shown | shown set <setting> more|short|off --why "<words>" | shown undo <setting> [--why "<words>"]')
 
 Rows = Callable[[str], list[dict]]
 
@@ -92,7 +92,11 @@ def set_choice(setting: str, level: str, why: Optional[str], *, hub_reading: Opt
     settings = S.load_settings()
     if setting not in settings.settings:
         raise ShownError(f"no setting {setting!r}; there is: {', '.join(settings.settings)}")
-    level = S.valid_level(level)
+    try:
+        level = S.valid_level(settings.settings[setting], level)
+    except ValueError as exc:
+        more = " It already asks for as many moments as its service serves." if (setting, str(level)) == ("feed", S.MORE) else ""
+        raise ShownError(f"nothing changed: {exc}.{more}") from None
     words = _why(why, needed=level != S.NORMAL)
     if level != S.NORMAL and not hub_reading:
         raise ShownError("nothing changed: " + (NOT_READING if hub_reading is False
@@ -151,7 +155,7 @@ def status(*, rows: Rows) -> tuple[list[str], dict]:
                     since = ["What happened since could not be read this time."]
                 payload[f"since_{sid}"] = since
                 lines += [f"      {t}" for t in since]
-        lines += [f"      {lv}: {' '.join(s.text for s in setting.text[lv])}" for lv in (S.SHORT, S.OFF)]
+        lines += [f"      {lv}: {' '.join(s.text for s in setting.text[lv])}" for lv in setting.text]
     if stored is not None:
         try:
             waiting = [w for a in rows(WAITING_SQL) if (w := S.choice_from_act(a))]
@@ -165,7 +169,7 @@ def status(*, rows: Rows) -> tuple[list[str], dict]:
     lines.append("Always there, whatever you set: " + "; ".join(settings.always_stay) + ".")
     lines.append("Runs that never change: " + ", ".join(settings.untouched_questions)
                  + ", and the voice, showing, naming and urgent ones.")
-    lines.append('Change it: shown set <setting> normal|short|off --why "<your words>"  |  shown undo <setting>')
+    lines.append('Change it: shown set <setting> more|short|off --why "<your words>"  |  shown undo <setting>')
     if stored:                       # last: a command prints at most 4,000 characters, and this is the part that can grow
         lines.append("Your changes, newest first:")
         lines += [f"  {_at(r.get('set_at'))} {r.get('setting')} {r.get('level')}" + (f": {r['why']}" if r.get("why") else "")

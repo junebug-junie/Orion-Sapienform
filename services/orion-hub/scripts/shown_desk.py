@@ -129,11 +129,22 @@ class ShownDesk:
             logger.warning("shown_choice_unreadable step=run run=%s err=%s: %s", run_id, type(exc).__name__, str(exc)[:200])
             return None
 
+    async def outcomes(self, run_ids: list[str]) -> Optional[dict[str, tuple[str, str]]]:
+        """run id -> (question, what came of it) for earlier runs. None when that could not be read. Never raises."""
+        try:
+            rows = await asyncio.wait_for(self._with_conn(lambda conn: conn.fetch(S.OUTCOMES_SQL, run_ids)), timeout=self.timeout_sec)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("shown_outcomes_unreadable runs=%d err=%s: %s", len(run_ids), type(exc).__name__, str(exc)[:200])
+            return None
+        return {str(r["run_id"]): S.run_outcome(dict(r)) for r in rows}
+
     async def record_run(self, run_id: str, line: str, shown: Optional[S.RunShown]) -> None:
         """One row for a run that a choice really changed. "Runs since" is counted from these. Never raises."""
-        if shown is None or not shown.levels:
+        settings = S.load_settings()
+        applied = {sid: lv for sid, lv in (shown.levels if shown else {}).items() if settings.in_run(sid, line)}
+        if not applied:                 # also a setting of the other kind of run: it changed nothing here
             return
-        levels = json.dumps(dict(shown.levels), sort_keys=True)
+        levels = json.dumps(applied, sort_keys=True)
         try:
             await asyncio.wait_for(self._with_conn(lambda conn: conn.execute(RUN_SQL, run_id, line, levels)),
                                    timeout=self.timeout_sec)
@@ -158,13 +169,13 @@ def _iso(value: Any) -> Optional[str]:
 def card_body(rows: list[Mapping[str, Any]], choices: Mapping[str, S.Choice], since: Mapping[str, list[str]],
               settings: Optional[S.Settings] = None) -> dict[str, Any]:
     settings = settings or S.load_settings()
-    current = [{"setting": sid, "label": settings.settings[sid].label, "level": c.level, "why": c.why,
+    current = [{"setting": sid, "label": settings.settings[sid].card_label, "level": c.level, "why": c.why,
                 "since": c.since.isoformat(),
                 "means": settings.settings[sid].card[c.level] if c.changed else "",
                 "since_then": list(since.get(sid, []))}
                for sid, c in sorted(choices.items(), key=lambda kv: not kv[1].changed)]      # what is changed now comes first
     history = [{"choice_id": str(r.get("choice_id") or ""), "setting": str(r.get("setting") or ""),
-                "label": settings.settings[r["setting"]].label if r.get("setting") in settings.settings else str(r.get("setting") or ""),
+                "label": settings.settings[r["setting"]].card_label if r.get("setting") in settings.settings else str(r.get("setting") or ""),
                 "level": str(r.get("level") or ""), "why": r.get("why"), "at": _iso(r.get("set_at"))}
                for r in reversed(rows)]
     return {"ok": True, "enabled": True, "changed": sum(1 for c in choices.values() if c.changed), "current": current,

@@ -102,7 +102,7 @@ path of a file with the full result; read only what you need from that file.
   paint "<prompt>"       queue one picture from this turn (at most 6 a Denver day). It comes back
                          in this chat and by email, with this turn's id. `paint last`: copy the newest one here.
   watch [off|on] --why "..."  watch a person's game or decline.
-  shown [set <setting> normal|short|off --why "..."|undo <setting>]  what your own runs start with.
+  shown [set <setting> more|short|off --why "..."|undo <setting>]  what your own runs start with.
   arc|act <id>           open a cited arc/act.  consult [<id>]: a Claude consult by its Hub ref.
   sky <ref>              open a "> sky:" line.
   record [--day D] [--turn CORR] [--refused] [--steps]   the Docker door's record of your docker

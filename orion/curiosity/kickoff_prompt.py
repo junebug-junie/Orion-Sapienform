@@ -126,7 +126,7 @@ def _continuation_section(outcome: Optional[TurnOutcome]) -> list[str]:
     ]
 
 
-def _thread_section(view: WorldviewSnapshot) -> list[str]:
+def _thread_section(view: WorldviewSnapshot, shown: Optional[RunShown] = None) -> list[str]:
     """What the last few runs were ABOUT -- not just where the last one stopped.
 
     The continuation note points inward: it is always some form of "go deeper on
@@ -137,6 +137,8 @@ def _thread_section(view: WorldviewSnapshot) -> list[str]:
     Stated as fact and nothing more. No "you should pick something else" -- the
     whole arc this belongs to exists to stop code choosing Orion's subject for
     it. Showing the thread is not the same as steering it.
+
+    ``shown``: with the list set to more, each run also has its question and what is stored about how it came out.
     """
     if len(view.recent_runs) < 2:
         return []
@@ -147,6 +149,9 @@ def _thread_section(view: WorldviewSnapshot) -> list[str]:
     for i, run in enumerate(view.recent_runs, start=1):
         claim = run.claims[0] if run.claims else "(wrote nothing about a claim)"
         lines.append(f"  {i}. {_clip(claim, 200)}")
+        came = shown.outcome("thread", run.run_id) if shown is not None else None
+        if came is not None:
+            lines += [f"       question: {_clip(came[0], 200)}", f"       what came of it: {came[1]}"]
     lines += [
         "",
         "Your continuation note tells you where you stopped. This tells you "
@@ -674,7 +679,7 @@ def _budget_section(*, writable: bool = True, opens_on_note: bool = True) -> lis
         "If the thread is still live when you stop, that is what the "
         "continuation note is for -- "
         + ("the next run opens on it warm instead of cold." if opens_on_note
-           else "it is kept, but the next run does not open on it while your earlier notes are off.")
+           else "it is kept, but the next run does not open on it while your continue_note is off.")
         if writable
         else "If the thread is still live when you stop, say so plainly in what "
         "you write, and say where you would pick it up. Nothing carries it "
@@ -783,7 +788,7 @@ def _hops_section(max_hops: int, *, writable: bool = True, opens_on_note: bool =
         f"If you want a {max_hops + 1}th, you do not get one in this sitting. "
         + (
             ("Leave yourself a note (below) and the next run opens there." if opens_on_note
-             else "Leave yourself a note (below). It is kept, but the next run does not open on it while your earlier notes are off.")
+             else "Leave yourself a note (below). It is kept, but the next run does not open on it while your continue_note is off.")
             if writable
             else "Say in what you write where you would pick it up."
         ),
@@ -1304,7 +1309,7 @@ def _outcome_section(*, run_id: str, focus: bool = False, can_ask_juniper: bool 
         lines += TOOK_LINES
     lines += [
         "      t.continue_line = true,   // " + ("open the next run on this instead of a cold menu" if opens_on_note
-                                                 else "keep this note; the next run does not open on it while your earlier notes are off"),
+                                                 else "keep this note; the next run does not open on it while your continue_note is off"),
         '      t.continue_note = "what I still do not know and want to keep pulling on",',
         "      t.reach_out = false,      // is this worth telling Juniper about, unprompted",
         '      t.reach_out_why = ""',
@@ -1691,7 +1696,8 @@ def build_kickoff_prompt(
     the WRITE sections on readability -- an earlier version gated both on the
     same flag, which silenced the very notice that discloses the failure.
     """
-    view = shown_view(view or WorldviewSnapshot(), shown)
+    as_read = view or WorldviewSnapshot()
+    view = shown_view(as_read, shown)
     writable = graph_enabled and not view.is_unavailable and bool(run_id)
     lines = [_HEADER, ""]
     from orion.curiosity.ask_juniper import answers_section, cards_section
@@ -1702,7 +1708,8 @@ def build_kickoff_prompt(
     lines += answers_section(juniper_answers)
     lines += cards_section(juniper_cards)
     if shown is not None:
-        lines += shown.section("investigate", graph=writable)
+        lines += shown.section("investigate", graph=writable, missing=shown.what_is_missing(
+            "investigate", view=as_read, now=now, graph_enabled=graph_enabled))
     opens = shown is None or shown.opens_on_note
     if graph_enabled:
         if writable:
@@ -1712,7 +1719,7 @@ def build_kickoff_prompt(
         # reads as a menu, and a menu answers "what could I pick" while this
         # answers "what have I already been picking". The second question is
         # the one a run cannot ask itself.
-        lines += _thread_section(view)
+        lines += _thread_section(view, shown)
         lines += _today_section(today_fact)
         lines += _personality_section(personality_cue)
         lines += _now_section(now)

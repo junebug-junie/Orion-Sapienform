@@ -3,35 +3,72 @@
 #
 # This file is the list. Code reads it (orion/curiosity/shown.py) and holds no second copy.
 # To make a section always stay, take it out of every `sections` list here.
-# Orion was asked which settings they want (2026-12-30). Until they answer, this list is a first proposal.
+# The settings and their order follow what Orion answered on 2026-12-30: they named three things they want to see, first their
+# earlier answer to the same question.
 
-# Each section is one function that writes one part of the prompt.
+# Each section is one function that writes one part of the prompt, and the kinds of run it is in.
 sections:
-  continuation: orion/curiosity/kickoff_prompt.py:_continuation_section
-  thread: orion/curiosity/kickoff_prompt.py:_thread_section
-  previous_lived: orion/curiosity/self_inquiry_prompt.py:_previous_lived_section
-  now: orion/curiosity/now_section.py:format_now_section
+  previous_lived: {at: "orion/curiosity/self_inquiry_prompt.py:_previous_lived_section", runs: [self_inquiry]}
+  continuation: {at: "orion/curiosity/kickoff_prompt.py:_continuation_section", runs: [investigate, self_inquiry]}
+  thread: {at: "orion/curiosity/kickoff_prompt.py:_thread_section", runs: [investigate]}
+  now: {at: "orion/curiosity/now_section.py:format_now_section", runs: [investigate, self_inquiry]}
 
-# Each setting is normal, short or off. `short` and `off` are what the prompt says about it. A sentence with `only` is said only
-# where it is true: `investigate` or `self_inquiry` (that kind of run), or `graph` (Orion's own graph can be written in this run).
+# A setting is normal, or one of the levels written here (more, short, off). A setting has "more" only where there is more to
+# give: the feed already asks for as many moments as its service serves, so it has none. The sentences are what the prompt says.
+# One with `only` is said only where it is true: `investigate` or `self_inquiry` (that kind of run), or `graph` (Orion's own
+# graph can be written in this run).
 settings:
-  earlier_notes:
-    label: earlier notes
-    sections: [continuation, thread, previous_lived]
-    limits: {note_chars: 200, runs: 2, answer_chars: 400}
+  previous_answer:
+    label: your earlier answer to the same question
+    card_label: their earlier answer to the same question
+    sections: [previous_lived]
+    limits: {answer_chars: 400}
+    more:
+      - {only: self_inquiry, say: "Your last answer to this run's question is shown, and with it what came of the run that wrote it, as far as that is stored."}
+      - {only: investigate, say: "This changes self-inquiry runs only. A curiosity run has no question yet when it starts, and a queued question has no stored link to an earlier finding."}
     short:
-      - "Where you left off is cut to its first {note_chars} characters."
-      - {only: investigate, say: "The list of your last runs has at most {runs} in it."}
-      - {only: self_inquiry, say: "Your last answer to the question of a self-inquiry run is cut to its first {answer_chars} characters."}
+      - {only: self_inquiry, say: "Your last answer to this run's question is cut to its first {answer_chars} characters."}
+      - {only: investigate, say: "This changes self-inquiry runs only."}
     "off":
-      - "Where you left off is not shown."
-      - {only: investigate, say: "The list of your last runs is not shown. That list is also what tells you when you are repeating yourself. That warning is gone too."}
-      - {only: self_inquiry, say: "Your last answer to the question of a self-inquiry run is not shown."}
-      - {only: graph, say: "The notes are still in your graph, and you can look them up. A note you leave for the next run is kept, but the next run does not open on it while this is off."}
+      - {only: self_inquiry, say: "Your last answer to this run's question is not shown. You can answer it again without knowing what you said."}
+      - {only: investigate, say: "This changes self-inquiry runs only."}
+      - {only: graph, say: "The answers in your graph are still there, and you can look them up."}
     # What Hub's card says to Juniper.
     card:
-      short: "Shown short: where the last run stopped, the last runs, and the last answer to the same question."
-      "off": "Not shown: where the last run stopped, the last runs, and the last answer to the same question. The list of last runs is also what warns Orion about repeating themselves."
+      more: "Self-inquiry runs show the last answer to the same question, and what came of the run that wrote it."
+      short: "Self-inquiry runs show only the first {answer_chars} characters of the last answer to the same question."
+      "off": "Self-inquiry runs do not show the last answer to the same question."
+  continue_note:
+    label: the note your last run left for the next one
+    card_label: the note the last run left for the next one
+    sections: [continuation]
+    limits: {note_chars: 200}
+    short:
+      - "The note is cut to its first {note_chars} characters."
+    "off":
+      - "The note is not shown. A run then starts without knowing where the last one stopped, and a thread you meant to go on with can be dropped."
+      - {only: graph, say: "Your notes are still in your graph, and you can look them up. A note you leave is kept, but the next run does not open on it while this is off."}
+    card:
+      short: "Only the first {note_chars} characters of the note are shown."
+      "off": "The note is not shown, so a run starts without knowing where the last one stopped."
+  last_runs:
+    label: the list of your last runs
+    card_label: the list of their last runs
+    sections: [thread]
+    limits: {runs: 2, more_runs: 8}
+    more:
+      - {only: investigate, say: "Up to {more_runs} runs are listed, each with its question and what is stored about how it came out."}
+      - {only: self_inquiry, say: "This changes curiosity runs only. A self-inquiry run has no such list."}
+    short:
+      - {only: investigate, say: "At most {runs} runs are listed."}
+      - {only: self_inquiry, say: "This changes curiosity runs only. A self-inquiry run has no such list."}
+    "off":
+      - {only: investigate, say: "The list is not shown. It is also what tells you when you are repeating yourself. That warning is gone too."}
+      - {only: self_inquiry, say: "This changes curiosity runs only. A self-inquiry run has no such list."}
+    card:
+      more: "Curiosity runs list up to {more_runs} earlier runs, each with its question and what is stored about how it came out."
+      short: "Curiosity runs list at most {runs} earlier runs."
+      "off": "Curiosity runs do not list the earlier runs. That list is also what warns Orion about repeating themselves."
   feed:
     label: the feed of what the other organs lived
     sections: [now]
@@ -60,5 +97,6 @@ untouched_questions:
   anatomy.as_one: "the trial of issue #5679 needs its prompt to stay the same"
   anatomy.made_of: "the trial of issue #5679 needs its prompt to stay the same"
 
-# "What happened since": fewer scored runs than this on either side is too few to say.
-since: {min_scored_runs: 10, before_days: 30}
+# "What happened since". A run's nearest earlier writing counts as its own recent work when it is a finding or an answer of Orion's
+# from the `own_days` before that run. Fewer runs than `min_scored_runs` on either side is too few to compare.
+since: {min_scored_runs: 10, before_days: 30, own_days: 14}

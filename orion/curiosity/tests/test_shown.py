@@ -25,7 +25,9 @@ T = datetime(2026, 12, 30, 12, 0, tzinfo=timezone.utc)
 RUN = "aabbccddeeff"
 NOTE = "made-up note " * 40
 ANSWER = "made-up answer " * 60
-NOTES_OFF, FEED_OFF = {"earlier_notes": "off"}, {"feed": "off"}
+NOTES = ("previous_answer", "continue_note", "last_runs")
+NOTES_OFF, FEED_OFF = {sid: "off" for sid in NOTES}, {"feed": "off"}
+NOTES_SHORT = {sid: "short" for sid in NOTES}
 LIVED = next(q for q in load_seed_questions() if q.family == "lived" and not S.untouched_question(q.question_id))
 NOW = parse_now({"shown_id": "s1", "reader_organ": "curiosity", "reader_run_ref": RUN, "since": T.isoformat(), "as_of": T.isoformat(),
                  "candidates": 1, "items": [{"event_id": "visual_run:p1", "organ": "painting", "source_kind": "visual_run",
@@ -57,10 +59,10 @@ def _self(shown=None, **over) -> str:
 
 # What the usual prompt says about the next run -> what it says while the notes are off.
 NEXT_RUN = {
-    "the next run opens on it warm instead of cold.": "it is kept, but the next run does not open on it while your earlier notes are off.",
+    "the next run opens on it warm instead of cold.": "it is kept, but the next run does not open on it while your continue_note is off.",
     "Leave yourself a note (below) and the next run opens there.":
-        "Leave yourself a note (below). It is kept, but the next run does not open on it while your earlier notes are off.",
-    "// open the next run on this instead of a cold menu": "// keep this note; the next run does not open on it while your earlier notes are off",
+        "Leave yourself a note (below). It is kept, but the next run does not open on it while your continue_note is off.",
+    "// open the next run on this instead of a cold menu": "// keep this note; the next run does not open on it while your continue_note is off",
 }
 
 
@@ -80,27 +82,33 @@ def _without(text: str, shown: S.RunShown, line: str = "investigate", graph: boo
 
 def test_every_section_names_a_function_that_exists():
     for ref in S.load_settings().sections.values():
-        path, _, name = ref.partition(":")
+        path, _, name = ref.at.partition(":")
         assert callable(getattr(importlib.import_module(path[:-3].replace("/", ".")), name)), ref
 
 
-def test_the_first_two_settings_and_what_is_never_one():
+def test_the_settings_their_levels_and_what_is_never_one():
     s = S.load_settings()
-    assert {k: v.sections for k, v in s.settings.items()} == {"earlier_notes": ("continuation", "thread", "previous_lived"), "feed": ("now",)}
+    assert {k: v.sections for k, v in s.settings.items()} == {
+        "previous_answer": ("previous_lived",), "continue_note": ("continuation",), "last_runs": ("thread",), "feed": ("now",)}
+    assert {k: v.levels for k, v in s.settings.items()} == {     # more only where there is more to give
+        "previous_answer": ("normal", "more", "short", "off"), "continue_note": ("normal", "short", "off"),
+        "last_runs": ("normal", "more", "short", "off"), "feed": ("normal", "short", "off")}
     stay = " ".join(s.always_stay)
     for word in ("Juniper", "promises", "corrections", "consult", "focus", "beliefs"):
         assert word in stay, word
     assert set(s.untouched_questions) == {"self.now", "anatomy.as_one", "anatomy.made_of"}
-    assert "That warning is gone too" in " ".join(t.text for t in s.settings["earlier_notes"].text["off"])
+    assert "That warning is gone too" in " ".join(t.text for t in s.settings["last_runs"].text["off"])
     for way in ("Prime block", "situation block", "My day so far"):
         assert way in " ".join(t.text for t in s.settings["feed"].text["off"])
 
 
 def test_a_settings_file_with_an_unknown_or_shared_section_is_refused():
     body = {"label": "x", "short": ["s"], "off": ["o"], "card": {"short": "s", "off": "o"}}
-    base = {"sections": {"a": "f:g"}, "since": {"min_scored_runs": 1, "before_days": 1}}
+    base = {"sections": {"a": {"at": "f:g", "runs": ["investigate"]}}, "since": {"min_scored_runs": 1, "before_days": 1, "own_days": 1}}
+    assert S.parse_settings({**base, "settings": {"one": {**body, "sections": ["a"]}}}).settings["one"].levels == ("normal", "short", "off")
     for settings in ({"one": {**body, "sections": ["zz"]}}, {"one": {**body, "sections": ["a"]}, "two": {**body, "sections": ["a"]}},
                      {"one": {**body, "sections": ["a"], "limits": {"n": 0}}}, {"Bad id": {**body, "sections": ["a"]}},
+                     {"one": {**body, "sections": ["a"], "more": ["a level its card does not have"]}},
                      {"one": {**body, "sections": ["a"], "off": [{"only": "sometimes", "say": "x"}]}}):
         with pytest.raises(ValueError):
             S.parse_settings({**base, "settings": settings})
@@ -154,13 +162,13 @@ def test_checks_left_on_an_answer_stay_when_the_answer_is_not_shown():
 
 
 def test_short_cuts_to_the_lengths_in_the_file():
-    limits = S.load_settings().settings["earlier_notes"].limits
-    kick, own = _kickoff(_shown({"earlier_notes": "short"})), _self(_shown({"earlier_notes": "short"}))
+    limits = S.load_settings().settings["continue_note"].limits
+    kick, own = _kickoff(_shown(NOTES_SHORT)), _self(_shown(NOTES_SHORT))
     assert NOTE.strip() not in kick and NOTE[: limits["note_chars"] - 20] in kick
     assert "made-up claim 1" in kick and "made-up claim 2" not in kick
-    assert ANSWER.strip() not in own and "Cut short, because you set your earlier notes to short" in own
+    assert ANSWER.strip() not in own and "Cut short, because you set previous_answer to short" in own
     small = PreviousLivedAnswer(content="made-up small answer", evidence=[])
-    assert "Cut short" not in _self(_shown({"earlier_notes": "short"}), previous_lived=small)
+    assert "Cut short" not in _self(_shown(NOTES_SHORT), previous_lived=small)
 
 
 def test_what_can_never_be_left_out_is_still_there_with_everything_off():
@@ -199,13 +207,13 @@ def test_every_sentence_is_said_only_where_it_is_true():
     shown = _shown(NOTES_OFF)
     kick, own = _kickoff(shown), _self(shown)
     assert "repeating yourself" in kick and "repeating yourself" not in own     # only a curiosity run has that list
-    assert "Your last answer to the question" in own and "Your last answer to the question" not in kick
+    assert "Your last answer to this run's question" in own and "Your last answer to this run's question" not in kick
     for text in (kick, own):
-        assert "The notes are still in your graph" in text and not any(usual in text for usual in NEXT_RUN)
+        assert "Your notes are still in your graph" in text and not any(usual in text for usual in NEXT_RUN)
     unread = WorldviewSnapshot(unavailable_reason="made up")
     for over in ({"graph_enabled": False}, {"view": unread}):
         for text in (_kickoff(shown, **over), _self(shown, **over)):
-            assert S.HEADER in text and "The notes are still in your graph" not in text and "is in your graph" not in text
+            assert S.HEADER in text and "Your notes are still in your graph" not in text and "are in your graph" not in text
             assert not any(off in text for off in NEXT_RUN.values())
 
 
@@ -247,7 +255,9 @@ def test_an_act_becomes_a_row_and_a_strange_act_does_not():
 
 def test_the_stance_line_is_one_line_and_names_no_test():
     line = S.stance_line({"feed": S.Choice("feed", "off", T, "made-up reason")})
-    assert line == 'the feed of what the other organs lived off since 2026-12-30 (their reason: "made-up reason")'
+    assert line == 'the feed of what the other organs lived: off since 2026-12-30 (their reason: "made-up reason")'
+    more = S.stance_line({"previous_answer": S.Choice("previous_answer", "more", T, "made-up reason")})
+    assert more == 'their earlier answer to the same question: more since 2026-12-30 (their reason: "made-up reason")'
     s = S.load_settings()
     everything = " ".join([*_shown({**NOTES_OFF, **FEED_OFF}).section("investigate", graph=True), line,
                            *(t.text for v in s.settings.values() for x in v.text.values() for t in x)])
@@ -258,34 +268,123 @@ def test_the_stance_line_is_one_line_and_names_no_test():
 # --- what happened since --------------------------------------------------------------------------
 
 
-def _scored(side, n, novelty, line="investigate", ref=None):
-    return [{"side": side, "line": line, "question_ref": ref, "novelty": novelty} for _ in range(n)]
+def _scored(side, n, novelty, line="investigate", ref=None, nearest="other"):
+    return [{"side": side, "line": line, "question_ref": ref, "novelty": novelty, "nearest": nearest} for _ in range(n)]
 
 
-def test_too_few_scores_is_said_and_no_number_is_given():
+def test_the_aim_comes_first_as_counts_with_what_they_are_out_of():
+    rows = (_scored("after", 3, 0.4, nearest="own_recent") + _scored("after", 9, 0.4) + _scored("after", 2, 0.4, nearest="undated")
+            + _scored("before", 6, 0.6, nearest="own_recent") + _scored("before", 14, 0.6) + _scored("before", 1, None, nearest=None))
+    lines = S.what_happened_since(rows)
+    assert lines[0].startswith("Since then: 14 curiosity runs. Before: the 30 days before it")
+    assert "from the 14 days before the run: 3 of 12 since, 6 of 20 before." in lines[1]
+    assert "Left out of these counts: 2 since and 1 before with no nearest writing stored" in lines[2]
+    assert "0.40 over 14 runs since, 0.60 over 20 before" in lines[3] and "does not show the cause" in lines[-1]
+    assert not any("Too few" in t for t in lines)
+
+
+def test_too_few_is_said_and_no_novelty_number_is_given():
     text = " ".join(S.what_happened_since(_scored("after", 9, 0.4) + _scored("before", 30, 0.6)))
-    assert "9 curiosity runs, 9 with a novelty score. Too few to say" in text and "0.40" not in text and "cause" not in text
+    assert "0 of 9 since, 0 of 30 before" in text and "Too few to compare: it takes 10 on each side" in text
+    assert "too few scores to say (9 since, 30 before)" in text and "0.40" not in text
     assert S.what_happened_since(_scored("before", 30, 0.6)) == ["Since then: no run has started with it yet."]
-    assert "1 curiosity run, 0 with" in " ".join(S.what_happened_since(_scored("after", 1, None)))
+    assert "1 curiosity run." in S.what_happened_since(_scored("after", 1, None, nearest=None))[0]
 
 
-def test_enough_scores_gives_both_middles_and_says_it_is_not_the_cause():
-    text = " ".join(S.what_happened_since(_scored("after", 10, 0.4) + _scored("before", 10, 0.6)))
-    assert "0.40" in text and "0.60" in text and "does not show the cause" in text
+def test_each_kind_of_run_is_counted_on_its_own():
+    text = "\n".join(S.what_happened_since(_scored("after", 2, 0.4) + _scored("after", 3, 0.4, "self_inquiry", nearest="own_recent")))
+    assert "2 curiosity runs" in text and "0 of 2 since" in text and "3 self-inquiry runs" in text and "3 of 3 since" in text
 
 
-def test_runs_no_choice_could_change_are_no_comparison():
-    rows = _scored("after", 10, 0.4, "self_inquiry") + _scored("before", 10, 0.6, "self_inquiry", "self_question:anatomy.made_of")
-    assert "0 with this at normal in the 30 days before" in " ".join(S.what_happened_since(rows))
-    naming = _scored("after", 10, 0.4, "self_inquiry", "self_question:lived.care") + _scored("before", 10, 0.1, "self_inquiry", None)
-    text = " ".join(S.what_happened_since(naming))     # a naming sitting names no question
-    assert "10 since, 0 with this at normal" in text and "0.10" not in text
+def test_runs_no_choice_could_change_are_no_comparison_and_are_counted():
+    rows = _scored("after", 10, 0.4, "self_inquiry", "self_question:lived.care") + _scored("before", 10, 0.1, "self_inquiry", "self_question:anatomy.made_of")
+    rows += _scored("before", 3, 0.1, "self_inquiry", None)       # a naming sitting names no question
+    text = " ".join(S.what_happened_since(rows))
+    assert "0 of 10 since, 0 of 0 before" in text and "0.10" not in text
+    assert "13 before whose question is never changed or not stored" in text
+
+
+# --- more -----------------------------------------------------------------------------------------
+
+
+STORED = {"run_id": "r0", "focus_question": None, "question_ref": "self_question:lived.care", "self_question": "made-up question?", "register": "phenomenal",
+          "turn_ok": True, "n_tested": 2, "n_moved": 1, "n_formed": 0, "bet": "placed", "bet_result": "not_happened"}
+
+
+def test_what_came_of_a_run_is_only_what_is_stored():
+    assert S.run_outcome(STORED) == ("made-up question?", "2 beliefs tested, 1 moved, 0 new; its bet missed")
+    assert S.run_outcome({"run_id": "r1"}) == (S.NO_QUESTION, S.NO_OUTCOME)
+    assert S.run_outcome({"question_ref": "prior:p1", "turn_ok": False, "register": "no_finding"}) == ("a test of the belief p1", "the run failed; no finding")
+    assert S.run_outcome({"focus_question": "made-up focus?", "turn_ok": True, "bet": "placed"}) == (
+        "made-up focus?", "no belief tested or changed; its bet is not settled")
+    assert S.run_outcome({"register": "operational", "bet": "no_bet"})[1] == S.NO_OUTCOME
+
+
+def test_more_runs_lists_each_with_its_question_and_what_came_of_it():
+    limits = S.load_settings().settings["last_runs"].limits
+    runs = tuple(RecentRun(f"r{i}", [f"made-up claim {i}"]) for i in range(limits["more_runs"]))
+    shown = replace(_shown({"last_runs": "more"}), runs=runs, outcomes={"r0": S.run_outcome(STORED)})
+    text = _kickoff(shown)
+    assert all(f"made-up claim {i}\n       question: " in text for i in range(8))
+    assert "question: made-up question?\n       what came of it: 2 beliefs tested" in text
+    assert text.count(f"question: {S.NO_QUESTION}\n       what came of it: {S.NO_OUTCOME}") == 7
+    # what is left when those lines and part A are gone is the usual prompt of a run with that longer list
+    plain = "\n".join(t for t in _without(text, shown).split("\n") if not t.startswith(("       question: ", "       what came of it: ")))
+    assert plain == _kickoff(None, view=replace(_view(), recent_runs=list(runs)))
+
+
+def test_more_that_could_not_be_read_says_so_and_shows_the_usual_list():
+    shown = _shown({"last_runs": "more"})
+    text = _kickoff(shown)
+    assert "The longer list could not be read, so it has its usual length." in text and "What came of these runs could not be read." in text
+    assert "made-up claim 4" in text and "what came of it:" not in text
+
+
+def test_more_of_the_earlier_answer_adds_what_came_of_that_run_and_nothing_else():
+    shown = replace(_shown({"previous_answer": "more"}), outcomes={"bbccddeeff00": S.run_outcome(STORED)})
+    came = "  What came of that run: 2 beliefs tested, 1 moved, 0 new; its bet missed."
+    text = _self(shown)
+    assert text.count("\n" + came + "\n") == 1
+    block = "\n".join(shown.section("self_inquiry", graph=True)) + "\n"
+    assert text.replace(block, "").replace("\n" + came + "\n", "") == _self(None)
+    assert "What came of that run: could not be read this time." in _self(_shown({"previous_answer": "more"}))
+    assert f"What came of that run: {S.NO_OUTCOME}." in _self(replace(shown, outcomes={}))
+    assert "What came of that run" not in _self(None) + _self(_shown({"previous_answer": "short"}))
+    assert "A curiosity run has no question yet" in _kickoff(shown)
+
+
+# --- a section that is empty ----------------------------------------------------------------------
+
+
+def _missing(levels, line="investigate", view=None, now=NOW, graph_enabled=True, **kw):
+    return replace(_shown(levels), **kw).what_is_missing(line, view=view or _view(), now=now, graph_enabled=graph_enabled)
+
+
+def test_a_changed_section_that_is_empty_says_which_it_is():
+    empty = WorldviewSnapshot(live_total=0)
+    for sid in ("continue_note", "last_runs"):
+        assert "stored" in _missing({sid: "short"}, view=empty)[sid][0] and _missing({sid: "short"}) == {}
+        assert "could not be read" in _missing({sid: "short"}, view=WorldviewSnapshot(unavailable_reason="made up"))[sid][0]
+        assert "has no graph" in _missing({sid: "short"}, graph_enabled=False)[sid][0]
+        assert _missing({sid: "off"}, view=empty) == {}                  # nothing is asked for
+    assert "was not read" in _missing({"feed": "short"}, now=None)["feed"][0]
+    assert "Nothing is stored in the feed" in _missing({"feed": "short"}, now=NOW.model_copy(update={"items": []}))["feed"][0]
+    assert _missing({"last_runs": "short"}, "self_inquiry", view=empty) == {}   # that kind of run has no such list
+    text = _kickoff(_shown({"continue_note": "short"}), view=empty)
+    assert "Nothing is stored: there is no note for this run to open on." in text
+    assert "Nothing is stored" not in _kickoff(None, view=empty)
+
+
+def test_an_earlier_answer_says_for_itself_when_there_is_none_or_it_was_not_read():
+    shown = _shown({"previous_answer": "more"})
+    assert "You have not written an answer to this question before." in _self(shown, previous_lived=None)
+    assert "could not be read this time" in _self(shown, previous_lived=PreviousLivedAnswer(content="", evidence=[], unreadable=True))
 
 
 def test_a_section_that_could_not_be_shortened_says_so_and_only_that():
-    both = _shown({"earlier_notes": "short", "feed": "short"})
+    both = _shown({"last_runs": "short", "feed": "short"})
     back = both.fell_back("now")
     assert back.level("now") == S.NORMAL and back.level("thread") == S.SHORT and "feed" not in back.levels
     text = "\n".join(back.section("investigate", graph=True))
-    assert text.count("could not be made shorter, so it is as usual") == 1 and "At most 5 moments" not in text and "at most 2 in it" in text
+    assert text.count("could not be made shorter, so it is as usual") == 1 and "At most 5 moments" not in text and "At most 2 runs are listed" in text
     assert _shown(NOTES_OFF).fell_back("now") == _shown(NOTES_OFF)

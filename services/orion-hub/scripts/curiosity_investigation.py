@@ -319,7 +319,7 @@ from orion.curiosity.self_inquiry_prompt import (
     build_self_inquiry_prompt,
     build_self_naming_prompt,
 )
-from orion.curiosity.shown import OFF as SHOWN_OFF, RunShown, shown_view
+from orion.curiosity.shown import MORE as SHOWN_MORE, OFF as SHOWN_OFF, RunShown, shown_view
 from orion.curiosity.self_question_pool import (
     SELECT_ALL_SQL,
     UPSERT_ASK_SQL,
@@ -383,6 +383,7 @@ from orion.curiosity.worldview import (
     read_run_footprint,
     COUNTS_CYPHER,
     LIVE_PRIORS_CYPHER,
+    read_recent_runs,
     read_snapshot,
     read_turn_outcome,
 )
@@ -2028,6 +2029,26 @@ class CuriosityInvestigation:
         if self._shown_desk is None:
             return None
         return await self._shown_desk.for_run(run_id, question_id=question_id)
+
+    async def _read_more(self, shown: Optional[RunShown], *, view: Any = None, previous_run_id: str = "") -> Optional[RunShown]:
+        """What "more" needs beyond the usual reads: the longer list of runs, and what came of the runs named. Each part that
+        cannot be read stays None, and the prompt says so. Never raises."""
+        if shown is None or self._shown_desk is None:
+            return shown
+        run_ids: list[str] = []
+        limit = shown.limit("thread", "more_runs") if view is not None and not view.is_unavailable else None
+        if limit is not None:
+            runs = None
+            try:
+                if self._reader is not None:
+                    runs = tuple(await asyncio.wait_for(asyncio.to_thread(read_recent_runs, self._reader, limit=limit), timeout=5.0))
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("shown_longer_list_unreadable err=%s: %s", type(exc).__name__, str(exc)[:200])
+            shown = replace(shown, runs=runs)
+            run_ids = [r.run_id for r in (view.recent_runs if runs is None else runs)]
+        if previous_run_id and shown.level("previous_lived") == SHOWN_MORE:
+            run_ids.append(previous_run_id)
+        return replace(shown, outcomes=await self._shown_desk.outcomes(run_ids)) if run_ids else shown
 
     def _record_shown(self, run_id: str, line: str, shown: Optional[RunShown]) -> None:
         """In the background: the run's start does not wait for its row in the count."""
@@ -3687,7 +3708,7 @@ class CuriosityInvestigation:
         # and neither ever raises, so the kickoff waits for the slower one only.
         # Orion's now joins the same wait (integration patch 3): after the offer row, which carries its shown_id.
         # First what Orion set for these runs: the today line counts the runs the prompt lists, so it reads the same view.
-        shown = await self._read_shown(run_id)
+        shown = await self._read_more(await self._read_shown(run_id), view=view)
         view_shown = shown_view(view, shown)
         today_fact, personality_cue, now_read = await asyncio.gather(
             self._read_today_fact(view_shown, now), self._read_personality_cue(now), self._read_now(run_id, shown)
@@ -5747,6 +5768,7 @@ class CuriosityInvestigation:
             if previous_lived is not None:
                 checks = await read_answer_checks(self._pool_provider(), picked.question_id)
                 previous_lived = replace(previous_lived, checks=checks)
+                shown = await self._read_more(shown, previous_run_id=previous_lived.run_id)
         now_read = await now_task
         shown = self._shown_after_now(shown, now_read)
         await mark_returned(self._pool_provider(), run_id, view)

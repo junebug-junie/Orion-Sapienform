@@ -125,8 +125,9 @@ def test_the_now_read_path_names_no_arm_view_or_propensity(module):
 
 def test_the_loops_now_seams_take_only_the_run_and_its_text():
     # ``shown`` is Orion's own choice of what these runs start with (orion/curiosity/shown.py), never a drawn arm:
-    # it carries the choice, its text and the settings file, and nothing else.
+    # it carries the choice, its text, the settings file, and for "more" earlier runs and what came of them. Nothing else.
     assert set(inspect.signature(CuriosityInvestigation._read_now).parameters) == {"self", "run_id", "shown"}
-    assert set(RunShown.__dataclass_fields__) == {"levels", "choices", "since", "settings", "as_usual"}
+    assert set(RunShown.__dataclass_fields__) == {"levels", "choices", "since", "settings", "as_usual",
+                                                    "runs", "outcomes"}
     assert set(inspect.signature(CuriosityInvestigation._schedule_now_cites).parameters) == {
         "self", "run_id", "source_tag", "text"}

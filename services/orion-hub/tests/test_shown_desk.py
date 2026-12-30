@@ -133,7 +133,7 @@ def _client(desk) -> TestClient:
 
 def test_the_route_off_on_and_unreadable():
     assert _client(None).get("/api/shown").json() == {"ok": True, "enabled": False}
-    back = {**ROW, "choice_id": "act:2", "setting": "earlier_notes", "level": "short", "why": None, "set_at": T + timedelta(hours=1)}
+    back = {**ROW, "choice_id": "act:2", "setting": "last_runs", "level": "more", "why": None, "set_at": T + timedelta(hours=1)}
     body = _client(_desk(_Conn([ROW, back]))).get("/api/shown").json()
     assert body["changed"] == 2 and body["history_total"] == 2 and [h["choice_id"] for h in body["history"]] == ["act:2", "act:1"]
     feed = next(c for c in body["current"] if c["setting"] == "feed")
@@ -172,6 +172,10 @@ class _Desk:
     async def for_run(self, run_id, *, question_id=None):
         self.asked.append(question_id)
         return None if S.untouched_question(question_id) else self.shown
+
+    async def outcomes(self, run_ids):
+        self.looked_up = list(run_ids)
+        return {r: ("made-up question?", "made-up outcome") for r in run_ids}
 
     async def record_run(self, run_id, line, shown):
         self.recorded.append((line, dict(shown.levels) if shown else None))
@@ -236,6 +240,57 @@ def test_feed_short_asks_for_five_and_an_old_service_makes_it_a_usual_feed_that_
     text, desk, now = _run(line, _choices(feed="short"), now=_Now(knows_limit=False))
     assert "made-up 8" in text and "could not be made shorter, so it is as usual" in text and "At most 5 moments" not in text
     assert desk.recorded == [(line, {})]               # record_run writes no row for a run that nothing changed
+
+
+def test_more_reads_the_longer_list_and_what_came_of_each(monkeypatch):
+    from orion.curiosity.worldview import RecentRun
+    from scripts import curiosity_investigation as CI
+
+    asked = []
+
+    def runs(_reader, *, limit):
+        asked.append(limit)
+        return [RecentRun(f"run{i}", [f"made-up claim {i}"]) for i in range(limit)]
+
+    monkeypatch.setattr(CI, "read_recent_runs", runs)
+    text, desk, _ = _run("investigate", _choices(last_runs="more"))
+    assert asked == [8] and desk.looked_up == [f"run{i}" for i in range(8)]
+    assert "made-up claim 7" in text and text.count("what came of it: made-up outcome") == 8
+
+    def down(_reader, *, limit):
+        raise RuntimeError("made up")
+
+    monkeypatch.setattr(CI, "read_recent_runs", down)
+    text, _, _ = _run("investigate", _choices(last_runs="more"))
+    assert "The longer list could not be read" in text
+    asked.clear()
+    _run("investigate", _choices(last_runs="short"))
+    assert asked == []
+
+
+def test_more_of_the_earlier_answer_looks_up_the_run_that_wrote_it(monkeypatch):
+    from orion.curiosity.self_inquiry_prompt import PreviousLivedAnswer
+    from scripts import curiosity_investigation as CI
+
+    async def before(self, *a, **k):
+        return PreviousLivedAnswer(content="made-up answer", evidence=[], run_id="bbccddeeff00")
+
+    monkeypatch.setattr(CI.CuriosityInvestigation, "_read_previous_lived", before)
+    text, desk, _ = _run("self_inquiry", _choices(previous_answer="more"))
+    assert desk.looked_up == ["bbccddeeff00"] and "What came of that run: made-up outcome." in text
+
+
+def test_a_choice_of_the_other_kind_of_run_is_not_counted_as_applied():
+    conn = _Conn()
+    asyncio.run(_desk(conn).record_run("r1", "investigate", _choices(previous_answer="more")))
+    assert conn.writes == []
+    asyncio.run(_desk(conn).record_run("r1", "self_inquiry", _choices(previous_answer="more", last_runs="off")))
+    assert conn.writes == [(D.RUN_SQL, ("r1", "self_inquiry", json.dumps({"previous_answer": "more"})))]
+
+
+def test_outcomes_that_cannot_be_read_are_none_and_not_no_outcome():
+    assert asyncio.run(_desk(_Conn(fail=("since",))).outcomes(["r1"])) is None
+    assert asyncio.run(_desk(_Conn(since=[{"run_id": "r1", "turn_ok": False}])).outcomes(["r1"])) == {"r1": (S.NO_QUESTION, "the run failed")}
 
 
 def test_the_trials_question_goes_through_the_real_run_unchanged():

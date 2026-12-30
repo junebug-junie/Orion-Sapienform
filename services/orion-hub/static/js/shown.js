@@ -6,7 +6,7 @@
   // switch is off. Everything is rendered with textContent, never innerHTML.
 
   const POLL_MS = 60000;
-  const LEVEL_WORDS = { normal: "Normal", short: "Short", off: "Off" };
+  const LEVEL_WORDS = { normal: "Normal", more: "More", short: "Short", off: "Off" };
 
   function el(doc, tag, cls, text) {
     const node = doc.createElement(tag);

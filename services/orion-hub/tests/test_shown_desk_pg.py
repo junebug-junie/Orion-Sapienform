@@ -14,7 +14,9 @@ DSN = os.getenv("ORION_TEST_PG_URI")
 pytestmark = pytest.mark.skipif(not DSN, reason="ORION_TEST_PG_URI (throwaway database) required")
 
 SQL = Path(__file__).resolve().parents[3] / "services/orion-sql-db"
-MIGRATIONS = ["manual_migration_orion_shown_choice_v1.sql"] * 2 + ["manual_migration_curiosity_finding_register_v1.sql"]
+MIGRATIONS = ["manual_migration_orion_shown_choice_v1.sql"] * 2 + [
+    f"manual_migration_{n}_v1.sql" for n in ("curiosity_finding_register", "curiosity_spend", "curiosity_focus_request", "curiosity_finding_bet",
+                                             "prediction_turn_self_bet")]
 # The columns of grammar_acts the copy reads (the live table has more).
 GRAMMAR_ACTS = """CREATE TABLE grammar_acts (act_id varchar PRIMARY KEY, actor varchar, verb varchar, object_ref text,
   test_before text, session_id varchar, opened_at timestamptz, outcome_note text, created_at timestamptz DEFAULT now())"""
@@ -39,7 +41,7 @@ async def _file(conn, setting, level, why, at) -> str:
 @pytest.mark.asyncio
 async def test_a_choice_from_the_act_to_the_run_and_back():
     asyncpg = pytest.importorskip("asyncpg")
-    from orion.curiosity.shown import CHOICE_ROWS_IN_USE_SQL, READING_SQL
+    from orion.curiosity.shown import CHOICE_ROWS_IN_USE_SQL, NO_OUTCOME, NO_QUESTION, OUTCOMES_SQL, READING_SQL, run_outcome
     from orion.dig.shown import WAITING_SQL
     from scripts.shown_desk import ShownDesk
 
@@ -72,14 +74,14 @@ async def test_a_choice_from_the_act_to_the_run_and_back():
             shown = await again.for_run("r2")
             text = _text(shown)
             assert shown.levels == {"feed": "off"} and 'Your reason: "made-up reason"' in text
-            assert "1 curiosity run, 0 with a novelty score that can be compared" in text and "Too few" in text
+            assert "Since then: 1 curiosity run." in text and "0 of 0 since" in text and "Too few" in text
 
             cols = {r["column_name"]: r for r in await conn.fetch(
                 "SELECT column_name, data_type, is_nullable, column_default FROM information_schema.columns "
                 "WHERE table_schema = $1 AND table_name = 'curiosity_finding_register'", schema)}
 
-            async def scored(run_id, at, novelty):
-                row = {"run_id": run_id, "line": "investigate", "created_at": at, "novelty": novelty}
+            async def scored(run_id, at, novelty, nearest):
+                row = {"run_id": run_id, "line": "investigate", "created_at": at, "novelty": novelty, "nearest_ref": nearest}
                 for name, c in cols.items():
                     if name not in row and c["is_nullable"] == "NO" and c["column_default"] is None:
                         row[name] = {"ARRAY": [], "jsonb": "{}", "integer": 0, "boolean": False, "double precision": 0.0,
@@ -88,14 +90,28 @@ async def test_a_choice_from_the_act_to_the_run_and_back():
                 await conn.execute(f"INSERT INTO curiosity_finding_register ({', '.join(keys)}) VALUES "
                                    f"({', '.join(f'${i + 1}' for i in range(len(keys)))})", *row.values())
 
+            async def wrote(ref, run_id):              # a finding's key is its own id, so its run is only in this table
+                await conn.execute("INSERT INTO curiosity_novelty_corpus (ref, text_sha256, kind, run_id, embed_model, embedding) "
+                                   "VALUES ($1, $2, $3, $4, 'x', '{}')", ref, uuid4().hex, ref.partition(":")[0], run_id)
+
+            for ref, run_id in (("finding:made-up-id", "old0"), ("finding:made-up-id", "old0"), ("finding:very-old", "ancient"), ("finding:lost", "nowhere")):
+                await wrote(ref, run_id)               # the same finding twice (its text changed) is still one run
             for i in range(10):
-                await scored(f"old{i}", now - timedelta(days=3), 0.6)
+                await scored(f"old{i}", now - timedelta(days=3), 0.6, "finding:very-old")
                 await again.record_run(f"new{i}", "investigate", shown)
-                await scored(f"new{i}", now, 0.4)
-            await scored("ancient", now - timedelta(days=60), 0.9)
+                await scored(f"new{i}", now, 0.4, ["finding:made-up-id", "finding:very-old", "prior:p1", "finding:lost", None][i % 5])
+            await scored("ancient", now - timedelta(days=60), 0.9, None)
             text = _text(await again.for_run("r3"))
-            assert "11 curiosity runs, 10 with a novelty score that can be compared. Middle score 0.40, and 0.60 over the 10 scored runs" in text
-            assert "does not show the cause" in text
+            assert "Since then: 11 curiosity runs." in text and "2 of 6 since, 0 of 10 before" in text
+            assert "5 since and 0 before with no nearest writing stored, or one with no date" in text
+            assert "0.40 over 10 runs since, 0.60 over 10 before" in text and "does not show the cause" in text
+
+            # what "more" says came of a run: every column exists, and a run with nothing stored says so
+            await conn.execute("CREATE TABLE curiosity_self_questions (question_id text, text text)")
+            await conn.execute("INSERT INTO curiosity_run_outcomes (run_id, completed_at, turn_ok, n_tested, n_moved, n_formed) VALUES ('new0', $1, true, 2, 1, 0)", now)
+            rows = await conn.fetch(OUTCOMES_SQL.replace("orion_scope.", ""), ["new0", "nothing"])
+            assert {r["run_id"]: run_outcome(dict(r)) for r in rows} == {
+                "new0": (NO_QUESTION, "2 beliefs tested, 1 moved, 0 new"), "nothing": (NO_QUESTION, NO_OUTCOME)}
 
             # the stamp: fresh now, old once Hub has stopped reading, and then the stance line has no rows
             assert await conn.fetch(READING_SQL) and len(await conn.fetch(CHOICE_ROWS_IN_USE_SQL)) == 1

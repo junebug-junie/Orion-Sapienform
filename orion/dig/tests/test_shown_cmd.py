@@ -43,6 +43,7 @@ def test_what_is_refused():
         with pytest.raises(sh.ShownError):
             sh.parse(args)
     for setting, level, why in (("beliefs", "off", "made up"), ("promises", "off", "made up"), ("feed", "off", None), ("feed", "off", "ab"),
+                                ("feed", "more", "made up"), ("continue_note", "more", "made up"),
                                 ("feed", "off", "x" * 201)):
         with pytest.raises(sh.ShownError):
             sh.set_choice(setting, level, why, publish=lambda e: pytest.fail("filed a refused choice"), now=T, session_id="c1", hub_reading=True)
@@ -63,6 +64,14 @@ def test_while_hub_is_not_reading_a_change_is_refused_and_going_back_is_not():
         lines, _ = sh.set_choice("feed", "normal", None, publish=sent.extend, now=T, session_id="c1", hub_reading=reading)
         assert len(sent) == 2 and words in "\n".join(lines) and "Hub copies this about once a minute" not in "\n".join(lines)
         sent.clear()
+
+
+def test_more_is_offered_only_where_there_is_more():
+    sent = []
+    sh.set_choice("last_runs", "more", "made-up reason", publish=sent.extend, now=T, session_id="c1", hub_reading=True)
+    assert S.choice_from_act(_act(sent))[1:4] == ("last_runs", "more", "made-up reason")
+    with pytest.raises(sh.ShownError, match="feed can be normal, short, off"):
+        sh.set_choice("feed", "more", "made up", publish=sent.extend, now=T, session_id="c1", hub_reading=True)
 
 
 def test_a_reason_that_got_lost_is_said():
@@ -93,12 +102,12 @@ ROW = {"choice_id": "act:1", "setting": "feed", "level": "off", "why": "made-up 
 
 
 def test_status_says_what_holds_and_what_hub_has_not_copied():
-    waiting = {"act_id": "act_2", "object_ref": "shown:earlier_notes", "test_before": "shown:short", "outcome_note": "shown earlier_notes short: made up",
+    waiting = {"act_id": "act_2", "object_ref": "shown:last_runs", "test_before": "shown:short", "outcome_note": "shown last_runs short: made up",
                "session_id": "c", "set_at": T}
     text = "\n".join(sh.status(rows=_rows([ROW], [waiting]))[0])
-    assert "feed (the feed of what the other organs lived): off since 2026-12-30 12:00. Your reason: made-up reason" in text
-    assert "earlier_notes (earlier notes): normal, never changed" in text
-    assert "not in force yet: earlier_notes short" in text and "no run has started with it yet" in text
+    assert "feed (the feed of what the other organs lived): off since 2026-12-30 12:00. Your reason: \"made-up reason\"" in text
+    assert "last_runs (the list of your last runs): normal, never changed" in text
+    assert "not in force yet: last_runs short" in text and "no run has started with it yet" in text
 
 
 def test_status_while_hub_is_not_reading_says_the_runs_are_as_usual_first():
@@ -119,7 +128,7 @@ def test_status_with_an_unread_table_never_says_normal():
 
 def test_with_many_changes_only_the_list_of_changes_is_cut():
     many = [{**ROW, "choice_id": f"act:{i}", "setting": s, "level": lv, "why": "made up " * 24} for i in range(6)
-            for s in ("feed", "earlier_notes") for lv in ("short", "off")]
+            for s in ("feed", "last_runs") for lv in ("short", "off")]
     lines, _ = sh.status(rows=_rows(many))
     text = dig.capped(lines, tail="full result: x")
     assert "Always there, whatever you set" in text and "Change it: shown set" in text and "Runs that never change" in text

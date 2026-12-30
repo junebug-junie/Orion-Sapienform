@@ -6125,12 +6125,14 @@ Route: `GET /api/wants` (`scripts/wants_routes.py`; page: `static/js/wants.js`).
 
 ## What Orion is shown (card)
 
-Orion chooses what they are shown at the start of their own curiosity and self-inquiry runs: their earlier notes and the feed of what the other organs lived, each normal, short or off. They set it with `dig shown` and give a reason. The card shows what is changed now, the reason, since when, what happened since, past changes, and what always stays. It has no control: to change something, ask Orion.
+Orion chooses what they are shown at the start of their own curiosity and self-inquiry runs: their earlier answer to the same question, the note the last run left, the list of the last runs, and the feed of what the other organs lived. Each is normal, short or off, and the earlier answer and the list can also be more. They set it with `dig shown` and give a reason. The card shows what is changed now, the reason, since when, what happened since, past changes, and what always stays. It has no control: to change something, ask Orion.
 
 - Switch: `HUB_CURIOSITY_SHOWN_CHOICE_ENABLED` (default false). Off: no read, no copy, both prompts are the usual ones, and the tile is hidden.
 - Path: the act (actor `orion.shown_choice`) is copied into `orion_shown_choice` every minute and before each run (`scripts/shown_desk.py`). A run that a choice changed is one row in `orion_shown_run`.
-- While the switch is on, Hub stamps `orion_shown_desk` each minute. Without a fresh stamp `dig shown` refuses a change to short or off, and says that the runs are as usual.
+- While the switch is on, Hub stamps `orion_shown_desk` each minute. Without a fresh stamp `dig shown` refuses a change, and says that the runs are as usual.
 - A run whose choices cannot be read is a usual run, and its prompt says nothing about them. Log: `shown_choice_unreadable`.
+- "More" adds what came of the run that wrote the earlier answer, or lists eight runs with their question and outcome. The outcomes are found by run id only (`OUTCOMES_SQL` in `orion/curiosity/shown.py`). Log when they cannot be read: `shown_outcomes_unreadable`, `shown_longer_list_unreadable`; the prompt then says so.
+- "What happened since" counts the runs whose nearest earlier writing (`curiosity_finding_register.nearest_ref`) was an own finding or answer from the 14 days before. Novelty comes second.
 - The feed set to short needs an orion-durable-runs that knows `limit` on `/temporal-self/now`. With an older one the feed is as usual and the prompt says so.
 - Never changed: the sittings of the issue #5679 trial, and the naming, voice, showing and urgent ones.
 

@@ -17,7 +17,7 @@
 CREATE TABLE IF NOT EXISTS orion_shown_choice (
     choice_id        text PRIMARY KEY,                 -- 'act:' + the act's id
     setting          text NOT NULL,                    -- an id from config/curiosity/shown_settings.yaml
-    level            text NOT NULL CHECK (level IN ('normal', 'short', 'off')),
+    level            text NOT NULL CHECK (level IN ('normal', 'more', 'short', 'off')),
     why              text,                             -- Orion's words
     act_id           text NOT NULL,
     correlation_id   text,                             -- the turn it was made in

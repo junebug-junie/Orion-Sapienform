@@ -28,7 +28,7 @@ BAD = "made-up reason <img src=x onerror=\"window.hacked=1\"> " + "and a long wo
 
 def _body(changed: bool) -> dict:
     rows = [{"choice_id": f"act:{i}", "setting": s, "level": lv, "why": why, "set_at": T + timedelta(hours=i)} for i, (s, lv, why) in enumerate(
-        [("feed", "short", "made-up first reason"), ("feed", "off", BAD), ("earlier_notes", "short", "made-up"), ("earlier_notes", "normal", None)])]
+        [("feed", "short", "made-up first reason"), ("feed", "off", BAD), ("last_runs", "more", "made-up"), ("last_runs", "normal", None), ("previous_answer", "more", "made-up")])]
     rows = rows if changed else []
     choices = S.choices_in_force(rows)
     return card_body(rows, choices, {"feed": S.what_happened_since([])})
@@ -92,7 +92,7 @@ def test_the_choice_the_reason_since_when_and_past_changes_and_nothing_to_press(
     page, api, go, name = opened
     go()
     tile = page.locator('[data-hub-tile="shown"]')
-    expect(tile.locator("[data-hub-tile-count]")).to_have_text("1")
+    expect(tile.locator("[data-hub-tile-count]")).to_have_text("2")
     tile.click()
     card = page.locator("#shownCard")
     expect(card).to_be_visible()
@@ -101,9 +101,11 @@ def test_the_choice_the_reason_since_when_and_past_changes_and_nothing_to_press(
     for words in ("The feed of what the other organs lived", "Off", "Since 2026-12-29 10:30 UTC", "made-up reason <img", "not read at the start of a run",
                   "no run has started with it yet"):
         expect(feed).to_contain_text(words)
-    expect(page.locator('[data-shown-id="earlier_notes"]')).to_contain_text("Normal")
-    assert page.locator("[data-shown-id]").first.get_attribute("data-shown-id") == "feed"      # what is changed now comes first
-    expect(page.locator('[data-shown-id="history"] li')).to_have_count(4)
+    expect(page.locator('[data-shown-id="last_runs"]')).to_contain_text("Normal")
+    for words in ("Their earlier answer to the same question", "More", "what came of the run that wrote it"):
+        expect(page.locator('[data-shown-id="previous_answer"]')).to_contain_text(words)
+    assert page.locator("[data-shown-id]").nth(1).get_attribute("data-shown-id") == "feed"      # what is changed now comes first
+    expect(page.locator('[data-shown-id="history"] li')).to_have_count(5)
     expect(page.locator('[data-shown-id="always"]')).to_contain_text("Promises")
     assert page.evaluate("window.hacked") is None and card.locator("img").count() == 0
     assert card.locator("button, a, input, select, textarea, form").count() == 0

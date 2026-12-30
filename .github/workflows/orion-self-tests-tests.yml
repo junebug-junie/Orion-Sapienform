@@ -1,0 +1,69 @@
+# Orion's tests on their own mind (issue #3291): the draw, the grading, the two tables and Orion's views of them.
+# The Postgres tests run against a real server here and must not skip: one of them checks that Orion's login cannot read a draw
+# while a test is open.
+
+name: orion-self-tests-tests
+
+on:
+  pull_request:
+    paths: &paths
+      - "orion/self_tests/**"
+      - "services/orion-sql-db/manual_migration_orion_self_test_v1.sql"
+      - "services/orion-sql-db/manual_migration_curiosity_finding_register_v1.sql"
+      - "scripts/sql/2026-12-30_orion_scope_self_test.sql"
+      - ".github/workflows/orion-self-tests-tests.yml"
+  push:
+    branches: [main]
+    paths: *paths
+
+permissions:
+  contents: read
+  packages: read   # the private GHCR copy of postgres
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  self-tests:
+    name: Draw, grading, tables
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    services:
+      postgres:
+        image: ghcr.io/junebug-junie/postgres:16
+        credentials:
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    env:
+      PYTHONPATH: ${{ github.workspace }}
+      ORION_SELF_TESTS_TEST_DATABASE_URL: postgresql://postgres:postgres@localhost:5432/postgres
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup-orion-python
+        with:
+          python-version: "3.12"
+          cache: "on"
+          cache-dependency-path: .github/workflows/orion-self-tests-tests.yml
+      - run: python -m pip install pytest numpy==1.26.4 asyncpg==0.29.0
+      - uses: ./.github/actions/save-orion-pip-cache
+        if: github.event_name != 'pull_request'
+        with:
+          python-version: "3.12"
+          cache-dependency-path: .github/workflows/orion-self-tests-tests.yml
+      - name: Run the tests (the Postgres ones must not skip)
+        run: |
+          set -o pipefail
+          python -m pytest -q -rs -p no:cacheprovider orion/self_tests/tests | tee "$RUNNER_TEMP/pytest.out"
+          if grep -q SKIPPED "$RUNNER_TEMP/pytest.out"; then exit 1; fi

@@ -148,6 +148,16 @@ EXPERIMENTS: tuple[Experiment, ...] = (
         "names. The view shows Orion the stranger's guess once she has picked, and never which side it was on.",
     ),
     Experiment(
+        "orion_self_test",
+        ("orion/self_tests/draw.py:next_loss",),
+        {},
+        {"orion_self_test_draw": ("lost",)},
+        "Which run went without its notes or its feed (design of 2026-12-30, issue #3291; no live run draws yet). The view shows a row "
+        "once every test that run drew for has ended.",
+        still_known="Orion can notice inside a run that a section is not there, and a run that was shown no feed leaves no record of one. "
+        "What is hidden is that a draw did it. Do not call Orion blind inside the run.",
+    ),
+    Experiment(
         "exploration_mode",
         ("services/orion-explorer/app/coordinator.py:Coordinator.__init__",
          "services/orion-prediction/app/scouts/schedule.py:Scouts.__init__"),
@@ -302,6 +312,7 @@ NOT_EXPERIMENTS: dict[str, tuple[str, ...]] = {
         "orion/exploration/findings.py:convergence",
         "orion/mood_arc/fit_encoder.py:block_bootstrap_ratio_ci",
         "orion/mood_arc/fit_encoder.py:generate_ar1_surrogate_windows",
+        "orion/self_tests/grade.py:grade",
         "orion/substrate/born_machine.py:mutual_information",
         "orion/substrate/causal_geometry_engine.py:compute_pairwise_results",
         "orion/substrate/causal_geometry_engine.py:time_shift_surrogate_rs",
@@ -375,6 +386,7 @@ DRAW_USERS: dict[str, tuple[str, ...]] = {
                  "services/orion-mind/app/prime_loop.py:PrimeRuntime._question_arm",
                  "services/orion-mind/app/prime_loop.py:PrimeRuntime._regulate"),
     "holdback_arm": ("services/orion-durable-runs/app/personality_values.py:PersonalityValues.term",),
+    "next_loss": ("orion/self_tests/store.py:draw_start",),
     "night_seed": ("services/orion-prediction/app/town_hold.py:plan_night",),
     "plan_night": ("services/orion-prediction/app/town_hold.py:TownHoldRunner._run_night",
                    "services/orion-prediction/app/town_hold.py:TownHoldRunner.preview",

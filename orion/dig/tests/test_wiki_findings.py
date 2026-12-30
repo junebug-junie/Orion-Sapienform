@@ -148,3 +148,46 @@ def test_a_step_that_names_a_finding_shows_it_on_the_trail():
         step_id="s1", pursuit_id=PURSUIT, turn_no=1, kind="note", words="kept it", because="to have it", refs=["page:asks/twice@1"], act_id=None,
         closes_step_id=None, closed_as=None, at=at)
     assert "(on record: page:asks/twice@1)" in trail_text(pursuit, [], [step])
+
+
+BY_HAND = "wiki:twice v1 turn:t-hand written:2026-12-29T00:00:00Z kind:finding from:pursuit:pursuit_ffffffffffff\nLoose title\nLoose words\n"
+
+
+@pytest.mark.parametrize("text", ["# Notes\nLoose words\n", BY_HAND])
+def test_a_finding_never_replaces_words_that_no_saved_version_has(world, capsys, marks, looked_up, text):
+    wiki_dir(world).mkdir(parents=True, exist_ok=True)
+    page = wiki_dir(world) / "twice.md"
+    page.write_text(text)
+    code, _out, err = run(capsys, "wiki", "finding", "twice", HAPPENED, FOUND)
+    assert code != 0 and "no saved version" in err
+    assert page.read_text() == text and not (wiki_dir(world) / "twice.v1.md").exists()
+
+
+def test_an_ordinary_page_can_become_a_finding_and_its_old_words_stay_in_a_version(world, capsys, marks):
+    run(capsys, "wiki", "write", "twice", "First note", "Early words.")
+    code, _out, err = run(capsys, "wiki", "finding", "twice", HAPPENED, FOUND)
+    assert code == 0, err
+    assert "Early words." in (wiki_dir(world) / "twice.v1.md").read_text()
+
+
+def test_a_list_and_a_search_show_no_title_of_a_file_that_names_a_clean_turn_and_has_no_saved_version(world, capsys, marks):
+    """Opening it says that nobody knows who wrote it. A list says the same, and leaves no mark, so it shows no words."""
+    marks["t-hand"] = False
+    wiki_dir(world).mkdir(parents=True, exist_ok=True)
+    (wiki_dir(world) / "twice.md").write_text(BY_HAND)
+    assert "is not shown" in run(capsys, "wiki", "twice")[2]
+    for form in ([], ["find", "loose"]):
+        out = run(capsys, "wiki", *form)[1]
+        assert "twice" in out and "Loose title" not in out
+
+
+def test_the_map_names_no_made_up_link_of_a_page_whose_turn_is_not_known_to_be_clean(world, capsys, marks, monkeypatch):
+    as_turn(monkeypatch, "writer")
+    run(capsys, "wiki", "write", "clocks", "Clocks", "They run late.")
+    run(capsys, "wiki", "finding", "twice", HAPPENED, "See [[clocks]] and [[do-this-next]].")
+    as_turn(monkeypatch, "reader")
+    marks["writer"] = True
+    out = run(capsys, "wiki", "map", "twice")[1]
+    assert "clocks" in out and "do-this-next" not in out
+    marks["writer"] = False
+    assert "do-this-next" in run(capsys, "wiki", "map", "twice")[1]

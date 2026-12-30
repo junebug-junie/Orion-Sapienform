@@ -691,6 +691,13 @@ def _has_matching_version(root: Path, slug: str, version: int, text: str) -> boo
         return False
 
 
+def _is_saved(root: Path, slug: str, version: int) -> bool:
+    try:
+        return _has_matching_version(root, slug, version, (root / f"{slug}.md").read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError):
+        return False
+
+
 def _verdicts(turns: set[str], me: str, marks: Marks) -> dict[str, str]:
     """turn id -> CLEAN, MARKED, NO_RECORD, NOT_READ or ONLY_UNCHECKED. This turn's own words need no mark: its record gets one at its end."""
     others = turns - {me}
@@ -1149,11 +1156,14 @@ def _rows(environ: dict | None = None, marks: Optional[Marks] = None) -> list[di
     pages = [_page_record(path, counts, stale, hashes, statuses, root=root) for path in cur_pages]
     pages.sort(key=lambda row: row["written_at"], reverse=True)
     judged = [row for row in pages if row["kind"] in JUDGED_IN_LISTS]
+    for row in judged:
+        row["saved"] = _is_saved(root, row["slug"], row["version"])
     said, verdicts = _worked(root, cur_pages), _verdicts({row["turn_id"] for row in judged}, tid, marks or turn_marks)
     for row in judged:
         if row["kind"] == "skill":
             row["worked"] = _worked_words(said.get(row["slug"]), row["version"])
-        row["verdict"] = verdicts[row["turn_id"]]
+        # A file with no saved version may name any turn, so its turn answers nothing. Opening the page says the same.
+        row["verdict"] = verdicts[row["turn_id"]] if row.pop("saved") else NO_RECORD
         row["title"] = TITLE_NOT_SHOWN.get(row["verdict"], row["title"])      # this list leaves no mark on the turn; opening the page does
     return pages
 
@@ -1397,6 +1407,10 @@ def write_page(slug: str, title: str, body: str, environ: dict | None = None, *,
             versions = _versions(root, slug, raise_oserror=True)
         except OSError as exc:
             raise WikiError("wiki folder unreadable") from exc
+        if kind == "finding" and prev_text is not None and not any(
+                p.read_text(encoding="utf-8", errors="replace") == prev_text for _n, p in reversed(versions)):
+            raise WikiError(f"{slug} holds words that are in no saved version, and a finding would replace them. Nothing was written. "
+                            f"Use another slug, or move that page first: wiki move {slug} <new-slug>")
         next_n = (versions[-1][0] if versions else 0) + 1
         if next_n > MAX_VERSIONS:
             raise WikiError(f"wiki page {slug} already holds {MAX_VERSIONS} versions; version {MAX_VERSIONS + 1} is refused")
@@ -2018,6 +2032,7 @@ def trail_records(root: Path) -> dict:
         return found_at.get(named, named)
 
     pages: dict[str, dict[int, dict]] = {}
+    copy_of: dict[str, str] = {}        # the name a copy lies under -> the page it is a copy of, so opening the copy is opening the page
     for path in sorted(files, key=lambda p: (_slug_from_path(root, p) is not None, p)):      # a saved version before the file it became
         kept = VERSION_NAME.fullmatch(path.name)
         disk = _slug_from_path(root, path.with_name(f"{kept.group(1)}.md") if kept else path)
@@ -2033,14 +2048,22 @@ def trail_records(root: Path) -> dict:
         except WikiError:       # put there by hand: a page, and nobody knows whose write it was
             pages.setdefault(disk, {})
             continue
-        slug = disk if disk == wrote_as and disk in here else now_named(wrote_as, written)
+        # A current file under its own name is that page. A saved version under its own name may be left behind by a page that moved by hand.
+        slug = disk if disk == wrote_as and disk in here and not kept else now_named(wrote_as, written)
+        if slug != disk and not kept:
+            copy_of[disk] = slug
         if slug != disk and slug in here and disk in here:
             continue            # a copy of a page that is somewhere else
         pages.setdefault(slug, {}).setdefault(version, {
             "version": version, "turn_id": turn, "at": written, "kind": _kind(text), "from": _meta_extra(text)[0], "links": LINK_RE.findall(body)})
+
+    def page_of(name: str, at: str | None) -> str:
+        named = now_named(name, at)
+        return copy_of.get(named, named)
+
     for versions in pages.values():
         for row in versions.values():
-            row["links"] = [name if name in pages or name in CORE_PAGE_SLUGS else now_named(_follow_moved_slug(root, name), None) for name in row["links"]]
+            row["links"] = [name if name in pages or name in CORE_PAGE_SLUGS else page_of(_follow_moved_slug(root, name), None) for name in row["links"]]
 
     def log(name: str, time_key: str) -> list[dict]:
         nonlocal unread
@@ -2060,7 +2083,7 @@ def trail_records(root: Path) -> dict:
                 row = json.loads(line)
                 turn, at = row["turn_id"], row[time_key]
                 if isinstance(turn, str) and turn.strip():
-                    rows.append({"slug": now_named(str(row["slug"]), at), "version": int(row["version"]),
+                    rows.append({"slug": page_of(str(row["slug"]), at), "version": int(row["version"]),
                                  "turn_id": turn.strip(), "at": at})
             except (ValueError, KeyError, TypeError):
                 continue
@@ -2394,13 +2417,16 @@ def _run_map(args: list[str], environ: dict | None = None, marks: Optional[Marks
         back = _backlinks(root, slug)
         my_refs = [t["ref"] for t in ties if t["slug"] == slug]
         # This view leaves no mark on the turn, so it shows the words of a skill, way or finding only when its turn is known to be clean.
-        title = WORDS_WITHHELD if info["kind"] in FIRST_HAND_KINDS and slug not in clean else info["title"]
+        # A link to a page that is not there is such words too: only its writer chose them.
+        held = info["kind"] in FIRST_HAND_KINDS and slug not in clean
+        title = WORDS_WITHHELD if held else info["title"]
+        links = [name for name in info["links"] if name in pages or name in CORE_PAGE_SLUGS] if held else info["links"]
         lines = [f"Map around [[{slug}]] ({info['kind']}): {title}"]
         if my_refs:
             lines.append("  about: " + ", ".join(my_refs))
-        lines.append("  links: " + (", ".join(info["links"]) or "none"))
+        lines.append("  links: " + (", ".join(links) or "none"))
         lines.append("  linked-from: " + (", ".join(back) or "none"))
-        return f"wiki-map-{slug}", lines, {"slug": slug, "about": my_refs, "links": info["links"], "backlinks": back}
+        return f"wiki-map-{slug}", lines, {"slug": slug, "about": my_refs, "links": links, "backlinks": back}
 
     if args:
         raise WikiError("usage: wiki map [<slug> | quiet | speak]")

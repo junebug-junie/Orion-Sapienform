@@ -205,3 +205,54 @@ def test_reading_the_wiki_writes_nothing_into_it(home: Path) -> None:
     before = {p: p.stat().st_mtime_ns for p in (home / "wiki").rglob("*")}
     projected(home)
     assert {p: p.stat().st_mtime_ns for p in (home / "wiki").rglob("*")} == before
+
+
+def test_opening_a_copy_is_opening_the_page_and_the_writer_opening_it_is_no_reopen(home: Path) -> None:
+    root = home / "wiki"
+    as_turn("t1", "write", "cats", "Cats", "The office cat.")
+    (root / "copies").mkdir()
+    shutil.copy(root / "cats.md", root / "copies" / "cats.md")
+    as_turn("t1", "copies/cats")
+    as_turn("t2", "copies/cats")
+    as_turn("t3", "write", "dogs", "Dogs", "Not like [[copies/cats]].")
+    graph, rels = projected(home)
+    assert {ref for ref in graph.nodes if ref.startswith("wiki:")} == {"wiki:cats", "wiki:dogs"}
+    assert [r for r in rels if r[1] == "OPENED_WIKI"] == [("wiki:cats", "OPENED_WIKI", "turn:t2")]
+    assert ("wiki:dogs", "CITES", "wiki:cats") in rels
+
+
+def test_opening_a_page_again_in_the_same_turn_carries_it_to_that_turn_once(home: Path) -> None:
+    as_turn("t1", "skill", "small-picture", "Making a picture smaller", "Resize it.")
+    for _ in range(3):
+        as_turn("t2", "small-picture")
+        as_turn("t2", "worked", "small-picture")
+    as_turn("t3", "small-picture")
+    assert sorted((e.rel, e.src, e.dst) for e in projected(home)[0].edges if e.rel in ("OPENED_WIKI", "MARKED_WORKED")) == [
+        ("MARKED_WORKED", "turn:t2", "wiki:small-picture"),
+        ("OPENED_WIKI", "wiki:small-picture", "turn:t2"), ("OPENED_WIKI", "wiki:small-picture", "turn:t3")]
+
+
+def test_a_version_left_behind_by_a_move_by_hand_stays_one_write_when_the_old_name_is_used_again(home: Path) -> None:
+    root = home / "wiki"
+    root.mkdir()
+    (root / "c").mkdir()
+    first = "wiki:a v1 turn:t1 written:2026-12-01T00:00:00Z\nA\nWords.\n"
+    (root / "a.v1.md").write_text(first)
+    (root / "c" / "a.md").write_text(first)
+    as_turn("t2", "write", "a", "Another page", "Other words.")
+    assert writes_and_opens(home) == [("turn:t1", "AUTHORED_WIKI", "wiki:c/a"), ("turn:t2", "REVISED_WIKI", "wiki:a")]
+
+
+def test_the_replay_reads_the_wiki_in_the_same_window_as_everything_else(home: Path, monkeypatch: pytest.MonkeyPatch, capsys) -> None:
+    from orion.emergence import replay
+
+    monkeypatch.setattr(replay, "_run_readonly_json", lambda sql: [])
+    monkeypatch.setattr(replay, "_fetch_bus_synapse", lambda host, port: [])
+    root = home / "wiki"
+    root.mkdir()
+    (root / "old.md").write_text("wiki:old v1 turn:t1 written:2020-01-01T00:00:00Z\nTitle\nBody\n")
+    as_turn("t2", "write", "new", "New", "Words.")
+    graph = replay.build_replay_graph(days=30, falkor_host="unused", falkor_port=0, wiki_dir=str(root))
+    assert [(e.src, e.dst) for e in graph.edges] == [("turn:t2", "wiki:new")]
+    replay.build_replay_graph(days=30, falkor_host="unused", falkor_port=0, wiki_dir=str(home / "nowhere"))
+    assert "scratch wiki not found" in capsys.readouterr().out

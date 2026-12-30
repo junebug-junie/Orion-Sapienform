@@ -10,6 +10,7 @@ import argparse
 import json
 import subprocess
 import sys
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
@@ -227,7 +228,9 @@ def build_replay_graph(*, days: int, falkor_host: str, falkor_port: int, wiki_di
         ),
     )
 
-    project_scratch_wiki(g, wiki_dir)
+    wiki_problem = project_scratch_wiki(g, wiki_dir, since=datetime.now(timezone.utc) - timedelta(days=int(days)))
+    if wiki_problem:
+        print(f"NOTE: {wiki_problem}")
     return g
 
 

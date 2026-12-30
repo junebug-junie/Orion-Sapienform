@@ -125,6 +125,32 @@ The review ran in a subagent. The code review skill was not available there, so 
   - Fix: both make the run `partial`.
   - Evidence: `test_projector_wiki.py`
 
+A second, independent review followed, also by hand because the skill was not available. Each fix has a test that failed before it.
+
+- Finding: opening a copy of a page made a second page in the graph, and its writer opening it looked like a reopen.
+  - Fix: a copy's opens, marks and links go to the page it is a copy of.
+  - Evidence: `test_opening_a_copy_is_opening_the_page_and_the_writer_opening_it_is_no_reopen`
+- Finding: one turn opening a page three times counted as three links between surfaces.
+  - Fix: one page, one turn, one edge.
+  - Evidence: `test_opening_a_page_again_in_the_same_turn_carries_it_to_that_turn_once`
+- Finding: a version left behind by a move by hand was one write counted twice once the old name was used again.
+  - Fix: it belongs to the page that moved.
+  - Evidence: `test_a_version_left_behind_by_a_move_by_hand_stays_one_write_when_the_old_name_is_used_again`
+- Finding: the replay read the whole wiki whatever `--days` said, and did not say when it could not read it.
+  - Fix: same window as the other reads, and a `NOTE` line.
+  - Evidence: `test_the_replay_reads_the_wiki_in_the_same_window_as_everything_else`
+- Finding: `wiki finding` over a file put there by hand lost its words, and took its `from:` as already looked up.
+  - Fix: refused when no saved version has those words.
+  - Evidence: `test_a_finding_never_replaces_words_that_no_saved_version_has`
+- Finding: lists and searches showed the title of a skill or finding file with no saved version, though opening it was refused.
+  - Fix: no title there either.
+  - Evidence: `test_a_list_and_a_search_show_no_title_of_a_file_that_names_a_clean_turn_and_has_no_saved_version`
+- Finding: `wiki map <slug>` hid the title of a marked page but printed the made-up link names in it.
+  - Fix: only links to pages that exist are shown.
+  - Evidence: `test_the_map_names_no_made_up_link_of_a_page_whose_turn_is_not_known_to_be_clean`
+
+After these fixes: orion/emergence, dig, ways, pursuit, harness, memory pages 2726 passed, 3 skipped; orion-durable-runs 2039 passed, 674 skipped (no database). The replay in "Evals run" was made before these fixes and was not run again.
+
 ## Restart required
 
 After the merge, `git pull` on the primary checkout plans these five services: orion-durable-runs, orion-hub, orion-harness-governor, orion-cortex-exec, orion-sql-writer. By hand:

@@ -942,9 +942,9 @@ def project_scratch_wiki(graph: EmergenceGraph, wiki_dir: Path | str, *, since: 
             )
         )
 
-    opens = [(n, row) for n, row in enumerate(records["opens"]) if in_window(row)]
-    worked = [(n, row) for n, row in enumerate(records["worked"]) if in_window(row)]
-    touched = {row["slug"] for _n, row in (*opens, *worked)}
+    opens = [row for row in records["opens"] if in_window(row)]
+    worked = [row for row in records["worked"] if in_window(row)]
+    touched = {row["slug"] for row in (*opens, *worked)}
     wrote: set[tuple[str, int, str]] = set()
     for slug, versions in records["pages"].items():
         wrote |= {(slug, row["version"], row["turn_id"]) for row in versions}
@@ -978,14 +978,15 @@ def project_scratch_wiki(graph: EmergenceGraph, wiki_dir: Path | str, *, since: 
                 target = f"{'emergence_unlock' if origin[0] == 'unlock' else origin[0]}:{origin[1]}"
                 add(wref, "CITES", target, row, f"from:{slug}->{target}", found_in=origin[0])
 
-    for n, row in opens:
+    # A turn that opens a page three times carried it once, so the turn is in the id and not the line of the log.
+    for row in opens:
         if (row["slug"], row["version"], row["turn_id"]) in wrote:
             continue        # the turn that wrote it looked at it again: nothing was carried to a later turn
         graph.ensure_node(f"wiki:{row['slug']}", kind="wiki", surface="wiki", ts=row["at"])
-        add(f"wiki:{row['slug']}", "OPENED_WIKI", f"turn:{row['turn_id']}", row, f"open:{n}:{row['slug']}", log=":.opens.jsonl", version=row["version"])
-    for n, row in worked:
+        add(f"wiki:{row['slug']}", "OPENED_WIKI", f"turn:{row['turn_id']}", row, f"open:{row['slug']}:{row['turn_id']}", log=":.opens.jsonl", version=row["version"])
+    for row in worked:
         graph.ensure_node(f"wiki:{row['slug']}", kind="wiki", surface="wiki", ts=row["at"])
-        add(f"turn:{row['turn_id']}", "MARKED_WORKED", f"wiki:{row['slug']}", row, f"worked:{n}:{row['slug']}", log=":.worked.jsonl", version=row["version"])
+        add(f"turn:{row['turn_id']}", "MARKED_WORKED", f"wiki:{row['slug']}", row, f"worked:{row['slug']}:v{row['version']}:{row['turn_id']}", log=":.worked.jsonl", version=row["version"])
     return "scratch wiki not read in full" if records["unread"] else None
 
 

@@ -719,14 +719,15 @@ class ConsultLoop:
             await set_status(pool, cid, "open", f"{BUDGET}no_relay", pending_prompt=prompt, pending_correlation_id=None)
             return {"waiting": cid, "for": "relay"}
         outbound, edge = await self._mesh_edge(prompt)
-        if edge == "unavailable":
+        if isinstance(edge, str) and edge.startswith("unavailable"):
+            why = edge.partition(": ")[2] or "the check failed"
             first_hold = not str(row.get("status_reason") or "").startswith(MESH_EDGE_HOLD)
             await set_status(pool, cid, "open", f"{MESH_EDGE_HOLD}unavailable", pending_prompt=prompt,
                              pending_correlation_id=None)
             if first_hold:
                 # Once per hold, not every tick: the hold lasts until the guard loads again.
-                logger.warning("consult_mesh_edge_held id=%s why=guard_unavailable", cid)
-                self._push_turn(cid, 0, "Hub", "Held: the private-memory check could not load, so nothing goes "
+                logger.warning("consult_mesh_edge_held id=%s why=guard_unavailable reason=%s", cid, why)
+                self._push_turn(cid, 0, "Hub", f"Held: the private-memory check could not run ({why}), so nothing goes "
                                                "to Claude until it does. Retrying every tick.")
             return {"waiting": cid, "for": "mesh_edge"}
         if edge == "refused":
@@ -756,16 +757,17 @@ class ConsultLoop:
 
     async def _mesh_edge(self, prompt: str) -> tuple[str, Any]:
         """The prompt as it may leave Orion, and what happened: ``None`` (clean), the number of
-        withheld spans (redacted), ``"unavailable"`` (guard did not load: hold) or ``"refused"``
+        withheld spans (redacted), ``"unavailable: <why>"`` (guard did not load: hold) or ``"refused"``
         (a match survived redaction: never send). Logs source kinds only, never text."""
         from orion.memory.mesh_edge import MeshEdgeUnavailable, load_guard
 
         try:
             guard = await asyncio.to_thread(self._mesh_edge_guard_loader or load_guard)
-            redacted, hits = guard.redact(prompt)
-            survives = bool(hits) and bool(guard.find(redacted))
-        except MeshEdgeUnavailable:
-            return prompt, "unavailable"
+            # Off the loop: the guard asks Postgres about words Juniper took back.
+            redacted, hits = await asyncio.to_thread(guard.redact, prompt)
+            survives = bool(hits) and bool(await asyncio.to_thread(guard.find, redacted))
+        except MeshEdgeUnavailable as exc:
+            return prompt, f"unavailable: {exc}"
         except Exception as exc:  # noqa: BLE001 -- any guard failure holds the send (fail closed)
             logger.warning("consult_mesh_edge_error err=%s", type(exc).__name__)
             return prompt, "unavailable"

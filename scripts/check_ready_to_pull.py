@@ -321,8 +321,19 @@ def look(code: Path, tree: Path, primary: Path, base: str, pending: list[str], o
             env_text = env_file.read_text(encoding="utf-8", errors="replace") if env_file.is_file() else None
             live_env, clean = primary / "services" / service / ".env", True
             early = gate.password_verdict(service, entry, role_files, env_text)
-            if early is not None and early.code == 0:
-                continue                                   # no role file: the gate does not check it
+            if early is not None and early.code == 0:      # no role file: the gate asks only for the views of Orion's own read login
+                asks = getattr(gate, "missing_read_views", None)     # the gate is main's, and an older main has no such question
+                try:
+                    gone = asks(conn, reg, service) if asks and conn is not None else []
+                except Exception as exc:  # noqa: BLE001 -- the other services are still checked
+                    unknown.append(f"{service}: the views it reads could not be checked: {' '.join(str(exc).split()) or type(exc).__name__}")
+                    continue
+                for item in gone:
+                    path = view_file.get(item.name)
+                    block(service, f"view:{item.name}", (f"{role} may not read the view {item.name}" if item.present
+                                                         else f"the view {item.name} is not in the database, and this service reads it"),
+                          *(view_fix(path) if path else ["no file in scripts/sql makes it: find what should"]))
+                continue
             names = " ".join(f"scripts/sql/{p.name}" for p in role_files)
             if early is not None:
                 clean = False

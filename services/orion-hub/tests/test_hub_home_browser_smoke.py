@@ -115,6 +115,19 @@ def test_asks_open_large_and_close_back_into_the_page(browser):
     page.close()
 
 
+@pytest.mark.parametrize("width", [1440, 390])
+def test_orions_own_question_counts_and_stands_above_the_checks(browser, width):
+    mine = {"ask_id": "q1", "question": "[Which kettle?]", "source_kind": "wonder_question", "source_ref": "wonder_sitting:x", "has_guess": True}
+    page, _ = _open(browser, width, 900, asks={"ok": True, "asks": [mine]})  # the badge says 1 with no check open
+    assert page.locator('[data-hub-tile="asks"] [data-hub-tile-count]').text_content() == "1"
+    page.close()
+    page, _ = _open(browser, width, 900, asks={"ok": True, "asks": [mine, *API["/api/asks"]["asks"]]})  # 3
+    page.click("#hubAsksButton")
+    own, check = page.locator('#ownQuestionsList [data-ask-id="q1"]').bounding_box(), page.locator('[data-ask-id="a0"]').bounding_box()
+    assert own["y"] + own["height"] <= check["y"]
+    page.close()
+
+
 def test_a_running_turn_shows_stop_beside_send_and_a_dot_on_the_menu(browser):
     page, sockets = _open(browser, 1440, 1000)
     page.wait_for_timeout(500)

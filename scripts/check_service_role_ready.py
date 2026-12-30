@@ -9,7 +9,9 @@ and confirms tables, columns, indexes, and sequences. CREATE ROLE is none of
 those, and the file can set a password, so it is never auto-applied. Missing grants on a role that
 exists are applied by the post-pull run before it gets here (scripts/apply_service_grants.py).
 
-A service with no scripts/sql/*_create_role_<role>.sql is not checked.
+A service with no scripts/sql/*_create_role_<role>.sql is not checked, with one exception: a service that logs in as Orion's
+own read login (the harness governor) needs the orion_scope views the registry lists for it. The pull applies no view, and
+a governor without one holds every GitHub write of Orion's (PR #6038).
 
 Exit 0: nothing to check, or the role can log in, the DSN logs in as it with a password, and it holds every
         privilege the registry lists for the service (tables, views, schemas, the sequences behind
@@ -21,6 +23,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import re
 import sys
 from dataclasses import dataclass
 from pathlib import Path
@@ -35,6 +38,7 @@ if str(REPO_ROOT) not in sys.path:
 from orion.postgres.checkpoint_setup import PINNED_CHECKPOINT_LATEST, version_sql  # noqa: E402
 from orion.postgres.role_ready import (  # noqa: E402
     CHECKPOINT_SCHEMA,
+    Verdict,
     dedicated_dsn_key,
     env_value,
     grants_verdict,
@@ -187,6 +191,25 @@ def missing_items(conn, reg: dict, service: str, role: str) -> tuple[list[Missin
     return missing, checked
 
 
+READ_LOGIN = "orion_readonly"
+
+
+def missing_read_views(conn, reg: dict, service: str) -> list[Missing]:
+    """The orion_scope views the registry lists for a service on Orion's own read login, that this login cannot read now."""
+    entry = (reg.get("services") or {}).get(service) or {}
+    if entry.get("current_role") != READ_LOGIN or not any(str(n).startswith("orion_scope.") for n in entry.get("reads") or []):
+        return []
+    items, _checked = missing_items(conn, reg, service, READ_LOGIN)
+    return [i for i in items if i.kind == "table" and i.name.startswith("orion_scope.")]
+
+
+def _makers(repo: Path, view: str) -> str:
+    """The files in scripts/sql that make the view."""
+    made = [f"scripts/sql/{p.name}" for p in sorted((repo / "scripts" / "sql").glob("*.sql"))
+            if re.search(rf"^\s*CREATE\s+(OR\s+REPLACE\s+)?VIEW\s+{re.escape(view)}\b", p.read_text(encoding="utf-8", errors="replace"), re.I | re.M)]
+    return ", ".join(made) or "no file in scripts/sql makes it"
+
+
 def missing_privileges(conn, reg: dict, service: str, role: str) -> tuple[list[str], int]:
     """missing_items() as the lines the gate prints."""
     items, checked = missing_items(conn, reg, service, role)
@@ -283,6 +306,21 @@ def run(service: str, repo: Path, *, connect=None, probe_reads: bool = False, pr
     env_path = repo / "services" / service / ".env"
     env_text = env_path.read_text(encoding="utf-8", errors="replace") if env_path.is_file() else None
     early = password_verdict(service, entry, files, env_text)
+    if early is not None and early.code == 0 and role == READ_LOGIN:
+        try:
+            conn = (connect or open_connection)()
+            try:
+                gone = missing_read_views(conn, reg, service)
+            finally:
+                conn.close()
+        except Exception as exc:  # noqa: BLE001 -- unknown is a refusal, never a pass
+            early = unknown_verdict(service, " ".join(str(exc).split()) or type(exc).__name__)
+        else:
+            if gone:
+                lines = "\n".join(f"  {str(i).replace('the table', 'the view')}: apply {_makers(repo, i.name)}" for i in gone)
+                early = Verdict(1, f"role gate [{service}]: {role} cannot read {len(gone)} view(s) this service needs:\n{lines}\n"
+                                   "With scripts/apply_orion_readonly_grant.py, through Juniper's prompt. Compose has not run, so a "
+                                   f"running {service} container stays up. Override for one command: ORION_ALLOW_ROLE_NOT_READY=1.")
     if early is not None:
         print(early.line, file=sys.stderr if early.code else sys.stdout)
         return early.code

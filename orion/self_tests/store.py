@@ -7,10 +7,12 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+from contextlib import suppress
 from dataclasses import asdict
 from datetime import datetime, timedelta, timezone
 from typing import Any, Awaitable, Callable, NamedTuple, Optional
 
+from orion.curiosity.now_section import HEADER as FEED_HEADER
 from orion.self_tests.doors import DOORS, elsewhere, moments
 from orion.self_tests.draw import BLOCK, FEED, LOSSES, next_loss
 from orion.self_tests.grade import Start, grade
@@ -22,7 +24,7 @@ logger = logging.getLogger("orion.self_tests")
 RUNS_FOR = timedelta(weeks=8)
 SCORES_SETTLE = timedelta(days=1)   # the last run still has to finish and get its score
 LOCK = 32911230                     # one draw, start or end at a time (issue #3291, 12-30)
-WAIT_SEC = 3.0                      # the longest a run waits for its draw. Then it is a usual run
+WAIT_SEC = 3.0                      # the longest a run waits for each part of its draw. Then it is a usual run
 READ_AT_ONCE = 10                   # stored prompts read at once: each is about 100,000 characters
 
 # The one test Juniper and Orion agreed on (issue #3291, 2026-12-30): Orion's own hunch, in their words. It waits for Juniper's yes.
@@ -100,40 +102,55 @@ async def say_yes(pool: Any, test_id: str) -> bool:
 async def draw_start(pool: Any, run_id: str, facts: RunFacts, *, pinned: bool = False, now: Optional[datetime] = None) -> Draw:
     """What this run draws. The draw is stored before it is returned. ``pinned``: its list would have shown a question of never_touch.py.
 
-    Any failure, and a wait of more than WAIT_SEC, gives a usual run and no record. The same run asked twice gets its first draw, until
-    its test is stopped: from then on nothing is left out."""
+    Any failure, and a wait of more than WAIT_SEC, gives a usual run. It leaves no record, except when the connection is lost while the
+    record is being stored: then nobody knows, and the answer counts a run that had its feed all the same. The same run asked twice gets its
+    first draw, until its test is stopped: from then on nothing is left out."""
     try:
-        return await asyncio.wait_for(_draw(pool, run_id, facts, pinned, now or datetime.now(timezone.utc)), WAIT_SEC)
+        conn = await pool.acquire(timeout=WAIT_SEC)
+        try:
+            tx = conn.transaction()
+            try:
+                async with asyncio.timeout(WAIT_SEC):
+                    await tx.start()
+                    drawn = await _draw(conn, run_id, facts, pinned, now or datetime.now(timezone.utc))
+            except BaseException:
+                with suppress(Exception):
+                    await asyncio.wait_for(tx.rollback(), WAIT_SEC)
+                raise
+            await asyncio.wait_for(tx.commit(), WAIT_SEC)
+            return drawn
+        finally:
+            with suppress(Exception):       # what is stored holds, however slowly the connection goes back
+                await pool.release(conn, timeout=WAIT_SEC)
     except Exception as exc:  # noqa: BLE001 -- a test must never cost Orion a run
         # No run id and no draw here: Orion can read the logs.
         logger.warning("orion_self_test_draw_failed %s", type(exc).__name__)
         return USUAL
 
 
-async def _draw(pool: Any, run_id: str, facts: RunFacts, pinned: bool, now: datetime) -> Draw:
+async def _draw(conn: Any, run_id: str, facts: RunFacts, pinned: bool, now: datetime) -> Draw:
     why = reason(facts)
-    async with pool.acquire() as conn, conn.transaction():
-        await conn.execute("SELECT pg_advisory_xact_lock($1)", LOCK)
-        had = await conn.fetchrow("SELECT d.lost, t.ended_at FROM orion_self_test_draw d JOIN orion_self_test t USING (test_id) "
-                                  "WHERE d.run_id = $1", run_id)
-        if had is not None:
-            return Draw(True, had["lost"]) if had["ended_at"] is None else USUAL
-        if why:
-            return USUAL
-        test = await conn.fetchrow(OPEN_SQL, now)
-        if test is None:
-            return USUAL
-        rows = await conn.fetch(BLOCK_SQL, test["test_id"], facts.kind)
-        going_on = 0 < len(rows) < BLOCK
-        block = rows[0]["block"] + (not going_on) if rows else 0
-        so_far = [r["lost"] for r in rows] if going_on else []
-        lost = next_loss(so_far, test["losses"])
-        await conn.execute("INSERT INTO orion_self_test_draw (run_id, test_id, nth, drawn_at, kind, block, place, lost, pinned_left_out) "
-                           "SELECT $1, $2, coalesce(max(nth) + 1, 0), $3, $4, $5, $6, $7, $8 FROM orion_self_test_draw WHERE test_id = $2",
-                           run_id, test["test_id"], now, facts.kind, block, len(so_far), lost, pinned)
-        if test["started_at"] is None:
-            await conn.execute("UPDATE orion_self_test SET started_at = $2, ends_at = $3 WHERE test_id = $1",
-                               test["test_id"], now, now + RUNS_FOR)
+    await conn.execute("SELECT pg_advisory_xact_lock($1)", LOCK)
+    had = await conn.fetchrow("SELECT d.lost, t.ended_at FROM orion_self_test_draw d JOIN orion_self_test t USING (test_id) "
+                              "WHERE d.run_id = $1", run_id)
+    if had is not None:
+        return Draw(True, had["lost"]) if had["ended_at"] is None else USUAL
+    if why:
+        return USUAL
+    test = await conn.fetchrow(OPEN_SQL, now)
+    if test is None:
+        return USUAL
+    rows = await conn.fetch(BLOCK_SQL, test["test_id"], facts.kind)
+    going_on = 0 < len(rows) < BLOCK
+    block = rows[0]["block"] + (not going_on) if rows else 0
+    so_far = [r["lost"] for r in rows] if going_on else []
+    lost = next_loss(so_far, test["losses"])
+    await conn.execute("INSERT INTO orion_self_test_draw (run_id, test_id, nth, drawn_at, kind, block, place, lost, pinned_left_out) "
+                       "SELECT $1, $2, coalesce(max(nth) + 1, 0), $3, $4, $5, $6, $7, $8 FROM orion_self_test_draw WHERE test_id = $2",
+                       run_id, test["test_id"], now, facts.kind, block, len(so_far), lost, pinned)
+    if test["started_at"] is None:
+        await conn.execute("UPDATE orion_self_test SET started_at = $2, ends_at = $3 WHERE test_id = $1",
+                           test["test_id"], now, now + RUNS_FOR)
     return Draw(True, lost)
 
 
@@ -148,11 +165,19 @@ async def note_turn(pool: Any, run_id: str, turn_id: str) -> None:
         logger.warning("orion_self_test_turn_unknown %s", type(exc).__name__)
 
 
-async def tell_answer(pool: Any, run_id: str) -> tuple[str, list[str]]:
-    """(test id, the words) of an answer no run was shown yet. This run is the one that shows it. ("", []): there is none."""
-    row = await pool.fetchrow("UPDATE orion_self_test SET told_run = $1 WHERE test_id = (SELECT test_id FROM orion_self_test WHERE answer IS NOT NULL "
-                              "AND (told_run IS NULL OR told_run = $1) ORDER BY ended_at LIMIT 1) RETURNING test_id, answer->>'words' AS words", run_id)
+async def tell_answer(pool: Any) -> tuple[str, list[str]]:
+    """(test id, the words) of an answer that no finished run was shown yet. ("", []): there is none."""
+    row = await pool.fetchrow("SELECT test_id, answer->>'words' AS words FROM orion_self_test WHERE answer IS NOT NULL AND told_run IS NULL "
+                              "ORDER BY ended_at LIMIT 1")
     return (row["test_id"], json.loads(row["words"])) if row else ("", [])
+
+
+async def note_told(pool: Any, test_id: str, run_id: str) -> None:
+    """This run was shown the answer and has finished, so no later run is shown it."""
+    try:
+        await pool.execute("UPDATE orion_self_test SET told_run = $2 WHERE test_id = $1 AND answer IS NOT NULL AND told_run IS NULL", test_id, run_id)
+    except Exception as exc:  # noqa: BLE001 -- then a later run is shown it again
+        logger.warning("orion_self_test_told_unknown %s", type(exc).__name__)
 
 
 async def stop_test(pool: Any, test_id: str, *, by: str) -> bool:
@@ -177,7 +202,7 @@ async def _read_texts(pool: Any, test_id: str) -> dict[str, tuple[Optional[dict]
             prompt, found = r["prompt"], None
             if prompt:
                 mine = [m for m in later if m.at <= r["drawn_at"]] if r["lost"] else moments(prompt)
-                found = await asyncio.to_thread(elsewhere, prompt, mine)
+                found = {**await asyncio.to_thread(elsewhere, prompt, mine), "feed": int(any(x.startswith(FEED_HEADER) for x in prompt.splitlines()))}
             if not r["lost"]:
                 later = moments(prompt) if prompt else []
             out[r["run_id"]] = (found, None if r["output"] is None else says_missing(r["output"]))
@@ -197,7 +222,7 @@ def _beside(rows: list[Any], reached: set[str], texts: dict[str, tuple[Optional[
                      "open_runs": sum(r["kind"] == "investigate" for r in mine), "pinned_left_out": sum(r["pinned_left_out"] for r in mine)}
         found = [texts.get(r["run_id"], (None, None)) for r in mine]
         doors = [d for d, _ in found if d is not None]
-        out[name] |= {"prompts_read": len(doors), "moments_known": sum(d["moments"] > 0 for d in doors),
+        out[name] |= {"prompts_read": len(doors), "had_the_feed": sum(d["feed"] for d in doors), "moments_known": sum(d["moments"] > 0 for d in doors),
                       "moments_elsewhere": sum(d["elsewhere"] > 0 for d in doors), **{f"in_{d}": sum(x[d] > 0 for x in doors) for d in DOORS},
                       "outputs_read": sum(m is not None for _, m in found), "says_missing": sum(bool(m) for _, m in found)}
     return out
@@ -213,7 +238,9 @@ def _beside_words(beside: dict[str, dict[str, int]]) -> list[str]:
                                        ("Open curiosity runs whose list would have shown a pinned question, and did not", "pinned_left_out", "open_runs"),
                                        ("Runs where a moment of the feed also stood somewhere else in the prompt, as far as code can find it",
                                         "moments_elsewhere", "moments_known"),
-                                       ("Runs whose own words say that a section is missing (at least)", "says_missing", "outputs_read"))]
+                                       ("Runs whose own words say that a section is missing (a rough count, 2 of 802 before any test)", "says_missing", "outputs_read"))]
+    if a["had_the_feed"]:
+        lines.append(f"{a['had_the_feed']} of {a['prompts_read']} runs that drew to go without the feed had it all the same. They count as they drew.")
     if b["prompts_read"] > b["moments_known"]:
         lines.append(f"In {b['prompts_read'] - b['moments_known']} of {b['prompts_read']} usual runs the feed was empty or could not be read.")
     return ["These counts did not decide the answer.", *lines]

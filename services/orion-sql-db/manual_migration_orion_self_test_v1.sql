@@ -20,7 +20,7 @@ CREATE TABLE IF NOT EXISTS orion_self_test (
     ended_at    timestamptz,            -- stopped, or answered. Its draws are open to Orion from now on
     stopped_by  text CHECK (stopped_by IN ('orion', 'juniper')),
     answer      jsonb,                  -- written once, with ended_at
-    told_run    text,                   -- the run that showed Orion the answer. It is shown once
+    told_run    text,                   -- the first finished run that was shown the answer. No later run is shown it
     CONSTRAINT orion_self_test_yes_chk CHECK (started_at IS NULL OR yes_at IS NOT NULL),
     CONSTRAINT orion_self_test_ended_chk CHECK ((ended_at IS NULL) = (stopped_by IS NULL AND answer IS NULL)),
     CONSTRAINT orion_self_test_one_end_chk CHECK (stopped_by IS NULL OR answer IS NULL)
@@ -40,7 +40,7 @@ CREATE TABLE IF NOT EXISTS orion_self_test_draw (
     lost          boolean NOT NULL,       -- this run went without the feed. Hidden until the test has ended
     pinned_left_out boolean NOT NULL,     -- its list of lived questions would have shown one of never_touch.py, and did not
     turn_id       text,                   -- the turn that wrote its output. Its stored prompt is read after the end
-    elsewhere     jsonb,                  -- after the end: how many moments of the feed also stood elsewhere in the prompt (doors.py)
+    elsewhere     jsonb,                  -- after the end: how many moments of the feed also stood elsewhere in the prompt (doors.py), and whether the feed was in it
     says_missing  boolean,                -- after the end: its output says that a section is missing (says_missing.py)
     CONSTRAINT orion_self_test_draw_nth_uq UNIQUE (test_id, nth),
     CONSTRAINT orion_self_test_draw_place_uq UNIQUE (test_id, kind, block, place)

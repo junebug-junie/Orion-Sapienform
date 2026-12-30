@@ -6,6 +6,7 @@ from __future__ import annotations
 import ast
 import asyncio
 import re
+import sys
 from collections import deque
 from datetime import datetime, timezone
 from pathlib import Path
@@ -21,12 +22,14 @@ from orion.integration.evals.run_now_ablation_eval import ablate
 from orion.self_tests import store
 from orion.self_tests.card import card_body
 from orion.self_tests.never_touch import QUESTIONS, RunFacts, reason
-from scripts import curiosity_investigation as ci
 from scripts import self_test_desk as D
 from scripts.self_test_routes import router
 from test_curiosity_investigation import _FakeBus, _graph_loop
 from test_curiosity_self_inquiry import _DefinitionReader, _GrantConn, _self_loop
 from test_shown_desk import _choices, _Now, _same
+
+LOOP = _graph_loop(_FakeBus())      # another test may load the module again, so patches go to the one the loops really use
+CODE = type(LOOP)._tick.__globals__
 
 HUB = Path(__file__).resolve().parents[1]
 T = datetime(2026, 12, 30, 12, 0, tzinfo=timezone.utc)
@@ -37,6 +40,9 @@ LINES = ["investigate", "self_inquiry"]
 
 class _Feed(_Now):
     enabled = True
+
+    def log_not_shown(self, run_id, why):
+        return None
 
     async def record_turn_cites(self, *_a, **_kw):
         return None
@@ -80,7 +86,7 @@ def _run(line, desk, *, shown=None, question=PLAIN, monkeypatch, force=False):
         loop._now_reader = feed
         assert asyncio.run(loop.tick(force=force)) is None
     else:
-        monkeypatch.setattr(ci, "pick_question", lambda **_kw: question)
+        monkeypatch.setitem(type(_self_loop(bus))._self_inquire.__globals__, "pick_question", lambda **_kw: question)
         loop = _self_loop(bus, reader=_DefinitionReader(write_definition=False, write_lived_answer=True), conn=_GrantConn(recent_lived_asks=False),
                           kickoff_via_cortex=False, self_test_desk=desk, shown_desk=shown)
         loop._now_reader = feed
@@ -114,7 +120,7 @@ def test_a_run_without_the_feed_gets_the_prompt_that_the_removal_eval_makes(line
 
 
 def _lived(*ids):
-    return [ci.OpenLivedQuestion(question_id=i, text=f"made-up {i}", current=None) for i in ids]
+    return [CODE["OpenLivedQuestion"](question_id=i, text=f"made-up {i}", current=None) for i in ids]
 
 
 def test_pinned_questions_are_left_out_of_every_run_in_the_test_and_of_no_other(monkeypatch):
@@ -123,7 +129,7 @@ def test_pinned_questions_are_left_out_of_every_run_in_the_test_and_of_no_other(
     async def rank(self, run_id):
         return list(ranked)
 
-    monkeypatch.setattr(ci.CuriosityInvestigation, "_rank_open_lived_questions", rank)
+    monkeypatch.setattr(type(LOOP), "_rank_open_lived_questions", rank)
     usual, _ = _run("investigate", None, monkeypatch=monkeypatch)
     assert "made-up lived.who_matters" in usual and "made-up lived.orion.c" in usual and "made-up lived.orion.d" not in usual
     outside = _run("investigate", _Desk(None), monkeypatch=monkeypatch)[0]
@@ -154,13 +160,15 @@ def test_a_run_orion_set_the_feed_for_and_one_somebody_asked_for_never_draw(line
 
 def test_a_pinned_question_and_who_am_i_never_draw(monkeypatch):
     for qid in sorted(q for q in QUESTIONS if q.startswith("lived.") and q != "lived.voice"):
-        desk = _Desk(True)
+        desk = _Desk(True, answer=["MADE-UP ANSWER"])
         text, feed = _run("self_inquiry", desk, question=SelfQuestion(**{**PLAIN.__dict__, "question_id": qid}), monkeypatch=monkeypatch)
         assert reason(desk.drawn[0][0]) and NOW_HEADER in text and feed.limits == [None]
+        assert desk.told == [] and "MADE-UP ANSWER" not in text
 
 
 @pytest.mark.parametrize("focus,why", [
     (dict(origin="juniper", chat_correlation_id="c"), "from_juniper"), (dict(origin="self", chat_correlation_id="prime:1"), "carried_over"),
+    (dict(origin="self", chat_correlation_id="self_question_door:x"), "carried_over"), (dict(origin="self", chat_correlation_id="letter_verify:1"), "carried_over"),
     (dict(origin="self", chat_correlation_id="reverie:1"), "")])
 def test_juniper_s_question_and_prime_s_never_draw(focus, why, monkeypatch):
     from orion.curiosity.focus import FocusRow
@@ -168,10 +176,11 @@ def test_juniper_s_question_and_prime_s_never_draw(focus, why, monkeypatch):
     async def take(self, view, run_id):
         return FocusRow(focus_id="00000000-0000-0000-0000-000000000001", question="made up?", why="made up", status="taken", created_at=T, **focus)
 
-    monkeypatch.setattr(ci.CuriosityInvestigation, "_take_focus", take)
-    desk = _Desk(True)
-    _run("investigate", desk, monkeypatch=monkeypatch)
+    monkeypatch.setattr(type(LOOP), "_take_focus", take)
+    desk = _Desk(True, answer=["MADE-UP ANSWER"])
+    text, _ = _run("investigate", desk, monkeypatch=monkeypatch)
     assert reason(desk.drawn[0][0]) == why
+    assert ("MADE-UP ANSWER" in text) == (not why), "a run that no test may touch is not shown an answer either"
 
 
 @pytest.mark.parametrize("line", LINES)
@@ -181,6 +190,36 @@ def test_the_answer_is_shown_in_the_run_and_the_turn_is_kept(line, monkeypatch):
     assert text.count("MADE-UP ANSWER") == 1 and len(desk.told) == 1
     (run_id, turn_id), = desk.turns
     assert run_id == desk.told[0] and turn_id
+
+
+def test_a_forced_run_is_told_nothing(monkeypatch):
+    for line in LINES:
+        assert "MADE-UP ANSWER" not in _run(line, _Desk(None, ["MADE-UP ANSWER"]), monkeypatch=monkeypatch, force=True)[0]
+
+
+@pytest.mark.parametrize("line", LINES)
+def test_the_log_does_not_tell_a_draw_from_a_feed_that_could_not_be_read(line, monkeypatch, caplog):
+    """Orion can read the logs. That a draw left the feed out is hidden until the test has ended (review of 2026-12-30)."""
+    from scripts.curiosity_now import CuriosityNow
+
+    def unreachable():
+        raise OSError("made up")
+
+    said = {}
+    caplog.set_level("INFO")
+    for lost, desk in ((True, _Desk(True)), (False, _Desk(False)), (None, None)):
+        caplog.clear()
+        reader = CuriosityNow(enabled=True, durable_runs_url="http://made.up", pool_provider=lambda: None, client_factory=unreachable)
+        reader.hide_why = desk is not None
+        monkeypatch.setattr(sys.modules[__name__], "_Feed", lambda r=reader: r)
+        _run(line, desk, monkeypatch=monkeypatch)
+        said[lost] = [re.sub(r"run=\w+", "run=R", r.getMessage()) for r in caplog.records if "curiosity_now" in r.getMessage()]
+    assert said[True] == said[False] and "curiosity_now_not_shown run=R" in said[True]
+    assert any("curiosity_now_unavailable run=R err=OSError" in x for x in said[None]), "with no test the reason is still written"
+
+
+def test_the_loop_hides_the_reason_only_while_there_is_a_desk():
+    assert _graph_loop(_FakeBus())._now_reader.hide_why is False and _graph_loop(_FakeBus(), self_test_desk=_Desk())._now_reader.hide_why is True
 
 
 def test_the_trials_question_is_told_nothing(monkeypatch):

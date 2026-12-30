@@ -47,7 +47,7 @@ def _day(value: Any) -> str:
 
 
 def _lines(r: dict) -> list[str]:
-    out = [f"{r['test_id']}: {r['losses']} of every 8 of your curiosity and self-inquiry runs go without the feed of what your other organs lived. "
+    out = [f"{r['test_id']}: {r['losses']} of every 8 curiosity and self-inquiry runs that take part go without the feed of what your other organs lived. "
            f"Expected: novelty goes {r['expects']}. {'Your' if r['added_by'] == 'orion' else 'Juniper' + chr(39) + 's'} reason: \"{r['because']}\""]
     if r.get("stopped_by"):
         out.append(f"  Stopped by {'you' if r['stopped_by'] == 'orion' else 'Juniper'} on {_day(r['ended_at'])}. There is no answer.")
@@ -102,7 +102,8 @@ def stop(test_id: Optional[str], *, rows: Rows, publish: Optional[Callable[[Sequ
                                                           session_id=session_id if session_id is not None else lk.turn_id()), publish or lk._publish_bus)
     if not entry.get("act_id"):
         raise SelfTestError(f"NOT stopped: it did not reach the act ledger ({act}). Try again.")
-    return [f"Your stop of {test_id} is filed. Hub reads it within a minute, and before the next run draws. From then on every run is a usual one.",
+    return [f"Your stop of {test_id} is filed. Hub reads it within a minute, and before the next run draws. No later run goes without the feed.",
+            "A run that already drew and is waiting for its turn keeps the prompt it was given.",
             "It has no answer, and it does not start again. `self-test` says when Hub has it.", act], entry
 
 

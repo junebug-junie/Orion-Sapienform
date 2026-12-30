@@ -52,7 +52,7 @@ class RunFacts:
     from_juniper: bool
     urgent: bool
     forced: bool
-    carried_over: bool    # its question was handed to it: by an earlier run, or by Prime
+    carried_over: bool    # its question was handed to it: by an earlier run, by Prime, or by code in Hub
     naming: bool          # Orion chooses a name
     feed_set: bool        # Orion set the feed to short or off themselves (dig shown), or whether they did could not be read
 

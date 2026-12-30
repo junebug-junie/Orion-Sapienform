@@ -41,6 +41,7 @@ class SelfTestDesk:
         self.timeout_sec = float(timeout_sec)
         self._task: Optional[asyncio.Task] = None
         self._notes: set[asyncio.Task] = set()
+        self._told: dict[str, str] = {}         # run id -> the test whose answer it was shown. Lost in a restart: then it is shown again
 
     def _pool(self) -> Any:
         pool = self._pool_provider()
@@ -93,22 +94,28 @@ class SelfTestDesk:
     def note_turn(self, run_id: str, turn_id: str) -> None:
         """In the background: which turn wrote this run's output. Nothing changes for a run outside a test."""
         pool = self._pool_provider()
-        if pool is not None and turn_id:
-            task = asyncio.create_task(store.note_turn(pool, run_id, str(turn_id)))
+        if pool is None or not turn_id:
+            return
+        notes = [store.note_turn(pool, run_id, str(turn_id))]
+        if told := self._told.pop(run_id, ""):
+            notes.append(store.note_told(pool, told, run_id))
+        for note in notes:
+            task = asyncio.create_task(note)
             self._notes.add(task)
             task.add_done_callback(self._notes.discard)
 
     async def tell(self, run_id: str) -> list[str]:
-        """The section with an answer that no run was shown yet. [] when there is none, or on any failure: ``dig self-test`` always has it."""
+        """The section with an answer that no finished run was shown yet. [] when there is none, or on any failure: ``dig self-test`` always has it."""
         try:
-            test_id, words = await asyncio.wait_for(store.tell_answer(self._pool(), run_id), self.timeout_sec)
+            test_id, words = await asyncio.wait_for(store.tell_answer(self._pool()), self.timeout_sec)
         except Exception as exc:  # noqa: BLE001
             logger.warning("self_test_answer_unread err=%s: %s", type(exc).__name__, str(exc)[:200])
             return []
         if not words:
             return []
+        self._told[run_id] = test_id
         return [f"THE TEST ON YOUR OWN MIND HAS ENDED ({test_id}). Code worked this out, and it changed none of your beliefs.", "",
-                *(f"  - {w}" for w in words), "", f"  This is shown once. To read it again, run by run: python -P -m orion.dig self-test {test_id}", ""]
+                *(f"  - {w}" for w in words), "", f"  This is shown until one run has finished with it. To read it again, run by run: python -P -m orion.dig self-test {test_id}", ""]
 
     # --- Juniper's card -----------------------------------------------------------------------------
     async def card(self) -> dict[str, Any]:

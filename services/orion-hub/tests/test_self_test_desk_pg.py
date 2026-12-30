@@ -3,6 +3,7 @@
 database: the test makes and drops its own database). Made-up words only."""
 from __future__ import annotations
 
+import asyncio
 import os
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -83,8 +84,11 @@ async def test_from_the_yes_to_orion_s_stop_and_to_an_answer():
 
         beside = json.loads(await pool.fetchval("SELECT answer FROM orion_self_test WHERE test_id = 't2'"))["beside"]
         assert 1 <= beside["without"]["reached_attention"] + beside["usual"]["reached_attention"] <= 4
-        told = await desk.tell("n1")
-        assert test["words"][0] in "\n".join(told) and await desk.tell("n2") == []
+        # A run that never finished does not use the answer up. One that finished does.
+        assert test["words"][0] in "\n".join(await desk.tell("cut short")) and await desk.tell("n1")
+        desk.note_turn("n1", "turn n1")
+        await asyncio.gather(*desk._notes)
+        assert await desk.tell("n2") == [] and await pool.fetchval("SELECT told_run FROM orion_self_test WHERE test_id = 't2'") == "n1"
     finally:
         await pool.close()
         await admin.execute(f'DROP DATABASE "{name}" WITH (FORCE)')

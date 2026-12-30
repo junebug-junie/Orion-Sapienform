@@ -6140,15 +6140,15 @@ Route: `GET /api/shown` (`scripts/shown_routes.py`; page: `static/js/shown.js`).
 
 ## Tests on Orion's mind (card)
 
-Orion's tests on their own mind. For eight weeks, 2 of every 8 curiosity and self-inquiry runs start without the feed of what the other organs lived. Nothing else differs. The answer says how the novelty of their findings differs between the two groups.
+Orion's tests on their own mind. For eight weeks, 2 of every 8 curiosity and self-inquiry runs that take part start without the feed of what the other organs lived. Nothing else differs. The answer says how the novelty of their findings differs between the two groups.
 
 - Switch: `HUB_SELF_TESTS_ENABLED` (default false). Off: no draw, no record, both prompts are the usual ones, and the tile is hidden. It is on its own not enough: no run draws before Juniper says yes to the one test on this card.
-- Who can stop it: Juniper on this card, Orion with `dig self-test stop` (actor `orion.self_test_stop`, read every minute and before each draw). No reason is asked. A stopped test has no answer and does not start again.
+- A stop reaches every later run. A run that already drew and is waiting for a GPU keeps its prompt. Who can stop it: Juniper on this card, Orion with `dig self-test stop` (actor `orion.self_test_stop`, read every minute and before each draw). No reason is asked. A stopped test has no answer and does not start again.
 - Never shown before the end, here or to Orion: which run drew what, or any count. `orion_self_test_draw` holds it.
 - Runs that never draw: `orion/self_tests/never_touch.py`. A run whose feed Orion set to short or off never draws either.
 - In every run that takes part, the questions of that list are left out of the list of open lived questions, with the feed and without it.
-- If the draw fails, is slow, or Orion's stop cannot be read, the run is a usual one and is not in the test. Logs: `orion_self_test_draw_failed`, `self_test_unreadable`. No log line says what a run drew.
-- One day after the end `scripts/self_test_desk.py` works out the answer, once. The next run whose prompt may change is shown it. Where the moments of the feed also stood is counted then, from the stored prompts (`orion/self_tests/doors.py`).
+- If the draw fails, is slow, or Orion's stop cannot be read, the run is a usual one and is not in the test. Logs: `orion_self_test_draw_failed`, `self_test_unreadable`. No log line says what a run drew. While the switch is on, each run without a feed logs `curiosity_now_not_shown` and no reason, also when the read failed.
+- One day after the end `scripts/self_test_desk.py` works out the answer, once. Each run that a test may touch is shown it, until one of them has finished. Where the moments of the feed also stood is counted then, from the stored prompts (`orion/self_tests/doors.py`).
 
 Routes: `GET /api/self-tests`, `POST /api/self-tests/{test_id}/yes`, `POST /api/self-tests/{test_id}/stop` (`scripts/self_test_routes.py`; page: `static/js/self-tests.js`). They refuse callers from the Docker network: a yes is Juniper's. Design: `docs/superpowers/specs/2026-12-30-orion-runs-experiments-on-their-own-mind-design.md`. Browser test: `tests/test_self_tests_panel_browser_smoke.py`.
 

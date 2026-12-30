@@ -155,7 +155,8 @@ EXPERIMENTS: tuple[Experiment, ...] = (
         "Which run went without the feed of other organs' moments (design of 2026-12-30, issue #3291; Hub draws, and "
         "only while HUB_SELF_TESTS_ENABLED is on and Juniper said yes to the test). The view shows a row once its test has ended.",
         still_known="Orion can notice inside a run that a section is not there, and a run that was shown no feed leaves no record of one. "
-        "What is hidden is that a draw did it. Do not call Orion blind inside the run.",
+        "Hub's log says of each such run that it was not shown, and not why. orion-durable-runs logs each request for a feed, so a run "
+        "with no line there was not asked for. What is hidden is that a draw did it. Do not call Orion blind inside the run.",
     ),
     Experiment(
         "exploration_mode",

@@ -54,7 +54,7 @@ def test_a_stop_is_one_act_that_hub_looks_for():
     act = sent[0].act
     assert (act.actor, act.verb, act.object_ref) == (ACTOR, "regulate", "self_test:feed-1") and len(sent) == 2 and entry["act_id"] == act.act_id
     assert f"a.actor = '{ACTOR}'" in STOPPED_BY_ORION_SQL and "'self_test:' || t.test_id" in STOPPED_BY_ORION_SQL
-    assert "every run is a usual one" in lines[0]
+    assert "No later run goes without the feed" in lines[0] and "already drew" in lines[1]      # a prompt is fixed when a run is sent
 
 
 def test_a_stop_works_without_the_tables_and_is_never_claimed_when_it_did_not_leave():

@@ -174,6 +174,8 @@ from orion.curiosity.focus import (
     fail_focus,
     LostRun,
     free_unregistered,
+    is_door_focus,
+    is_letter_verify_focus,
     is_prime_focus,
     read_disposition,
     read_for_runs as read_focus_for_runs,
@@ -320,8 +322,8 @@ from orion.curiosity.self_inquiry_prompt import (
     build_self_inquiry_prompt,
     build_self_naming_prompt,
 )
-from orion.curiosity.shown import MORE as SHOWN_MORE, NORMAL as SHOWN_NORMAL, OFF as SHOWN_OFF, RunShown, shown_view, untouched_question
-from orion.self_tests.never_touch import QUESTIONS as NEVER_TOUCHED, RunFacts
+from orion.curiosity.shown import MORE as SHOWN_MORE, NORMAL as SHOWN_NORMAL, OFF as SHOWN_OFF, RunShown, shown_view
+from orion.self_tests.never_touch import QUESTIONS as NEVER_TOUCHED, RunFacts, reason as never_touch_reason
 from orion.self_tests.store import USUAL as USUAL_RUN, Draw
 from orion.curiosity.self_question_pool import (
     SELECT_ALL_SQL,
@@ -1504,6 +1506,7 @@ class CuriosityInvestigation:
                                  pool_provider=pool_provider)
         self._shown_desk = shown_desk
         self._self_test_desk = self_test_desk
+        self._now_reader.hide_why = self_test_desk is not None
         self.orion_day_corrections_enabled = bool(orion_day_corrections_enabled)
         self.focus_enabled = bool(focus_enabled)
         self.ask_juniper_enabled = bool(ask_juniper_enabled)
@@ -2033,21 +2036,27 @@ class CuriosityInvestigation:
     # Orion's tests on their own mind (scripts/self_test_desk.py). None: no run is in a test.
     _self_test_desk: Optional[Any] = None
 
-    async def _draw_self_test(self, run_id: str, shown: Optional[RunShown], *, pinned: bool = False, **facts: Any) -> Draw:
-        """Whether this run is in a test, and goes without the feed. The usual run when it may not be touched, or on any failure.
-        A run whose feed Orion set, or whose choices could not be read, never draws. Neither does one with the feed switched off in Hub."""
-        reader = self._now_reader
-        if self._self_test_desk is None or reader is None or not reader.enabled:
-            return USUAL_RUN
+    def _self_test_facts(self, run_id: str, shown: Optional[RunShown], **facts: Any) -> Optional[RunFacts]:
+        """What the rules of orion/self_tests/never_touch.py need to know of this run. None: no test can be on."""
+        if self._self_test_desk is None:
+            return None
+        # Orion set the feed for this run, or whether they did could not be read.
         feed_set = self._shown_desk is not None and (
             run_id in self._shown_desk.unread or (shown is not None and shown.level("now") != SHOWN_NORMAL))
-        # No log line: Orion can read the logs, and which run drew what is hidden until the test has ended.
-        return await self._self_test_desk.draw(
-            run_id, RunFacts(urgent=False, naming=False, feed_set=feed_set, **facts), pinned=pinned)
+        return RunFacts(urgent=False, naming=False, feed_set=feed_set, **facts)
 
-    async def _read_self_test_answer(self, run_id: str, question_id: Optional[str] = None) -> list[str]:
-        """The answer to a test, for the first run after it. [] otherwise, and in a run whose prompt never changes."""
-        if self._self_test_desk is None or untouched_question(question_id):
+    async def _draw_self_test(self, run_id: str, facts: Optional[RunFacts], *, pinned: bool = False) -> Draw:
+        """Whether this run is in a test, and goes without the feed. The usual run when it may not be touched, on any failure, and
+        when the feed is switched off in Hub."""
+        reader = self._now_reader
+        if facts is None or reader is None or not reader.enabled:
+            return USUAL_RUN
+        # No log line: Orion can read the logs, and which run drew what is hidden until the test has ended.
+        return await self._self_test_desk.draw(run_id, facts, pinned=pinned)
+
+    async def _read_self_test_answer(self, run_id: str, facts: Optional[RunFacts]) -> list[str]:
+        """The answer to a test that has ended, until one run finished with it. [] in a run that no test may touch."""
+        if facts is None or never_touch_reason(facts):
             return []
         return await self._self_test_desk.tell(run_id)
 
@@ -2100,11 +2109,14 @@ class CuriosityInvestigation:
             return shown
         return shown.fell_back("now")
 
-    async def _read_now(self, run_id: str, shown: Optional[RunShown] = None):
+    async def _read_now(self, run_id: str, shown: Optional[RunShown] = None, *, lost: bool = False):
         """Orion's now for this run's kickoff, or None. Never raises, bounded by the reader's timeout.
-        Not asked for at all when Orion set the feed to off, so nothing is stored as shown."""
+        Not asked for at all when Orion set the feed to off, or when this run drew to go without it (``lost``), so nothing is stored as shown."""
         reader = self._now_reader
         if reader is None or (shown is not None and shown.level("now") == SHOWN_OFF):
+            return None
+        if lost:
+            reader.log_not_shown(run_id, "")
             return None
         limit = shown.limit("now", "items") if shown is not None else None
         try:
@@ -2113,7 +2125,7 @@ class CuriosityInvestigation:
             return await asyncio.wait_for(reader.read_for_kickoff(run_id, **({"limit": limit} if limit else {})),
                                           timeout=2 * reader.timeout_sec + 1.0)
         except Exception as exc:  # noqa: BLE001
-            logger.info("curiosity_now_unavailable run=%s err=%s", run_id, f"{type(exc).__name__}: {exc}"[:200])
+            reader.log_not_shown(run_id, "err=" + f"{type(exc).__name__}: {exc}"[:200])
             return None
 
     def _schedule_now_cites(self, run_id: str, source_tag: str, text: Optional[str]) -> None:
@@ -3743,10 +3755,14 @@ class CuriosityInvestigation:
         # First what Orion set for these runs: the today line counts the runs the prompt lists, so it reads the same view.
         shown = await self._read_more(await self._read_shown(run_id), view=view)
         view_shown = shown_view(view, shown)
-        self_test = await self._draw_self_test(
+        self_test_facts = self._self_test_facts(
             run_id, shown, kind=LINE_INVESTIGATE, question_id="", family="", forced=operator_forced,
             from_juniper=focus is not None and focus.origin == ORIGIN_JUNIPER,
-            carried_over=carried is not None or (focus is not None and is_prime_focus(focus)),
+            carried_over=carried is not None or (focus is not None and any(
+                handed(focus) for handed in (is_prime_focus, is_door_focus, is_letter_verify_focus))),
+        )
+        self_test = await self._draw_self_test(
+            run_id, self_test_facts,
             pinned=not view.is_unavailable and any(q.question_id in NEVER_TOUCHED for q in open_lived_questions),
         )
         if self_test.takes_part:
@@ -3754,7 +3770,7 @@ class CuriosityInvestigation:
             open_lived_questions = [q for q in lived_ranked if q.question_id not in NEVER_TOUCHED][:LIVED_OPEN_QUESTIONS_CAP]
         today_fact, personality_cue, now_read = await asyncio.gather(
             self._read_today_fact(view_shown, now), self._read_personality_cue(now),
-            asyncio.sleep(0) if self_test.lost else self._read_now(run_id, shown),     # not asked for: its moments stay unread
+            self._read_now(run_id, shown, lost=self_test.lost),
         )
         shown = self._shown_after_now(shown, now_read)
         prompt = build_kickoff_prompt(
@@ -3789,7 +3805,7 @@ class CuriosityInvestigation:
             prior_finding_bets=await self._read_prior_finding_bets(view),
             readable_tables=await self._read_readable_tables(),
             shown=shown,
-            self_test_answer=await self._read_self_test_answer(run_id),
+            self_test_answer=await self._read_self_test_answer(run_id, self_test_facts),
         )
         self._record_shown(run_id, LINE_INVESTIGATE, shown)
         logger.info("curiosity_personality_cue run=%s %s", run_id, cue_status(personality_cue))
@@ -5794,11 +5810,12 @@ class CuriosityInvestigation:
         # After the decision row, which carries the shown_id (integration patch 3). Started now, awaited
         # just before the prompt, so it overlaps the reads below instead of adding its wait.
         shown = await self._read_shown(run_id, question_id=picked.question_id)
-        self_test = await self._draw_self_test(
+        self_test_facts = self._self_test_facts(
             run_id, shown, kind=LINE_SELF_INQUIRY, question_id=picked.question_id, family=picked.family, forced=forced,
             from_juniper="juniper" in (picked.minted_by, picked.words_by), carried_over=False,
         )
-        now_task = asyncio.create_task(asyncio.sleep(0) if self_test.lost else self._read_now(run_id, shown))
+        self_test = await self._draw_self_test(run_id, self_test_facts)
+        now_task = asyncio.create_task(self._read_now(run_id, shown, lost=self_test.lost))
 
         logger.info(
             "curiosity_self_inquiry_starting run=%s definitions=%s self_priors=%s/%s "
@@ -5851,7 +5868,7 @@ class CuriosityInvestigation:
             showing_readout=showing_readout,
             current_gists=await self._read_current_gists_for_prompt(run_id),
             shown=shown,
-            self_test_answer=await self._read_self_test_answer(run_id, picked.question_id),
+            self_test_answer=await self._read_self_test_answer(run_id, self_test_facts),
         )
         self._record_shown(run_id, LINE_SELF_INQUIRY, shown)
         # The run id the previous-definition section actually rendered.

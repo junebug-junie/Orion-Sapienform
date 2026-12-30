@@ -215,6 +215,7 @@ def test_moments_are_looked_for_in_both_groups_and_a_missing_section_is_counted(
         known = sum(lost[:tail])
         assert (a["prompts_read"], a["moments_known"], a["moments_elsewhere"], a["in_situation"]) == (6, known, known, known)
         assert b["prompts_read"] == b["moments_known"] == b["moments_elsewhere"] and a["in_prime"] == 0
+        assert a["had_the_feed"] == 0 and b["had_the_feed"] == b["prompts_read"] and not any("all the same" in w for w in answer["words"])
         assert (a["says_missing"], a["outputs_read"], b["says_missing"], a["lived_answers"], a["self_inquiry_runs"]) == (6, 6, 0, 6, 6)
         rows = await pool.fetch("SELECT lost, says_missing, elsewhere FROM orion_self_test_draw")
         assert all(r["says_missing"] == r["lost"] and r["elsewhere"] for r in rows)
@@ -229,12 +230,14 @@ def test_the_answer_comes_without_the_prompts_and_is_told_to_one_run():
         assert await draw(pool, "r0", PLAIN, now=T0) is False and await pool.fetchval("SELECT count(*) FROM orion_self_test_draw") == 0
         assert await store.say_yes(pool, "feed-1") and not await store.say_yes(pool, "feed-1")
         await draw(pool, "r0", PLAIN, now=T0)
-        assert await store.tell_answer(pool, "early") == ("", [])
+        assert await store.tell_answer(pool) == ("", [])
         await pool.execute("DROP TABLE cockpit_turn_sighting")
         answer = await store.answer_test(pool, "feed-1", nobody, now=T0 + timedelta(weeks=9))
         assert answer["verdict"] == "could_not_tell" and answer["beside"]["usual"]["prompts_read"] == 0
-        assert await store.tell_answer(pool, "n1") == ("feed-1", answer["words"]) == await store.tell_answer(pool, "n1")
-        assert await store.tell_answer(pool, "n2") == ("", [])
+        assert await store.tell_answer(pool) == ("feed-1", answer["words"]) == await store.tell_answer(pool)     # building a prompt uses nothing up
+        await store.note_told(pool, "feed-1", "n1")
+        await store.note_told(pool, "feed-1", "n2")
+        assert await store.tell_answer(pool) == ("", []) and await pool.fetchval("SELECT told_run FROM orion_self_test") == "n1"
         await store.add_first_test(pool)      # it does not come back
         assert await pool.fetchval("SELECT count(*) FROM orion_self_test") == 1
     run(body)
@@ -309,6 +312,41 @@ def test_a_run_never_waits_long_for_its_draw(monkeypatch):
         for i in range(8):
             await draw(pool, f"r{i}", PLAIN, now=T0)
         assert await pool.fetchval("SELECT count(*) FROM orion_self_test_draw") == 8
+    run(body)
+
+
+def test_a_slow_end_of_a_stored_draw_does_not_turn_it_into_a_usual_run(monkeypatch):
+    """The record held, and the run was told it is a usual one: it had the feed and was graded as without it (review of 2026-12-30)."""
+    monkeypatch.setattr(store, "WAIT_SEC", 0.3)
+
+    async def body(pool):
+        await open_test(pool)
+
+        class Slow:
+            acquire = staticmethod(pool.acquire)
+
+            @staticmethod
+            async def release(conn, *, timeout=None):
+                await pool.release(conn)
+                await asyncio.sleep(0.4)
+                raise RuntimeError("made up")
+
+        got = [await store.draw_start(Slow, f"r{i}", PLAIN, now=T0) for i in range(8)]
+        stored = {r["run_id"]: r["lost"] for r in await pool.fetch("SELECT run_id, lost FROM orion_self_test_draw")}
+        assert all(g.takes_part for g in got) and [g.lost for g in got] == [stored[f"r{i}"] for i in range(8)]
+    run(body)
+
+
+def test_a_run_that_drew_to_go_without_and_had_the_feed_is_said():
+    async def body(pool):
+        await open_test(pool)
+        for i in range(8):
+            await draw(pool, f"r{i}", PLAIN, now=T0)
+            await store.note_turn(pool, f"r{i}", f"turn{i}")
+            await pool.execute("INSERT INTO cockpit_turn_sighting VALUES ($1, 1, 'motor_boot', $2::jsonb)", f"turn{i}",
+                               json.dumps({"prompt": _prompt([("dream:1", T0, "made up")])}))
+        answer = await store.answer_test(pool, "t", nobody, now=T0 + timedelta(weeks=9))
+        assert "2 of 2 runs that drew to go without the feed had it all the same. They count as they drew." in answer["words"]
     run(body)
 
 

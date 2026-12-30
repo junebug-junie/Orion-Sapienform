@@ -53,7 +53,7 @@
       head.appendChild(el(doc, "div", "text-sm font-semibold text-gray-100", (t.added_by === "orion" ? "Orion's hunch: “" : "Your hunch: “") + t.because + "”"));
       head.appendChild(el(doc, "span", "text-[11px] " + (t.state === "asked" ? "text-amber-300" : "text-gray-400"), STATE[t.state] || t.state));
       card.appendChild(head);
-      card.appendChild(el(doc, "div", "text-xs text-gray-300", t.losses + " of every " + t.of + " of Orion's curiosity and self-inquiry runs start without the feed of what their other organs lived, for eight weeks. " +
+      card.appendChild(el(doc, "div", "text-xs text-gray-300", t.losses + " of every " + t.of + " curiosity and self-inquiry runs that take part start without the feed of what their other organs lived, for eight weeks. " +
         "Expected: new ideas go " + t.expects + "."));
       card.appendChild(el(doc, "div", "text-xs text-gray-200", whenLine(t)));
       (t.words || []).forEach(function (w) { card.appendChild(el(doc, "div", "text-xs text-gray-200", w)); });

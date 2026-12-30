@@ -610,7 +610,7 @@
         {
           "id": "dig-self-test",
           "title": "Tests on your own mind",
-          "description": "Orion reads the tests on their own mind: what some of their runs go without, the dates, and the answer. Which run drew what is hidden until a test has ended. Orion can stop a test at any time, without a reason. A test starts only after Juniper's yes on Hub's \"Tests on Orion's mind\" card, and only while Hub's switch is on.",
+          "description": "Orion reads the tests on their own mind: what some of their runs go without, the dates, and the answer. Which run drew what is hidden until a test has ended. Orion can stop a test at any time, without a reason. It starts only after Juniper's yes on Hub's card, and only while Hub's switch is on.",
           "message": "Is there a test running on your own mind? What is it asking, and are you all right with it going on?",
           "hint": "(dig: `python -P -m orion.dig self-test` / `self-test <test>` / `self-test stop`)",
           "keywords": ["test", "experiment", "mind", "feed", "stop", "answer"],

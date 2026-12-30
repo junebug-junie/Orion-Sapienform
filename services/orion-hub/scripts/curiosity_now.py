@@ -67,6 +67,9 @@ class CuriosityNow:
         self.root = str(durable_runs_url or "").strip().rstrip("/")
         self._pool_provider = pool_provider
         self.timeout_sec = float(timeout_sec)
+        # A test on Orion's own mind can be on (scripts/self_test_desk.py). Then a run without the feed logs one and the same line, whatever the
+        # reason: Orion can read the logs, and that a draw did it is hidden until the test has ended.
+        self.hide_why = False
         self._client_factory = client_factory or (lambda: httpx.AsyncClient(timeout=self.timeout_sec))
         # run_id -> (shown_id, shown event ids) for turns in this process (the decision row is the durable copy).
         self._shown: dict[str, tuple[str, list[str]]] = {}
@@ -111,6 +114,13 @@ class CuriosityNow:
                 ids = []
         return str(row["shown_id"]), [str(i) for i in ids] if isinstance(ids, list) else []
 
+    def log_not_shown(self, run_id: str, why: str) -> None:
+        """This run goes without the feed. ``why`` is written only while no test can be on."""
+        if self.hide_why:
+            logger.info("curiosity_now_not_shown run=%s", run_id)
+        else:
+            logger.info("curiosity_now_unavailable run=%s %s", run_id, why)
+
     # --- the two calls -------------------------------------------------------------------------------
 
     async def read_for_kickoff(self, run_id: str, *, limit: Optional[int] = None) -> Optional[TemporalNowV1]:
@@ -128,11 +138,11 @@ class CuriosityNow:
                 resp = await client.get(f"{self.root}{NOW_ROUTE}", params=params)
             body = resp.json() if resp.status_code == 200 else None
         except Exception as exc:  # noqa: BLE001
-            logger.info("curiosity_now_unavailable run=%s err=%s", run_id, f"{type(exc).__name__}: {exc}"[:200])
+            self.log_not_shown(run_id, "err=" + f"{type(exc).__name__}: {exc}"[:200])
             return None
         now = parse_now(body)
         if now is None:
-            logger.info("curiosity_now_unavailable run=%s status=%s", run_id, getattr(resp, "status_code", None))
+            self.log_not_shown(run_id, f"status={getattr(resp, 'status_code', None)}")
             return None
         persisted = await self._remember(run_id, now.shown_id, [i.event_id for i in now.items])
         logger.info("curiosity_now_read run=%s shown_id=%s items=%d candidates=%d since=%s persisted=%s",

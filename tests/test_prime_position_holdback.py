@@ -38,10 +38,10 @@ def test_before_both_groups_are_full_no_number_is_given_per_group():
     assert m.readout([], now=T0)["status"] == "KEEP_GOING"
 
 
-def test_a_comparison_that_starves_counts_as_no_difference():
+def test_a_comparison_that_starves_is_no_answer_and_not_a_no():
     slow = rows(0.2, 0.9, hours=24.0)  # both groups would fill, but only after two years
     late = m.readout(slow, now=T0 + timedelta(days=m.MAX_DAYS + 1))
-    assert late["status"] == "TOO_FEW_IN_TIME" and late["verdict"] == m.COMES_OUT and late["choices"] == m.MAX_DAYS + 1
+    assert late["status"] == "TOO_FEW_IN_TIME" and late["verdict"] == m.NO_ANSWER and late["choices"] == m.MAX_DAYS + 1
 
 
 def test_the_plan_is_in_the_file_and_nobody_can_pass_another(capsys):

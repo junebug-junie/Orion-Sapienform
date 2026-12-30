@@ -11,8 +11,9 @@ FIXED BEFORE ANY DATA. There is no option to change these; changing one after th
 - Size: PER_GROUP thoughts with a stored choice in each group. The held-back group fills last, so that is about 750 choices in all, a
   month at the 24 a day of 2026-12.
 - Stop: at the thought that fills the second group. Later thoughts are not read, so asking again gives the same answer.
-- Time: MAX_DAYS after the first thought. A comparison that is still too small then counts as no difference shown.
-- One question: did Prime pick a concern, or decline them all? Fisher's exact test, two-sided, at ALPHA.
+- Time: MAX_DAYS after the first thought. Still too small then is no answer, and not "no difference": Juniper decides if the section stays.
+- One question: did Prime pick a concern, or decline them all? Fisher's exact test, two-sided, at ALPHA. Only thoughts with two or more
+  concerns on the table count: with one, a "none" is stored and a pick is not (orion/prime/choice.py), so it can not be compared.
 
 It answers "does it change anything", never "is it better". WHAT IT CAN MISS: with these sizes and today's half of thoughts that decline,
 a real gap of 10 points is found about half the time, 15 points 9 times in 10 (simulated 2026-12-30). A shown thought also leaves its mark
@@ -57,14 +58,23 @@ MAX_DAYS = 90
 HOLDBACK = 0.2  # app/prime_positions.py; a test holds them equal
 GROUPS = ("shown", "held_back")
 COMES_OUT = "no difference shown: the section comes out of Prime again"
+NO_ANSWER = "too few thoughts in time: no answer, Juniper decides if the section stays"
+# NULL: no choice that can be compared.
+DECLINED = "CASE WHEN jsonb_array_length(c.alternatives) >= 2 OR NOT c.declined_all THEN c.declined_all END AS declined_all"
 
-SQL = """
-SELECT a.thought_id, a.drawn_at, a.arm, c.declined_all, p.arm AS picture
+SQL = f"""
+SELECT a.thought_id, a.drawn_at, a.arm, {DECLINED}, p.arm AS picture
 FROM prime_position_arm a
 JOIN prime_thought_attention t ON t.thought_id = a.thought_id AND %(header)s = ANY(t.prime_reads)
 LEFT JOIN personality_choice c ON c.choice_id = 'prime:' || a.thought_id AND c.lane = 'prime'
 LEFT JOIN prime_picture_arm p ON p.thought_id = a.thought_id
 ORDER BY a.drawn_at, a.thought_id
+"""
+PROGRESS_SQL = f"""
+SELECT coalesce(json_agg(r), '[]') FROM (
+  SELECT t.thought_id, t.thought_at, {DECLINED}
+  FROM prime_thought_attention t LEFT JOIN personality_choice c ON c.choice_id = 'prime:' || t.thought_id AND c.lane = 'prime'
+  WHERE '{POSITIONS_HEADER}' = ANY(t.prime_reads)) r
 """
 
 
@@ -88,7 +98,7 @@ def readout(rows: Sequence[Mapping[str, Any]], *, now: datetime, per_group: int 
         late = bool(rows) and now > rows[0]["drawn_at"] + timedelta(days=MAX_DAYS)
         # No number per group: read twice, it would give the group of the thought between.
         return {"status": "TOO_FEW_IN_TIME" if late else "KEEP_GOING", "choices": sum(r["declined_all"] is not None for r in used),
-                "per_group": per_group, "verdict": COMES_OUT if late else "no result before both groups are full"}
+                "per_group": per_group, "verdict": NO_ANSWER if late else "no result before both groups are full"}
     got = sibling.summarize(used, per_group=per_group)
 
     def picture_share(group: str) -> Optional[float]:
@@ -118,7 +128,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.check_login:
         return sibling.check_login("prime_position_arm")
     if args.progress:
-        rows = json.loads(sibling.check_self_now_gate._read(sibling.PROGRESS_SQL.format(header=POSITIONS_HEADER)) or "[]")
+        rows = json.loads(sibling.check_self_now_gate._read(PROGRESS_SQL) or "[]")
         print(json.dumps(progress(rows), indent=2))
         return 0
     dsn = (args.dsn or os.environ.get("POSTGRES_URI") or "").strip()

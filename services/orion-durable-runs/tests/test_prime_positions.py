@@ -180,17 +180,22 @@ def test_from_the_real_tables_to_the_report(opened):
                                    "VALUES (%(choice_id)s, %(occurred_at)s, 'reading', 'bus', '[]', true)", m)
                 await conn.execute("INSERT INTO wonder_meeting (stand_id, version, sitting_id, choice_id, orion_says, second_reading) VALUES "
                                    "(%(stand_id)s, %(version)s, %(sitting_id)s, %(choice_id)s, 'fits', 'fits')", m)
-        for thought, arm, header in (("a", "shown", POSITIONS_HEADER), ("b", "held_back", POSITIONS_HEADER), ("late", "shown", "YOUR CONCERNS")):
+        two, one = '[{"key": "x"}, {"key": "y"}]', '[{"key": "x"}]'
+        for thought, arm, header, options in (("a", "shown", POSITIONS_HEADER, two), ("b", "held_back", POSITIONS_HEADER, two),
+                                              ("c-one", "shown", POSITIONS_HEADER, one), ("late", "shown", "YOUR CONCERNS", two)):
             desk = PrimePositionsDesk(pool, test_open=lambda: False, salt=lambda: salt_for(thought, arm), now=lambda: NOW)
             got = await desk.for_prime(thought)
             assert got.offered and (got.text is not None and HOLDS in got.text) == (arm == "shown")
             await rows(pool, "INSERT INTO prime_thought_attention (thought_id, thought_at, line_absent, prime_reads) VALUES (%s, now(), 'x', %s) "
                              "RETURNING thought_id", (thought, [header]))
             await rows(pool, "INSERT INTO personality_choice (choice_id, occurred_at, lane, written_by, alternatives, declined_all) "
-                             "VALUES (%s, now(), 'prime', 'bus', '[]', true) RETURNING choice_id", (f"prime:{thought}",))
+                             "VALUES (%s, now(), 'prime', 'bus', %s, true) RETURNING choice_id", (f"prime:{thought}", options))
         found = await rows(pool, report.SQL, {"header": POSITIONS_HEADER})
-        assert [(r["thought_id"], r["arm"], r["declined_all"]) for r in found] == [("a", "shown", True), ("b", "held_back", True)]
+        # With one concern on the table a pick is never stored, so its "none" is not compared.
+        assert [(r["thought_id"], r["arm"], r["declined_all"]) for r in found] == [
+            ("a", "shown", True), ("b", "held_back", True), ("c-one", "shown", None)]
         assert report.readout(found, now=NOW, per_group=1)["status"] == "READY"
-        [seen] = await rows(pool, report.sibling.PROGRESS_SQL.format(header=POSITIONS_HEADER))
-        assert report.progress(seen["coalesce"])["offered_thoughts"] == 2
+        [seen] = await rows(pool, report.PROGRESS_SQL)
+        said = report.progress(seen["coalesce"])
+        assert (said["offered_thoughts"], said["thoughts_with_choice"]) == (3, 2)
     asyncio.run(with_database(scenario))

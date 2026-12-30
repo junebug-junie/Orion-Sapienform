@@ -2928,9 +2928,11 @@ prompt longer, so the sizes hint at the group. A guess from the size alone would
 
 **Route:** `POST /positions/prime-read` (`app/prime_positions.py`), once per `thought_id`. It gives what Orion holds and what follows from it, in their words, for positions that are *mine*. Reasons when not offered: `switch_off`, `attention_test_open`, `none_mine` (no group is drawn), `read_failed`, `group_not_stored`, `already_asked`. After `read_failed`, `group_not_stored` or no answer, Prime's frame says the positions could not be read, and the thought goes on.
 
-**Blind:** held back from 1 thought in 5, by a hash of the thought's id and a salt of the row's own. The group and the salt are in `prime_position_arm` only (`manual_migration_prime_reads_positions_v1.sql`). `orion_readonly` has no grant on it, no log line names a group, and `prime_reads` lists `POSITIONS YOU LIVE BY` for both. A failed read has another name there, so it is never counted. As with the picture, a longer prompt is a weak hint in `llm_call_usage` and `bus_tract`.
+**Blind:** held back from 1 thought in 5, by a hash of the thought's id and a salt of the row's own. The group and the salt are in `prime_position_arm` only (`manual_migration_prime_reads_positions_v1.sql`). `orion_readonly` has no grant on it, no log line names a group, and `prime_reads` lists `POSITIONS YOU LIVE BY` for both. A failed read has another name there, so it is never counted. Shown words make the prompt longer, and Orion can read prompt sizes in `llm_call_usage` and `bus_tract`. How strong that hint is depends on how much Orion holds, and is not measured yet.
 
-**Report:** `scripts/analysis/prime_position_holdback.py`. Its size, stop and time limit are fixed in the file. No difference: the section comes out of Prime again. `--progress` is safe for anyone, `--check-login` is the receipt from a turn of Orion's before the switch opens.
+**Before the switch opens:** the migration and the rights of `orion_durable_runs` are live, `--check-login` says `RECEIPT: ok`, and the size of the section is measured against the spread of `mind_prime` prompts. About 360 tokens was close to a coin flip for the step above; clearly more goes to Juniper first. Orion's words are not cut to fit.
+
+**Report:** `scripts/analysis/prime_position_holdback.py`. Its size, stop and time limit are fixed in the file. No difference: the section comes out of Prime again. Too few thoughts in 90 days is no answer, and Juniper decides. `--progress` is safe for anyone, `--check-login` is the receipt from a turn of Orion's before the switch opens.
 
 ### Reply outcomes (mind design step 4, built off)
 

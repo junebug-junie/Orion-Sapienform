@@ -138,8 +138,8 @@ EXPERIMENTS: tuple[Experiment, ...] = (
         {"prime_position_arm": ("arm", "salt")},
         {},
         "Whether Prime read the positions Orion has lived by in this thought (wonders test 3, built closed). The arm is a hash of the "
-        "thought's id and the row's own salt, and Orion's login has no right to the table at all. A hint is left, as for "
-        "prime_picture_holdback: shown words make the prompt longer.",
+        "thought's id and the row's own salt, and Orion's login has no right to the table at all. A hint is left: shown "
+        "words make the prompt longer, and llm_call_usage and bus_tract show sizes. Its strength is not measured; that is owed before it opens.",
     ),
     Experiment(
         "now_shuffle",

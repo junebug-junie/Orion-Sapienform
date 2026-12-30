@@ -132,9 +132,10 @@ def test_a_finding_from_a_marked_turn_marks_its_reader_and_its_words_are_not_lis
     marks["writer"] = True
     assert outside_content_reasons([result(run(capsys, "wiki", "twice")[1])]) == ["page:twice@1"]
     assert HAPPENED not in run(capsys, "wiki")[1] and HAPPENED not in run(capsys, "wiki", "find", "question")[1]
+    assert HAPPENED not in run(capsys, "wiki", "map", "twice")[1], "a view that leaves no mark shows none of its words"
     assert wiki.check_wiki_file_mark(str(wiki_dir(world) / "twice.md")) == ("first_hand", "page:twice@1")
     marks["writer"] = False
-    assert HAPPENED in run(capsys, "wiki")[1]
+    assert HAPPENED in run(capsys, "wiki")[1] and HAPPENED in run(capsys, "wiki", "map", "twice")[1]
 
 
 def test_a_step_that_names_a_finding_shows_it_on_the_trail():

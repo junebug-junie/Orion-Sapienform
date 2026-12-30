@@ -96,6 +96,42 @@ def test_a_page_moved_by_hand_is_one_page_and_two_hand_copies_still_count_one_wr
     assert [e.dst for e in graph.edges if e.rel == "AUTHORED_WIKI"] == ["wiki:one"], "nobody knows which copy is the page"
 
 
+def writes_and_opens(home: Path) -> list[tuple[str, str, str]]:
+    return sorted((e.src, e.rel, e.dst) for e in projected(home)[0].edges)
+
+
+def test_a_page_moved_by_the_command_and_then_by_hand_is_still_found_and_so_are_its_copies(home: Path) -> None:
+    root = home / "wiki"
+    as_turn("t1", "write", "a", "A", "Words.")
+    as_turn("t2", "a")
+    as_turn("t3", "move", "a", "b")
+    (root / "c").mkdir()
+    for name in ("{}.md", "{}.v1.md"):
+        (root / name.format("b")).rename(root / "c" / name.format("x"))
+    assert writes_and_opens(home) == [("turn:t1", "AUTHORED_WIKI", "wiki:c/x"), ("wiki:c/x", "OPENED_WIKI", "turn:t2")]
+    shutil.copytree(root / "c", root / "d")
+    assert writes_and_opens(home) == [("turn:t1", "AUTHORED_WIKI", "wiki:b"), ("wiki:b", "OPENED_WIKI", "turn:t2")]
+
+
+def test_a_saved_version_left_behind_by_a_move_by_hand_is_not_a_second_page(home: Path) -> None:
+    root = home / "wiki"
+    as_turn("t1", "write", "a", "A", "Words.")
+    (root / "c").mkdir()
+    (root / "a.md").rename(root / "c" / "a.md")
+    assert writes_and_opens(home) == [("turn:t1", "AUTHORED_WIKI", "wiki:c/a")]
+
+
+def test_a_new_page_under_a_name_that_moved_away_is_its_own_page(home: Path) -> None:
+    root = home / "wiki"
+    root.mkdir()
+    (root / "b").mkdir()
+    for path, turn, day in (("b/a", "t1", "01"), ("a", "t2", "03")):
+        for tail in ("", ".v1"):
+            (root / f"{path}{tail}.md").write_text(f"wiki:a v1 turn:{turn} written:2026-12-{day}T00:00:00Z\nA\nWords.\n")
+    (root / ".moves.jsonl").write_text(json.dumps({"from": "a", "to": "b/a", "turn_id": "t1", "moved_at": "2026-12-02T00:00:00Z"}) + "\n")
+    assert writes_and_opens(home) == [("turn:t1", "AUTHORED_WIKI", "wiki:b/a"), ("turn:t2", "AUTHORED_WIKI", "wiki:a")]
+
+
 @pytest.mark.parametrize("ref, node", [(f"unlock:{UNLOCK}", f"emergence_unlock:{UNLOCK}"), (f"pursuit:{PURSUIT}", f"pursuit:{PURSUIT}")])
 def test_a_finding_is_tied_to_where_it_came_from(home: Path, ref: str, node: str) -> None:
     wiki_env = {"ORION_DIG_HOME": str(home), "ORION_DIG_NOW_ROOT": str(home.parent / "repo"), "ORION_TURN_CORRELATION_ID": "t1"}
@@ -149,6 +185,14 @@ def test_a_wiki_that_cannot_be_read_says_so_and_is_never_an_empty_one(home: Path
     assert project_scratch_wiki(graph, home / "wiki") == "scratch wiki not found"
     (home / "wiki").mkdir()
     assert project_scratch_wiki(graph, home / "wiki") is None
+    moves = home / "wiki" / ".moves.jsonl"
+    moves.touch(mode=0)
+    assert project_scratch_wiki(graph, home / "wiki") == "scratch wiki not read"
+    moves.unlink()
+    opens = home / "wiki" / ".opens.jsonl"
+    opens.symlink_to(home / "elsewhere")
+    assert project_scratch_wiki(graph, home / "wiki") == "scratch wiki not read in full"
+    opens.unlink()
     (home / "wiki" / "closed").mkdir(mode=0)
     try:
         assert project_scratch_wiki(graph, home / "wiki") == "scratch wiki not read in full"

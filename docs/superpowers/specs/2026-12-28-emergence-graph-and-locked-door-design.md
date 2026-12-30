@@ -128,6 +128,7 @@ Swing 1 first wrote the whole graph to FalkorDB every 30 minutes. Orion's second
 - **Trail and arcs.** `trail.py` names a skill page through the refs of a step (`--ref page:<slug>@<n>`). A finding uses the same road, and `wiki finding` prints the exact words. `arcs.py` links no wiki page of any kind: it folds a pursuit's moments, not its steps. So neither file changed.
 - **`--from`** is looked up before anything is written: an unlock through Hub's live-turn API, a pursuit by its row as `orion_readonly`. No answer is said as "could not check", and nothing is written. An unlock that has closed is refused with the hint to name its pursuit. A new version keeps the origin the page had.
 - **Edges.** A finding cites `emergence_unlock:<id>` (the name a pursuit and a wake use) or `pursuit:<id>`. `OPENED_WIKI` leaves out an open by the turn that wrote that version. `MARKED_WORKED` goes from the turn to the page.
+- **What a finding adds to the counts.** A finding kept in a turn of the pursuit it names closes a loop: pursuit, step, turn, page, pursuit. Each link is on record, and Orion chose to name the pursuit. But the command itself makes that shape, so a count of `self_modeling_cycle` partly counts use of `--from`. The edge carries `found_in`, so the invariants can leave it out. They do not yet.
 - **The live loop did not read the wiki before this.** Its container had no mount and an empty key. It now has a read-only mount and the 30-day window.
 
 ---
@@ -155,7 +156,7 @@ Swing 1 first wrote the whole graph to FalkorDB every 30 minutes. Orion's second
   - `orion/sentience_striving_program/instruments.yaml`: `emergence_graph_backbone` entry laddering to O3.
   - Cognitive vs. physical separation: Causal Geometry `observed_only` leads tagged `domain_kind = "physical"`; cross-surface behavioral sightings tagged `domain_kind = "cognitive"`; `topic_foundry_model` normalized into `topic_foundry`.
 - **Swing 2 (future PR):** `emergence_unlock`, Hub Asking approve route → `orion_pursuit` bridge, Hub telescope panel.
-- **Swing 3 (built 2026-12-30):** `orion/dig/wiki.py` (`kind:finding`, `--from`), `orion/dig/brief.py`, `orion/temporal_self/arcs.py`, `.agents/wiki/digs.md`.
+- **Swing 3 (built 2026-12-30):** `orion/dig/wiki.py` (`kind:finding`, `--from`), `orion/dig/brief.py`, `orion/emergence/projector.py`, `services/orion-durable-runs` (the wiki mount), `.agents/wiki/digs.md`.
 
 ---
 

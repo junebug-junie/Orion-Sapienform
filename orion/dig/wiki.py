@@ -1998,8 +1998,25 @@ def trail_records(root: Path) -> dict:
         raise WikiError("wiki folder not found")
     files, unread = _shelf_files(root)
     current = [p for p in files if _slug_from_path(root, p) is not None]
-    moves = _moves(root)
-    hand, claimed_twice = _hand_move_aliases_with_collisions(root, current)
+    moves, hand = _moves(root), _hand_move_aliases(root, current)
+    unread += (root / ".moves.jsonl").is_symlink()
+    here = {_slug_from_path(root, p) for p in current}
+    # A page moved with `wiki move` and then by hand resolves to a name that is gone. The one page that claims that name is it. Several are
+    # copies, and nobody knows which is the page: they stay one page under the old name.
+    claims: dict[str, set[str]] = {}
+    for path in current:
+        try:
+            wrote_as, _v, _turn, written, _title, _body = _parse_page_full(path.read_text(encoding="utf-8", errors="replace"))
+        except (OSError, WikiError):
+            continue
+        if (named := _resolve_slug_alias(wrote_as, _parse_utc(written), moves, hand)) not in here:
+            claims.setdefault(named, set()).add(str(_slug_from_path(root, path)))
+    found_at = {named: next(iter(slugs)) for named, slugs in claims.items() if len(slugs) == 1}
+
+    def now_named(name: str, at: str | None) -> str:
+        named = _resolve_slug_alias(name, _parse_utc(at), moves, hand)
+        return found_at.get(named, named)
+
     pages: dict[str, dict[int, dict]] = {}
     for path in sorted(files, key=lambda p: (_slug_from_path(root, p) is not None, p)):      # a saved version before the file it became
         kept = VERSION_NAME.fullmatch(path.name)
@@ -2016,23 +2033,20 @@ def trail_records(root: Path) -> dict:
         except WikiError:       # put there by hand: a page, and nobody knows whose write it was
             pages.setdefault(disk, {})
             continue
-        now_at = _resolve_slug_alias(wrote_as, _parse_utc(written), moves, hand)
-        if disk in (wrote_as, now_at):
-            slug = disk
-        elif now_at == wrote_as and wrote_as in claimed_twice:      # copies, and the page itself is gone: one write, under its own name
-            slug = wrote_as
-        else:
+        slug = disk if disk == wrote_as and disk in here else now_named(wrote_as, written)
+        if slug != disk and slug in here and disk in here:
             continue            # a copy of a page that is somewhere else
         pages.setdefault(slug, {}).setdefault(version, {
             "version": version, "turn_id": turn, "at": written, "kind": _kind(text), "from": _meta_extra(text)[0], "links": LINK_RE.findall(body)})
     for versions in pages.values():
         for row in versions.values():
-            row["links"] = [name if name in pages or name in CORE_PAGE_SLUGS else _follow_moved_slug(root, name) for name in row["links"]]
+            row["links"] = [name if name in pages or name in CORE_PAGE_SLUGS else now_named(_follow_moved_slug(root, name), None) for name in row["links"]]
 
     def log(name: str, time_key: str) -> list[dict]:
         nonlocal unread
         path, rows = root / name, []
         if path.is_symlink():
+            unread += 1
             return rows
         try:
             lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
@@ -2046,7 +2060,7 @@ def trail_records(root: Path) -> dict:
                 row = json.loads(line)
                 turn, at = row["turn_id"], row[time_key]
                 if isinstance(turn, str) and turn.strip():
-                    rows.append({"slug": _resolve_slug_alias(str(row["slug"]), _parse_utc(at), moves, hand), "version": int(row["version"]),
+                    rows.append({"slug": now_named(str(row["slug"]), at), "version": int(row["version"]),
                                  "turn_id": turn.strip(), "at": at})
             except (ValueError, KeyError, TypeError):
                 continue
@@ -2379,7 +2393,9 @@ def _run_map(args: list[str], environ: dict | None = None, marks: Optional[Marks
         info = pages[slug]
         back = _backlinks(root, slug)
         my_refs = [t["ref"] for t in ties if t["slug"] == slug]
-        lines = [f"Map around [[{slug}]] ({info['kind']}): {info['title']}"]
+        # This view leaves no mark on the turn, so it shows the words of a skill, way or finding only when its turn is known to be clean.
+        title = WORDS_WITHHELD if info["kind"] in FIRST_HAND_KINDS and slug not in clean else info["title"]
+        lines = [f"Map around [[{slug}]] ({info['kind']}): {title}"]
         if my_refs:
             lines.append("  about: " + ", ".join(my_refs))
         lines.append("  links: " + (", ".join(info["links"]) or "none"))

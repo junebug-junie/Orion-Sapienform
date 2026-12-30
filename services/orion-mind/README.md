@@ -458,6 +458,18 @@ Rules: `orion/prime/pursuits.py`. Loop side: `app/prime_pursuit_side.py`. Design
   thought waits up to 20 s. Stored, refused and unknown are three answers, and unknown is never told as a stop. orion-durable-runs files the act.
 - **It does not ask the act gate,** and the section has no switch of its own. `ORION_PURSUIT_ENABLED=false` on orion-durable-runs stops turns from starting; the section stays.
 
+### Prime can take up a want nothing offered (2026-12-30)
+
+`PRIME_WANTS_MENU_ENABLED` (default `false`, `true` in `.env_example`). Rules: `orion/prime/wants_menu.py`. Loop side: `app/prime_wants_side.py`. Design: the
+amendment of 2026-12-30 in `docs/superpowers/specs/2026-12-25-orion-pursuit-design.md`. It needs `PRIME_INTENTION_TAKE_ON_ENABLED` and `PRIME_CONCERNS_FROM_EVENT_WANTS`.
+
+- **What Prime reads.** Once a thought, `GET /wants/to-take-up` on orion-durable-runs: at most 6 open wants, held ones first, the rest drawn by a hash of the want's
+  id and the day. It is not a ranking. A want with a live pursuit, one offered in the last day, one that waits for a plan and one Prime already holds are left out.
+- **The one move**, `take_up_want` `{want_id, why}`, becomes a concern and a take-on of it in the same thought. The act gate, the one-at-a-time rule and the email
+  are the take-on's. With every slot full it is refused, and Prime is told.
+- **Prime opens no pursuit and writes no want.** The turn does, or says no. The thought's note says `took up <want_id>`.
+- **Off:** the prompt and the frame are the same to the letter, and nothing is read. Deploy orion-durable-runs before orion-mind: without its page the section says it could not be read.
+
 ### Prime's concerns from funded event wants (2026-11-04, patch 2)
 
 `PRIME_CONCERNS_FROM_EVENT_WANTS` (default true): the frame's ATTENTION section (Temporal Self arcs,

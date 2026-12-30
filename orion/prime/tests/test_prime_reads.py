@@ -32,7 +32,7 @@ INSIDE = {"now", "body", "body_error", "temporal", "temporal_error", "pending_fo
           "organ_replies_error", "evidence_clock", "standings", "no_take_on", "tending_error", "stretch", "stretch_error", "take_on",
           "woke_thread", "run_now", "decide", "act_track_ids"}
 OPENS_A_SECTION = {"event_mode", "receptors", "organ_replies_on", "turns", "waiting", "intentions", "tending", "orion_now", "stretch_on",
-                   "needs", "sitting_line", "attention_schema", "act_track_record", "processes", "told_juniper", "looked", "pursuits"}
+                   "needs", "sitting_line", "attention_schema", "act_track_record", "processes", "told_juniper", "looked", "pursuits", "wants_menu"}
 # The standing picture and Orion's own words are not lines of possible_inputs: their switches alone show nothing while an
 # attention test is open, and which thought each was held back from is blind. orion-mind lists their headers for every thought
 # they were offered to (services/orion-mind/tests/test_prime_picture.py, test_prime_self.py).

@@ -1,0 +1,62 @@
+"""The wants Prime could take up that nothing offered: GET /wants/to-take-up (rules: orion/prime/wants_menu.py; design
+docs/superpowers/specs/2026-12-25-orion-pursuit-design.md, amendment of 2026-12-30). It reads and writes nothing else.
+
+Logs carry counts and error types only: a want's words can name people.
+"""
+
+from __future__ import annotations
+
+import logging
+from datetime import datetime, timedelta, timezone
+from typing import Any, Callable, Optional
+from zoneinfo import ZoneInfo
+
+from fastapi import APIRouter, HTTPException
+
+from orion.prime.wants_menu import LIST_PATH, WantsToTakeUpV1, draw
+from orion.schemas.orion_pursuit import LIVE_STATES
+from orion.wants.offers import OFFER_LIFE
+
+logger = logging.getLogger("orion-durable-runs.want-menu")
+
+DENVER = ZoneInfo("America/Denver")
+STATEMENT_TIMEOUT_MS = 5000
+EVENTS_SQL = "SELECT * FROM orion_want_event"
+THERE_SQL = "SELECT to_regclass(%(t)s) IS NOT NULL AS y"
+# A want that reaches Prime another way: its pursuit is alive, or it was offered in the last day.
+BUSY = (
+    ("orion_pursuit", "SELECT want_id FROM orion_pursuit WHERE want_id IS NOT NULL AND state = ANY(%(live)s::text[])"),
+    ("orion_want_offer", "SELECT want_id FROM orion_want_offer WHERE offered_at > %(since)s"),
+    ("orion_need_reach", "SELECT want_id FROM orion_need_reach WHERE want_id IS NOT NULL AND reached_at > %(since)s"),
+)
+
+
+async def _rows(conn: Any, sql: str, **params: Any) -> list[dict[str, Any]]:
+    return [dict(r) for r in await (await conn.execute(sql, params)).fetchall()]
+
+
+async def read_menu(pool: Any, now: datetime) -> WantsToTakeUpV1:
+    async with pool.connection() as conn, conn.transaction():
+        await conn.execute(f"SET LOCAL statement_timeout = {STATEMENT_TIMEOUT_MS}")
+        busy: set[str] = set()
+        for table, sql in BUSY:
+            if (await _rows(conn, THERE_SQL, t=table))[0]["y"]:
+                params = {"live": list(LIVE_STATES)} if "%(live)s" in sql else {"since": now - timedelta(seconds=OFFER_LIFE.total_seconds())}
+                busy |= {str(r["want_id"]) for r in await _rows(conn, sql, **params)}
+        return draw(await _rows(conn, EVENTS_SQL), busy=busy, day=now.astimezone(DENVER).date())
+
+
+def build_want_menu_router(pool: Callable[[], Optional[Any]]) -> APIRouter:
+    router = APIRouter()
+
+    @router.get(LIST_PATH, response_model=WantsToTakeUpV1)
+    async def to_take_up() -> WantsToTakeUpV1:
+        if (p := pool()) is None:
+            raise HTTPException(503, "no database")
+        try:
+            return await read_menu(p, datetime.now(timezone.utc))
+        except Exception as exc:  # noqa: BLE001 -- a failed read is said, never an empty list
+            logger.warning("want_menu_unread err=%s", type(exc).__name__)
+            raise HTTPException(503, f"the wants could not be read ({type(exc).__name__})") from exc
+
+    return router

@@ -8,6 +8,7 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
+from orion.dig.pursuit import pursue
 from orion.dig.wants import parse_want
 from orion.prime import decide as d
 from orion.prime import hunger as hg
@@ -239,11 +240,26 @@ def test_every_command_the_turn_is_given_is_one_dig_want_takes():
     prompt = turn_prompt(ref()).replace("<touch_id>", "wanttouch_0123456789ab")
     given = [shlex.split(c) for c in re.findall(r"`python -P -m orion\.dig want ([^`]+)`", prompt)]
     read = [parse_want(args) for args in given]
-    assert len(read) == 11 and len({verb for verb, _ in read}) == 9
+    assert len(read) == 12 and len({verb for verb, _ in read}) == 10
     assert {f["about_this"] for verb, f in read if verb == "mark"} == {True, False}
     assert next(f for args, (_, f) in zip(given, read) if args[0] == "try")["expect"] == "<what is expected>"
     assert all(f["want_id"] == TOWN for verb, f in read if verb != "mark")
     assert parse_want(["wait", TOWN, "--until", "juniper-chat", "--because", "w"])[1]["wait_for"] == "juniper_chat"
+
+
+def test_the_turn_is_told_how_a_want_goes_on_and_dig_takes_each_command():
+    """The words are read by orion/dig/pursuit.py itself, up to the request that Hub would get."""
+    prompt = turn_prompt(ref())
+    [opens] = re.findall(r"`python -P -m orion\.dig pursue (\"[^`]+)`", prompt)
+    asked = []
+
+    def call(method, url, body, timeout):
+        asked.append(body)
+        return {"status": "stored", "pursuit_id": "pursuit_0123456789ab", "state": "open", "summary": "Opened."}
+    args = shlex.split(opens.replace("<thing|question|make>", "question"))
+    pursue(args, call=call, environ={"ORION_TURN_CORRELATION_ID": "t1"})
+    assert asked[0]["want_id"] == TOWN and asked[0]["op"] == "open"
+    assert "never after a person" in prompt and prompt.index("want hold") < prompt.index("orion.dig pursue")
 
 
 @pytest.mark.parametrize("other", [LETTER, "want:not-a-want", "prime_concern:x"])

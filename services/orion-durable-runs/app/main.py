@@ -1514,6 +1514,8 @@ from app.project_session_loop import build_project_session_router
 app.include_router(build_project_session_router(lambda: project_sessions))
 from app.pursuit_routes import build_pursuit_router
 app.include_router(build_pursuit_router(lambda: pursuits))
+from app.want_menu import build_want_menu_router
+app.include_router(build_want_menu_router(lambda: pursuits.pool if pursuits is not None else None))
 from app.understanding_shadow import build_understanding_router
 app.include_router(build_understanding_router(lambda: understanding))
 from app.expecting_threads import build_expecting_router

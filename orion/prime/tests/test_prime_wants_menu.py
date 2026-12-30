@@ -1,0 +1,67 @@
+"""The wants Prime could take up that nothing offered (orion/prime/wants_menu.py). Pure."""
+from __future__ import annotations
+
+from datetime import date, datetime, timedelta, timezone
+
+import pytest
+
+from orion.prime import wants_menu as wm
+from orion.prime.wants import goal_ref_of, want_id_of
+
+T = datetime(2026, 12, 30, 12, tzinfo=timezone.utc)
+DAY = date(2026, 12, 30)
+
+
+def wid(n):
+    return f"want_{n:012x}"
+
+
+def event(n, action="spoke", status="active", at=T - timedelta(days=9), **kw):
+    return {"event_id": f"e{n}-{action}", "want_id": wid(n), "action": action, "words": f"want number {n}", "status": status, "at": at, "stored_at": at,
+            "supersedes_event_id": None if action == "spoke" else f"e{n}-spoke", **kw}
+
+
+SAID = [event(n) for n in range(40)]
+
+
+def ids(listed):
+    return [w.want_id for w in listed.wants]
+
+
+def test_held_wants_come_first_and_the_rest_come_round_by_the_day():
+    events = [*SAID, event(7, "held", at=T - timedelta(days=1)), event(9, "held", at=T - timedelta(days=3))]
+    days = [wm.draw(events, busy=(), day=DAY + timedelta(days=d)) for d in range(60)]
+    assert all(ids(got)[:2] == [wid(9), wid(7)] and len(got.wants) == wm.SHOWN and got.open_wants == 40 for got in days)
+    assert wm.draw(list(reversed(events)), busy=(), day=DAY) == days[0]             # the same all day, in whatever order the rows come
+    assert {i for got in days for i in ids(got)} == {wid(n) for n in range(40)}     # none is left out for good
+
+
+def test_what_is_over_waits_or_comes_another_way_is_not_listed():
+    events = [event(1), event(2), event(2, "met", "met"), event(3), event(3, "dropped", "dropped"), event(4), event(5),
+              event(5, "held", at=T - timedelta(days=2)), event(5, "waiting", at=T - timedelta(days=1), wait_for="next_touch", supersedes_event_id="e5-held")]
+    got = wm.draw(events, busy={wid(4)}, day=DAY)
+    assert ids(got) == [wid(1)] and got.open_wants == 1
+
+
+def test_a_long_or_odd_want_stays_one_quoted_line_and_the_rest_are_counted():
+    listed = wm.draw([event(n, words="look\nat   this " + "x" * 900) for n in range(9)], busy=(), day=DAY)
+    lines = wm.frame_lines(listed.wants, listed.open_wants, T)
+    assert len(lines) == wm.SHOWN + 1 and all("\n" not in line and len(line) < 340 for line in lines)
+    assert ": > look at this" in lines[0] and lines[-1].startswith("- 3 more not shown today")
+    assert wm.frame_lines([], 0, T) is None
+
+
+def test_its_concern_has_the_form_every_offer_of_a_want_has():
+    ref = wm.offer_ref(wid(1), "thought-1")
+    assert want_id_of(ref) == wid(1) and goal_ref_of(ref) == f"want:{wid(1)}" and ref != wm.offer_ref(wid(1), "thought-2")
+    listed = wm.draw(SAID[:3], busy=(), day=DAY)
+    assert wid(1) not in [w.want_id for w in wm.without_held(listed, [ref, None, "turn:x"])]
+
+
+@pytest.mark.parametrize("move,free,says", [
+    ({"want_id": wid(1), "why": "now"}, 1, None), ({"want_id": wid(99), "why": "now"}, 1, "there is no want"), ({"want_id": 7, "why": "now"}, 1, "names no want"),
+    ({"want_id": wid(1), "why": "  "}, 1, "does not say why"), ({"want_id": wid(1), "why": "now"}, 0, "every slot")])
+def test_what_can_not_go_is_said(move, free, says):
+    known = {w.want_id: w for w in wm.draw(SAID[:3], busy=(), day=DAY).wants}
+    got = wm.problem(wm.TakeUpWantMoveV1(**move), known, free_slots=free)
+    assert got is None if says is None else says in got

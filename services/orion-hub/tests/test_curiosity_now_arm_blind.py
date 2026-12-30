@@ -19,6 +19,7 @@ import pytest
 import scripts.curiosity_now as curiosity_now_module
 from orion.curiosity import now_section as now_section_module
 from orion.curiosity.now_section import HEADER
+from orion.curiosity.shown import RunShown
 from orion.curiosity.value import ARM_REPLICA_ORDER, ARM_UNCERTAINTY_ORDER, ARM_VALUE_ORDER, ArmDraw
 from scripts.curiosity_investigation import CuriosityInvestigation
 from scripts.curiosity_now import CuriosityNow
@@ -123,6 +124,9 @@ def test_the_now_read_path_names_no_arm_view_or_propensity(module):
 
 
 def test_the_loops_now_seams_take_only_the_run_and_its_text():
-    assert set(inspect.signature(CuriosityInvestigation._read_now).parameters) == {"self", "run_id"}
+    # ``shown`` is Orion's own choice of what these runs start with (orion/curiosity/shown.py), never a drawn arm:
+    # it carries the choice, its text and the settings file, and nothing else.
+    assert set(inspect.signature(CuriosityInvestigation._read_now).parameters) == {"self", "run_id", "shown"}
+    assert set(RunShown.__dataclass_fields__) == {"levels", "section", "settings"}
     assert set(inspect.signature(CuriosityInvestigation._schedule_now_cites).parameters) == {
         "self", "run_id", "source_tag", "text"}

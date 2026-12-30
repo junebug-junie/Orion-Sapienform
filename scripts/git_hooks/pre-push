@@ -18,8 +18,9 @@
 REFS=$(cat)
 
 # A coding session's push: private names and chat words (issue #6053). The primary checkout's copy runs, so an old worktree is
-# checked too. Anything but a clean answer stops the push. Juniper's own terminal is not checked.
-if [ "$CLAUDECODE" = "1" ]; then
+# checked too. Anything but a clean answer stops the push. Juniper's own terminal is not checked: a tmux that a session started
+# passes CLAUDECODE on to her shell, so a terminal on standard error means that a person typed the push.
+if [ "$CLAUDECODE" = "1" ] && [ ! -t 2 ]; then
     GATE="$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null)/../scripts/hooks/public_text_gate.py"
     if [ -f "$GATE" ] && command -v python3 >/dev/null 2>&1; then
         printf '%s\n' "$REFS" | python3 "$GATE" --pre-push "$1" "$2" || exit 1

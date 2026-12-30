@@ -83,8 +83,8 @@ Claude Code project hooks, the host's git pre-push hook, one CI job. No service.
 ## Tests run
 
 ```text
-tests/scripts/test_public_text_gate.py + test_install_git_safety_hooks.py    50 passed
-orion/privacy/tests, test_mesh_edge_hook.py, test_no_personal_terms.py and others 664 passed (before the review fixes)
+tests/scripts/test_public_text_gate.py                                       91 passed
+that file, orion/privacy/tests, test_mesh_edge_hook.py, test_no_personal_terms.py, test_install_git_safety_hooks.py 719 passed
 orion/person_model/tests                                                    131 passed (with rapidfuzz and jellyfish added)
 orion/curiosity/replica                                                     passed
 Hub concept atlas 45, topic foundry 5, substrate adapter                    passed
@@ -94,7 +94,8 @@ Hub concept atlas 45, topic foundry 5, substrate adapter                    pass
 
 ```text
 Replay over 3,931 real posts: 8 held, slowest 4.1 s. Its script is not in the repo, because it reads private data.
-Live, against the real database: a clean post passes in 6 s, a post with a chat quote is refused in 5 s, this branch's push check passes in 5 s.
+Old and new command reading, side by side over 12,547 real commands: 92 more posts can now be read instead of refused. No post with text is let through that was held before.
+Live, against the real database (before the second review's fixes): a clean post passes in 6 s, a post with a chat quote is refused in 5 s, this branch's push check passes in 5 s.
 ```
 
 ## Docker/build/smoke checks
@@ -105,7 +106,7 @@ Not needed. No service or image changes.
 
 ## Review findings fixed
 
-A review in a subagent found eight problems. The fixes have tests. No second review was run after them.
+A review in a subagent found eight problems. A second review, of those fixes, found nine more. All are fixed and have tests.
 
 - Finding: a commit and a push in one command, a push of another branch, and some spellings of `git push` were not checked.
   - Fix: pushes are now checked by git's own pre-push hook, which knows what is sent.
@@ -124,6 +125,32 @@ A review in a subagent found eight problems. The fixes have tests. No second rev
 - Found while testing: one long post took 160 seconds, longer than the hook may run, and then it would have gone out.
   - Fix: the repo is searched once per kind of text, and not at all for a very long copy.
   - Evidence: `test_the_repo_is_searched_once_for_each_kind_of_text`; the same post now takes 12 seconds.
+
+From the second review:
+
+- Finding: a post in the same command as a GraphQL read went out unchecked.
+  - Fix: each call in a command is judged by itself.
+  - Evidence: `test_each_way_to_post_is_read`.
+- Finding: `--fill` in other spellings, and labels, milestones and new repo names, were not read.
+  - Fix: they are.
+  - Evidence: `test_text_from_commits_and_a_push_that_skips_the_check_are_held`, `test_each_way_to_post_is_read`.
+- Finding: the override covered later posts in the same command.
+  - Fix: it counts only when the command holds one post.
+  - Evidence: `test_the_override_counts_only_in_front_of_the_post`.
+- Finding: Juniper's own terminal could be checked, inside a tmux that a session started.
+  - Fix: a push typed at a terminal is left alone.
+  - Evidence: `test_a_push_typed_at_a_terminal_is_not_checked`.
+- Finding: posts with a pull request number in a variable, or a dollar sign in single quotes, were refused.
+  - Fix: only a variable in the text itself holds a post.
+  - Evidence: `test_a_variable_that_is_no_text_does_not_hold_a_post`, `test_text_from_a_variable_is_held`.
+- Finding: some typed ways to skip the push check were missed, such as `rtk git push --no-verify`.
+  - Fix: they are refused.
+  - Evidence: `test_a_push_that_skips_the_check_is_held`.
+- Finding: a commit that the remote branch already holds was judged again.
+  - Fix: it is left out.
+  - Evidence: `test_a_commit_the_remote_branch_has_is_not_judged_again`.
+- Finding: the test of git's own hook passed even when the hook handed over nothing.
+  - Fix: it now compares what the check received.
 
 ## Restart required
 

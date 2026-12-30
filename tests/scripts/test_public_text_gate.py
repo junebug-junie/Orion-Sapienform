@@ -118,6 +118,11 @@ def test_the_override_lets_one_command_out(guard):
     f"gh pr comment 5 --body-file - <<'EOF'\n{gate.OVERRIDE}=1 gh pr create\nZephrine\nEOF",
     f"{gate.OVERRIDE}=1 ls; gh pr comment 5 --body 'Zephrine'",
     f"{gate.OVERRIDE}=1 gh pr view 5; gh pr comment 5 --body 'Zephrine'",
+    f"{gate.OVERRIDE}=1 gh pr view 5 && (gh pr comment 5 --body Zephrine)",
+    f"{gate.OVERRIDE}=1 gh pr comment 4 --body ok && timeout 60 gh pr comment 5 --body Zephrine",
+    f"{gate.OVERRIDE}=1 gh pr comment 4 --body ok; if true; then gh pr comment 5 --body Zephrine; fi",
+    f"{gate.OVERRIDE}=1 gh pr comment 4 --body ok; bash -c 'gh pr comment 5 --body Zephrine'",
+    f"{gate.OVERRIDE}=1 gh pr comment 4 --body ok; curl https://api.github.com/repos/o/r/issues/5/comments -d Zephrine",
 ])
 def test_the_override_counts_only_in_front_of_the_post(guard, command):
     assert "private name" in ask(command, guard)
@@ -127,6 +132,9 @@ def test_the_override_counts_only_in_front_of_the_post(guard, command):
     'echo "--- gh state --- $(date)"',
     'grep -rn "gh pr comment" $HOME/x',
     "PR=5; gh pr ready $PR",
+    "gh pr ready $PR; ls -t $HOME",
+    "gh project item-add 1 --owner o --url $URL",
+    'echo "gh pr comment 5 --body Zephrine"',
     "gh api graphql -f query='query($n:Int!){repository{id}}' -F n=5",
     "git commit -m \"$(cat <<'EOF'\nfix: the gh shim\nEOF\n)\"",
 ])
@@ -140,14 +148,66 @@ def test_commands_that_post_no_text_are_left_alone(command):
     "gh issue create --title 'Zephrine' --body x",
     "gh pr comment 5 --body-file - <<'EOF'\nZephrine\nEOF",
     "gh api graphql -f query='mutation{a}' -f body='Zephrine'",
+    "gh api graphql -f query='query{viewer{login}}' && gh pr comment 5 --body 'Zephrine'",
+    "gh pr comment 5 --body 'Zephrine'; gh api graphql -f query='query{viewer{login}}'",
+    "gh pr comment 5 '--body' 'Zephrine'",
+    "gh label create Zephrine",
+    "gh issue edit 5 --add-label Zephrine",
+    "gh issue edit 5 --milestone Zephrine",
+    "gh repo create Zephrine",
+    "for n in 1 2; do gh pr comment $n --body 'Zephrine'; done",
+    "bash -c \"gh pr comment 5 --body 'Zephrine'\"",
 ])
 def test_each_way_to_post_is_read(guard, command):
     assert "private name" in ask(command, guard)
 
 
 def test_text_from_commits_and_a_push_that_skips_the_check_are_held(guard):
-    assert "--fill" in ask("gh pr create --draft --fill --head other", guard)
-    assert "skips the check" in ask("git push --no-verify origin work", guard)
+    for command in ("gh pr create --draft --fill --head other", "gh pr create --draft \\\n --fill", "gh pr create -df", "gh pr new --fill",
+                    "gh -R o/r pr create --fill", "gh pr create --title 'a; b' --fill-first"):
+        assert "--fill" in ask(command, guard), command
+
+
+@pytest.mark.parametrize("command", [
+    "git push --no-verify origin work", "rtk git push --no-verify", "rtk proxy git push --no-verify", "while ! git push --no-verify; do sleep 1; done",
+    "CLAUDECODE= git push", "env -u CLAUDECODE git push", "unset CLAUDECODE; git push", "export CLAUDECODE=0 && git push origin work",
+    "git config core.hooksPath /dev/null && git push", "git config --unset core.hooksPath; git push",
+])
+def test_a_push_that_skips_the_check_is_held(guard, command):
+    assert "skips the check" in ask(command, guard)
+
+
+@pytest.mark.parametrize("command", [
+    "git push -u origin work", "rtk git push", "git config core.hooksPath; git push", "echo $CLAUDECODE; git push",
+    "git commit -m 'a push with CLAUDECODE= or --no-verify is held' && git push",
+])
+def test_an_ordinary_push_is_left_to_gits_hook(command):
+    assert gate.decide({"tool_input": {"command": command}}, guard_loader=lambda: pytest.fail("loaded")) is None
+
+
+@pytest.mark.parametrize("command", [
+    "PR=5; gh pr comment $PR --body-file {f}",
+    "gh pr comment 5 --body-file {f} && echo done $(date)",
+    "gh pr comment 5 --body 'use `foo` and $HOME now'",
+    "gh api graphql -f query='mutation($id:ID!){{x(id:$id)}}' -f id=abc",
+    "gh api repos/o/r/issues/$N/comments -f body='fine'",
+    "gh pr comment $PR --body 'then run gh pr create --body-file x'",
+    "gh pr create --draft --title t --body-file {f} | tail -1",
+])
+def test_a_variable_that_is_no_text_does_not_hold_a_post(guard, tmp_path, command):
+    (tmp_path / "body.md").write_text("The test is green.")
+    assert ask(command.format(f=tmp_path / "body.md") if "{f}" in command else command.replace("{{", "{").replace("}}", "}"), guard) is None
+
+
+@pytest.mark.parametrize("command", [
+    'gh pr comment 5 --body "$B"', "gh pr comment 5 -b$B", 'gh pr comment 5 "${ARGS[@]}"', "gh pr comment 5 $ARGS", "gh label create $L",
+    'echo "$B" | gh pr comment 5 --body-file -', 'echo "$B" > /tmp/f.md; gh pr comment 5 --body-file /tmp/f.md',
+    "gh pr comment 5 --body-file - <<EOF\n$B\nEOF", "bash -c 'gh pr comment 5 --body \"$(cat f)\"'", "gh pr comment 5 --body-file $F",
+    "gh pr comment 5 --body \"it's $B, isn't it\"", "gh pr comment 5 --body $(cat f)",
+    "cat > /tmp/f.md <<EOF\n$B\nEOF\ngh pr comment 5 --body-file /tmp/f.md", "curl https://api.github.com/x -d \"$B\"",
+])
+def test_text_from_a_variable_is_held(guard, command):
+    assert "when it runs" in ask(command, guard)
 
 
 @pytest.fixture
@@ -187,6 +247,20 @@ def test_a_push_is_judged_by_what_it_sends(guard, repo):
     assert "message of commit" in said and "Zephrine" not in said
 
 
+def test_a_commit_the_remote_branch_has_is_not_judged_again(guard, repo):
+    """The clone never fetched that branch, but git tells the hook where it stands."""
+    repo("commit", "-q", "--allow-empty", "-m", f"fix: {CHAT}")
+    there = repo("rev-parse", "HEAD")
+    repo("commit", "-q", "--allow-empty", "-m", "fix: a plain message")
+
+    def push(remote_sha):
+        return gate.decide_push("origin", "https://github.invalid/o/r.git", [["refs/heads/work", repo("rev-parse", "HEAD"), "refs/heads/x", remote_sha]],
+                                guard_loader=lambda: guard, public=lambda found: set())
+
+    assert push(there) is None
+    assert "Juniper's chat" in push("0" * 40) and "Juniper's chat" in push("1" * 40)
+
+
 def test_a_push_without_a_database_is_held_and_a_delete_is_not(repo):
     def broken():
         raise MeshEdgeUnavailable("the database did not answer")
@@ -202,11 +276,29 @@ def test_gits_own_hook_runs_the_check_for_a_session_only(tmp_path, repo, monkeyp
     """The real pre-push script, in a repo whose check says no."""
     (tmp_path / "here" / "scripts" / "hooks").mkdir(parents=True)
     (tmp_path / "here" / "scripts" / "hooks" / "public_text_gate.py").write_text(
-        "import sys\nassert sys.argv[1:] == ['--pre-push', 'origin', 'u'] and sys.stdin.read().split()[0] == 'r'\nraise SystemExit(2)\n")
+        "import json, sys\nopen('got.json', 'w').write(json.dumps([sys.argv[1:], sys.stdin.read()]))\nraise SystemExit(2)\n")
     monkeypatch.setenv("CLAUDECODE", session)
     done = subprocess.run(["sh", str(ROOT / "scripts" / "git_hooks" / "pre-push"), "origin", "u"], input="r s t u\n", text=True,
                           capture_output=True, timeout=60)
     assert (done.returncode != 0) is stops
+    got = tmp_path / "here" / "got.json"
+    assert (json.loads(got.read_text()) if stops else got.exists()) == ([["--pre-push", "origin", "u"], "r s t u\n"] if stops else False)
+
+
+def test_a_push_typed_at_a_terminal_is_not_checked(tmp_path, repo, monkeypatch):
+    """A tmux that a session started hands CLAUDECODE to Juniper's own shell."""
+    pty = pytest.importorskip("pty")
+    (tmp_path / "here" / "scripts" / "hooks").mkdir(parents=True)
+    (tmp_path / "here" / "scripts" / "hooks" / "public_text_gate.py").write_text("raise SystemExit(2)\n")
+    monkeypatch.setenv("CLAUDECODE", "1")
+    ours, theirs = pty.openpty()
+    try:
+        done = subprocess.run(["sh", str(ROOT / "scripts" / "git_hooks" / "pre-push"), "origin", "u"], input="r s t u\n", text=True,
+                              stdout=subprocess.PIPE, stderr=theirs, timeout=60)
+    finally:
+        os.close(ours)
+        os.close(theirs)
+    assert done.returncode == 0
 
 
 def test_the_hook_process_lets_other_commands_through():

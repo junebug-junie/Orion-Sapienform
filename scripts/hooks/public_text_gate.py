@@ -22,7 +22,7 @@ Two ways in, both for coding sessions only:
 Held as well: text this hook cannot read before the command runs, and any post or push while the database does not answer. A
 command that is no GitHub write is never held.
 
-Not seen: a post made by a script file, a program or a GitHub MCP tool; short or reworded private text; chat words in a pushed
+Not seen: a post made by a script file, a program or a GitHub MCP tool; a repo that was told in an earlier command to skip its hooks; short or reworded private text; chat words in a pushed
 file; what Juniper types to a coding session; and words she took back with "Forget this" (only Hub can answer that, and each
 question uses up Orion's daily allowance).
 
@@ -36,7 +36,7 @@ import re
 import subprocess
 import sys
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Sequence
+from typing import Any, Callable, Dict, List, NamedTuple, Optional, Sequence
 
 ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
@@ -48,12 +48,19 @@ CHILD = "ORION_PUBLIC_TEXT_CHILD"
 HOST_DSN = "postgresql://postgres:postgres@localhost:55432/conjourney"
 # Only as a prefix of the command itself (a "cd" may stand before it): text inside a post can name the variable too.
 _OVERRIDE = re.compile(rf"\s*(?:cd\s+[^\s;&|]+\s*&&\s*)?{OVERRIDE}=1\s+gh\s")
-_SECOND_CALL = re.compile(r"(?:[;&|]|\n)\s*(?:\w+=\S*\s+)*gh\s")
-# What makes a call carry text. "gh pr ready $PR", or a printed line that names gh, carries none.
-_CARRIES = re.compile(r"(?:\bgh(?:\.real)?\b|\bcurl\b).*?\s(?:-[A-Za-z]*[bFtcnfdT]|(?:--(?:body|title|comment|notes|subject|desc|description|field|raw-field"
-                      r"|input|data|json|form|upload|fill|name|reason)[\w-]*)(?=[\s=@'\"]|$))|\bgh\s+(?:gist|release)\b", re.DOTALL)
-_FILL = re.compile(r"\bgh\s+pr\s+create\b[^\n;|]*\s(?:--fill[\w-]*|-f)(?=\s|$)")
-_GRAPHQL_READ = re.compile(r"\bgh\s+api\s+graphql\b(?!.*\bmutation\b).*\bquery=\s*['\"]?\s*(?:query\b|\{)", re.DOTALL)
+# The words of a call that carry text: the value after one of these flags goes out.
+_TEXT_FLAG = re.compile(r"-[A-Za-z]*[bFtcnfdTlm]|--(?:body|title|comment|notes|subject|desc|description|field|raw-field|input|data|json|form"
+                        r"|upload|fill|name|reason|label|add-label|milestone|project|add-project|add-topic|homepage)(?:-[\w-]+)?(?==|$)")
+# Here the plain words are the text: gh label create NAME.
+_NAMED_GROUPS = frozenset({"gist", "release", "label", "repo", "project", "variable"})
+_NAMELESS_VERBS = frozenset({"clone", "delete", "download", "sync", "set-default", "archive", "unarchive", "item-add", "link"})
+_GRAPHQL_READ = re.compile(r"\S+\s+graphql\b(?!.*\bmutation\b).*\bquery=\s*['\"]?\s*(?:query\b|\{)", re.DOTALL)
+_QUOTED = r"'[^']*'|\"(?:\\.|[^\"\\])*\""
+_CLOSED = re.compile(rf"(?:[^'\"\\]|\\.|{_QUOTED})*", re.DOTALL)             # text whose quotes all close
+_WORD = re.compile(rf"(?:[^\s'\"\\]|\\.|{_QUOTED})+", re.DOTALL)
+_AS_WRITTEN = re.compile(rf"'[^']*'|\\.|(\"(?:\\.|[^\"\\])*\")", re.DOTALL)   # what the shell leaves alone; group 1 it does not
+_PASSES_TEXT_ON = re.compile(r"\b(?:echo|printf|cat|tee)\b")
+_BEFORE_GIT = re.compile(r"\b(?:rtk(?:\s+proxy)?|while|until)\s+")
 RULE = "GitHub is public. "
 MOST_RUNS = 60     # runs of eight words looked up on origin/main for one text
 
@@ -110,6 +117,129 @@ def judge(parts: Dict[str, str], guard: Any, hashes: set[str], public: Callable[
     return None
 
 
+class Call(NamedTuple):
+    text: str        # from the word after gh, or from curl, to the end of the call
+    start: int       # where it stands in the typed command; -1 in a heredoc
+    nested: bool     # in quotes or in a heredoc: another shell may read it
+    group: str
+    verb: str
+
+
+def _live(raw: str) -> str:
+    """What the shell may still change in a text: single-quoted and escaped parts are out."""
+    return re.sub(r"\\.", "", _AS_WRITTEN.sub(lambda m: m[1] or "", raw), flags=re.DOTALL)
+
+
+def _expands(raw: str) -> bool:
+    """The shell puts something else in this text: a variable, $(...) or backticks."""
+    from orion.fcc.mesh_edge_hook import _HIDDEN_BODY
+
+    return bool(_HIDDEN_BODY.search(_live(raw)))
+
+
+def _words(call: str) -> List[tuple[str, str]]:
+    """(word as typed, word without quote marks) of a call."""
+    return [(w, re.sub(r"[\"'\\]", "", w)) for w in _WORD.findall(call)]
+
+
+def _flags(call: Call) -> bool:
+    return any(_TEXT_FLAG.match(plain) for _, plain in _words(call.text)) or not _CLOSED.fullmatch(call.text)
+
+
+def text_calls(command: str) -> List[Call]:
+    """The calls in this command that put text on GitHub. Reads, and writes that carry no text (gh pr ready 5), are left out."""
+    from orion.fcc import mesh_edge_hook as edge
+
+    stripped, bodies, _ = edge._strip_heredocs(command)
+    found: List[Call] = []
+    for text, typed in [(edge._unfold(stripped), True)] + [(edge._unfold(body), False) for body, _ in bodies]:
+        only_words = edge._literal_regions(text) if typed else []       # echo "gh pr comment", grep "gh pr comment"
+        spots = [(m.start(1), edge._call_end(text, m.start(1)), m) for m in edge._GH_CALL.finditer(text)]
+        spots += [(start, end, None) for start, end in edge._curl_to_github(text)[0]]
+        done = 0        # the end of the last call whose own words cannot run anything
+        for start, end, m in sorted(spots, key=lambda spot: spot[0]):
+            if start < done or any(a <= start <= b for a, b in only_words):
+                continue
+            nested = not typed or not _CLOSED.fullmatch(text[:start])
+            group, verb = edge._gh_words(m, text) if m else ("curl", "")
+            call = Call(text[start:end], start if typed else -1, nested, group, verb)
+            if m and (not edge.is_github_write("gh " + call.text) or group == "api" and _GRAPHQL_READ.match(call.text)):
+                continue
+            if not m and not (edge._CURL_WRITE.search(call.text) or "$" in call.text):
+                continue
+            if _flags(call) or verb in ("comment", "create", "new") or group in _NAMED_GROUPS and verb not in _NAMELESS_VERBS:
+                found.append(call)
+                if not nested and not edge._SUBSTITUTION.search(_live(call.text)):
+                    done = end
+    return found
+
+
+def _fills(call: Call) -> bool:
+    return call.group == "pr" and call.verb in ("create", "new") and any(re.match(r"--fill|-[dew]*f", plain) for _, plain in _words(call.text))
+
+
+def _built_at_run_time(command: str, calls: Sequence[Call]) -> bool:
+    """The shell makes some of the text that goes out. A pull request's number in a variable is fine: it is no text."""
+    from orion.fcc import mesh_edge_hook as edge
+
+    if not edge.hidden_body(command):
+        return False
+    if any(c.nested or "$'" in c.text or not _CLOSED.fullmatch(c.text) for c in calls):
+        return True
+    for call in calls:
+        words = _words(call.text)
+        every = call.group in _NAMED_GROUPS or not _flags(call)      # no flag in sight: a variable may hold it
+        for at, (raw, _) in enumerate(words):
+            is_text = every or _TEXT_FLAG.match(words[at][1]) or at and _TEXT_FLAG.match(words[at - 1][1])
+            if _expands(raw) and (is_text or re.search(r"\[[@*]\]", raw)):
+                return True
+    # Text that another part of the command prints into a file or a pipe, or a heredoc that the shell fills in.
+    stripped, bodies, _ = edge._strip_heredocs(command)
+    ops = list(edge._HEREDOC_OP.finditer(stripped))
+    if len(ops) != len(bodies) or any(not op.group(2) and edge._HIDDEN_BODY.search(body) for op, (body, _) in zip(ops, bodies)):
+        return True
+    text = edge._unfold(stripped)
+    return any(_PASSES_TEXT_ON.search(part) and _expands(part) and (seg["sep"] in ("|", "|&", "(") or not edge._no_output_redirect(part))
+               for seg in edge._segments(text) if not any(seg["start"] <= c.start < seg["end"] for c in calls)
+               for part in [text[seg["start"]:seg["end"]]])
+
+
+def _waived(command: str, calls: Sequence[Call]) -> bool:
+    """Juniper's override stands in front of the one call that posts."""
+    from orion.fcc.mesh_edge_hook import _strip_heredocs, _unfold
+
+    m = _OVERRIDE.match(command)
+    typed = [c for c in calls if c.start >= 0]
+    if not m or len(typed) != 1 or any(kind != "data" for _, kind in _strip_heredocs(command)[1]):
+        return False
+    return not _unfold(_strip_heredocs(command)[0])[m.end():typed[0].start].strip()
+
+
+def push_unchecked(command: str) -> bool:
+    """A push typed so that git's hook, or this check in it, does not run."""
+    from orion.fcc import mesh_edge_hook as edge
+
+    if "push" not in command:
+        return False
+    if edge.push_skips_check(command) or edge.push_skips_check(_BEFORE_GIT.sub("", command)):
+        return True
+    text = _BEFORE_GIT.sub("", edge._unfold(edge._strip_heredocs(command)[0]))
+    off = pushes = False
+    for seg in edge._segments(text):
+        parsed = edge._shell_words(text[seg["start"]:seg["end"]])
+        words = list(parsed[0]) if parsed else []
+        while words and (words[0] in edge._PREFIX_WORDS or edge._ASSIGNMENT.match(words[0]) or re.match(r"-|\d+[smhd]?$|CLAUDECODE$", words[0])):
+            off = off or words[0].startswith("CLAUDECODE") or words[0] in ("-uCLAUDECODE", "--unset=CLAUDECODE")
+            words.pop(0)
+        if words[:1] in (["unset"], ["export"]):
+            off = off or any(w.startswith("CLAUDECODE") for w in words[1:])
+        if words[:1] == ["git"]:
+            pushes = pushes or "push" in words[1:]
+            at = next((k for k, w in enumerate(words) if w.lower() == "core.hookspath"), 0)
+            off = off or "config" in words[:at] and (len(words) > at + 1 and "--get" not in words or any(w.startswith("--unset") for w in words))
+    return off and pushes
+
+
 def loaded(guard_loader: Optional[Callable[[], Any]] = None) -> Any:
     from orion.memory.mesh_edge import MeshEdgeUnavailable, load_guard
 
@@ -127,16 +257,14 @@ def decide(payload: Dict[str, Any], *, guard_loader: Optional[Callable[[], Any]]
     from orion.privacy.public_text import load_hashes
 
     command = str((payload.get("tool_input") or {}).get("command") or "")
-    if edge.push_skips_check(command):
-        return f"is a push that skips the check (--no-verify or core.hooksPath). {RULE}Push without that"
-    if not edge.is_github_write(command) or _GRAPHQL_READ.search(command) or not _CARRIES.search(command):
+    if push_unchecked(command):
+        return f"is a push that skips the check (--no-verify, core.hooksPath or CLAUDECODE). {RULE}Push without that"
+    calls = text_calls(command) if edge.is_github_write(command) else []
+    if not calls or _waived(command, calls):
         return None
-    waived = _OVERRIDE.match(command)
-    if waived and not _SECOND_CALL.search(command, waived.end()):
-        return None
-    if _FILL.search(command):
+    if any(map(_fills, calls)):
         return f"takes its text from commit messages (--fill), which this check does not see. {RULE}Use --title and --body-file"
-    if edge.hidden_body(command):
+    if _built_at_run_time(command, calls):
         return ("builds its text when it runs ($(...), backticks or a variable), so it cannot be read first. "
                 f"{RULE}Write the text to a file in one command, then pass that file with --body-file <full path> in the next")
     parts = {"the command": command}
@@ -154,6 +282,11 @@ def decide(payload: Dict[str, Any], *, guard_loader: Optional[Callable[[], Any]]
     except MeshEdgeUnavailable as exc:
         return f"could not be checked for private words ({exc}). {RULE}Try again when the database answers"
     return judge(parts, guard, load_hashes(), public)
+
+
+def _known_here(sha: str) -> List[str]:
+    """The commit the remote branch stands on, when this clone has it. It is public already."""
+    return [sha] if sha.strip("0") and git(None, "cat-file", "-e", sha + "^{commit}").returncode == 0 else []
 
 
 def decide_push(remote: str, url: str, refs: Sequence[Sequence[str]], *, guard_loader: Optional[Callable[[], Any]] = None,
@@ -174,7 +307,7 @@ def decide_push(remote: str, url: str, refs: Sequence[Sequence[str]], *, guard_l
             return (f"holds a private name or contact detail in {'; '.join(found[:8])}. {RULE}Say who it is without the name, and "
                     "change the commit that holds it: a later commit still publishes the old one")
         have = pre_push._public_refs(remote, url)
-        messages = "\n".join(pre_push._git("log", "--encoding=UTF-8", "--format=%B", r[1], "--not", *have) for r in refs)
+        messages = "\n".join(pre_push._git("log", "--encoding=UTF-8", "--format=%B", r[1], "--not", *have, *_known_here(r[3])) for r in refs)
     except (MeshEdgeUnavailable, pre_push.Unreadable) as exc:
         return f"could not be checked for private words ({exc}). {RULE}Try again when the database answers"
     return judge({"a commit message": messages}, guard, hashes, public)

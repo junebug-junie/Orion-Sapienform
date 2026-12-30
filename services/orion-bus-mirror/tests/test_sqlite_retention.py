@@ -153,6 +153,25 @@ class TestPruneStopsEarly:
             assert (await cursor.fetchone())[0] == 50
 
 
+class TestPruneTakesTheLock:
+    @pytest.mark.asyncio
+    async def test_does_not_commit_another_task_s_open_insert(self) -> None:
+        # The connection is shared: a commit here would save half of a failing insert,
+        # and the retry would then save those rows twice.
+        async with aiosqlite.connect(":memory:") as conn:
+            await _ensure_schema(conn)
+            await _insert_row(conn, timestamp_iso="2026-01-01T00:00:00+00:00")
+            lock = asyncio.Lock()
+            async with lock:
+                await conn.execute("INSERT INTO bus_events VALUES ('2099', 'orion:open', '{}')")
+                task = asyncio.create_task(_prune_old_bus_events(conn, retention_hours=24.0, lock=lock))
+                await asyncio.sleep(0.05)
+                await conn.rollback()
+            assert await task == 1
+            cursor = await conn.execute("SELECT count(*) FROM bus_events")
+            assert (await cursor.fetchone())[0] == 0
+
+
 class TestPruneYieldsToTheMessageLoop:
     @pytest.mark.asyncio
     async def test_sleeps_between_batches_in_proportion_to_batch_time(self, monkeypatch) -> None:

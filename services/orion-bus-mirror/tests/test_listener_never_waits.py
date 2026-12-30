@@ -139,8 +139,8 @@ async def test_a_prune_that_holds_the_sqlite_connection_loses_no_count_and_no_ro
     held, release = _hold_sqlite(monkeypatch)
     try:
         async with mirror(_Bus(_messages(STALL_MESSAGES))):
-            await _until(lambda: mirror.counted() == STALL_MESSAGES)
-            assert held.is_set() and not release.is_set()
+            await _until(lambda: held.is_set() and mirror.counted() == STALL_MESSAGES)
+            assert mirror.rows() < STALL_MESSAGES  # counted while the store was stuck
             release.set()
             await _until(lambda: mirror.rows() == STALL_MESSAGES)
     finally:
@@ -203,6 +203,43 @@ async def test_dropped_rows_leave_a_row_that_says_how_many_and_when(mirror, monk
     [hole] = [h for h in mirror.holes() if h["reason"] == "sqlite queue full"]
     assert 0 < hole["dropped"] == 100 - mirror.rows()
     assert hole["since"] <= hole["until"]
+
+
+@pytest.mark.asyncio
+async def test_a_hole_row_is_never_newer_than_the_messages_still_waiting(mirror, monkeypatch) -> None:
+    # A kill right after it is saved loses the waiting rows. The next start dates that hole from the
+    # newest row, so a hole row stamped with its write time would hide them.
+    held, release = _hold_sqlite(monkeypatch)
+    monkeypatch.setattr(main_mod, "WRITE_QUEUE_MAX", 20)
+    monkeypatch.setattr(main_mod, "SQLITE_BATCH_MAX", 5)
+    monkeypatch.setattr(main_mod, "WRITE_QUEUE_DRAIN_SEC", 0)
+    try:
+        async with mirror(_Bus(_messages(50))):
+            await _until(lambda: held.is_set() and mirror.counted() == 50)
+            release.set()
+            await _until(lambda: len(mirror.holes()) >= 2)
+    finally:
+        release.set()
+    with sqlite3.connect(mirror.db) as conn:
+        log = conn.execute("SELECT timestamp, channel FROM bus_events ORDER BY rowid").fetchall()
+    assert [stamp for stamp, _ in log] == sorted(stamp for stamp, _ in log)
+    assert {s for s, c in log if c == HOLE_CHANNEL} <= {s for s, c in log if c == "orion:test"}
+
+
+@pytest.mark.asyncio
+async def test_a_reconnect_while_the_queue_is_full_is_still_named(mirror, monkeypatch) -> None:
+    held, release = _hold_sqlite(monkeypatch)
+    monkeypatch.setattr(main_mod, "WRITE_QUEUE_MAX", 5)
+    try:
+        async with mirror(_Bus(_messages(30) + [ConnectionError("closed")], _messages(30))):
+            await _until(lambda: held.is_set() and mirror.counted() == 60)
+            release.set()
+            await _until(lambda: len(mirror.holes()) >= 2)
+    finally:
+        release.set()
+    holes = {h["reason"]: h for h in mirror.holes()}
+    assert set(holes) >= {"mirror restarted", "subscription dropped", "sqlite queue full"}
+    assert holes["sqlite queue full"]["dropped"] == 60 - mirror.rows()
 
 
 @pytest.mark.asyncio

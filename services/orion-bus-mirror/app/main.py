@@ -82,6 +82,7 @@ class WriteQueue:
         self._logged = 0
         self._logged_at = float("-inf")
         self._hole: Optional[dict] = None
+        self._unsaved = 0
 
     def take_hole(self) -> Optional[dict]:
         """The drops since the last call: how many, and when the first and last happened."""
@@ -91,6 +92,7 @@ class WriteQueue:
     def put(self, item: Any) -> None:
         try:
             self._queue.put_nowait(item)
+            self._unsaved += 1
         except asyncio.QueueFull:
             self.dropped += 1
             now = datetime.now(timezone.utc).isoformat()
@@ -116,16 +118,13 @@ class WriteQueue:
             finally:
                 for _ in items:
                     self._queue.task_done()
+                self._unsaved -= len(items)
 
     async def drain(self) -> None:
         try:
             await asyncio.wait_for(self._queue.join(), WRITE_QUEUE_DRAIN_SEC)
         except asyncio.TimeoutError:
-            logger.warning("bus_mirror {} stopped with {} writes unsaved", self._name, self._queue.qsize())
-
-
-def _hole_row(hole: dict) -> tuple[str, str, str]:
-    return datetime.now(timezone.utc).isoformat(), HOLE_CHANNEL, json.dumps(hole)
+            logger.warning("bus_mirror {} stopped with {} writes unsaved", self._name, self._unsaved)
 
 
 def _serialize_envelope(decoded: DecodeResult) -> str:
@@ -163,6 +162,7 @@ async def _prune_old_bus_events(
     retention_hours: float,
     now: Optional[datetime] = None,
     batch_size: int = 500,
+    lock: Optional[asyncio.Lock] = None,
     yield_ratio: float = 3.0,
 ) -> int:
     """Deletes ``bus_events`` rows older than ``retention_hours``, returns the
@@ -198,26 +198,31 @@ async def _prune_old_bus_events(
     throughput from ~77/s to 4.7/s and the bus lag climbed past a minute.
     """
     cutoff = ((now or datetime.now(timezone.utc)) - timedelta(hours=retention_hours)).isoformat()
+    # One transaction at a time on the shared connection: without this, a commit here could
+    # save half of a failing insert, and that insert's rollback could undo this delete.
+    lock = lock or asyncio.Lock()
     total = 0
     while True:
-        started = time.monotonic()
-        cursor = await conn.execute("SELECT timestamp FROM bus_events ORDER BY rowid LIMIT 1")
-        oldest = await cursor.fetchone()
-        if oldest is None or oldest[0] >= cutoff:
-            return total
-        cursor = await conn.execute(
-            "DELETE FROM bus_events WHERE rowid IN "
-            "(SELECT rowid FROM bus_events ORDER BY rowid LIMIT ?) AND timestamp < ?",
-            (batch_size, cutoff),
-        )
-        await conn.commit()
+        async with lock:
+            started = time.monotonic()
+            cursor = await conn.execute("SELECT timestamp FROM bus_events ORDER BY rowid LIMIT 1")
+            oldest = await cursor.fetchone()
+            if oldest is None or oldest[0] >= cutoff:
+                return total
+            cursor = await conn.execute(
+                "DELETE FROM bus_events WHERE rowid IN "
+                "(SELECT rowid FROM bus_events ORDER BY rowid LIMIT ?) AND timestamp < ?",
+                (batch_size, cutoff),
+            )
+            await conn.commit()
+            took = time.monotonic() - started
         if cursor.rowcount == 0:
             return total
         total += cursor.rowcount
-        await asyncio.sleep((time.monotonic() - started) * yield_ratio)
+        await asyncio.sleep(took * yield_ratio)
 
 
-async def _run_sqlite_retention_loop(conn: aiosqlite.Connection) -> None:
+async def _run_sqlite_retention_loop(conn: aiosqlite.Connection, lock: Optional[asyncio.Lock] = None) -> None:
     """Bounds ``bus_events`` row growth on a ``MIRROR_SQLITE_PRUNE_INTERVAL_SEC``
     cadence. Fixes a real, live-recurring failure -- see settings.py's
     ``MIRROR_SQLITE_RETENTION_HOURS`` docstring for the incident history
@@ -229,7 +234,9 @@ async def _run_sqlite_retention_loop(conn: aiosqlite.Connection) -> None:
     # the file reached 30.5GB.
     while True:
         try:
-            deleted = await _prune_old_bus_events(conn, retention_hours=settings.MIRROR_SQLITE_RETENTION_HOURS)
+            deleted = await _prune_old_bus_events(
+                conn, retention_hours=settings.MIRROR_SQLITE_RETENTION_HOURS, lock=lock
+            )
             if deleted:
                 logger.info("bus_mirror sqlite retention: pruned {} rows", deleted)
         except Exception as exc:  # fail-open, matching this module's other background loops:
@@ -763,10 +770,11 @@ async def mirror_bus() -> None:
                 settings.ORION_BUS_URL,
                 settings.MIRROR_PATTERN,
             )
+            store_lock = asyncio.Lock()
             # Before the prune starts, so that the listener does not wait for its first batch.
             cursor = await conn.execute("SELECT timestamp FROM bus_events ORDER BY rowid DESC LIMIT 1")
             newest = await cursor.fetchone()
-            retention_task = asyncio.create_task(_run_sqlite_retention_loop(conn))
+            retention_task = asyncio.create_task(_run_sqlite_retention_loop(conn, store_lock))
             logger.info(
                 "Bus mirror sqlite retention enabled: retention_hours={} prune_interval_sec={}",
                 settings.MIRROR_SQLITE_RETENTION_HOURS,
@@ -778,29 +786,35 @@ async def mirror_bus() -> None:
             async def write_rows(batch: list[tuple[str, str, str]]) -> None:
                 """One commit. A failed one is tried again, so a short lock loses no row."""
                 nonlocal write_failures
-                holes = [q.take_hole() for q in (rows, graph_writes) if q is not None]
-                batch = [*batch, *(_hole_row(hole) for hole in holes if hole is not None)]
+                holes.extend(h for q in (rows, graph_writes) if q is not None and (h := q.take_hole()))
+                # Stamped like the last message saved with it, so the log stays in time order
+                # and its newest time is never later than the messages still waiting.
+                batch = [*batch, *((batch[-1][0], HOLE_CHANNEL, json.dumps(hole)) for hole in holes)]
+                holes.clear()
                 while write_failures < MIRROR_MAX_CONSECUTIVE_WRITE_FAILURES:
-                    try:
-                        await conn.executemany(
-                            "INSERT INTO bus_events(timestamp, channel, envelope_json) VALUES (?, ?, ?)", batch
-                        )
-                        await conn.commit()
-                        write_failures = 0
-                        return
-                    except Exception as exc:
-                        write_failures += 1
-                        logger.warning(
-                            "bus_mirror sqlite write failed rows={} consecutive={} err={}",
-                            len(batch), write_failures, exc,
-                        )
+                    async with store_lock:
                         try:
-                            await conn.rollback()  # or the next try would insert the rows twice
-                        except Exception as rollback_exc:
-                            logger.warning("bus_mirror sqlite rollback failed: {}", rollback_exc)
-                        await asyncio.sleep(WRITE_RETRY_SEC)
+                            await conn.executemany(
+                                "INSERT INTO bus_events(timestamp, channel, envelope_json) VALUES (?, ?, ?)", batch
+                            )
+                            await conn.commit()
+                            write_failures = 0
+                            return
+                        except Exception as exc:
+                            write_failures += 1
+                            logger.warning(
+                                "bus_mirror sqlite write failed rows={} consecutive={} err={}",
+                                len(batch), write_failures, exc,
+                            )
+                            try:
+                                await conn.rollback()  # or the next try would insert the rows twice
+                            except Exception as rollback_exc:
+                                logger.warning("bus_mirror sqlite rollback failed: {}", rollback_exc)
+                    await asyncio.sleep(WRITE_RETRY_SEC)
                 logger.error("bus_mirror sqlite gave up on {} rows before the restart", len(batch))
 
+            # Not in the queue: a full queue would drop them too.
+            holes: list[dict] = []
             rows = WriteQueue("sqlite")
             writer_tasks = [asyncio.create_task(rows.run(write_rows, batch_max=SQLITE_BATCH_MAX))]
             graph_writes: Optional[WriteQueue] = None
@@ -812,13 +826,6 @@ async def mirror_bus() -> None:
 
                 graph_writes = WriteQueue("graph")
                 writer_tasks.append(asyncio.create_task(graph_writes.run(write_graph, batch_max=1)))
-
-            # The log's first row of this run names the hole the stop left, unsaved rows included.
-            rows.put(_hole_row({
-                "reason": "mirror restarted",
-                "since": newest[0] if newest else None,
-                "until": datetime.now(timezone.utc).isoformat(),
-            }))
 
             seen_failures = 0
             last_heard: Optional[str] = None
@@ -847,9 +854,13 @@ async def mirror_bus() -> None:
                     seen_failures = failures
                     if rollup is not None:
                         rollup.mark_gap(now_epoch)
-                    rows.put(_hole_row({
-                        "reason": "subscription dropped", "since": last_heard, "until": now.isoformat(),
-                    }))
+                    if last_heard is not None:
+                        holes.append(
+                            {"reason": "subscription dropped", "since": last_heard, "until": now.isoformat()}
+                        )
+                if last_heard is None:  # the hole the last stop left, its unsaved rows included
+                    since = newest[0] if newest else None
+                    holes.append({"reason": "mirror restarted", "since": since, "until": now.isoformat()})
                 last_heard = now.isoformat()
                 decoded = bus.codec.decode(message.get("data", b""))
                 note_tract_step(

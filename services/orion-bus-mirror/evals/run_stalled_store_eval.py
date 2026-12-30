@@ -143,7 +143,8 @@ async def run(args: argparse.Namespace) -> dict:
         "buckets": len(sent), "worst_bucket_error": max(errors, key=abs), "bucket_errors": errors,
         # One message can cross a bucket edge on its way.
         "deletes": len(deletes), "longest_delete_sec": round(max(deletes, default=0.0), 2),
-        "ok": sum(heard.values()) == n and rows == n and max(map(abs, errors)) <= 2,
+        # A prune that never held the connection long proves nothing.
+        "ok": (store != "prune" or max(deletes, default=0.0) >= args.min_delete_sec) and sum(heard.values()) == n and rows == n and max(map(abs, errors)) <= 2,
     }
 
 
@@ -156,6 +157,7 @@ if __name__ == "__main__":
     parser.add_argument("--tail-sec", type=float, default=20.0)
     parser.add_argument("--old-rows", type=int, default=100_000, help="prune: rows to delete")
     parser.add_argument("--prune-batch", type=int, default=500, help="prune: rows per DELETE (live before: 5000)")
+    parser.add_argument("--min-delete-sec", type=float, default=0.5, help="prune: fail if no DELETE took this long")
     parser.add_argument("--dir", help="where the SQLite file goes (default: the temp directory)")
     args = parser.parse_args()
     if args.port == 6379:

@@ -321,11 +321,12 @@ Honest edges:
   count, and logs `bus_mirror <store> queue full: dropped N writes`. On stop, open thought
   paths are published first, then waiting writes get 5 s, and what is left is logged. A failed
   SQLite commit is tried again with the same rows, up to 50 times in a row, then the mirror
-  exits for a restart. Load test: `evals/run_stalled_store_eval.py`.
+  exits for a restart at the next message: about 10 s if commits fail at once, about 4 minutes
+  if each one waits for a lock. Load test: `evals/run_stalled_store_eval.py`.
 - **Holes in the raw log are written into the raw log.** A row on channel `__mirror_hole__` says
   `reason`, `since`, `until`, and for a full queue how many were `dropped`. The reasons are
   `sqlite queue full`, `graph queue full` (graph writes lost, not rows), `subscription dropped`,
-  and `mirror restarted`, which every start writes and which covers rows unsaved at the stop:
+  and `mirror restarted`, which every start writes at its first message and which covers rows unsaved at the stop:
   `SELECT envelope_json FROM bus_events WHERE channel = '__mirror_hole__'`. These rows go with
   the log after a day. Dropped graph writes are never made up for.
 - If deletes fall behind arrivals, nothing gives way by itself: the raw log grows until the disk

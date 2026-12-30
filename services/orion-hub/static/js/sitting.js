@@ -43,11 +43,20 @@
     const who = state.who ? "up to " + visits(state.who) + " no camera could put a name to. Those cards ask who it is." : "";
     if (!state.ready && who) return "There is no name to check right now, but there " + (state.who === 1 ? "is " : "are ") + who;
     if (!state.ready) return "There is nothing to check right now. Orion has not put a name to a visit you have not checked yet.";
-    const few = state.named_visits < state.goal
+    const few = gateLine(state.gate) ? " " + gateLine(state.gate) : state.named_visits < state.goal
       ? " That is fewer than planned: the new way of telling people apart has named only " + visits(state.named_visits) +
         " so far, and " + state.goal + " are needed. You can check these now and the rest another day."
       : "";
     return "There " + (state.ready === 1 ? "is " : "are ") + visits(state.ready) + " to check." + few + (who ? " After them come " + who : "");
+  }
+
+  // Whether a camera may say a name yet, so that "0 to check" does not read as done.
+  function gateLine(g) {
+    if (!g || g.passed) return "";
+    const so = "No camera may tell Orion a name from a face yet: " + g.checked + " of " + g.needed + " checks count, " + g.wrong + " of them wrong";
+    return g.wrong > g.allowed
+      ? so + ". At most " + g.allowed + " may be, so more checks alone cannot change that."
+      : so + " (at most " + g.allowed + " may be).";
   }
 
   // The line on the Hub's card. Its first number is the tile's number (hub-home.js), so it is what is left to check.
@@ -55,10 +64,10 @@
     if (state.open) {
       return (state.open.total - state.open.answered) + " left to check. You have done " + state.open.answered + " of " + state.open.total + ".";
     }
-    const who = state.who || 0;
-    if (state.ready) return state.ready + " to check" + (who ? ", and up to " + who + " with no name yet." : ".");
-    if (who) return who + " at most, all with no name yet.";
-    return "0 to check. " + (state.last_looked ? "Orion last worked out who was on camera on " + state.last_looked + "." : "Orion has not worked out who was on camera yet.");
+    const who = state.who || 0, gate = gateLine(state.gate) ? " " + gateLine(state.gate) : "";
+    if (state.ready) return state.ready + " to check" + (who ? ", and up to " + who + " with no name yet." : ".") + gate;
+    if (who) return who + " at most, all with no name yet." + gate;
+    return "0 to check. " + (state.last_looked ? "Orion last worked out who was on camera on " + state.last_looked + "." : "Orion has not worked out who was on camera yet.") + gate;
   }
 
   function answeredKeys(cards) {

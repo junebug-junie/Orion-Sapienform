@@ -48,6 +48,7 @@ and orion-sql-writer lets only a name of the first kind into an album (app/visio
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import random
 import uuid
@@ -63,7 +64,7 @@ from pydantic import BaseModel, Field
 from orion.memory.mesh_edge import PERSON_NAMES_SQL
 from orion.person_model.record import minted_person_id, name_key
 from orion.privacy.public_text import name_hashes, wholly_known
-from orion.vision.belief_gate import BODY_RULE, BODY_RULE_SINCE, CAMERA_CHECKED, CHECKED, CHECKS_SQL, PEOPLE_SQL, gate, kept_names, person_key, under_kept_names
+from orion.vision.belief_gate import WRONG, _capped, BODY_RULE, BODY_RULE_SINCE, CAMERA_CHECKED, CHECKED, CHECKS_SQL, PEOPLE_SQL, gate, kept_names, person_key, under_kept_names
 
 from scripts import ask_routes
 from scripts.people_routes import picture_answers_ready, said_in_a_sitting
@@ -333,6 +334,9 @@ def _fail(exc: BaseException) -> None:
     if _NoAccess is not None and isinstance(exc, _NoAccess):
         logger.warning("sitting_no_access error=%s", exc)
         raise HTTPException(status_code=503, detail="sitting_no_access") from exc
+    if isinstance(exc, asyncio.TimeoutError):       # on the Hub's Python 3.10 this is not the TimeoutError that ask_routes knows
+        logger.warning("sitting_store_timeout")
+        raise HTTPException(status_code=503, detail="ask_store_unavailable") from exc
     ask_routes._raise_store_http(exc)
 
 
@@ -345,6 +349,17 @@ async def _checks(conn: Any, kept: Mapping[str, str]) -> list[dict[str, Any]]:
     """The rows orion-sql-writer asks the same gate about: every finished sitting, the running model only."""
     rows = await conn.fetch(CHECKS_SQL.replace(":model", "$1"), await conn.fetchval(_MODEL_SQL))
     return under_kept_names(map(dict, rows), kept)
+
+
+def gate_state(checks: Sequence[Mapping[str, Any]]) -> Optional[dict[str, Any]]:
+    """How far the clue with the most checks is, over all cameras. A wrong one stays for as long as the rule runs, so past
+    ``allowed`` more checks open nothing. None: no check counts yet."""
+    clues = Counter(r["clue"] for r in checks)
+    if not clues:
+        return None
+    mine = _capped(r for r in checks if r["clue"] == clues.most_common(1)[0][0])
+    return {"checked": len(mine), "needed": CHECKED, "wrong": sum(r["verdict"] == "wrong" for r in mine), "allowed": WRONG,
+            "passed": any(g.passed for g in gate(checks).values())}
 
 
 async def _kept(conn: Any) -> dict[str, str]:
@@ -401,20 +416,25 @@ async def sitting_page() -> HTMLResponse:
 async def sitting_state(request: Request) -> dict[str, Any]:
     pool = ask_routes._pool(request)
     try:
-        async with pool.acquire() as conn:
-            new = await picture_answers_ready(conn)
-            current = await conn.fetchval(_OPEN_SQL.format(cards=_ALL_CARDS[new]))
-            if current:
-                return {"ok": True, "open": await _progress(conn, current, new)}
-            beliefs, joined, _ = await _pick(conn)
-            who = {"who": len(await _pick_who(conn))} if new else {}        # "up to": one of them can be on a card of the other kind
-            last = await conn.fetchval(f"SELECT sitting_id FROM {_ALL_CARDS[new]} ORDER BY picked_at DESC LIMIT 1")
-            # With nothing to check, this tells "all checked" from "nobody has looked at the cameras for days".
-            looked = await conn.fetchval("SELECT max(decided_at) FROM vision_visit_belief")
+        return await asyncio.wait_for(_state(pool), PICK_TIMEOUT_SEC)       # all of it: the Hub home waits for this number
     except Exception as exc:
         _fail(exc)
+
+
+async def _state(pool: Any) -> dict[str, Any]:
+    async with pool.acquire() as conn:
+        new = await picture_answers_ready(conn)
+        current = await conn.fetchval(_OPEN_SQL.format(cards=_ALL_CARDS[new]))
+        if current:
+            return {"ok": True, "open": await _progress(conn, current, new)}
+        beliefs, joined, _ = await _pick(conn)
+        who = {"who": len(await _pick_who(conn))} if new else {}        # "up to": one of them can be on a card of the other kind
+        last = await conn.fetchval(f"SELECT sitting_id FROM {_ALL_CARDS[new]} ORDER BY picked_at DESC LIMIT 1")
+        # With nothing to check, this tells "all checked" from "nobody has looked at the cameras for days".
+        looked = await conn.fetchval("SELECT max(decided_at) FROM vision_visit_belief")
+        state = gate_state(await _checks(conn, await _kept(conn)))      # none left to check is not the same as passed
     return {"ok": True, "open": None, "ready": len(beliefs) + len(joined), "named_visits": len(beliefs), "goal": CHECKED,
-            "last_sitting": last, "last_looked": _when(looked) if looked else None, **who}
+            "last_sitting": last, "last_looked": _when(looked) if looked else None, "gate": state, **who}
 
 
 @router.post("/api/sitting/start")
@@ -692,6 +712,7 @@ async def _tell(conn: Any, card_id: str, told: Optional[tuple]) -> None:
 async def _save(request: Request, check_id: str, body: Optional[AnswerBody]) -> dict[str, Any]:
     """Her answer on one card of either kind, or None to take it back. The same answer twice changes nothing; another one is refused."""
     pool = ask_routes._pool(request)
+    before = None
     try:
         async with pool.acquire() as conn:
             async with conn.transaction():
@@ -712,7 +733,10 @@ async def _save(request: Request, check_id: str, body: Optional[AnswerBody]) -> 
                 # Which cards, not how many: the page sees that another device answered one and took one back.
                 ids = await conn.fetchval(f"SELECT array_agg(id) FILTER (WHERE answer IS NOT NULL) FROM {_ALL_CARDS[new]} "
                                           "WHERE sitting_id = $1", sitting_id)
-    except HTTPException:
+    except HTTPException as exc:
+        # Orion reads this log: an answer that tried to replace another one leaves a line too. Never a name.
+        logger.info("sitting_answer_refused check_id=%s before=%s asked=%s again=%s reason=%s", check_id if exc.status_code != 404 else "unknown",
+                    before, body.verdict if body else "undo", bool(body and body.again), exc.detail)
         raise
     except Exception as exc:
         _fail(exc)

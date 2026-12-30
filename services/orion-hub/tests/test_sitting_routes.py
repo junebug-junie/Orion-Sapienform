@@ -226,7 +226,7 @@ def test_only_named_unchecked_visits_with_a_picture_are_picked() -> None:
         await _belief(pool, "Ana", crops=["deleted"])
         state = (await client.get("/api/sitting")).json()
         assert state.pop("last_looked") == sr._when(await pool.fetchval("SELECT max(decided_at) FROM vision_visit_belief"))
-        assert state == {"ok": True, "open": None, "ready": 1, "named_visits": 1, "goal": 60, "last_sitting": None, "who": 0}
+        assert state == {"ok": True, "open": None, "ready": 1, "named_visits": 1, "goal": 60, "last_sitting": None, "who": 0, "gate": None}
         assert await pool.fetchval("SELECT count(*) FROM vision_belief_check") == 0       # looking writes nothing
         got = await _start(client)
         row = dict(await pool.fetchrow("SELECT * FROM vision_belief_check"))
@@ -1129,7 +1129,7 @@ def test_a_card_whose_pictures_are_gone_is_not_offered_again() -> None:
 
 
 @needs_pg
-def test_another_answer_to_an_answered_card_is_refused_and_changes_nothing() -> None:
+def test_another_answer_to_an_answered_card_is_refused_and_changes_nothing(caplog) -> None:
     """An old tab, or the phone and the laptop at once (Orion's review of PR #6069). These answers decide whether a camera may say a name."""
     async def body(pool, client):
         await _people(pool)
@@ -1164,6 +1164,33 @@ def test_another_answer_to_an_answered_card_is_refused_and_changes_nothing() -> 
             before = await everything()
             r = await _answer(client, card["check_id"], verdict, again=True)
             assert (r.status_code, r.json()["detail"]) == (409, "card_is_open_again") and await everything() == before
+
+    with caplog.at_level("INFO"):
+        _run(body)
+    # Every refusal leaves a line Orion can read, and no name is in it.
+    assert "before=right asked=wrong again=True reason=already_answered" in caplog.text
+    assert "before=None asked=right again=True reason=card_is_open_again" in caplog.text
+    assert not [w for w in ("Zelda", "Ana", "p-bo") if w in caplog.text]
+
+
+@needs_pg
+def test_the_state_says_how_far_the_gate_is_and_gives_up_as_a_whole(monkeypatch) -> None:
+    async def body(pool, client):
+        for i in range(14):                                                  # 12 of one person (10 count), two wrong
+            await pool.execute(
+                "INSERT INTO vision_belief_check (check_id, sitting_id, source, stream_id, clue, said_label, was_told, model_version, "
+                "seen_at, picked_at, verdict, answered_at) VALUES ($1, 'old', 'belief', 'walkway', 'face', $2, false, 'm1', $3, $3, $4, $3)",
+                f"old{i}", "P" if i < 12 else f"Q{i}", T0, "right" if i < 12 else "wrong")
+        await _belief(pool, "Ana")
+        assert (await client.get("/api/sitting")).json()["gate"] == {"checked": 12, "needed": 60, "wrong": 2, "allowed": 1, "passed": False}
+
+        async def stalled(conn):
+            await asyncio.sleep(5)
+
+        monkeypatch.setattr(sr, "PICK_TIMEOUT_SEC", 0.2)
+        monkeypatch.setattr(sr, "_pick", stalled)
+        r = await client.get("/api/sitting")
+        assert (r.status_code, r.json()["detail"]) == (503, "ask_store_unavailable")
 
     _run(body)
 

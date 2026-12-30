@@ -51,4 +51,11 @@ test('the line on the Hub starts with the number that is left, for the tile', ()
   // 0 because all is checked, and 0 because nobody has looked for days, must not read the same.
   assert.equal(sitting.statusLine({ ready: 0, last_looked: 'Monday 29 December, 8:02 PM' }), '0 to check. Orion last worked out who was on camera on Monday 29 December, 8:02 PM.');
   assert.equal(sitting.statusLine({ ready: 0, last_looked: null }), '0 to check. Orion has not worked out who was on camera yet.');
+  const gate = { checked: 17, needed: 60, wrong: 2, allowed: 1, passed: false };
+  const locked = 'No camera may tell Orion a name from a face yet: 17 of 60 checks count, 2 of them wrong. At most 1 may be, so more checks alone cannot change that.';
+  assert.equal(sitting.statusLine({ ready: 2, who: 8, gate }), '2 to check, and up to 8 with no name yet. ' + locked);
+  assert.ok(sitting.statusLine({ ready: 0, last_looked: null, gate }).endsWith(' yet. ' + locked));
+  assert.ok(sitting.introText({ ready: 2, named_visits: 2, goal: 60, gate }).endsWith(locked));
+  assert.ok(sitting.statusLine({ ready: 2, gate: { ...gate, wrong: 1 } }).endsWith('17 of 60 checks count, 1 of them wrong (at most 1 may be).'));
+  assert.equal(sitting.statusLine({ ready: 2, gate: { ...gate, passed: true } }), '2 to check.');
 });

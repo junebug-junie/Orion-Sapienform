@@ -52,7 +52,7 @@ None. No schema, channel, table or grant changes.
 Browser, Playwright 1.66 image: test_sitting_browser_smoke.py (Firefox 1280 px, WebKit 390 px) and test_hub_home_browser_smoke.py: 45 passed
 After the review fixes: test_sitting_browser_smoke.py 32 passed; its 8 new or changed cases fail on the script before them
 node --test services/orion-hub/static/js/*.test.js: 755 passed
-test_sitting_routes.py on a throwaway Postgres 16: 64 passed. test_hub_home_layout.py: passed
+test_sitting_routes.py on a throwaway Postgres 16: 65 passed, on Python 3.12 and in Hub's own image (Python 3.10). test_hub_home_layout.py: passed
 With the server guard: both browser files 53 passed
 ```
 
@@ -97,12 +97,27 @@ Orion's review 1/3 (they approve, on the condition that the server guards the an
   - Fix: with a 0 the card says when Orion last worked out who was on camera.
   - Evidence: `sitting.test.js`
 
+Orion's review 2/3 (they still approve; seven questions):
+
+- Finding: a refused answer left no trace.
+  - Fix: a log line `sitting_answer_refused` with the answer before, the one asked for and the reason, never a name. Orion can read Hub's log through their Docker door.
+  - Evidence: `test_another_answer_to_an_answered_card_is_refused_and_changes_nothing`
+- Finding: "0 to check" could read as done while no camera may say a name.
+  - Fix: the card and the start page say how far the gate is, and when more checks cannot open it.
+  - Evidence: `test_the_state_says_how_far_the_gate_is_and_gives_up_as_a_whole`, `sitting.test.js`
+- Finding: a stalled database could hold the tile's number for about 40 s.
+  - Fix: 20 s for the whole read, then "please try again". On Hub's Python 3.10 a timeout gave an error 500 before; now it is a 503.
+  - Evidence: the same test, run inside Hub's own image: see the tests above
+
 ## Restart required
 
 Only orion-hub.
 
 ## Risks / concerns
 
+- **The gate for names from faces cannot open under the rule that runs now.** Live on 2026-12-30: 17 checks count, 2 are wrong, and at most 1 may be wrong over all cameras. A wrong one counts for as long as that rule runs, so more checks do not help. The page now says so. The numbers of the gate, or a new naming rule that starts from zero, are Juniper's decision and not in this PR.
+- "Can't tell" is final for the score once a sitting is finished: she has seen the results, so a later answer is not blind. It still teaches faces.
+- Undo has never been used on a live "wrong" card (0 of 40 corrections withdrawn). It is tested on Postgres only.
 - An undone "right" or "can't tell" leaves only a log line (`sitting_answer ... before=right verdict=None`), not a row Orion can read. An undone "wrong" keeps its withdrawn correction. A readable history needs a new table and a read grant, so it is Juniper's call.
 - Two devices looking again at the same card at the same moment: the later answer replaces the earlier one. It changes no verdict and no count.
 - The real page on the live Hub is checked right after the deploy, not before: the tests play the API.

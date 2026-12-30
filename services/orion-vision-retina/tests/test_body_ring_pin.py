@@ -143,6 +143,9 @@ def test_an_rc_pin_never_evicts_an_orion_pin_within_its_age():
         answer, _ = rig.svc.witness(f"orion-{i}", 1000.0 + 0.4 * i, 1001.0 + 0.4 * i)
         assert answer["before_source"] == "pin", i
     # The refused RC pin left nothing behind: its witness uses the ring as before Phase 6.
+    # A fresh zero-skew sibling estimate lets it reach the verdict; without any estimate
+    # bracketing the drive the witness refuses (missing=no_estimate) instead of guessing.
+    assert rig.pin("clock-sibling", "rc")["pinned"] is True
     answer, _ = rig.svc.witness("rc-lease-1", 1001.6, 1002.0)
     assert answer["before_source"] == "ring"
 
@@ -314,6 +317,7 @@ def test_a_pin_is_refused_when_the_ring_has_a_gap_of_more_than_1s_before_at():
 
 def test_a_witness_with_no_pin_uses_the_ring_as_before():
     rig = Rig(moved_from=1000.2).run_to(1001.4)
+    assert rig.pin("clock-sibling", "rc")["pinned"] is True   # zero-skew estimate: the verdict needs one
     answer, _ = rig.svc.witness("a-1", applied_at=1000.0, ended_at=1000.5)
     assert answer["before_source"] == "ring"
     assert answer["before_ts"] == pytest.approx(999.8)         # newest frame older than applied_at

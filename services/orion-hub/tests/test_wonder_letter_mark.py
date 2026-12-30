@@ -7,6 +7,7 @@ from datetime import datetime, timezone
 import pytest
 
 from orion.dig.day_letter import MARKED_SQL
+from orion.dig.days import CORRECTED_SQL
 from orion.harness.working_notes import _MARKED_TRAIL
 from orion.schemas.wonder import WonderHandRequestV1
 from orion.wonder.hands import WonderHands
@@ -57,3 +58,22 @@ def test_a_reread_letter_keeps_its_mark_all_the_way_to_the_sitting(marked, monke
     reply = asyncio.run(backend.execute_wonder_hand(req, pool=_Pool(marked), now=T0))
     seen = WonderHands(lambda *_a: reply.model_dump(), sitting_id="s1", turn_id="t1").reread("picture")
     assert "small picture" in seen and _MARKED_TRAIL.findall(seen) == ([PID] if marked else [])
+
+
+@pytest.mark.parametrize("corrected", [True, False])
+def test_a_reread_journal_entry_says_when_a_later_entry_corrects_it(corrected, monkeypatch):
+    async def free(*_a, **_k):
+        return True, None
+
+    class Pool(_Pool):
+        async def fetchrow(self, sql, *_args):
+            if "FROM journal_entries" not in sql:
+                return None
+            assert CORRECTED_SQL in sql, "a reader that does not ask cannot say it"
+            return {"src": "journal:j1", "at": T0, "body": "The day's grade arrived. " * 200, "corrected": corrected}
+
+    monkeypatch.setattr(backend, "_reserve_hand_slot", free)
+    req = WonderHandRequestV1(sitting_id="s1", turn_id="t1", token="t", hand="reread", args={"what": "grade"})
+    reply = asyncio.run(backend.execute_wonder_hand(req, pool=Pool(None), now=T0))
+    seen = WonderHands(lambda *_a: reply.model_dump(), sitting_id="s1", turn_id="t1").reread("grade")
+    assert "grade arrived" in seen and ("corrected by a later entry" in seen) is corrected

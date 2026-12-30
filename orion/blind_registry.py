@@ -233,7 +233,8 @@ EXPERIMENTS: tuple[Experiment, ...] = (
         },
         {},
         "Emergence graph backbone locked door (2026-12-28-emergence-graph-and-locked-door-design.md): "
-        "all four tables stay closed to orion_readonly. The boundary is 'no passive running score handed to Orion' "
+        "these four tables stay closed to orion_readonly. emergence_moment_hidden, the stories Juniper hid on her page, is open to "
+        "lookup since her yes on 2026-12-30, and only Hub's page reads it in code. The boundary is 'no passive running score handed to Orion' "
         "(in prompt context, logs, /health, or repo manifests), not 'no score reachable by Orion': Orion can read the "
         "underlying non-blind source tables and run python -P -m orion.emergence.replay themselves if they choose. "
         "Closing emergence_unlock / emergence_invitation to orion_readonly also ensures expiry and revocation hold "

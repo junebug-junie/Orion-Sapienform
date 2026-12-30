@@ -787,7 +787,7 @@ instruments:
       (emergence_projector_run, emergence_sighting). Every read covers 30 days except turns, which cover 2: so
       unprompted_drilldown is a two-day count. No graph is stored in FalkorDB while issue #5268 is open. Swing 2 adds
       the locked door (orion.dig emergence -> Orion's Asking in Hub -> Approve -> sanitized emergence_unlock +
-      record:emergence_unlock:<id> pursuit wake) and Juniper's Hub telescope (/emergence).
+      record:emergence_unlock:<id> pursuit wake) and Juniper's Hub page of moments (/emergence).
     last_reviewed: 2026-12-29
     claims:
       - id: swing0_live_replay_rest_state
@@ -802,6 +802,15 @@ instruments:
         recorded_at: 2026-12-29
         note: >-
           Re-run `python -P -m orion.emergence.replay --days 30` whenever projector surface mappings change.
+          BASIS CHANGED with PR #6076: links the house writes by itself (wired_by in orion/emergence/projector.py) and
+          loops held together only by a turn id, or written whole by the house, are no longer finds. topology_divergence, cross_surface_bridge and
+          self_modeling_cycle from runs before that deploy are not comparable with runs after it. wired_by is worked out
+          on each run and is not stored, so old sighting rows keep the old basis. Re-run on the new basis on 2026-12-30:
+          the rest state still passes (>= 90%), and drill-downs are unchanged. That pass is no evidence for the new basis:
+          leaving links out makes more episodes quiet (except where a run had reached the 50-loop limit). Far fewer loops are left, so a quiet self_modeling_cycle
+          says that most earlier loops were the house's, not that Orion changed. Both versions were run minutes apart on the same rows
+          on 2026-12-30. The numbers are kept off GitHub. wired_by is worked out from stored rows, so the old basis can be run
+          again from the commit before PR #6076 for as long as those rows are kept.
           Caveat since PR #6071: `wiki finding` prints a ready `pursue note` line. The `--ref` in it makes no edge and is not scored.
           The step is scored: it joins the pursuit to the turn, and the turn to the page it wrote. So a sighting that passes through
           such a step is weak evidence of something unprompted. The `from:` of a finding is not scored either.

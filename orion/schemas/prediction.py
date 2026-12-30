@@ -201,7 +201,8 @@ class PredictionStreetRhythmSurpriseV1(BaseModel):
     """How surprised the walkway rhythm forecast was by one closed expectation: who did or didn't appear.
 
     The sql-writer rhythm learner stated, before the window opened, probability ``stated_p`` that a known
-    subject (``individual:<id>`` or ``label:<label>``) appears on the walkway in [window_start, window_end],
+    subject (``individual:<id>``, or a kind over a part of the day, ``band:<kind>``) appears on the walkway in
+    [window_start, window_end],
     and scored it after: ``happened`` = met. ``p`` = stated_p clamped to [0.02, 0.98] (no recalibration,
     design rev 4). ``surprisal`` = -ln p(outcome); ``calm_surprisal`` = the binary entropy of p (its mean when
     p is right); ``excess`` = surprisal - calm_surprisal (mean 0 under calibration); ``calm_var`` = its
@@ -220,7 +221,7 @@ class PredictionStreetRhythmSurpriseV1(BaseModel):
     expectation_id: str = Field(..., min_length=1, max_length=128)
     stream_id: Literal["walkway"]
     subject_key: str = Field(..., min_length=1, max_length=128)
-    subject_kind: Literal["individual", "label"]
+    subject_kind: Literal["individual", "label", "band"]
     window_start: AwareDatetime
     window_end: AwareDatetime
     scored_at: AwareDatetime

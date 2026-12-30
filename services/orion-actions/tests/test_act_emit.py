@@ -97,7 +97,7 @@ class _Harness:
 
         accepted = SimpleNamespace(ok=self.notify_ok, status="ok", detail=None if self.notify_ok else "down",
                                    notification_id=None)
-        draft = MagicMock()
+        draft = MagicMock(body=getattr(self, "draft_body", "words"))
         draft.model_dump.return_value = {"mode": "digest"}
         write = MagicMock()
         write.model_dump.return_value = {"entry_id": "entry-1"}
@@ -208,6 +208,16 @@ def test_a_failed_walkway_grade_act_also_says_how_whole_its_seed_was(tmp_path, m
     note = events[-1]["act"]["outcome"]["note"]
     assert events[-1]["act"]["outcome"]["value"] == 0.0 and note.startswith("raised:RuntimeError:")
     assert "context_overflow: request (33107 tokens)" in note and note.endswith(" seed=whole rows=92/92")
+
+
+def test_a_blank_reply_fails_the_act_and_writes_nothing(tmp_path):
+    async def body(app):
+        await app.state.bus_handler(_journal_env())
+
+    h = _Harness(orch_payload={"ok": True})
+    h.draft_body = " \n"
+    outcome = asyncio.run(h.run(tmp_path, body))[-1]["act"]["outcome"]
+    assert outcome["value"] == 0.0 and "journal_compose_failed:empty_body" in outcome["note"]
 
 
 def test_journal_compose_failure_closes_zero(tmp_path):

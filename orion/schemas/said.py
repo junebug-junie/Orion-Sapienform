@@ -72,12 +72,14 @@ def _from_the_town(turn: Mapping[str, Any]) -> bool:
 
 def somebody_elses_words(turn: Mapping[str, Any]) -> bool:
     """Did somebody not known to be Juniper say this chat turn's prompt? ``turn``: the event's payload. An event without
-    ``speaker_basis`` is an old turn, or no chat turn at all. The AI Town is told by its room: each town turn is also
-    sent as ``social.turn.v1`` and ``social.turn.stored.v1``, which have no speaker fields."""
+    ``speaker_basis`` is an old turn, or no chat turn at all. A person's single line (``chat.history.message.v1``) keeps
+    the three fields under ``said``; its own ``speaker`` is a display name. The AI Town is told by its room: each town
+    turn is also sent as ``social.turn.v1`` and ``social.turn.stored.v1``, which have no speaker fields."""
     if _from_the_town(turn):
         return True
-    return bool(turn.get("speaker_basis")) and turn.get("speaker") != SPEAKER_ORION and not words_are_junipers(
-        speaker=turn.get("speaker"), speaker_basis=turn.get("speaker_basis"), door=turn.get("door"))
+    said = turn["said"] if isinstance(turn.get("said"), Mapping) else turn
+    return bool(said.get("speaker_basis")) and said.get("speaker") != SPEAKER_ORION and not words_are_junipers(
+        speaker=said.get("speaker"), speaker_basis=said.get("speaker_basis"), door=said.get("door"))
 
 
 def speaker_is_juniper_sql(alias: str = "") -> str:

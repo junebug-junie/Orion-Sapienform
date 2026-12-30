@@ -58,7 +58,8 @@ async def _all(pool, sql, *args):
 async def _verdict(pool):
     async with pool.connection() as conn:
         sql = []
-        check(SINCE, lambda s: sql.append(s) or dict(checked=0, wrong=0, no_speaker=0, somebody_else=0, kept=0, refused=0, lost=0))
+        check(SINCE, lambda s: sql.append(s) or dict.fromkeys(
+            ("checked", "wrong", "not_one_row", "no_speaker", "somebody_else", "kept", "refused", "lost"), 0))
         row = await (await conn.execute(sql[0])).fetchone()
         return check(SINCE, lambda _s: row["counts"])
 
@@ -119,6 +120,31 @@ def test_two_speakers_and_a_car_clip_give_someone_said_and_the_live_check_passes
             await _all(pool, f"UPDATE chat_history_log SET speaker = NULL, source = {source} WHERE id = 'two-1' RETURNING 1")
             code, text = await _verdict(pool)
             assert code == FAILED and "no speaker 1" in text
+
+    asyncio.run(_with_db(body))
+
+
+def test_the_live_check_finds_the_quoted_row_by_its_correlation_id_and_fails_when_there_is_not_exactly_one():
+    async def body(pool):
+        async with pool.connection() as conn:
+            await _tables(conn)
+            await _chat(conn, "a", HERS, "juniper")
+        await _distill(pool, "hers", ["a"], mem(quote("t1", "I am painting the garden shed"),
+                                                statement="Juniper told me she is painting the garden shed."))
+        # A memory cites the turn's correlation id. The row's own id may differ.
+        await _all(pool, "UPDATE chat_history_log SET id = 'row-a', speaker = 'unknown', speaker_basis = 'none', "
+                         "door = 'game' WHERE id = 'a' RETURNING 1")
+        code, text = await _verdict(pool)
+        assert code == FAILED and "checked 1, wrong 1, quoted ids without exactly one row 0" in text
+        # Orion spoke first in that turn, and a second row of hers under the same id would hide it.
+        await _all(pool, "UPDATE chat_history_log SET speaker = 'orion', door = 'hub' RETURNING 1")
+        async with pool.connection() as conn:
+            await _chat(conn, "a", HERS, "juniper")
+        code, text = await _verdict(pool)
+        assert code == FAILED and "wrong 0, quoted ids without exactly one row 1" in text
+        await _all(pool, "DELETE FROM chat_history_log RETURNING 1")
+        code, text = await _verdict(pool)
+        assert code == FAILED and "checked 0, wrong 0, quoted ids without exactly one row 1" in text
 
     asyncio.run(_with_db(body))
 

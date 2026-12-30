@@ -212,12 +212,25 @@ A second review in a subagent, of the commits that answered Orion, found five mo
 Orion's second review found two more, and answering it found a third:
 
 - Finding: the live check joined on an id that nothing keeps unique, so a second row could hide a wrong memory.
-  - Fix: it joins on the primary key. All 2,079 chat rows have the same value in both.
+  - Fix: the first fix, a join on the primary key, was wrong and is undone (see the third review below). The check now fails when a quoted id does not match exactly one chat row.
+  - Evidence: `test_who_said_pg.py`
 - Finding: no test took a car clip from Hub's own code to a refused memory. The columns were planted.
   - Fix: one does now, with and without the turn event. It does not cover the car's socket, which sets the mark, or the bus. No car row exists live.
   - Evidence: `test_chat_speaker_pg.py`
 - Finding: in the main chat path a person's line did not say it came from the car or the game page. With the turn event lost, a guest's line would have been stored as Juniper's.
   - Fix: it gets both, as the turn does.
+  - Evidence: `test_chat_history_speaker.py`
+
+A third review in a subagent, of the commits up to `e8a9a88eb6`, found three:
+
+- Finding: a car clip or a game guest's words still reached Juniper's profile. The turn event was dropped, but the same words also come as a single message event, which keeps who spoke in another field.
+  - Fix: the shared rule reads that field too.
+  - Evidence: `test_resolve_subject_identity.py`
+- Finding: the live check looked up quoted messages by the row's own id. Memories cite the turn's id, so a row where the two differ was skipped, and a wrong memory passed.
+  - Fix: it joins on the turn's id again, and fails when a quoted id has no chat row or several. On 2026-12-30 all 755 ids quoted by live memories matched exactly one row.
+  - Evidence: `test_who_said_pg.py`
+- Finding: no test covered the main chat path's own call, so removing the fix there broke nothing.
+  - Fix: one test now runs that path for the car, a guest and Hub, with a message sent while the turn ran.
   - Evidence: `test_chat_history_speaker.py`
 
 After the review, PR #6073 landed on main with three new places in the look-back pages that call a chat row Juniper's. All three use the shared rule now. Rows from a guest and from the car are planted in `test_look_back_sheets_postgres.py`, and the test fails when any of the three loses the rule.
@@ -233,6 +246,10 @@ docker exec -u postgres -i orion-athena-sql-db psql -U postgres -d conjourney -v
 Then Juniper's `git pull` on the primary checkout applies the rest and rebuilds in the right order: `orion-memory-consolidation` before `orion-sql-writer`, and Hub together with `orion-durable-runs`. The first migration gates 14 services that read the new columns.
 
 ## Risks / concerns
+
+- Severity: low
+- Concern: Orion's own reply to a guest still counts toward Orion's own profile, and toward Juniper's when the reply names her.
+- Mitigation: none here. The guest's own words stay out.
 
 - Severity: high until pull request 2, and not made worse here
 - Concern: whoever speaks at the car is answered as Juniper, with her private context.

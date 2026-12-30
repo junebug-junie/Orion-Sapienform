@@ -11,7 +11,7 @@ from uuid import uuid4
 import pytest
 
 from orion.core.bus.bus_schemas import BaseEnvelope, ServiceRef
-from orion.schemas.chat_history import ChatHistoryTurnV1
+from orion.schemas.chat_history import ChatHistoryMessageV1, ChatHistoryTurnV1
 from orion.spark.concept_induction.bus_worker import ConceptWorker
 from orion.spark.concept_induction.identity import RELATIONSHIP_SUBJECT, SELF_SUBJECT, resolve_subject_identity
 
@@ -83,4 +83,24 @@ def test_somebody_elses_turn_does_not_reach_the_profiles(said, kept) -> None:
     worker._extract_text = text
     with pytest.raises(LookupError) if kept else nullcontext():
         asyncio.run(worker.handle_envelope(_env(_turn(**said)), "orion:chat:history:turn"))
+    assert bool(seen) == kept
+
+
+@pytest.mark.parametrize("said, kept", [
+    (None, True), ({"speaker": "juniper", "speaker_basis": "assumed", "door": "hub"}, True),
+    ({"speaker": "unknown", "speaker_basis": "none", "door": "game"}, False),
+    ({"speaker": "juniper", "speaker_basis": "assumed", "door": "car"}, False)])
+def test_somebody_elses_single_line_does_not_reach_the_profiles(said, kept) -> None:
+    """The same words also come as one line on the log channel, with who spoke under ``said``."""
+    worker = ConceptWorker.__new__(ConceptWorker)
+    seen = []
+
+    def text(env):
+        seen.append(env)
+        raise LookupError("reached")
+
+    worker._extract_text = text
+    line = ChatHistoryMessageV1(role="user", speaker="user", content="hello", session_id="s1", said=said).model_dump(mode="json")
+    with pytest.raises(LookupError) if kept else nullcontext():
+        asyncio.run(worker.handle_envelope(_env(line), "orion:chat:history:log"))
     assert bool(seen) == kept

@@ -6,6 +6,8 @@ after --since (give the time the first pull request went live):
 
   checked     memories in Juniper's voices whose quoted chat message has a recorded speaker
   wrong       of those, the ones that quote somebody else's message, or none of hers. Must be 0
+  not one row chat messages quoted in Juniper's voices whose id matches no chat row, or several. Must be 0: with none
+              there is nobody to check, and with several another row can hide whose words they are
   no speaker  chat messages stored without a speaker, whatever their source. Must be 0. A row with no prompt has no words
               to give anybody. Without a speaker a row reads as Juniper's, so this is how a lost one is seen afterwards
   kept        memories stored as "someone said"
@@ -51,13 +53,19 @@ WITH cited AS (
   SELECT m.memory_id, bool_or({_SOMEBODY}) AS quotes_somebody, bool_or({words_are_junipers_sql('c')}) AS quotes_her
   FROM episode_memory m
   JOIN episode_memory_evidence e ON e.memory_id = m.memory_id AND e.verified AND e.source_kind = 'chat_prompt'
-  JOIN chat_history_log c ON c.id = e.source_id AND c.speaker IS NOT NULL
+  JOIN chat_history_log c ON c.correlation_id = e.source_id AND c.speaker IS NOT NULL
   WHERE m.voice IN ({_VOICES}) AND m.created_at >= '{{since}}'::timestamptz
   GROUP BY m.memory_id
+), quoted AS (
+  SELECT DISTINCT e.source_id FROM episode_memory m
+  JOIN episode_memory_evidence e ON e.memory_id = m.memory_id AND e.verified AND e.source_kind = 'chat_prompt'
+  WHERE m.voice IN ({_VOICES}) AND m.created_at >= '{{since}}'::timestamptz
 ), said AS (SELECT * FROM chat_history_log c WHERE c.created_at >= '{{since}}'::timestamptz AT TIME ZONE 'UTC')
 SELECT json_build_object(
   'checked', (SELECT count(*) FROM cited),
   'wrong', (SELECT count(*) FROM cited WHERE quotes_somebody OR NOT quotes_her),
+  'not_one_row', (SELECT count(*) FROM quoted q
+                  WHERE (SELECT count(*) FROM chat_history_log c WHERE c.correlation_id = q.source_id) <> 1),
   'no_speaker', (SELECT count(*) FROM said c WHERE c.speaker IS NULL
                  AND length(trim(coalesce(c.prompt, ''))) > 0),
   'kept', (SELECT count(*) FROM episode_memory WHERE voice = '{SOMEONE_VOICE}' AND created_at >= '{{since}}'::timestamptz),
@@ -70,10 +78,12 @@ SELECT json_build_object(
 
 
 def judge(counts: dict[str, int]) -> tuple[int, str]:
-    numbers = (f"checked {counts['checked']}, wrong {counts['wrong']}, chat messages with no speaker {counts['no_speaker']}, "
+    numbers = (f"checked {counts['checked']}, wrong {counts['wrong']}, "
+               f"quoted ids without exactly one row {counts['not_one_row']}, "
+               f"chat messages with no speaker {counts['no_speaker']}, "
                f"messages from somebody else {counts['somebody_else']}, memories kept as someone said {counts['kept']}, "
                f"refused over who spoke {counts['refused']}, lost for the missing column {counts['lost']}")
-    if counts["wrong"] or counts["no_speaker"] or counts["lost"]:
+    if counts["wrong"] or counts["not_one_row"] or counts["no_speaker"] or counts["lost"]:
         return FAILED, f"FAILED: {numbers}"
     if not counts["somebody_else"]:
         return NOTHING_YET, f"nothing to judge yet, nobody else has spoken: {numbers}"

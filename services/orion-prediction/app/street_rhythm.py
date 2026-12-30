@@ -182,6 +182,11 @@ class StreetRhythmLive:
         self.last = {"at": now.isoformat(), "rows": len(rows), "queued": queued}
         return queued
 
+    def queue(self, outcome: StreetRhythmOutcome) -> None:
+        """A forecast graded in this process (app/street_bands.py): same surprise, same event."""
+        self._pending.append(outcome.event())
+        self._bump("scored_band")
+
     def take_pending_events(self) -> list[dict[str, Any]]:
         out, self._pending = self._pending, []
         return out

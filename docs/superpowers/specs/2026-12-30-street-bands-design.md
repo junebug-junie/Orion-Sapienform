@@ -1,0 +1,54 @@
+# The walkway by parts of the day
+
+2026-12-30. Second version of idea 7 in `2026-09-22-walkway-camera-busy-world-design.md`. Juniper said yes on
+2026-12-30 to building it as one draft pull request.
+
+## Why
+
+About 9 in 10 graded walkway predictions were about unnamed cars. The camera cannot tell cars apart and Juniper cannot
+name them. Read-only replay, 31 days to 2026-12-29, individuals on the walkway: stated chance 0.64 where the thing came
+0.48 of the time (bucket 0.6 to 0.7); log loss 0.737, worse than a coin flip (0.693). Correcting each car by its own
+record (0.704) did not beat one flat rate (0.698).
+
+Parts of the day do carry information. Walk-forward, 29 days of December, 28 days of history, against a flat guess that
+knows only how busy the street is. Log loss of "does one come in this band": people 28 % less, mail truck 23 % less,
+dogs 13 % less. An 80 % range for how many times someone came by held 76 to 79 % of the time between 9 and 18, and 96 to
+100 % in the two quiet bands. Winter only, one month. Hourly was no better, and Juniper asked for bands.
+
+## What changes
+
+1. **orion-prediction** states, per band (6-9, 9-12, 12-15, 15-18, 18-22 local), the chance that a person, a dog and
+   the mail truck arrives, and for people a range of how many times. Table `street_band_forecast`; a flat guess is stored
+   beside each chance. Stated after 22:10 local for tomorrow, graded 10 minutes after each band.
+2. **orion-sql-writer** stops predicting unnamed cars and the kinds `vehicle`, `package`, `mail truck`. Named people,
+   dogs and cars keep their predictions. It stops asking Juniper about unnamed cars.
+3. **orion-actions**: the nightly forecast says the bands; the grade says what was right, what was wrong, what the range
+   missed, which chances move for tomorrow, and how it compares with the flat guess.
+4. **Surprise**: band outcomes go into the existing street rhythm event (`subject_kind: band`). The node stays in shadow
+   until its 7-day check passes (issue #4165).
+
+"How many times" counts arrivals: in view after five minutes without one. It is not a head count, and the words must say so.
+
+## Through cortex, or not
+
+The forecast is counting on a clock, like the other models in orion-prediction: not a chosen act, no cortex. The journal
+entries go through `journal.compose` as today.
+
+## Proposal-mode answers
+
+- Capability: Orion predicts and grades the street's parts of the day. Data: `vision_scene_inventory` counts, read only.
+- Privacy: kinds and counts only, no individuals. Proof: rows in `street_band_forecast`, graded, and a journal entry.
+- Dangerous failure: calling a dark camera a quiet street. A band watched under 80 % is `unscorable`.
+- Off switch: `PREDICTION_STREET_BANDS_ENABLED=false`; the journal then carries only named subjects.
+
+## Not in it
+
+No weekday or weekend split (the hourly test showed no clear gain), no weather, no night, no doorbell camera, no change
+to the "caught my attention" score.
+
+## Accepted when
+
+1. 15 rows a day in `street_band_forecast`, each with `issued_at < window_start`, all graded the same night.
+2. No new `vision_percept_expectation` row for an unnamed car, and no new question about one.
+3. Both nightly entries name the bands; the grade act closes with `outcome_value=1`.
+4. After 14 days, log loss is lower than the flat guess for people and the mail truck. If not, say so and retire it.

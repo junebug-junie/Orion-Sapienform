@@ -392,7 +392,8 @@ families:
     tier: 2
     priority: background
     deferrable_window_s: 21600
-    lanes: [agent]
+    # The roles of class wonder in config/gpu_pool.yaml. chat only while its card is lent.
+    lanes: [agent, chat]
     placement: one_of
   durable.self_inquiry:
     tier: 2

@@ -217,6 +217,13 @@ def parse_tension_matches(
     return matched
 
 
+def why_no_match(reply: str) -> str:
+    """Why a reply paired nothing: `none` said so for a thread, `unreadable` holds no such line, `no_answer` is empty."""
+    if not (reply or "").strip():
+        return "no_answer"
+    return "none" if re.search(r"(?im)^\s*T\d+\s*:\s*none\s*$", reply) else "unreadable"
+
+
 def select_offers(
     threads: Sequence[Mapping[str, Any]],
     matched_tensions: Mapping[str, TensionItem],

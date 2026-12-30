@@ -155,6 +155,10 @@ def test_a_sitting_stopped_at_every_turn_carries_on(monkeypatch):
             "run_failed: x | wonder_turn_empty:fcc_text_tool_call"
         assert await pool.fetchval("SELECT outcome_reason FROM wonder_sitting WHERE sitting_id = 'w5'") == "run_failed: x"
 
+    _on_a_fresh_schema(asyncpg, scenario)
+
+
+def _on_a_fresh_schema(asyncpg, scenario):
     async def go():
         schema = "wonder_sitting_test_" + uuid4().hex[:10]
         admin = await asyncpg.connect(DSN)
@@ -175,3 +179,58 @@ def test_a_sitting_stopped_at_every_turn_carries_on(monkeypatch):
             await admin.close()
 
     asyncio.run(go())
+
+
+def test_a_draw_that_pairs_nothing_is_drawn_again_before_the_sitting_gives_up(monkeypatch):
+    """Live 2026-12-30: a sitting waited 175 minutes for the GPU, paired nothing once, and ended in 7 seconds unasked."""
+    asyncpg = pytest.importorskip("asyncpg")
+    replies, prompts, turns = [], [], []
+
+    async def nothing(*_a, **_k):
+        return "", []
+
+    async def holding(_bus):
+        return ""
+
+    async def small_model(*_a, task, prompt="", **_k):
+        assert task == "match"
+        prompts.append(prompt)
+        return replies.pop(0)
+
+    async def turn(_bus, *, prompt, **_k):
+        turns.append(prompt)
+        return "PICK: none\nno", "model"
+
+    monkeypatch.setattr(wonder_run, "read_wonder_now", nothing)
+    monkeypatch.setattr(wonder_run, "fetch_prime_holding_words", holding)
+    monkeypatch.setattr(wonder_run, "call_wonder_move", small_model)
+    monkeypatch.setattr(wonder_run, "run_wonder_grounded_turn", turn)
+
+    async def scenario(pool):
+        async def sit(run_id, *said):
+            replies[:], prompts[:], turns[:] = said, [], []
+            ended = await wonder_run.execute_wonder_sitting_run(
+                pool=pool, bus=None, source_ref=None, cortex_request_channel="", cortex_result_prefix="", durable_runs_url="",
+                hub_url="", run_id=run_id, timeout_sec=600.0, gpu_lease=None)
+            return ended, await pool.fetchrow("SELECT * FROM wonder_sitting WHERE sitting_id = $1", run_id)
+
+        def moments(prompt):
+            return {line.split(": ", 1)[1] for line in prompt.splitlines() if line.startswith("M")}
+
+        # No answer of Juniper's here: it would be offered whatever the pairing says.
+        await pool.execute("DELETE FROM orion_ask")
+        none = "\n".join(f"T{i}: none" for i in range(1, 13))
+        ended, row = await sit("d1", none, "nothing of the kind", "")
+        assert (ended, row["started_at"], turns) == ("sources_unread", None, []), "three sources have no table in this schema"
+        assert json.loads(row["unreadable"])["pairing"] == ["none", "unreadable", "no_answer"]
+        assert not moments(prompts[0]) & moments(prompts[1]), "a new draw holds new moments"
+        assert not moments(prompts[2]) & (moments(prompts[0]) | moments(prompts[1]))
+
+        ended, row = await sit("d2", none, "T1: M1")
+        assert ended == "declined" and len(prompts) == 2 and len(turns) == 1
+        [offer] = json.loads(row["offered"])
+        assert offer["tension"] in moments(prompts[1]), "the moment shown is the one that was paired"
+
+        assert (await sit("d3", "T2: M1"))[0] == "declined" and len(prompts) == 1, "a draw that pairs is the only one"
+
+    _on_a_fresh_schema(asyncpg, scenario)

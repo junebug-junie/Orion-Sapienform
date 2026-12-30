@@ -46,6 +46,7 @@ logger = logging.getLogger("orion-hub.wonder-run")
 DENVER = ZoneInfo("America/Denver")
 WONDER_MOVE_VERB = "wonder_move"
 GOVERNOR_HEALTH_TIMEOUT_SEC = 2.0
+MATCH_TRIES = 3  # draws of life moments to pair with the questions, before a sitting ends with nothing to offer
 NOW_READER_ORGAN = "wonder"
 GATEWAY_URL = "http://127.0.0.1:8210"  # Hub is on the host network. A wrong address means no rival, never a leak
 RIVAL_CALL_SEC = 90.0  # what the gateway may take
@@ -356,6 +357,20 @@ def _note_unread(unread: Optional[list[str]], source: str, exc: Exception) -> No
         unread.append(source)
 
 
+async def draw_old_memories(pool: Any, *, limit: int, unread: Optional[list[str]] = None) -> list[dict[str, Any]]:
+    try:
+        rows = await pool.fetch(
+            "SELECT memory_id AS doc_id, occurred_at, statement FROM episode_memory "
+            "WHERE status = 'active' AND statement IS NOT NULL AND statement <> '' "
+            # A draw, not the oldest ones: those are the same rows at every sitting, forever.
+            f"AND occurred_at < now() - interval '14 days' ORDER BY random() LIMIT {int(limit)}"
+        )
+        return [dict(r) for r in rows]
+    except Exception as exc:  # noqa: BLE001 -- the sitting goes on with the other sources, and the log says which was not read
+        _note_unread(unread, "far_memories", exc)
+        return []
+
+
 async def gather_live_tensions(
     pool: Any, *, now: datetime, unread: Optional[list[str]] = None
 ) -> list[wt.TensionItem]:
@@ -364,7 +379,6 @@ async def gather_live_tensions(
     wants: list[dict[str, Any]] = []
     bets: list[dict[str, Any]] = []
     juniper: list[dict[str, Any]] = []
-    memories: list[dict[str, Any]] = []
     try:
         rows = await pool.fetch(
             """SELECT s.thread_id, m.choice_id, c.occurred_at, c.chosen, c.alternatives, c.declined_all
@@ -401,16 +415,7 @@ async def gather_live_tensions(
         juniper = [dict(r) for r in rows]
     except Exception as exc:  # noqa: BLE001 -- the sitting goes on with the other sources, and the log says which was not read
         _note_unread(unread, "juniper_moments", exc)
-    try:
-        rows = await pool.fetch(
-            "SELECT memory_id AS doc_id, occurred_at, statement FROM episode_memory "
-            "WHERE status = 'active' AND statement IS NOT NULL AND statement <> '' "
-            # A draw, not the oldest four: those are the same four rows at every sitting, forever.
-            "AND occurred_at < now() - interval '14 days' ORDER BY random() LIMIT 4"
-        )
-        memories = [dict(r) for r in rows]
-    except Exception as exc:  # noqa: BLE001 -- the sitting goes on with the other sources, and the log says which was not read
-        _note_unread(unread, "far_memories", exc)
+    memories = await draw_old_memories(pool, limit=4, unread=unread)
     return wt.collect_tensions(
         against_choices=against,
         changed_wants=wants,
@@ -738,31 +743,45 @@ async def _run_sitting(
             if item.thread_id and item.thread_id not in matched:
                 matched[item.thread_id] = item
         open_threads = [t for t in threads if t.get("status") == "open"]
-        if open_threads and tensions:
-            m_reply = await call_wonder_move(
-                bus,
-                cortex_request_channel=cortex_request_channel,
-                cortex_result_prefix=cortex_result_prefix,
-                source_ref=source_ref,
-                task="match",
-                prompt=wt.match_tensions_prompt(open_threads, tensions),
-                run_id=run_id,
-                gpu_lease=gpu_lease,
-            )
-            for tid, item in wt.parse_tension_matches(m_reply, open_threads, tensions).items():
-                matched.setdefault(tid, item)
-
         last_tid = await store.last_sitting_thread_id()
         recent_times = await store.recent_thread_times()
-        offered, closed_answer = wt.select_offers(
-            threads,
-            matched,
-            now=now,
-            last_sitting_thread_id=last_tid,
-            recent_thread_times=recent_times,
-            answered_card=answered_card,
-            quiet_due_threads=quiet_due,
-        )
+        tries: list[str] = []
+        draw = tensions
+        while True:
+            if open_threads and draw:
+                m_reply = await call_wonder_move(
+                    bus,
+                    cortex_request_channel=cortex_request_channel,
+                    cortex_result_prefix=cortex_result_prefix,
+                    source_ref=source_ref,
+                    task="match",
+                    prompt=wt.match_tensions_prompt(open_threads, draw),
+                    run_id=run_id,
+                    gpu_lease=gpu_lease,
+                )
+                pairs = wt.parse_tension_matches(m_reply, open_threads, draw)
+                tries.append("some" if pairs else wt.why_no_match(m_reply))
+                for tid, item in pairs.items():
+                    matched.setdefault(tid, item)
+            offered, closed_answer = wt.select_offers(
+                threads,
+                matched,
+                now=now,
+                last_sitting_thread_id=last_tid,
+                recent_thread_times=recent_times,
+                answered_card=answered_card,
+                quiet_due_threads=quiet_due,
+            )
+            # The seat can take hours to come and a pairing takes seconds. So a draw that gives no thread to offer is not the
+            # end: other old memories are drawn. A sitting that was already asked something keeps that list (below).
+            if offered or shown_offers or saved.get("offered") not in (None, "", "[]", []) or not tries or len(tries) >= MATCH_TRIES:
+                break
+            seen = {t.ref for t in tensions}
+            draw = [t for t in wt.collect_tensions(
+                far_memories=await draw_old_memories(pool, limit=wt.MAX_TENSIONS, unread=tensions_unread)) if t.ref not in seen]
+            if not draw:
+                break
+            tensions = [*tensions, *draw]
         # A new draw can come back empty (the small model pairs them). The list Orion was already asked about still stands.
         earlier = saved.get("offered") or []
         offered = shown_offers or offered or (json.loads(earlier) if isinstance(earlier, str) else list(earlier))
@@ -777,7 +796,7 @@ async def _run_sitting(
                     "finished_at": datetime.now(timezone.utc),
                     "outcome": "gave_up_waiting",
                     "outcome_reason": why,
-                    "unreadable": {"offers": tensions_unread},
+                    "unreadable": {"offers": tensions_unread, "pairing": tries},
                 }
             )
             await store.set_line_state(why, now)

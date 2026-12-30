@@ -302,10 +302,11 @@ def test_rule8_voice_hash_drops_on_mismatch_and_retry_keeps_same_challenge():
     assert calls == 1  # never re-classified on retry
 
 
-def test_gpu_pool_class_and_route_never_use_chat_card():
+def test_gpu_pool_class_and_route_use_chat_card_only_as_a_borrower():
     cfg = yaml.safe_load((REPO / "config" / "gpu_pool.yaml").read_text(encoding="utf-8"))
-    assert cfg["classes"]["wonder"] == {"roles": ["agent"], "on_unavailable": "backlog"}
+    assert cfg["classes"]["wonder"] == {"roles": ["agent", "chat"], "on_unavailable": "backlog"}
     assert "wonder" in cfg["roles"]["agent"]["owner"]
+    assert "wonder" not in cfg["roles"]["chat"]["owner"], "an owner could take it when Juniper has not lent it"
     assert cfg["routes"]["wonder"] == {"class": "wonder", "priority": "background"}
     assert is_agent_route_model_label(WONDER_ROUTE_FCC_MODEL_LABEL) is True
     assert turn_route_for_model_label(WONDER_ROUTE_FCC_MODEL_LABEL) == WONDER_ROUTE

@@ -19,6 +19,7 @@ from typing import Any, Awaitable, Callable, Mapping, Optional, Sequence
 
 from orion.look_back.core import FAMILIES, FAMILY_WORDS, MAX_AGE_DAYS, MIN_AGE_DAYS, AfterRecordV1, SheetV1
 from orion.prime.found import own_words
+from orion.schemas.said import speaker_is_juniper_sql, words_are_junipers_sql
 from orion.temporal_self.sources import REPLICA_ACTORS
 
 Fetch = Callable[[str, Mapping[str, Any]], Awaitable[Sequence[Mapping[str, Any]]]]
@@ -76,9 +77,9 @@ SELECT created_at, response FROM chat_history_log WHERE correlation_id = %(corr)
  ORDER BY created_at LIMIT 1
 """
 # chat_history_log.created_at has no zone; it is UTC.
-NEXT_CHAT_SQL = """
+NEXT_CHAT_SQL = f"""
 SELECT correlation_id, created_at, prompt FROM chat_history_log
- WHERE coalesce(btrim(prompt), '') <> '' AND created_at > %(after)s ORDER BY created_at LIMIT 3
+ WHERE coalesce(btrim(prompt), '') <> '' AND {words_are_junipers_sql()} AND created_at > %(after)s ORDER BY created_at LIMIT 3
 """
 PICTURE_SQL = """
 SELECT v.chain_id, v.created_at, v.chain_json ->> 'prompt' AS prompt, v.chain_json ->> 'memory_text' AS memory_text,
@@ -86,9 +87,11 @@ SELECT v.chain_id, v.created_at, v.chain_json ->> 'prompt' AS prompt, v.chain_js
   FROM temporal_self_event e JOIN reverie_visual_chain v ON v.chain_id = e.source_ref
  WHERE e.source_kind = 'visual_run' AND e.correlation_id = %(corr)s ORDER BY v.created_at LIMIT 1
 """
-CHAT_NAMING_SQL = """
+# Orion's own message (no prompt) still counts: it is chat with her.
+CHAT_NAMING_SQL = f"""
 SELECT correlation_id, created_at, prompt, response FROM chat_history_log
  WHERE created_at > %(after)s AND (strpos(coalesce(response, ''), %(key)s) > 0 OR strpos(coalesce(prompt, ''), %(key)s) > 0)
+   AND (coalesce(btrim(prompt), '') = '' OR {speaker_is_juniper_sql()})
  ORDER BY created_at LIMIT 3
 """
 # A concern is an id on the ledger. Its whole words are on the choice it was picked from.

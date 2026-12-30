@@ -153,7 +153,7 @@ def test_the_readers_find_the_chat_of_a_saved_attempt(db):
     for turn in (t1, t2):
         _attempt(sess, turn, m1, reflection={"promises_made": [PROMISE]})
     _attempt(sess, "live-turn", reflection={"promises_made": [PROMISE]})
-    cur.execute("ALTER TABLE chat_history_log ADD COLUMN client_meta jsonb, ADD COLUMN source text")
+    cur.execute("ALTER TABLE chat_history_log ADD COLUMN client_meta jsonb, ADD COLUMN source text, ADD COLUMN speaker text")
     cur.execute("INSERT INTO chat_history_log (id, correlation_id, session_id, prompt, response, reply_turn_id, source) "
                 "VALUES (%s, %s, 's1', 'read it?', 'yes', %s, 'hub_orion'), "
                 "('live-turn', 'live-turn', 's2', 'and this?', 'yes', NULL, 'hub_orion')",

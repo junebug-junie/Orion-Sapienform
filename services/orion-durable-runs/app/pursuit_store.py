@@ -43,6 +43,7 @@ from orion.schemas.orion_pursuit import (
     names_a_person, new_pursuit_id,
 )
 from orion.schemas.orion_want import WAIT_NEXT_TOUCH
+from orion.schemas.said import speaker_is_juniper_sql
 from orion.wants.story import held_wants
 
 logger = logging.getLogger("orion-durable-runs.pursuit")
@@ -71,7 +72,7 @@ SENT_AT = """least(c.created_at, (SELECT p.claimed_at AT TIME ZONE 'UTC' FROM ch
 JUNIPER_SAID_SQL = f"""
 SELECT 1 AS y FROM chat_history_log c
 WHERE (c.correlation_id = ANY(%(ids)s::text[]) OR c.id = ANY(%(ids)s::text[]) OR c.reply_turn_id = ANY(%(ids)s::text[]))
-  AND c.source = 'hub_orion' AND btrim(coalesce(c.prompt, '')) <> ''
+  AND c.source = 'hub_orion' AND btrim(coalesce(c.prompt, '')) <> '' AND {speaker_is_juniper_sql("c")}
   AND c.id IS DISTINCT FROM %(asked_in)s AND c.correlation_id IS DISTINCT FROM %(asked_in)s AND c.reply_turn_id IS DISTINCT FROM %(asked_in)s
   AND {SENT_AT}
       > (%(since)s::timestamptz AT TIME ZONE 'UTC') LIMIT 1

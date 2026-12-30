@@ -37,6 +37,7 @@ from orion.schemas.grammar import ActCostV2
 from orion.schemas.orion_pursuit import LIVE_STATES
 from orion.schemas.orion_want import UNKNOWN_PERSON_REF, WAIT_JUNIPER_CHAT
 from orion.schemas.physiology_want import WantV1
+from orion.schemas.said import speaker_is_juniper_sql
 from orion.temporal_self.now import HELD_FROM_READERS, SHADOW_NOW_EXCLUDED_KINDS, now_label
 from orion.wants import needs as wn
 from orion.wants import offers as wo
@@ -166,9 +167,10 @@ VALUES (%(offer_id)s, %(want_id)s, %(reason)s, %(touch_ids)s, %(label)s, %(offer
 """
 # Juniper's own turns (as temporal_self_store.HUNGER_JUNIPER_SQL reads them). A turn's row is stored after the turn, so the turn the
 # plan was made in is stored after the plan: it is left out by its id. A retried turn runs under an id of its own (``reply_turn_id``).
-JUNIPER_CHAT_SQL = """
+JUNIPER_CHAT_SQL = f"""
 SELECT min(created_at) AT TIME ZONE 'UTC' AS at FROM chat_history_log
-WHERE source = 'hub_orion' AND btrim(coalesce(prompt, '')) <> '' AND created_at > (%(plan_at)s::timestamptz AT TIME ZONE 'UTC')
+WHERE source = 'hub_orion' AND btrim(coalesce(prompt, '')) <> '' AND {speaker_is_juniper_sql()}
+  AND created_at > (%(plan_at)s::timestamptz AT TIME ZONE 'UTC')
   AND correlation_id IS DISTINCT FROM %(own_turn)s AND reply_turn_id IS DISTINCT FROM %(own_turn)s
 """
 

@@ -33,6 +33,7 @@ from orion.schemas.orion_pursuit import (
 )
 from orion.schemas.orion_want import WAIT_JUNIPER_CHAT, WAIT_NEXT_TOUCH
 from orion.schemas.resource_admission import ResourceRequirementV1
+from orion.schemas.said import speaker_is_juniper_sql
 from orion.wants.offers import self_made
 
 logger = logging.getLogger("orion-durable-runs.pursuit")
@@ -63,7 +64,7 @@ WHERE t.pursuit_id = %(p)s AND t.ended_at IS NOT NULL AND r.terminal IS NULL LIM
 """
 # Her next message, by the time she sent it: one she wrote before the choice is not the one it waits for, though its row is stored later.
 JUNIPER_WROTE_SQL = f"""
-SELECT 1 AS y FROM chat_history_log c WHERE c.source = 'hub_orion' AND btrim(coalesce(c.prompt, '')) <> ''
+SELECT 1 AS y FROM chat_history_log c WHERE c.source = 'hub_orion' AND btrim(coalesce(c.prompt, '')) <> '' AND {speaker_is_juniper_sql("c")}
   AND c.created_at > (%(since)s::timestamptz AT TIME ZONE 'UTC') AND {SENT_AT} > (%(since)s::timestamptz AT TIME ZONE 'UTC')
   AND c.correlation_id IS DISTINCT FROM %(own_turn)s AND c.reply_turn_id IS DISTINCT FROM %(own_turn)s LIMIT 1
 """

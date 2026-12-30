@@ -37,7 +37,7 @@ CREATE TABLE journal_entries (entry_id varchar, created_at timestamptz, title va
 CREATE TABLE curiosity_focus_request (focus_id uuid, question text, why text, created_at timestamptz, offered_at timestamptz, offered_run_id text);
 CREATE TABLE curiosity_run_outcomes (run_id text, completed_at timestamptz, realized_nats double precision, per_prior jsonb);
 CREATE TABLE experience_use (use_id text, event_id text, citing_organ text, cited_at timestamptz);
-CREATE TABLE chat_history_log (correlation_id varchar, prompt text, response text, created_at timestamp);
+CREATE TABLE chat_history_log (correlation_id varchar, prompt text, response text, created_at timestamp, speaker text, speaker_basis text, door text);
 CREATE TABLE temporal_self_event (event_id text, source_kind text, source_ref text, correlation_id text);
 CREATE TABLE reverie_visual_chain (chain_id text, created_at timestamptz, chain_json jsonb);
 CREATE TABLE personality_choice (lane text, occurred_at timestamptz, alternatives jsonb, chosen jsonb);

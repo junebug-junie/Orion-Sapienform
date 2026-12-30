@@ -33,7 +33,7 @@ def test_outreach_row_does_not_reset_idle_postgres(monkeypatch):
         # The live columns this query touches (timestamp WITHOUT time zone, defaulted by now()).
         conn.execute(text("""CREATE TABLE chat_history_log (
             id varchar PRIMARY KEY, source varchar, prompt text, response text,
-            client_meta jsonb, created_at timestamp DEFAULT now())"""))
+            client_meta jsonb, created_at timestamp DEFAULT now(), speaker text, speaker_basis text, door text)"""))
         conn.execute(text("""INSERT INTO chat_history_log (id, source, prompt, response, client_meta, created_at) VALUES
             ('juniper', 'hub_orion', 'good night', 'sleep well', '{}', LOCALTIMESTAMP - interval '120 minutes'),
             ('button', NULL, 'Run your dream cycle.', 'ok', NULL, LOCALTIMESTAMP - interval '180 minutes'),

@@ -37,6 +37,7 @@ from orion.regulation.arousal import strain_causes
 from orion.retro.sitting import SITTING_SUBJECT_PREFIX, who_words
 from orion.schemas.introspect import PICTURE_ORIGINS
 from orion.schemas.orion_want import UNKNOWN_PERSON_REF
+from orion.schemas.said import GAME_GUEST_SOURCE, SPEAKER_ORION, speaker_is_juniper
 from orion.schemas.temporal_self import LABEL_MAX, NOW_LABEL_MAX, TemporalSelfEventV1
 from orion.temporal_self.attach_states import ATTACH_STATES
 from orion.temporal_self.day import DEFAULT_TZ, as_utc, day_id_for
@@ -104,7 +105,7 @@ def _event(
 
 
 # chat_history_log.source of a guest's typed turn on the game page (orion-hub, game company patch 3).
-RETRO_GUEST_SOURCE = "retro_guest"
+RETRO_GUEST_SOURCE = GAME_GUEST_SOURCE
 
 
 def _speaker(row: Row) -> str:
@@ -119,6 +120,8 @@ def _speaker(row: Row) -> str:
     prompt too, on Juniper's own session: its row's ``source`` is ``retro_guest`` (Hub sets it
     server side). It is ``guest``, never ``juniper``. Each row keeps the source it was sent with,
     so a flip to "Juniper is playing" mid-sitting makes only the later rows hers.
+
+    A row whose ``speaker`` names somebody else is ``guest`` too: a person, not known to be her.
     """
     has_prompt = row.get("has_prompt")
     if has_prompt is None:
@@ -128,7 +131,9 @@ def _speaker(row: Row) -> str:
     if unsolicited is None:
         unsolicited = bool(meta.get("unsolicited")) if isinstance(meta, dict) else False
     if has_prompt:
-        return "guest" if row.get("source") == RETRO_GUEST_SOURCE else "juniper"
+        if row.get("speaker") == SPEAKER_ORION:
+            return "orion"
+        return "juniper" if speaker_is_juniper(row.get("speaker")) and row.get("source") != RETRO_GUEST_SOURCE else "guest"
     return "orion_outreach" if unsolicited else "orion"
 
 
@@ -194,7 +199,7 @@ def _shown_to_juniper(row: Row) -> list[dict[str, str]]:
 def chat_turn(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 | None:
     """chat_history_log. Time: created_at (naive UTC). No text copied.
 
-    Subject: session_id, for Juniper's turns only (a guest's turn on the game page is not hers). Orion's own rows (outreach, journal
+    Subject: session_id, for Juniper's turns only (another person's turn is not hers). Orion's own rows (outreach, journal
     replies with no prompt) carry the session in ``related_refs`` and no subject, so they
     bind by time as context and never open or extend a conversation (danger mode 9: Orion's
     outreach must not read as Juniper speaking).

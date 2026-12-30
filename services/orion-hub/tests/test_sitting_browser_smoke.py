@@ -73,6 +73,9 @@ class Api:
             if self.fail_next:
                 self.fail_next = False
                 return send({"detail": "ask_store_unavailable"}, 503)
+            card = next(c for c in self.cards if c["check_id"] == m.group(1))
+            if m.group(2) == "answer" and card["answered"] and not route.request.post_data_json.get("again"):
+                return send({"detail": "already_answered"}, 409)
             self.posts.append((m.group(2), route.request.post_data_json))
             who = (route.request.post_data_json or {}).get("who") or {}
             if who.get("kind") == "other":
@@ -511,6 +514,23 @@ def test_looking_again_takes_nothing_back(opened):
     page.keyboard.press("u")
     page.wait_for_timeout(100)
     assert page.locator("[data-action=undo]").count() == 0 and "undo" not in [p[0] for p in api.posts]
+
+
+def test_an_answer_to_a_card_answered_elsewhere_is_refused_and_told(opened):
+    from playwright.sync_api import expect
+
+    page, api, _ = opened
+    page.locator("[data-action=start]").click()
+    expect(page.locator("#sittingCount")).to_have_text("1 of 4")
+    api.elsewhere(0, True)                                           # on the phone, while this page still shows the card
+    page.wait_for_timeout(SETTLE)
+    page.locator("[data-action=right]").click()
+    expect(page.locator("#sittingCount")).to_have_text("2 of 4")
+    expect(page.locator(".error")).to_contain_text("That card already has an answer")
+    assert api.posts == []
+    _answer(page, 1)                                                 # and it goes on as usual
+    expect(page.locator("#sittingCount")).to_have_text("3 of 4")
+    expect(page.locator(".error")).to_have_text("")
 
 
 # --- in the Hub home ---------------------------------------------------------------------------------------

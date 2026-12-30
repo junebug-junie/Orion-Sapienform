@@ -48,5 +48,7 @@ test('the line on the Hub starts with the number that is left, for the tile', ()
   assert.equal(sitting.statusLine({ ready: 31, who: 0 }), '31 to check.');
   assert.equal(sitting.statusLine({ ready: 31, who: 10 }), '31 to check, and up to 10 with no name yet.');
   assert.equal(sitting.statusLine({ ready: 0, who: 4 }), '4 at most, all with no name yet.');
-  assert.equal(sitting.statusLine({ ready: 0 }), '0 to check right now.');
+  // 0 because all is checked, and 0 because nobody has looked for days, must not read the same.
+  assert.equal(sitting.statusLine({ ready: 0, last_looked: 'Monday 29 December, 8:02 PM' }), '0 to check. Orion last worked out who was on camera on Monday 29 December, 8:02 PM.');
+  assert.equal(sitting.statusLine({ ready: 0, last_looked: null }), '0 to check. Orion has not worked out who was on camera yet.');
 });

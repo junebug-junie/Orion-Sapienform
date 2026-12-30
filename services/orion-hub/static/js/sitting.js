@@ -20,6 +20,7 @@
     person_not_known: "That person is no longer in the list. Please reload the page.",
     picture_not_on_this_card: "The pictures of this card have changed. Please reload the page.",
     every_picture_needs_an_answer: "The pictures of this card have changed. Please reload the page.",
+    already_answered: "That card already has an answer, from another device or an earlier tap. It stays, and nothing was changed.",
     sitting_not_found: "These cards are gone. Please reload the page.",
   };
 
@@ -55,7 +56,8 @@
     }
     const who = state.who || 0;
     if (state.ready) return state.ready + " to check" + (who ? ", and up to " + who + " with no name yet." : ".");
-    return who ? who + " at most, all with no name yet." : "0 to check right now.";
+    if (who) return who + " at most, all with no name yet.";
+    return "0 to check. " + (state.last_looked ? "Orion last worked out who was on camera on " + state.last_looked + "." : "Orion has not worked out who was on camera yet.");
   }
 
   function answeredKeys(cards) {
@@ -455,8 +457,17 @@
       if (tooSoon()) return;
       const c = cards[at];
       return run(async function () {
-        const got = await call("/api/sitting/checks/" + encodeURIComponent(c.check_id) + "/answer",
-          pictures ? { verdict: verdict, pictures: pictures } : { verdict: verdict, who: who });
+        const body = pictures ? { verdict: verdict, pictures: pictures } : { verdict: verdict, who: who };
+        if (again) body.again = true;       // the server refuses another answer to a card that has one, unless she is looking again
+        let got;
+        try {
+          got = await call("/api/sitting/checks/" + encodeURIComponent(c.check_id) + "/answer", body);
+        } catch (e) {
+          if (e.detail !== "already_answered") throw e;
+          take(await load(sitting.sitting_id));
+          await next();
+          throw e;                          // said on the page that is shown now
+        }
         c.answered = true;
         people = got.people || people;      // a name she just typed is a button from now on
         Object.assign(sitting, { answered: got.answered, total: got.total, last_answered: c.check_id });
@@ -613,9 +624,10 @@
   // The Hub home: the card's line, and the sitting itself once its pop-up opens. hub-home.js opens and closes the pop-up.
   function mountHub(doc, win, fetchFn) {
     const pop = doc.getElementById("hubPopSitting"), status = doc.getElementById("sittingStatus"), go = doc.getElementById("sittingOpen");
-    let ui = null, asked = 0;
+    let ui = null, asked = 0, askedAt = 0;
     async function refresh() {
       const mine = ++asked;
+      askedAt = Date.now();
       let line, label = "Start";
       try {
         const resp = await fetchFn("/api/sitting", {});
@@ -639,7 +651,7 @@
       ui.reopen();
     }).observe(pop, { attributes: true, attributeFilter: ["hidden"] });
     // She may have gone on with it on her phone.
-    doc.addEventListener("visibilitychange", function () { if (doc.visibilityState === "visible" && pop.hidden) refresh(); });
+    doc.addEventListener("visibilitychange", function () { if (doc.visibilityState === "visible" && pop.hidden && Date.now() - askedAt > 60000) refresh(); });
     return refresh();
   }
 

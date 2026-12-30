@@ -127,6 +127,6 @@ def test_the_loops_now_seams_take_only_the_run_and_its_text():
     # ``shown`` is Orion's own choice of what these runs start with (orion/curiosity/shown.py), never a drawn arm:
     # it carries the choice, its text and the settings file, and nothing else.
     assert set(inspect.signature(CuriosityInvestigation._read_now).parameters) == {"self", "run_id", "shown"}
-    assert set(RunShown.__dataclass_fields__) == {"levels", "section", "settings"}
+    assert set(RunShown.__dataclass_fields__) == {"levels", "choices", "since", "settings", "as_usual"}
     assert set(inspect.signature(CuriosityInvestigation._schedule_now_cites).parameters) == {
         "self", "run_id", "source_tag", "text"}

@@ -393,7 +393,7 @@ def _previous_lived_section(previous: Optional[PreviousLivedAnswer], shown: Opti
     where = f" (run {previous.run_id})" if previous.run_id else ""
     if shown is not None and shown.level("previous_lived") == OFF:
         return [f"You have answered this question before{where}. That answer is not shown, because you set your earlier "
-                "notes to off. It is in your graph.", "",
+                "notes to off.", "",
                 *shown_lines(previous.checks, shown_run_id=previous.run_id, answer_shown=False)]
     header = "You last wrote about this question:" + where
     lines = [
@@ -403,7 +403,7 @@ def _previous_lived_section(previous: Optional[PreviousLivedAnswer], shown: Opti
     cap = shown.limit("previous_lived", "answer_chars") if shown is not None else None
     if cap is not None and len(" ".join(previous.content.split())) > cap:
         lines += [*_answer_lines(_clip(previous.content, cap)), "",
-                  "    (Cut short, because you set your earlier notes to short. The whole answer is in your graph.)"]
+                  "    (Cut short, because you set your earlier notes to short.)"]
     else:
         lines += _answer_lines(previous.content)
     if previous.evidence:
@@ -865,7 +865,8 @@ def build_self_inquiry_prompt(
         )
 
     if shown is not None:
-        lines += shown.section
+        lines += shown.section("self_inquiry", graph=writable)
+    opens = shown is None or shown.opens_on_note
     if graph_enabled:
         lines += _continuation_section(view.continuation)
         if family == "lived":
@@ -890,8 +891,8 @@ def build_self_inquiry_prompt(
         writable=writable,
         extra_tables=tuple(granted_tables),
     )
-    lines += _budget_section(writable=writable)
-    lines += _hops_section(max_hops, writable=writable)
+    lines += _budget_section(writable=writable, opens_on_note=opens)
+    lines += _hops_section(max_hops, writable=writable, opens_on_note=opens)
 
     if writable:
         lines += _self_write_section(
@@ -922,7 +923,7 @@ def build_self_inquiry_prompt(
                     "write the answer.",
                 ),
             )
-        lines += _outcome_section(run_id=run_id)
+        lines += _outcome_section(run_id=run_id, opens_on_note=opens)
 
     lines.append(_INSTRUCTION)
     text = "\n".join(lines)

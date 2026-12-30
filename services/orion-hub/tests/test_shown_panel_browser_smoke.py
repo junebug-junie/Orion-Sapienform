@@ -50,6 +50,8 @@ class Api:
         if path == "/api/shown":
             assert route.request.method == "GET"
             self.asked += 1
+            if self.answer is None:                    # the network failed: no JSON at all
+                return route.fulfill(status=502, body="<html>made-up bad gateway</html>", content_type="text/html")
             return route.fulfill(status=self.status, body=json.dumps(self.answer), content_type="application/json")
         return route.fulfill(status=503, body="{}", content_type="application/json")
 
@@ -125,8 +127,8 @@ def test_nothing_changed_switched_off_and_unreadable_are_three_different_things(
     go()
     expect(tile).to_be_visible()
     expect(page.locator("#shownStatus")).to_have_text("0 changed. Orion has not changed anything here.")
-    api.answer, api.status = {"detail": "shown_choices_unreadable"}, 503
-    go()
-    expect(tile).to_be_visible()
-    expect(page.locator("#shownStatus")).to_have_text("Could not load what Orion is shown.")
+    for api.answer, api.status in (({"detail": "shown_choices_unreadable"}, 503), (None, 502)):
+        go()
+        expect(tile).to_be_visible()
+        expect(page.locator("#shownStatus")).to_have_text("Could not load what Orion is shown.")
     assert "0" not in tile.locator("[data-hub-tile-count]").inner_text()

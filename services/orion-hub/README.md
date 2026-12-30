@@ -6129,6 +6129,7 @@ Orion chooses what they are shown at the start of their own curiosity and self-i
 
 - Switch: `HUB_CURIOSITY_SHOWN_CHOICE_ENABLED` (default false). Off: no read, no copy, both prompts are the usual ones, and the tile is hidden.
 - Path: the act (actor `orion.shown_choice`) is copied into `orion_shown_choice` every minute and before each run (`scripts/shown_desk.py`). A run that a choice changed is one row in `orion_shown_run`.
+- While the switch is on, Hub stamps `orion_shown_desk` each minute. Without a fresh stamp `dig shown` refuses a change to short or off, and says that the runs are as usual.
 - A run whose choices cannot be read is a usual run, and its prompt says nothing about them. Log: `shown_choice_unreadable`.
 - The feed set to short needs an orion-durable-runs that knows `limit` on `/temporal-self/now`. With an older one the feed is as usual and the prompt says so.
 - Never changed: the sittings of the issue #5679 trial, and the naming, voice, showing and urgent ones.

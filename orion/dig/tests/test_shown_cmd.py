@@ -23,7 +23,7 @@ def _act(events) -> dict:
 @pytest.mark.parametrize("level,why", [("off", "made-up: a reason, with a colon"), ("short", "made-up reason"), ("normal", None)])
 def test_a_choice_comes_back_out_of_its_act_as_the_same_choice(level, why):
     sent = []
-    lines, entry = sh.set_choice("feed", level, why, publish=sent.extend, now=T, session_id="c1")
+    lines, entry = sh.set_choice("feed", level, why, publish=sent.extend, now=T, session_id="c1", hub_reading=True)
     act = _act(sent)
     assert act["actor"] == S.CHOICE_ACTOR and act["verb"] == "regulate"
     assert S.choice_from_act(act) == (f"act:{entry['act_id']}", "feed", level, why, entry["act_id"], "c1", T)
@@ -35,7 +35,7 @@ def test_a_choice_that_did_not_reach_the_ledger_is_an_error_not_a_choice():
         raise RuntimeError("bus down")
 
     with pytest.raises(sh.ShownError, match="nothing changed"):
-        sh.set_choice("feed", "off", "made-up reason", publish=down, now=T, session_id="c1")
+        sh.set_choice("feed", "off", "made-up reason", publish=down, now=T, session_id="c1", hub_reading=True)
 
 
 def test_what_is_refused():
@@ -45,7 +45,7 @@ def test_what_is_refused():
     for setting, level, why in (("beliefs", "off", "made up"), ("promises", "off", "made up"), ("feed", "off", None), ("feed", "off", "ab"),
                                 ("feed", "off", "x" * 201)):
         with pytest.raises(sh.ShownError):
-            sh.set_choice(setting, level, why, publish=lambda e: pytest.fail("filed a refused choice"), now=T, session_id="c1")
+            sh.set_choice(setting, level, why, publish=lambda e: pytest.fail("filed a refused choice"), now=T, session_id="c1", hub_reading=True)
 
 
 def test_parse_and_undo_needs_no_reason():
@@ -54,8 +54,31 @@ def test_parse_and_undo_needs_no_reason():
     assert sh.parse(["undo", "feed"]) == {"action": "set", "setting": "feed", "level": "normal", "why": None}
 
 
-def _rows(choices, waiting=(), since=()):
+def test_while_hub_is_not_reading_a_change_is_refused_and_going_back_is_not():
+    sent = []
+    for reading, words in ((False, "Hub is not reading"), (None, "could not be checked")):
+        with pytest.raises(sh.ShownError, match=words):
+            sh.set_choice("feed", "off", "made-up reason", publish=sent.extend, now=T, session_id="c1", hub_reading=reading)
+        assert sent == []
+        lines, _ = sh.set_choice("feed", "normal", None, publish=sent.extend, now=T, session_id="c1", hub_reading=reading)
+        assert len(sent) == 2 and words in "\n".join(lines) and "Hub copies this about once a minute" not in "\n".join(lines)
+        sent.clear()
+
+
+def test_a_reason_that_got_lost_is_said():
+    from orion.dig.look import PartialPublish
+
+    def half(_events):
+        raise PartialPublish(1, RuntimeError("bus down"))
+
+    lines, _ = sh.set_choice("feed", "off", "made-up reason", publish=half, now=T, session_id="c1", hub_reading=True)
+    assert "your reason did not. Set it again" in "\n".join(lines)
+
+
+def _rows(choices, waiting=(), since=(), reading=True):
     def rows(sql):
+        if sql == S.READING_SQL:
+            return [{"reading": 1}] if reading else []
         if "FROM grammar_acts" in sql:
             return list(waiting)
         if sql == S.CHOICE_ROWS_SQL:
@@ -76,6 +99,12 @@ def test_status_says_what_holds_and_what_hub_has_not_copied():
     assert "feed (the feed of what the other organs lived): off since 2026-12-30 12:00. Your reason: made-up reason" in text
     assert "earlier_notes (earlier notes): normal, never changed" in text
     assert "not in force yet: earlier_notes short" in text and "no run has started with it yet" in text
+
+
+def test_status_while_hub_is_not_reading_says_the_runs_are_as_usual_first():
+    lines, _ = sh.status(rows=_rows([ROW], reading=False))
+    assert lines[0] == sh.NOT_READING
+    assert sh.NOT_READING not in sh.status(rows=_rows([ROW]))[0]
 
 
 def test_status_with_an_unread_table_never_says_normal():

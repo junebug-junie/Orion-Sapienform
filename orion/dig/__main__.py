@@ -2641,7 +2641,9 @@ def cmd_shown(args: list[str], out: Out, runner=None, publish=None) -> str:
             lines, payload = sh.status(rows=lambda sql: psql_rows(runner, sql))
             name = "shown"
         else:
-            lines, payload = sh.set_choice(req["setting"], req["level"], req["why"], publish=publish)
+            runner = runner or ReadOnlyPsql(timeout_sec=30.0)
+            reading = sh.hub_reads(lambda sql: psql_rows(runner, sql))
+            lines, payload = sh.set_choice(req["setting"], req["level"], req["why"], hub_reading=reading, publish=publish)
             name = f"shown-{req['setting']}-{req['level']}"
     except (sh.ShownError, ValueError, RuntimeError) as exc:
         raise DigError(f"shown: {exc}") from exc

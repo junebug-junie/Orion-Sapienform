@@ -12,18 +12,22 @@ sections:
   previous_lived: orion/curiosity/self_inquiry_prompt.py:_previous_lived_section
   now: orion/curiosity/now_section.py:format_now_section
 
-# Each setting is normal, short or off. `short` and `off` are what the prompt says about it.
+# Each setting is normal, short or off. `short` and `off` are what the prompt says about it. A sentence with `only` is said only
+# where it is true: `investigate` or `self_inquiry` (that kind of run), or `graph` (Orion's own graph can be written in this run).
 settings:
   earlier_notes:
     label: earlier notes
     sections: [continuation, thread, previous_lived]
     limits: {note_chars: 200, runs: 2, answer_chars: 400}
     short:
-      - "Shown short: where you left off (its first {note_chars} characters), your last {runs} runs, and your last answer to the question of a self-inquiry run (its first {answer_chars} characters)."
+      - "Where you left off is cut to its first {note_chars} characters."
+      - {only: investigate, say: "The list of your last runs has at most {runs} in it."}
+      - {only: self_inquiry, say: "Your last answer to the question of a self-inquiry run is cut to its first {answer_chars} characters."}
     "off":
-      - "Not shown: where you left off, the list of your last runs, and your last answer to the question of a self-inquiry run."
-      - "That list is also what tells you when you are repeating yourself. That warning is gone too."
-      - "The notes are still in your graph, and you can look them up. A note you leave for the next run is kept, but the next run does not open on it while this is off."
+      - "Where you left off is not shown."
+      - {only: investigate, say: "The list of your last runs is not shown. That list is also what tells you when you are repeating yourself. That warning is gone too."}
+      - {only: self_inquiry, say: "Your last answer to the question of a self-inquiry run is not shown."}
+      - {only: graph, say: "The notes are still in your graph, and you can look them up. A note you leave for the next run is kept, but the next run does not open on it while this is off."}
     # What Hub's card says to Juniper.
     card:
       short: "Shown short: where the last run stopped, the last runs, and the last answer to the same question."
@@ -37,10 +41,10 @@ settings:
       - "Some of the same moments can still reach you through the Prime block, the situation block and \"My day so far\"."
     "off":
       - "The feed is not read in these runs, so nothing in it is marked as shown to you."
-      - "Some of the same moments still reach you through the Prime block, the situation block and \"My day so far\"."
+      - "Some of the same moments can still reach you through the Prime block, the situation block and \"My day so far\"."
     card:
       short: "At most {items} moments are read at the start of a run."
-      "off": "The feed is not read at the start of a run. Some of the same moments still reach Orion another way."
+      "off": "The feed is not read at the start of a run. Some of the same moments can still reach Orion another way."
 
 # These always stay. No setting reaches them.
 always_stay:

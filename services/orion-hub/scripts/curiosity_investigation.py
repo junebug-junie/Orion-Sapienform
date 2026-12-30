@@ -2029,9 +2029,14 @@ class CuriosityInvestigation:
             return None
         return await self._shown_desk.for_run(run_id, question_id=question_id)
 
-    async def _record_shown(self, run_id: str, line: str, shown: Optional[RunShown]) -> None:
-        if self._shown_desk is not None:
-            await self._shown_desk.record_run(run_id, line, shown)
+    def _record_shown(self, run_id: str, line: str, shown: Optional[RunShown]) -> None:
+        """In the background: the run's start does not wait for its row in the count."""
+        if self._shown_desk is None:
+            return
+        tasks = self.__dict__.setdefault("_shown_tasks", set())
+        task = asyncio.create_task(self._shown_desk.record_run(run_id, line, shown))
+        tasks.add(task)
+        task.add_done_callback(tasks.discard)
 
     @staticmethod
     def _shown_after_now(shown: Optional[RunShown], now_read: Any) -> Optional[RunShown]:
@@ -3721,7 +3726,7 @@ class CuriosityInvestigation:
             readable_tables=await self._read_readable_tables(),
             shown=shown,
         )
-        await self._record_shown(run_id, LINE_INVESTIGATE, shown)
+        self._record_shown(run_id, LINE_INVESTIGATE, shown)
         logger.info("curiosity_personality_cue run=%s %s", run_id, cue_status(personality_cue))
         if juniper_answers:
             logger.info("curiosity_juniper_answers_shown run=%s asks=%s", run_id,
@@ -5770,7 +5775,7 @@ class CuriosityInvestigation:
             current_gists=await self._read_current_gists_for_prompt(run_id),
             shown=shown,
         )
-        await self._record_shown(run_id, LINE_SELF_INQUIRY, shown)
+        self._record_shown(run_id, LINE_SELF_INQUIRY, shown)
         # The run id the previous-definition section actually rendered.
         rendered_prior = rendered_definition_run_id(
             latest,

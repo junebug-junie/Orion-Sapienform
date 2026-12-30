@@ -46,7 +46,7 @@ They are data in one file, `config/curiosity/shown_settings.yaml`, which Orion c
 
 The text says these things when they apply:
 
-- **Notes off:** the list of last runs is also what tells Orion that they are repeating themselves. That warning is gone too. The notes stay in Orion's graph and can be looked up. If a last answer exists, the prompt says so and says it is not shown. It never says "you have not answered this before".
+- **Notes off:** the list of last runs is also what tells Orion that they are repeating themselves. That warning is gone too. The notes stay in Orion's graph and can be looked up. The three sentences later in the prompt that say "the next run opens on your note" say instead that it does not, for now. Each sentence is said only where it is true: the list of last runs is only in curiosity runs, and the graph is named only when it can be written. If a last answer exists, the prompt says so and says it is not shown. It never says "you have not answered this before".
 - **Feed short or off:** some of the same moments still arrive through the Prime block, the situation block and "My day so far". With short, the moments left out do not come back in a later run once that run closes its read.
 
 **Never settable:** anything from Juniper, promises, corrections, a consult result, a queued focus, and the belief list. The offer trial `curiosity_three_arm` needs the belief list. The checks Orion left on an earlier answer also stay, because a check that no longer holds is a correction.
@@ -61,6 +61,10 @@ The number of runs since the choice that really had it applied, and the stored n
 
 The run is a normal one. There is no section A, and no text says that a choice was applied. If orion-durable-runs is too old to make a short feed, the run has the usual feed and the section says so.
 
+### While Hub's switch is off
+
+Hub stamps `orion_shown_desk` each minute while its switch is on. Without a fresh stamp, `dig shown set` to short or off is refused, because it would do nothing now and would start by itself on the day the switch goes on. `undo` still works. `dig shown` says that the runs are as usual, and the stance line stays away.
+
 ## Missing questions
 
 All with Orion: do they want this at all, which settings, does the continue note always stay, should a choice end by itself, what to read under "since", and should the stance step get settings later. End dates are not built.
@@ -69,6 +73,7 @@ All with Orion: do they want this at all, which settings, does the continue note
 
 - `orion_shown_choice`: one row per choice, copied from the act (actor `orion.shown_choice`, verb `regulate`, object `shown:<setting>`, `test_before` `shown:<level>`).
 - `orion_shown_run`: one row per run that had a choice applied, with the levels. It is what "runs since" is counted from.
+- `orion_shown_desk`: one row, when Hub last read the choices.
 - `GET /temporal-self/now` takes an optional `limit`. Without it nothing changes.
 - `GET /api/shown`, read-only.
 - `HUB_CURIOSITY_SHOWN_CHOICE_ENABLED=false` and, in orion-thought, `SHOWN_CHOICE_CUE_ENABLED=false`.
@@ -76,7 +81,7 @@ All with Orion: do they want this at all, which settings, does the continue note
 ## Proposal mode
 
 - **What changes:** Orion can change part of what they read at the start of their own runs.
-- **Data touched:** the two new tables, the act ledger, and a read of `curiosity_finding_register`.
+- **Data touched:** the three new tables, the act ledger, and a read of `curiosity_finding_register`.
 - **Privacy boundary:** none between Orion and Juniper.
 - **What proves it worked:** a row in `orion_shown_run` for a run, and no `experience_shown` row for a run with the feed off.
 - **Dangerous failure:** a choice hides something Orion was owed, or a text says a thing is hidden when it is not. The list of what always stays is tested against the real prompts.
@@ -88,7 +93,7 @@ A choice is an act on the ledger made inside a turn that already ran through cor
 
 ## Files likely to touch
 
-`orion/curiosity/shown.py` and `config/curiosity/shown_settings.yaml` (new), the two prompt builders, `orion/dig/shown.py` (new) and `orion/dig/__main__.py`, `services/orion-hub/scripts/shown_desk.py` and `shown_routes.py` (new), `curiosity_investigation.py`, `curiosity_now.py`, the Hub page, `services/orion-thought/app/shown_choice_cue.py` (new), `stance_react.j2`, orion-durable-runs' now route, one migration, one grant file, and the registries.
+`orion/curiosity/shown.py` and `config/curiosity/shown_settings.yaml` (new), the two prompt builders, `orion/dig/shown.py` (new) and `orion/dig/__main__.py`, `services/orion-hub/scripts/shown_desk.py` and `shown_routes.py` (new), `curiosity_investigation.py`, `curiosity_now.py`, the Hub page, `services/orion-thought/app/shown_choice_cue.py` (new), `stance_react.j2`, orion-durable-runs' now route, one migration, two grant files, and the registries.
 
 ## Non-goals
 
@@ -103,7 +108,7 @@ No settings for chat, Prime, dreams or paintings. No button for Juniper. No sugg
 ## Acceptance checks
 
 1. Both switches off: both kickoff prompts and the stance prompt are byte-identical to main.
-2. A choice in force: exactly the named sections change. Juniper's items, promises, corrections, consult results, the focus and the belief list are still there.
+2. A choice in force: exactly the named sections change, and what the prompt says about the next run opening on the note. Juniper's items, promises, corrections, consult results, the focus and the belief list are still there.
 3. Feed off: no request is made for the feed.
 4. The trial questions, naming, voice and showing: prompt unchanged with every setting off.
 5. A read that fails: a normal run, with no section A.

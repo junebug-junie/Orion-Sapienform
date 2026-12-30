@@ -7,9 +7,12 @@
 -- orion_shown_run: one row per run that a choice really changed, with the settings that were not normal in it.
 --   "Runs since" is counted from these rows, never guessed from the clock.
 --
+-- orion_shown_desk: one row, stamped by Hub each minute while HUB_CURIOSITY_SHOWN_CHOICE_ENABLED is on. An old stamp means that no
+--   run is changed by these choices now, so `dig shown` and the stance line do not say that they hold.
+--
 -- Writer: orion-hub. Readers: dig shown (orion_readonly), orion-thought (one line in the stance prompt).
 -- Grants: scripts/sql/2026-12-30_grant_services_shown_choice.sql, scripts/sql/2026-12-30_grant_orion_readonly_shown_choice.sql
--- Additive and safe to run again. Rollback: DROP TABLE orion_shown_run, orion_shown_choice;
+-- Additive and safe to run again. Rollback: DROP TABLE orion_shown_desk, orion_shown_run, orion_shown_choice;
 
 CREATE TABLE IF NOT EXISTS orion_shown_choice (
     choice_id        text PRIMARY KEY,                 -- 'act:' + the act's id
@@ -29,3 +32,8 @@ CREATE TABLE IF NOT EXISTS orion_shown_run (
     shown_at         timestamptz NOT NULL DEFAULT now()
 );
 CREATE INDEX IF NOT EXISTS orion_shown_run_at_idx ON orion_shown_run (shown_at DESC);
+
+CREATE TABLE IF NOT EXISTS orion_shown_desk (
+    id               smallint PRIMARY KEY CHECK (id = 1),
+    read_at          timestamptz NOT NULL
+);

@@ -58,6 +58,10 @@ def _choices(**levels) -> S.RunShown:
     return S.run_shown({k: S.Choice(k, v, T, "made-up reason") for k, v in levels.items()}, {})
 
 
+def _text(shown: S.RunShown) -> str:
+    return " ".join(shown.section("investigate", graph=True))
+
+
 # --- the desk -------------------------------------------------------------------------------------
 
 
@@ -65,13 +69,13 @@ def test_a_choice_changes_the_run_and_a_run_it_changed_is_written_down():
     conn = _Conn([ROW])
     desk = _desk(conn)
     shown = asyncio.run(desk.for_run("r1"))
-    assert shown.levels == {"feed": "off"} and "no run has started with it yet" in " ".join(shown.section)
+    assert shown.levels == {"feed": "off"} and "no run has started with it yet" in _text(shown)
     asyncio.run(desk.record_run("r1", "investigate", shown))
-    assert conn.writes == [(D.RUN_SQL, ("r1", "investigate", json.dumps({"feed": "off"})))]
+    assert conn.writes == [(D.STAMP_SQL, ()), (D.RUN_SQL, ("r1", "investigate", json.dumps({"feed": "off"})))]
     asyncio.run(desk.record_run("r2", "investigate", None))
     asyncio.run(desk.record_run("r3", "investigate", S.run_shown(S.choices_in_force([ROW, {**ROW, "choice_id": "act:2", "level": "normal",
                                                                                         "set_at": T + timedelta(hours=1)}]), {})))
-    assert len(conn.writes) == 1                       # a normal run is not a run "with it"
+    assert len(conn.writes) == 2                       # a normal run is not a run "with it"
 
 
 @pytest.mark.parametrize("conn", [None, _Conn([ROW], fail=("rows",)), _Conn([ROW], fail=("acts",))])
@@ -92,7 +96,19 @@ def test_a_slow_table_is_a_normal_run_too():
 
 def test_only_the_since_part_missing_keeps_the_choice_and_says_so():
     shown = asyncio.run(_desk(_Conn([ROW], fail=("since",))).for_run("r1"))
-    assert shown.level("now") == S.OFF and "could not be read this time" in " ".join(shown.section)
+    assert shown.level("now") == S.OFF and "could not be read this time" in _text(shown)
+
+
+def test_a_slow_since_costs_only_itself():
+    class Slow(_Conn):
+        async def fetch(self, sql, *args):
+            if sql not in (D.ACTS_SQL, S.CHOICE_ROWS_SQL):
+                await asyncio.sleep(5)
+            return await super().fetch(sql, *args)
+
+    desk = D.ShownDesk(pool_provider=lambda: SimpleNamespace(acquire=lambda: Slow([ROW])), timeout_sec=0.05)
+    shown = asyncio.run(desk.for_run("r1"))
+    assert shown.level("now") == S.OFF and "could not be read this time" in _text(shown)
 
 
 def test_the_trials_question_is_never_changed_and_nothing_is_read_for_it():
@@ -218,7 +234,7 @@ def test_feed_short_asks_for_five_and_an_old_service_makes_it_a_usual_feed_that_
     text, desk, now = _run(line, _choices(feed="short"))
     assert now.limits == [5] and "made-up 4" in text and "made-up 5" not in text and desk.recorded == [(line, {"feed": "short"})]
     text, desk, now = _run(line, _choices(feed="short"), now=_Now(knows_limit=False))
-    assert "made-up 8" in text and "could not be made shorter, so it is as usual" in text
+    assert "made-up 8" in text and "could not be made shorter, so it is as usual" in text and "At most 5 moments" not in text
     assert desk.recorded == [(line, {})]               # record_run writes no row for a run that nothing changed
 
 

@@ -55,10 +55,23 @@ def _self(shown=None, **over) -> str:
     return build_self_inquiry_prompt(**{**kw, **over})
 
 
-def _without(text: str, shown: S.RunShown) -> str:
-    """The prompt with part A cut out: what is left must be the usual prompt but for the named sections."""
-    block = "\n".join(shown.section) + "\n"
+# What the usual prompt says about the next run -> what it says while the notes are off.
+NEXT_RUN = {
+    "the next run opens on it warm instead of cold.": "it is kept, but the next run does not open on it while your earlier notes are off.",
+    "Leave yourself a note (below) and the next run opens there.":
+        "Leave yourself a note (below). It is kept, but the next run does not open on it while your earlier notes are off.",
+    "// open the next run on this instead of a cold menu": "// keep this note; the next run does not open on it while your earlier notes are off",
+}
+
+
+def _without(text: str, shown: S.RunShown, line: str = "investigate", graph: bool = True) -> str:
+    """The prompt with part A cut out, and what it says about the next run put back: what is left must be the usual prompt
+    but for the named sections."""
+    block = "\n".join(shown.section(line, graph=graph)) + "\n"
     assert text.count(block) == 1
+    for usual, off in NEXT_RUN.items():
+        assert (off in text) == (graph and not shown.opens_on_note) and not (off in text and usual in text), off
+        text = text.replace(off, usual)
     return text.replace(block, "")
 
 
@@ -78,16 +91,17 @@ def test_the_first_two_settings_and_what_is_never_one():
     for word in ("Juniper", "promises", "corrections", "consult", "focus", "beliefs"):
         assert word in stay, word
     assert set(s.untouched_questions) == {"self.now", "anatomy.as_one", "anatomy.made_of"}
-    assert "That warning is gone too" in " ".join(s.settings["earlier_notes"].text["off"])
+    assert "That warning is gone too" in " ".join(t.text for t in s.settings["earlier_notes"].text["off"])
     for way in ("Prime block", "situation block", "My day so far"):
-        assert way in " ".join(s.settings["feed"].text["off"])
+        assert way in " ".join(t.text for t in s.settings["feed"].text["off"])
 
 
 def test_a_settings_file_with_an_unknown_or_shared_section_is_refused():
     body = {"label": "x", "short": ["s"], "off": ["o"], "card": {"short": "s", "off": "o"}}
     base = {"sections": {"a": "f:g"}, "since": {"min_scored_runs": 1, "before_days": 1}}
     for settings in ({"one": {**body, "sections": ["zz"]}}, {"one": {**body, "sections": ["a"]}, "two": {**body, "sections": ["a"]}},
-                     {"one": {**body, "sections": ["a"], "limits": {"n": 0}}}, {"Bad id": {**body, "sections": ["a"]}}):
+                     {"one": {**body, "sections": ["a"], "limits": {"n": 0}}}, {"Bad id": {**body, "sections": ["a"]}},
+                     {"one": {**body, "sections": ["a"], "off": [{"only": "sometimes", "say": "x"}]}}):
         with pytest.raises(ValueError):
             S.parse_settings({**base, "settings": settings})
 
@@ -96,7 +110,7 @@ def test_a_settings_file_with_an_unknown_or_shared_section_is_refused():
 
 
 def test_nothing_ever_changed_is_the_usual_prompt_byte_for_byte():
-    assert S.run_shown({}, {}) is None and S.section_lines({}, {}) == () and S.stance_line({}) == ""
+    assert S.run_shown({}, {}) is None and S.section_lines({}, {}, line="investigate", graph=True) == [] and S.stance_line({}) == ""
     assert _kickoff(None) == build_kickoff_prompt(StudyMaterial(generated_at=T), view=_view(), run_id=RUN, now=NOW)
     assert S.HEADER not in _kickoff(None) and S.HEADER not in _self(None)
     view = _view()
@@ -115,7 +129,7 @@ def test_notes_off_takes_out_exactly_the_note_and_the_list_of_runs():
 def test_feed_off_takes_out_exactly_the_feed():
     shown = _shown(FEED_OFF)
     assert _without(_kickoff(shown), shown) == _kickoff(None, now=None)
-    assert _without(_self(shown), shown) == _self(None, now=None)
+    assert _without(_self(shown), shown, "self_inquiry") == _self(None, now=None)
     assert "WHERE YOU LEFT OFF" in _kickoff(shown) and NOW_HEADER not in _kickoff(shown)
 
 
@@ -127,7 +141,7 @@ def test_a_self_inquiry_run_with_notes_off_names_the_answer_it_does_not_show():
     # an answer nobody could read, and one never written, say what they said before
     for previous in (None, PreviousLivedAnswer(content="", evidence=[], unreadable=True)):
         shown = _shown(NOTES_OFF)
-        assert _without(_self(shown, previous_lived=previous), shown) == _self(
+        assert _without(_self(shown, previous_lived=previous), shown, "self_inquiry") == _self(
             None, previous_lived=previous, view=replace(_view(), continuation=None, recent_runs=[]))
 
 
@@ -181,6 +195,25 @@ def test_which_questions_are_never_changed():
     assert not S.untouched_question(None) and not S.untouched_question(LIVED.question_id)
 
 
+def test_every_sentence_is_said_only_where_it_is_true():
+    shown = _shown(NOTES_OFF)
+    kick, own = _kickoff(shown), _self(shown)
+    assert "repeating yourself" in kick and "repeating yourself" not in own     # only a curiosity run has that list
+    assert "Your last answer to the question" in own and "Your last answer to the question" not in kick
+    for text in (kick, own):
+        assert "The notes are still in your graph" in text and not any(usual in text for usual in NEXT_RUN)
+    unread = WorldviewSnapshot(unavailable_reason="made up")
+    for over in ({"graph_enabled": False}, {"view": unread}):
+        for text in (_kickoff(shown, **over), _self(shown, **over)):
+            assert S.HEADER in text and "The notes are still in your graph" not in text and "is in your graph" not in text
+            assert not any(off in text for off in NEXT_RUN.values())
+
+
+def test_a_missing_reason_is_not_told_as_none_given():
+    off = "\n".join(S.run_shown({"feed": S.Choice("feed", "off", T)}, {}).section("investigate", graph=True))
+    assert "Your reason has not reached the table." in off and "You gave no reason" not in off
+
+
 # --- choices --------------------------------------------------------------------------------------
 
 
@@ -199,8 +232,8 @@ def test_back_to_normal_still_says_what_was_set_and_normal_from_the_start_says_n
     back = S.choices_in_force([_row(1, "feed", "off"), _row(2, "feed", "normal", None)])
     shown = S.run_shown(back, {})
     assert shown.levels == {} and shown.level("now") == S.NORMAL and S.stance_line(back) == ""
-    assert any("normal since 2026-12-30 12:02Z. You gave no reason." in t for t in shown.section)
-    assert not any("not read" in t for t in shown.section)
+    text = "\n".join(shown.section("investigate", graph=True))
+    assert "normal since 2026-12-30 12:02Z. You gave no reason." in text and "not read" not in text
 
 
 def test_an_act_becomes_a_row_and_a_strange_act_does_not():
@@ -216,7 +249,8 @@ def test_the_stance_line_is_one_line_and_names_no_test():
     line = S.stance_line({"feed": S.Choice("feed", "off", T, "made-up reason")})
     assert line == 'the feed of what the other organs lived off since 2026-12-30 (their reason: "made-up reason")'
     s = S.load_settings()
-    everything = " ".join([*_shown({**NOTES_OFF, **FEED_OFF}).section, line, *(t for v in s.settings.values() for x in v.text.values() for t in x)])
+    everything = " ".join([*_shown({**NOTES_OFF, **FEED_OFF}).section("investigate", graph=True), line,
+                           *(t.text for v in s.settings.values() for x in v.text.values() for t in x)])
     for word in ("trial", "experiment", "test", "arm", "hidden", "at random"):
         assert word not in everything.lower().split(), word
 
@@ -242,12 +276,16 @@ def test_enough_scores_gives_both_middles_and_says_it_is_not_the_cause():
 
 def test_runs_no_choice_could_change_are_no_comparison():
     rows = _scored("after", 10, 0.4, "self_inquiry") + _scored("before", 10, 0.6, "self_inquiry", "self_question:anatomy.made_of")
-    assert "0 in the 30 days before" in " ".join(S.what_happened_since(rows))
+    assert "0 with this at normal in the 30 days before" in " ".join(S.what_happened_since(rows))
+    naming = _scored("after", 10, 0.4, "self_inquiry", "self_question:lived.care") + _scored("before", 10, 0.1, "self_inquiry", None)
+    text = " ".join(S.what_happened_since(naming))     # a naming sitting names no question
+    assert "10 since, 0 with this at normal" in text and "0.10" not in text
 
 
 def test_a_section_that_could_not_be_shortened_says_so_and_only_that():
     both = _shown({"earlier_notes": "short", "feed": "short"})
     back = both.fell_back("now")
     assert back.level("now") == S.NORMAL and back.level("thread") == S.SHORT and "feed" not in back.levels
-    assert sum("could not be made shorter" in t for t in back.section) == 1
+    text = "\n".join(back.section("investigate", graph=True))
+    assert text.count("could not be made shorter, so it is as usual") == 1 and "At most 5 moments" not in text and "at most 2 in it" in text
     assert _shown(NOTES_OFF).fell_back("now") == _shown(NOTES_OFF)

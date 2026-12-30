@@ -25,6 +25,7 @@ SYNC_FIRST_DAYS = 400      # the first copy after a start reaches back this far
 SYNC_DAYS = 2
 SYNC_EVERY_SEC = 60.0
 READ_TIMEOUT_SEC = 3.0
+SINCE_TIMEOUT_SEC = 1.0    # for each setting: a slow count must not cost the choice itself
 HISTORY_SHOWN = 50
 
 ACTS_SQL = f"""
@@ -41,6 +42,8 @@ INSERT INTO orion_shown_choice (choice_id, setting, level, why, act_id, correlat
 VALUES ($1, $2, $3, $4, $5, $6, $7)
 ON CONFLICT (choice_id) DO UPDATE SET why = COALESCE(orion_shown_choice.why, EXCLUDED.why)
 """
+# The stamp that says Hub is reading the choices (S.READING_SQL): dig shown and the stance line go by it.
+STAMP_SQL = "INSERT INTO orion_shown_desk (id, read_at) VALUES (1, now()) ON CONFLICT (id) DO UPDATE SET read_at = now()"
 RUN_SQL = """
 INSERT INTO orion_shown_run (run_id, line, levels, shown_at) VALUES ($1, $2, $3::jsonb, now())
 ON CONFLICT (run_id) DO NOTHING
@@ -89,35 +92,39 @@ class ShownDesk:
             if str(await conn.execute(COPY_SQL, *row)).endswith(" 1") and row[3]:
                 logger.info("shown_choice_copied act=%s setting=%s level=%s", row[4], row[1], row[2])
         self._synced_once = True
+        await conn.execute(STAMP_SQL)
 
     # --- one run ------------------------------------------------------------------------------------
-    async def _read(self, conn: Any) -> tuple[list[dict], dict[str, S.Choice], dict[str, list[str]]]:
-        """All choice rows, the choices in force, and what happened since each changed one."""
-        rows = [dict(r) for r in await conn.fetch(S.CHOICE_ROWS_SQL)]
-        choices = S.choices_in_force(rows)
+    async def _rows(self, conn: Any) -> list[dict]:
+        return [dict(r) for r in await conn.fetch(S.CHOICE_ROWS_SQL)]
+
+    async def _since(self, choices: Mapping[str, S.Choice]) -> dict[str, list[str]]:
+        """What happened since each changed choice. Read apart from the choices: missing or slow, it costs only itself."""
         since: dict[str, list[str]] = {}
         for sid, choice in choices.items():
             if not choice.changed:
                 continue
             try:
-                since[sid] = S.what_happened_since([dict(r) for r in await conn.fetch(S.since_sql(choice))])
+                found = await asyncio.wait_for(self._with_conn(lambda conn, sql=S.since_sql(choice): conn.fetch(sql)),
+                                               timeout=min(SINCE_TIMEOUT_SEC, self.timeout_sec))
+                since[sid] = S.what_happened_since([dict(r) for r in found])
             except Exception as exc:  # noqa: BLE001 -- the choice was read; only this part is missing, and it says so
                 logger.warning("shown_since_unreadable setting=%s err=%s: %s", sid, type(exc).__name__, str(exc)[:200])
                 since[sid] = ["What happened since could not be read this time."]
-        return rows, choices, since
+        return since
 
     async def for_run(self, run_id: str, *, question_id: Optional[str] = None) -> Optional[S.RunShown]:
         """What this run is shown differently, or None for a normal run: nothing ever changed, a question whose run is never
         changed, or choices that could not be read just now. Never raises."""
-        async def read(conn: Any) -> Optional[S.RunShown]:
+        async def read(conn: Any) -> list[dict]:
             await self._copy(conn)       # first: the newest choice may not be in the table yet
-            _rows, choices, since = await self._read(conn)
-            return S.run_shown(choices, since)
+            return await self._rows(conn)
 
         try:
             if S.untouched_question(question_id):
                 return None
-            return await asyncio.wait_for(self._with_conn(read), timeout=self.timeout_sec)
+            choices = S.choices_in_force(await asyncio.wait_for(self._with_conn(read), timeout=self.timeout_sec))
+            return S.run_shown(choices, await self._since(choices))
         except Exception as exc:  # noqa: BLE001
             logger.warning("shown_choice_unreadable step=run run=%s err=%s: %s", run_id, type(exc).__name__, str(exc)[:200])
             return None
@@ -137,8 +144,9 @@ class ShownDesk:
     # --- the card -----------------------------------------------------------------------------------
     async def card(self) -> dict[str, Any]:
         """What the Hub card shows. Raises when the choices cannot be read: the card says that, never "nothing changed"."""
-        rows, choices, since = await asyncio.wait_for(self._with_conn(self._read), timeout=2 * self.timeout_sec)
-        return card_body(rows, choices, since)
+        rows = await asyncio.wait_for(self._with_conn(self._rows), timeout=self.timeout_sec)
+        choices = S.choices_in_force(rows)
+        return card_body(rows, choices, await self._since(choices))
 
 
 def _iso(value: Any) -> Optional[str]:
@@ -164,4 +172,4 @@ def card_body(rows: list[Mapping[str, Any]], choices: Mapping[str, S.Choice], si
             "always_stay": list(settings.always_stay)}
 
 
-__all__ = ["ACTS_SQL", "COPY_SQL", "RUN_SQL", "ShownDesk", "card_body"]
+__all__ = ["ACTS_SQL", "COPY_SQL", "RUN_SQL", "STAMP_SQL", "ShownDesk", "card_body"]

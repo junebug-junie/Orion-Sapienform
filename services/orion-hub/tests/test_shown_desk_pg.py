@@ -20,12 +20,16 @@ GRAMMAR_ACTS = """CREATE TABLE grammar_acts (act_id varchar PRIMARY KEY, actor v
   test_before text, session_id varchar, opened_at timestamptz, outcome_note text, created_at timestamptz DEFAULT now())"""
 
 
+def _text(shown) -> str:
+    return " ".join(shown.section("investigate", graph=True))
+
+
 async def _file(conn, setting, level, why, at) -> str:
     """The act of one `dig shown set`, as the ledger stores it."""
     from orion.dig.shown import set_choice
 
     sent: list = []
-    set_choice(setting, level, why, publish=sent.extend, now=at, session_id="turn-1")
+    set_choice(setting, level, why, publish=sent.extend, now=at, session_id="turn-1", hub_reading=True)
     act, note = sent[0].act, sent[1].act.outcome.note
     await conn.execute("INSERT INTO grammar_acts (act_id, actor, verb, object_ref, test_before, session_id, opened_at, outcome_note) "
                        "VALUES ($1,$2,$3,$4,$5,$6,$7,$8)", act.act_id, act.actor, act.verb, act.object_ref, act.test_before, "turn-1", at, note)
@@ -35,6 +39,7 @@ async def _file(conn, setting, level, why, at) -> str:
 @pytest.mark.asyncio
 async def test_a_choice_from_the_act_to_the_run_and_back():
     asyncpg = pytest.importorskip("asyncpg")
+    from orion.curiosity.shown import CHOICE_ROWS_IN_USE_SQL, READING_SQL
     from orion.dig.shown import WAITING_SQL
     from scripts.shown_desk import ShownDesk
 
@@ -57,7 +62,7 @@ async def test_a_choice_from_the_act_to_the_run_and_back():
             assert len(await conn.fetch(WAITING_SQL)) == 1
 
             shown = await desk.for_run("r1")
-            assert shown.levels == {"feed": "off"} and "You gave no reason" in " ".join(shown.section)
+            assert shown.levels == {"feed": "off"} and "Your reason has not reached the table" in _text(shown)
             await desk.record_run("r1", "investigate", shown)
             await desk.record_run("r1", "investigate", shown)
             assert await conn.fetch(WAITING_SQL) == []
@@ -65,9 +70,9 @@ async def test_a_choice_from_the_act_to_the_run_and_back():
 
             again = ShownDesk(pool_provider=lambda: pool)     # Hub restarted
             shown = await again.for_run("r2")
-            text = " ".join(shown.section)
+            text = _text(shown)
             assert shown.levels == {"feed": "off"} and 'Your reason: "made-up reason"' in text
-            assert "1 curiosity run, 0 with a novelty score" in text and "Too few" in text
+            assert "1 curiosity run, 0 with a novelty score that can be compared" in text and "Too few" in text
 
             cols = {r["column_name"]: r for r in await conn.fetch(
                 "SELECT column_name, data_type, is_nullable, column_default FROM information_schema.columns "
@@ -88,13 +93,18 @@ async def test_a_choice_from_the_act_to_the_run_and_back():
                 await again.record_run(f"new{i}", "investigate", shown)
                 await scored(f"new{i}", now, 0.4)
             await scored("ancient", now - timedelta(days=60), 0.9)
-            text = " ".join((await again.for_run("r3")).section)
-            assert "11 curiosity runs, 10 with a novelty score. Middle score 0.40, and 0.60 over the 10 scored runs" in text
+            text = _text(await again.for_run("r3"))
+            assert "11 curiosity runs, 10 with a novelty score that can be compared. Middle score 0.40, and 0.60 over the 10 scored runs" in text
             assert "does not show the cause" in text
+
+            # the stamp: fresh now, old once Hub has stopped reading, and then the stance line has no rows
+            assert await conn.fetch(READING_SQL) and len(await conn.fetch(CHOICE_ROWS_IN_USE_SQL)) == 1
+            await conn.execute("UPDATE orion_shown_desk SET read_at = now() - interval '6 minutes'")
+            assert not await conn.fetch(READING_SQL) and not await conn.fetch(CHOICE_ROWS_IN_USE_SQL)
 
             await _file(conn, "feed", "normal", None, now)    # undo
             shown = await again.for_run("r4")
-            assert shown.levels == {} and "normal since" in " ".join(shown.section)
+            assert shown.levels == {} and "normal since" in _text(shown)
             card = await again.card()
             assert card["changed"] == 0 and card["history_total"] == 2 and card["history"][0]["level"] == "normal"
             await conn.execute("DROP TABLE orion_shown_choice")

@@ -5,7 +5,7 @@ if it comes up. The line is a record and asks for nothing. Only while something 
 Juniper's own turns: the stance step also runs before Orion's own sittings, and some of those are in a trial (issue #5679)
 whose prompts must stay the same.
 
-The rows are ``orion_shown_choice``, which Hub copies from Orion's acts. Any miss renders "" and the prompt is as before.
+The rows are ``orion_shown_choice``, which Hub copies from Orion's acts, and only while Hub is reading them. Any miss renders "" and the prompt is as before.
 """
 from __future__ import annotations
 
@@ -13,7 +13,7 @@ import asyncio
 import logging
 from typing import Any, Optional
 
-from orion.curiosity.shown import CHOICE_ROWS_SQL, choices_in_force, stance_line
+from orion.curiosity.shown import CHOICE_ROWS_IN_USE_SQL, choices_in_force, stance_line
 
 from .open_promises_cue import is_juniper_turn
 from .settings import settings
@@ -29,7 +29,7 @@ def _rows() -> list[dict[str, Any]]:
     from .store import _get_engine
 
     with _get_engine().connect() as conn:
-        return [dict(r) for r in conn.execute(text(CHOICE_ROWS_SQL)).mappings()]
+        return [dict(r) for r in conn.execute(text(CHOICE_ROWS_IN_USE_SQL)).mappings()]
 
 
 async def build_shown_choice_cue(correlation_id: str, stance_inputs: Any, *, enabled: Optional[bool] = None) -> str:

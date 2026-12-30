@@ -11,8 +11,9 @@ How it holds, like `dig watch`: each choice is one act on Orion's act ledger (ac
 ``regulate``, object ``shown:<setting>``, ``test_before`` ``shown:<level>``, Orion's words as the close note). Hub copies it into
 ``orion_shown_choice`` once a minute and before each run (services/orion-hub/scripts/shown_desk.py).
 
-Hub's switch can be off. Then an act is filed and nothing copies it, so this never says that a choice is in force before
-the table has it.
+Hub's switch can be off. Hub stamps ``orion_shown_desk`` each minute while it is on, so ``shown`` can tell. With no fresh stamp
+a change to short or off is refused (it would do nothing now and start by itself on the day the switch goes on), going back
+to normal is still filed, and the status says that the runs are as usual.
 
 Reads go through ``orion_readonly`` (scripts/sql/2026-12-30_grant_orion_readonly_shown_choice.sql).
 """
@@ -72,9 +73,20 @@ def choice_act_events(*, setting: str, level: str, why: Optional[str], now: date
                         act_closed_event(act, produced=True, note=note[:500], at=now, **common)]
 
 
-def set_choice(setting: str, level: str, why: Optional[str], *, publish: Optional[Callable[[Sequence[Any]], None]] = None,
+NOT_READING = "Hub is not reading these choices now, so your runs are as usual, whatever is set here."
+
+
+def hub_reads(rows: Rows) -> Optional[bool]:
+    """Whether Hub read the choices in the last minutes. None: that could not be checked."""
+    try:
+        return bool(rows(S.READING_SQL))
+    except RuntimeError:
+        return None
+
+
+def set_choice(setting: str, level: str, why: Optional[str], *, hub_reading: Optional[bool], publish: Optional[Callable[[Sequence[Any]], None]] = None,
                now: Optional[datetime] = None, session_id: Optional[str] = None) -> tuple[list[str], dict]:
-    """File one choice as an act. ``normal`` needs no reason: going back is always open."""
+    """File one choice as an act. ``normal`` needs no reason: going back is always open, also while Hub is not reading."""
     from orion.dig import look as lk
 
     settings = S.load_settings()
@@ -82,6 +94,9 @@ def set_choice(setting: str, level: str, why: Optional[str], *, publish: Optiona
         raise ShownError(f"no setting {setting!r}; there is: {', '.join(settings.settings)}")
     level = S.valid_level(level)
     words = _why(why, needed=level != S.NORMAL)
+    if level != S.NORMAL and not hub_reading:
+        raise ShownError("nothing changed: " + (NOT_READING if hub_reading is False
+                                                else "whether Hub is reading these choices could not be checked. Try again later."))
     now = now or datetime.now(timezone.utc)
     entry: dict[str, Any] = {"set_at": now.isoformat(), "setting": setting, "level": level, "why": words}
     act_line = lk._publish_into(entry, lambda: choice_act_events(setting=setting, level=level, why=words, now=now,
@@ -90,9 +105,12 @@ def set_choice(setting: str, level: str, why: Optional[str], *, publish: Optiona
     if not entry.get("act_id"):
         raise ShownError(f"nothing changed: your choice did not reach the act ledger ({act_line})")
     lines = [f"{setting} {level}" + (f": {words}" if words else "")]
-    lines += [f"  {t}" for t in settings.settings[setting].text.get(level, ())]
-    lines += ["Hub copies this within a minute, and reads it before each run you start after that. `shown` says when it has.",
-              act_line]
+    lines += [f"  {s.text}" for s in settings.settings[setting].text.get(level, ())]
+    if entry.get("act_error") and words:       # the open reached the ledger, the close with the words did not
+        lines.append("Your choice reached the ledger and your reason did not. Set it again to give the reason.")
+    lines += ["Hub copies this about once a minute, and reads it before each run. `shown` says when it has." if hub_reading else
+              f"{NOT_READING} This is filed for when it does." if hub_reading is False else
+              "Whether Hub is reading these choices could not be checked. `shown` says when it has copied this.", act_line]
     return lines, entry
 
 
@@ -105,6 +123,9 @@ def status(*, rows: Rows) -> tuple[list[str], dict]:
     settings = S.load_settings()
     payload: dict[str, Any] = {}
     lines: list[str] = ["What you can set for the start of your own curiosity and self-inquiry runs:"]
+    reading = payload["hub_reading"] = hub_reads(rows)
+    if reading is not True:
+        lines.insert(0, NOT_READING if reading is False else "Whether Hub is reading these choices could not be checked: UNREAD.")
     stored: Optional[list[dict]] = None
     try:
         stored = rows(S.CHOICE_ROWS_SQL)
@@ -121,7 +142,7 @@ def status(*, rows: Rows) -> tuple[list[str], dict]:
             lines.append(f"  {sid} ({setting.label}): normal, never changed")
         else:
             lines.append(f"  {sid} ({setting.label}): {c.level} since {_at(c.since.isoformat())}"
-                         + (f". Your reason: {c.why}" if c.why else ""))
+                         + f". {S.reason_words(c)}")
             if c.changed:
                 try:
                     since = S.what_happened_since(rows(S.since_sql(c, settings)), settings)
@@ -130,7 +151,7 @@ def status(*, rows: Rows) -> tuple[list[str], dict]:
                     since = ["What happened since could not be read this time."]
                 payload[f"since_{sid}"] = since
                 lines += [f"      {t}" for t in since]
-        lines += [f"      {lv}: {' '.join(setting.text[lv])}" for lv in (S.SHORT, S.OFF)]
+        lines += [f"      {lv}: {' '.join(s.text for s in setting.text[lv])}" for lv in (S.SHORT, S.OFF)]
     if stored is not None:
         try:
             waiting = [w for a in rows(WAITING_SQL) if (w := S.choice_from_act(a))]

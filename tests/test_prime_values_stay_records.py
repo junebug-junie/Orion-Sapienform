@@ -63,6 +63,8 @@ REPLIES_MAY_BE_NAMED_IN = {
     "tests/test_vector_collection_policy.py": "test",
     "services/orion-biometrics/tests/test_vector_db_footprint.py": "test",
     "services/orion-recall/tests/test_lived_memory.py": "test: recall's index refuses to run on it",
+    "services/orion-llm-gateway/app/main.py": "a comment: which replies do not go there",
+    "scripts/check_wonder_traces.py": "a check a person runs by hand; it prints counts only",
 }
 
 

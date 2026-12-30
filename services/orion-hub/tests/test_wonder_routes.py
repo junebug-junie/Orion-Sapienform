@@ -304,6 +304,51 @@ def test_tick_wonder_skips_cleanly_before_migration_and_recovers_stale_sitting(m
     assert res == "tables_missing"
     assert any("wonder_skipped reason=tables_missing" in r.getMessage() for r in caplog.records)
 
+    # A governor that is too old refuses every sitting. That leaves a state Orion can read, not only a log line.
+    states = []
+
+    class _LinePool:
+        async def execute(self, sql, *args):
+            states.append((sql.split()[2], args[0]))
+
+    monkeypatch.setattr(wonder_run, "governor_supports_wonder_binding", lambda url: asyncio.sleep(0, result=False))
+    loop._pool_provider = lambda: _LinePool()
+    assert asyncio.run(loop.tick_wonder(now=T0)) == "governor_lacks_wonder_binding"
+    assert states == [("wonder_line_state", "governor_lacks_wonder_binding")]
+    loop._pool_provider = lambda: _NoTablePool()
+    assert asyncio.run(loop.tick_wonder(now=T0)) == "governor_lacks_wonder_binding", "no table yet is not an error"
+    monkeypatch.setattr(wonder_run, "governor_supports_wonder_binding", _gov_ok)
+
+    # Once the governor is current, a start that durable-runs does not take replaces that state: the old cause never stays up.
+    class _DuePool(_LinePool):
+        async def fetch(self, sql, *args):
+            return []
+
+        async def fetchval(self, sql, *args):
+            return None
+
+    async def yes(*_a, **_k):
+        return True
+
+    async def none(*_a, **_k):
+        return None
+
+    async def due(*_a, **_k):
+        return {"thread_id": "t1"}
+
+    from orion.curiosity.wonder_sitting import PostgresWonderStore
+    with monkeypatch.context() as m:
+        m.setattr(wonder_run, "one_want_went_the_whole_way", yes)
+        m.setattr(PostgresWonderStore, "find_thread_due_for_closing", due)
+        for name in ("seed_threads", "save_sitting", "last_started_at"):
+            m.setattr(PostgresWonderStore, name, none)
+        m.setattr(PostgresWonderStore, "count_started_today", lambda self, now: asyncio.sleep(0, result=0))
+        loop._pool_provider = lambda: _DuePool()
+        loop._wonder_is_idle = yes
+        loop._dispatch_durable_run = lambda **_k: asyncio.sleep(0, result=False)
+        assert asyncio.run(loop.tick_wonder(now=T0)) == "dispatch_failed"
+    assert states[-1] == ("wonder_line_state", "dispatch_failed")
+
     # Also verify stale mid-sitting recovery when Hub restarted without an active sitting token.
     updated, waited = [], []
 
@@ -648,3 +693,128 @@ def test_a_new_attempt_ends_the_old_one_before_it_starts():
 
     asyncio.run(go())
     assert seen == ["old starts", "old ends", "new starts", "new ends", "stopped starts", "stopped ends"]
+
+
+def test_a_rival_is_asked_like_every_other_wonder_call_and_a_cut_one_is_no_rival():
+    """The verb the traces redact, the wonder route, and the sitting's own seat: never chat's card."""
+    import asyncio
+
+    from orion.schemas.gpu_pool import GpuLeaseRefV1
+    from scripts import wonder_run
+
+    from types import SimpleNamespace
+
+    lease = GpuLeaseRefV1(lease_id="L1", generation=1, role="agent", holder="durable-runs:s1")
+    sent = []
+
+    class _Bus:
+        def __init__(self, finish="stop"):
+            step = {"status": "success", "verb_name": "wonder_move", "result": {"LLMGatewayService": {"finish_reason": finish}}}
+            self.reply = {"ok": True, "final_text": "HOLD: one.", "metadata": {"model": "model-x"}, "steps": [step]}
+            self.codec = SimpleNamespace(decode=lambda raw: SimpleNamespace(ok=True, envelope=SimpleNamespace(payload=raw)))
+
+        async def rpc_request(self, _channel, envelope, **_k):
+            sent.append(envelope.payload)
+            return {"data": self.reply}
+
+    call = dict(cortex_request_channel="c", cortex_result_prefix="r", run_id="s1", gpu_lease=lease,
+                source_ref=wonder_run.BaseEnvelope.model_fields["source"].annotation(name="orion-hub"))
+    assert asyncio.run(wonder_run.call_wonder_rival(_Bus(), prompt="Where do you stand?", **call)) == ("HOLD: one.", "model-x")
+    assert asyncio.run(wonder_run.call_wonder_rival(_Bus("length"), prompt="Where do you stand?", **call)) == ("", None)
+    req = sent[0]
+    assert req["verb"] == "wonder_move" and req["options"]["llm_route"] == "wonder" and req["options"]["execution_lane"] == "background"
+    assert req["options"]["gpu_lease"]["lease_id"] == "L1" and req["options"]["run_id"] == "s1" and req["options"]["no_write"] is True
+    assert asyncio.run(wonder_run.call_wonder_move(_Bus(), task="move", writing="x", **call)) == "HOLD: one."
+    assert sent[-1]["options"]["max_tokens"] == 200, "the older calls are as they were"
+
+
+def test_a_rival_can_not_fail_or_change_a_sitting(monkeypatch):
+    """Nor start while Juniper talks, while the gateway would embed it, or when it could outlive the sitting's seat."""
+    import asyncio
+
+    from scripts import wonder_run
+
+    idle, gateway, clock, asked = [True], [True], [0.0], []
+
+    async def sitting(**_k):
+        clock[0] += 100.0
+        return "stand"
+
+    async def is_idle():
+        return idle[0]
+
+    async def gateway_ok(_url):
+        return gateway[0]
+
+    async def rival(_bus, **_k):
+        asked.append(clock[0])
+        clock[0] += 80.0
+        return "HOLD: x", "m"
+
+    async def three(_pool, *, ask, may_ask):
+        for _ in range(3):
+            if not await may_ask():
+                return
+            await ask("p")
+
+    async def broken(_pool, *, ask, may_ask):
+        raise RuntimeError("no such table")
+
+    async def slow(_pool, *, ask, may_ask):
+        await asyncio.sleep(60)
+
+    monkeypatch.setattr(wonder_run, "_run_sitting", sitting)
+    monkeypatch.setattr(wonder_run, "gateway_does_not_embed_wonder", gateway_ok)
+    monkeypatch.setattr(wonder_run, "call_wonder_rival", rival)
+    monkeypatch.setattr(wonder_run, "time", type("Clock", (), {"monotonic": staticmethod(lambda: clock[0])}))
+
+    def run(writer, timeout_sec=600.0):
+        clock[0] = 0.0
+        asked.clear()
+        monkeypatch.setattr(wonder_run, "write_missing_rivals", writer)
+        ended = asyncio.run(wonder_run.execute_wonder_sitting_run(
+            pool=None, bus=object(), source_ref=None, cortex_request_channel="", cortex_result_prefix="", run_id="s", gpu_lease=None,
+            is_idle=is_idle, timeout_sec=timeout_sec))
+        assert ended == "stand"
+        return list(asked)
+
+    assert run(broken) == []
+    assert run(three) == [100.0, 180.0, 260.0]
+    # The seat ends at 330. A call may take 105 s and 30 s stay free, so one starts at 180 and none at 260.
+    assert run(three, 330.0) == [100.0, 180.0]
+    assert run(three, 230.0) == []
+    idle[0] = False
+    assert run(three) == []
+    idle[0], gateway[0] = True, False
+    assert run(three) == []
+    monkeypatch.setattr(wonder_run, "RIVAL_WAIT_SEC", 0.0)
+    monkeypatch.setattr(wonder_run, "RIVALS_MAX_SEC", 0.05)
+    assert run(slow) == []
+
+
+@pytest.mark.parametrize("said,ok", [
+    ({"status": "ok"}, False), ({"not_embedded_routes": []}, False), ({"not_embedded_routes": ["wonder"]}, True), (None, False),
+])
+def test_no_rival_until_the_gateway_says_it_does_not_embed_one(monkeypatch, said, ok):
+    import asyncio
+
+    from scripts import wonder_run
+
+    class Client:
+        def __init__(self, **_k):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_a):
+            return False
+
+        async def get(self, url):
+            assert url == "http://g/health"
+            if said is None:
+                raise OSError("restarting")
+            return type("R", (), {"status_code": 200, "json": staticmethod(lambda: said)})
+
+    monkeypatch.setattr(wonder_run.httpx, "AsyncClient", Client)
+    assert asyncio.run(wonder_run.gateway_does_not_embed_wonder("http://g/")) is ok

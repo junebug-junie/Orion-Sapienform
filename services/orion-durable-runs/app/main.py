@@ -1524,6 +1524,8 @@ from app.understanding_picture import PictureDesk, build_picture_router
 app.include_router(build_picture_router(lambda: PictureDesk(understanding.pool, _settings) if understanding is not None else None))
 from app.prime_self import PrimeSelfDesk, build_prime_self_router
 app.include_router(build_prime_self_router(lambda: PrimeSelfDesk(admission.pool, _settings) if admission is not None else None))
+from app.prime_positions import PrimePositionsDesk, build_prime_positions_router
+app.include_router(build_prime_positions_router(lambda: PrimePositionsDesk(admission.pool) if admission is not None else None))
 
 
 @app.get("/health")

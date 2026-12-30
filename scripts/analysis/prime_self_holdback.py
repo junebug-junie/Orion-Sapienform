@@ -51,13 +51,12 @@ import check_self_now_gate  # noqa: E402
 TURN_LOGIN = "ORION_CURIOSITY_PG_DSN"
 
 
-def check_login() -> int:
-    """0 only for the receipt: read over a turn's own login, prime_self_arm refused by the database."""
+def check_login(table: str = "prime_self_arm") -> int:
+    """0 only for the receipt: read over a turn's own login, the blind table refused by the database."""
     dsn = os.environ.get(TURN_LOGIN, "").strip()
     good = bool(dsn) and "CHANGE_ME" not in dsn
     print(f"{datetime.now(timezone.utc):%Y-%m-%d %H:%M} UTC, " + (f"read in a turn ({TURN_LOGIN})" if good else
           f"not in a turn of Orion's ({TURN_LOGIN} is not set), so this is no receipt"))
-    table = "prime_self_arm"
     try:
         int(check_self_now_gate._read(f"SELECT count(*) FROM {table}"))
         said, fine = "could be counted", False

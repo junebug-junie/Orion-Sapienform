@@ -189,14 +189,20 @@ def usual_rate(c: Choice, past: Sequence[Choice]) -> dict[str, float]:
     return {**{k: (1 - none) * v / sum(pull.values()) for k, v in pull.items()}, NONE: none}
 
 
+def record_block(c: Choice) -> str:
+    return "What Orion did the last times, oldest first:\n" + ("\n".join(f"- {line}" for line in c.record) or "none")
+
+
 def prompt_for(c: Choice, arm: str) -> str:
+    shown = ["Who Orion is, in Orion's own words:\n" + c.words] if arm in ("words", "both") else []
+    return prompt_showing(c, shown + ([record_block(c)] if arm in ("record", "both") else []))
+
+
+def prompt_showing(c: Choice, shown: Sequence[str]) -> str:
     letters = [chr(65 + i) for i in range(len(c.answers))]
     parts = ["Orion is a digital mind. Now and then Orion is offered a few things to take up next, and takes one of them or none. "
              "This has already happened. You are only guessing which it was, from the little you are told. Say how likely each answer was, in chances out of 100 that add up to 100."]
-    if arm in ("words", "both"):
-        parts.append("Who Orion is, in Orion's own words:\n" + c.words)
-    if arm in ("record", "both"):
-        parts.append("What Orion did the last times, oldest first:\n" + ("\n".join(f"- {line}" for line in c.record) or "none"))
+    parts += shown
     parts.append("On offer:\n" + "\n".join(f"{a}. {o['text']}" for a, o in zip(letters, c.options)) + f"\n{letters[-1]}. None of these")
     parts.append('Answer with JSON only, the reason first, in one short sentence: {"why": "", "chances": {' + ", ".join(f'"{a}": 0' for a in letters) + "}}")
     return "\n\n".join(parts)
@@ -298,32 +304,34 @@ def _verdict(got: Mapping[str, Any]) -> str:
 
 # ----------------------------------------------------------------------------------------------- the run
 
-def asked_as(c: Choice, arm: str, route: str) -> str:
-    return hashlib.sha256(f"{route}|{prompt_for(c, arm)}".encode()).hexdigest()[:16]
+def asked_as(c: Choice, arm: str, route: str, prompt: Callable[[Choice, str], str] = prompt_for) -> str:
+    return hashlib.sha256(f"{route}|{prompt(c, arm)}".encode()).hexdigest()[:16]
 
 
-def take_up(choices: Sequence[Choice], earlier: Mapping[str, Any], route: str) -> int:
+def take_up(choices: Sequence[Choice], earlier: Mapping[str, Any], route: str, arms: Sequence[str] = ARMS,
+            prompt: Callable[[Choice, str], str] = prompt_for) -> int:
     """Puts back the answers of an earlier run whose prompt and route were the same, letter for letter."""
     had, n = {c["choice_id"]: c for c in earlier["choices"]}, 0
     for c in choices:
         old = had.get(c.choice_id, {})
-        for arm in ARMS:
-            if old.get("said", {}).get(arm) and old.get("asked_as", {}).get(arm) == asked_as(c, arm, route):
+        for arm in arms:
+            if old.get("said", {}).get(arm) and old.get("asked_as", {}).get(arm) == asked_as(c, arm, route, prompt):
                 c.said[arm], c.asked_as[arm] = old["said"][arm], old["asked_as"][arm]
                 n += 1
     return n
 
 
 def ask_all(choices: Sequence[Choice], ask: Callable[[str, str], Mapping[str, Any]], notes: list[dict[str, Any]], route: str = "",
-            save: Callable[[], None] = lambda: None, say: Callable[[str], None] = print) -> None:
+            save: Callable[[], None] = lambda: None, say: Callable[[str], None] = print, *, arms: Sequence[str] = ARMS,
+            prompt: Callable[[Choice, str], str] = prompt_for, caller: str = CALLER) -> None:
     for i, c in enumerate(choices, 1):
-        for arm in ARMS:
+        for arm in arms:
             if c.said.get(arm):
                 continue
             note: dict[str, Any] = {"choice_id": c.choice_id, "arm": arm}
-            c.asked_as[arm] = asked_as(c, arm, route)
+            c.asked_as[arm] = asked_as(c, arm, route, prompt)
             try:
-                reply = ask(prompt_for(c, arm), f"{CALLER}-{uuid.uuid4()}")
+                reply = ask(prompt(c, arm), f"{caller}-{uuid.uuid4()}")
                 note.update(reply=reply["text"], model=reply["model"], latency_ms=reply["latency_ms"])
                 c.said[arm] = read_chances(reply["text"], c)
             except Exception as exc:  # noqa: BLE001 -- a failed call is counted, and takes its choice with it

@@ -161,6 +161,7 @@ from uuid import uuid4
 from orion.chores import letter_chore, letter_verify, turn as chore_turn
 from orion.chores.now_read import read_chore_now
 from orion.core.bus.bus_schemas import BaseEnvelope
+from orion.curiosity import wonder_mine
 from orion.curiosity.focus import PENDING_FOCUS_PATH
 from orion.introspect.transport import (
     QUEUE_CURIOSITY_FOCUS_REQUEST_CHANNEL,
@@ -299,6 +300,7 @@ from orion.schemas.grammar import ActV1
 from orion.schemas.personality import PERSONALITY_CHOICE_CHANNEL, PERSONALITY_CHOICE_KIND
 from orion.schemas.physiology_want import FundedEventWantsV1
 from orion.schemas.prime_gate import PrimeGateWordsV1
+from orion.schemas.prime_positions import POSITIONS_FAILED, POSITIONS_HEADER, POSITIONS_OFFERED, PRIME_POSITIONS_PATH, PrimePositionsReadV1
 from orion.schemas.prime_self import PRIME_SELF_PATH, PrimeSelfReadV1, SELF_HEADER
 from orion.schemas.temporal_self import TemporalCatchupV1, TemporalHungerInputsV1
 from orion.temporal_self.catchup import ASKED_FOR_KINDS
@@ -384,6 +386,7 @@ THOUGHT_ATTENTION_TIMEOUT_SEC = 3.0
 PICTURE_PATH = "/understanding/prime-read"  # the standing picture for one thought (Step 1b)
 PICTURE_TIMEOUT_SEC = 5.0  # its own: a thought that hears nothing in time is lost to the comparison, and the read is several queries
 SELF_TIMEOUT_SEC = 5.0  # Orion's own words for one thought (Join 5, step 9d)
+POSITIONS_TIMEOUT_SEC = 5.0  # the positions Orion has lived by, for one thought (wonders test 3)
 NOW_ORGAN = "prime"
 NOW_SINCE_MARGIN_SEC = 120.0
 NOW_USE_TIMEOUT_SEC = 10.0
@@ -637,6 +640,7 @@ class PrimeRuntime(DecideSide, GateSide, RunNowSide, LookSide, PursuitSide, Want
         self._post_value = functools.partial(_post_json, timeout=VALUE_POST_TIMEOUT_SEC) if post_json is _post_json else post_json
         self._ask_picture = functools.partial(_post_json, timeout=PICTURE_TIMEOUT_SEC) if post_json is _post_json else post_json
         self._ask_self = functools.partial(_post_json, timeout=SELF_TIMEOUT_SEC) if post_json is _post_json else post_json
+        self._ask_positions = functools.partial(_post_json, timeout=POSITIONS_TIMEOUT_SEC) if post_json is _post_json else post_json
         # The day letter (Part 3): its own record, saved under dl.DAY_LETTER_KEY.
         self.day_letter = dl.PrimeDayLetterStateV1()
         self._day_letter_checked_at: Optional[datetime] = None
@@ -2693,6 +2697,8 @@ class PrimeRuntime(DecideSide, GateSide, RunNowSide, LookSide, PursuitSide, Want
             inputs.picture_offered, inputs.picture = await self._read_picture()
         if self._self_on():
             inputs.self_offered, inputs.self_words = await self._read_self()
+        if wonder_mine.positions_open():
+            inputs.positions_offered, inputs.positions, inputs.positions_unread = await self._read_positions()
         frame = build_frame(self.state, inputs)
         # The choice point's options: the concerns this frame shows, captured now (the answer may add or drop).
         shown = shown_concerns(self.state.concerns)
@@ -2738,6 +2744,8 @@ class PrimeRuntime(DecideSide, GateSide, RunNowSide, LookSide, PursuitSide, Want
                 got = sorted({*got, PICTURE_HEADER, LAST_READING_HEADER})
             if inputs.self_offered:  # both groups alike: which one it was shown is blind (table prime_self_arm)
                 got = sorted({*got, SELF_HEADER})
+            if inputs.positions_offered:  # the same rule (table prime_position_arm), under a name that does not say it was read
+                got = sorted({*got, POSITIONS_OFFERED} - {POSITIONS_HEADER})  # the header is in a shown frame only
             if len(got) > READS_CAP:  # too long would be refused with the whole record, and with it what woke this thought
                 logger.warning("prime_reads_too_many n=%d cap=%d", len(got), READS_CAP)
                 return None
@@ -2787,6 +2795,23 @@ class PrimeRuntime(DecideSide, GateSide, RunNowSide, LookSide, PursuitSide, Want
                 why = f"unread ({type(exc).__name__})"  # the type only: the text of a refused answer holds the answer
         logger.info("prime_self_not_offered thought=%s reason=%s", self._thought_id, why)
         return False, None
+
+    # --- the positions Orion has lived by (wonders test 3) ----------------------------------------
+    async def _read_positions(self) -> tuple[bool, Optional[str], bool]:
+        """(is this thought in the comparison, the positions or None, did the read fail). Blind, so a held-back thought is not logged."""
+        why, failed = "no thought id", False
+        if self._thought_id:
+            url = f"{self.s.PRIME_DURABLE_RUNS_URL.rstrip('/')}{PRIME_POSITIONS_PATH}"
+            try:
+                got = PrimePositionsReadV1.model_validate(
+                    await asyncio.to_thread(self._ask_positions, url, {"thought_id": self._thought_id}))
+                if got.offered:
+                    return True, got.text, False
+                why, failed = got.reason, got.reason in POSITIONS_FAILED
+            except Exception as exc:  # noqa: BLE001 -- the thought goes on, and is told they could not be read
+                why, failed = f"unread ({type(exc).__name__})", True  # the type only: the text can hold the answer
+        logger.info("prime_positions_not_offered thought=%s reason=%s", self._thought_id, why)
+        return False, None, failed
 
     # --- the attention schema (choice-as-EFE Step 2a; orion/prime/attention_line.py) -----------
     def _attention_schema_on(self) -> bool:

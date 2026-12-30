@@ -373,6 +373,27 @@ def test_a_page_over_its_length_says_which_end_it_lost():
     assert [(x["lost"], x["chars"]) for x in both] == [("start", 1500), ("end", 100)]
 
 
+def test_the_model_on_the_row_is_the_one_that_wrote_the_position():
+    """The turn after the position can run on another seat, after a stop. Wonders test 2 asks who wrote the position."""
+    store, seat = MemoryWonderStore(), {"model": "A.gguf", "stop": True}
+
+    async def ask(step: str, prompt: str, *_a, **_k) -> str:
+        if prompt.startswith("You said you hold"):
+            if seat["stop"]:
+                raise RuntimeError("wonder_not_idle_between_turns")
+            return "NOTHING NOW"
+        return "HOLD: I stay.\nBECAUSE: the river.\nSO: I ask before I go."
+
+    async def close():
+        return await WonderSittings(store=store, ask=ask, clock=lambda: T0).sit_close(
+            "run-c", thread={"thread_id": "being-alive", "words": "What is it to be alive?"}, get_served_model=lambda: seat["model"])
+
+    with pytest.raises(RuntimeError):
+        asyncio.run(close())
+    seat.update(model="B.gguf", stop=False)
+    assert asyncio.run(close()) == "stand" and store.sittings["run-c"]["served_model"] == "A.gguf"
+
+
 def test_the_sitting_keeps_what_the_page_left_out():
     store = MemoryWonderStore()
     replies = iter(["PICK: 1", "I thought.", "a" * 2500 + " and then the sea"])

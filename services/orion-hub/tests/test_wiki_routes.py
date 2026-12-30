@@ -186,8 +186,17 @@ def test_nested_folder_routes_list_page_versions_and_reject_reserved_or_symlinks
 
 def test_wiki_router_has_no_write_methods_and_hub_wires_it():
     by_path = {getattr(r, "path", None): (getattr(r, "methods", None) or set()) for r in wiki_routes.router.routes}
-    assert set(by_path) == {"/api/wiki", "/api/wiki/{slug:path}", "/api/wiki/{slug:path}/versions/{version}", "/api/wiki/{slug:path}/clear"}
+    assert set(by_path) == {
+        "/api/wiki",
+        "/api/wiki/ways",
+        "/api/wiki/map",
+        "/api/wiki/{slug:path}",
+        "/api/wiki/{slug:path}/versions/{version}",
+        "/api/wiki/{slug:path}/clear",
+    }
     assert by_path["/api/wiki"] == {"GET"}
+    assert by_path["/api/wiki/ways"] == {"GET"}
+    assert by_path["/api/wiki/map"] == {"GET"}
     assert by_path["/api/wiki/{slug:path}"] == {"GET"}
     assert by_path["/api/wiki/{slug:path}/versions/{version}"] == {"GET"}
     assert by_path["/api/wiki/{slug:path}/clear"] == {"POST"}

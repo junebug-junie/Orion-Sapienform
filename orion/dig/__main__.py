@@ -3497,7 +3497,38 @@ def main(argv: list[str] | None = None) -> int:
     if not keep_shown_marks(str(text), os.environ.get("ORION_TURN_CORRELATION_ID", "")):
         print("dig: not shown. This may follow outside content, and the note that says so could not be written. Try again.", file=sys.stderr)
         return 1
-    print(text)
+    out_text = str(text)
+    if ns.command != "wiki":
+        try:
+            from orion.fcc.map_reminder_hook import (
+                is_helper_context,
+                load_shown_this_turn,
+                reminders_for_tool_call,
+                save_shown_this_turn,
+            )
+            from orion.ways.record import map_reminder_enabled
+            from orion.ways.shapes import dig_outcome_from_result, shapes_from_dig_outcome
+
+            tid = os.environ.get("ORION_TURN_CORRELATION_ID", "").strip()
+            wf = os.environ.get("ORION_TURN_WORKFLOW", "").strip()
+            if tid and wf and map_reminder_enabled() and not is_helper_context(None, os.environ):
+                outcome = dig_outcome_from_result(ns.command, out_text)
+                shapes = shapes_from_dig_outcome(outcome, command=ns.command)
+                shown = load_shown_this_turn(tid)
+                rem_lines = reminders_for_tool_call(
+                    tool_name="Bash",
+                    tool_input={"command": " ".join(["dig", ns.command, *a])},
+                    workflow=wf,
+                    turn_id=tid,
+                    shapes=shapes,
+                    shown_this_turn=shown,
+                )
+                if rem_lines:
+                    save_shown_this_turn(tid, shown)
+                    out_text = out_text.rstrip("\n") + "\n\n" + "\n".join(rem_lines)
+        except Exception:  # noqa: BLE001 -- fail open, never break a dig
+            pass
+    print(out_text)
     return 0
 
 

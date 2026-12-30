@@ -45,6 +45,7 @@ EVIDENCE_RULES: dict[str, EvidenceRule] = {
     "day_letter": _LABEL,  # its template carries only a date and a count
     "orion_want": EvidenceRule("template", ("words",)),
     "pursuit_moment": EvidenceRule("template", ("words",)),
+    "way_moment": _LABEL,
     "chore": EvidenceRule("template", ("verdict", "issue")),
     "body_change_review": _LABEL,
     # cognition and inquiry

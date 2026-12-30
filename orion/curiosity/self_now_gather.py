@@ -360,8 +360,8 @@ def _held(m: Mine) -> Told:
     """Whole, never cut: a position with its end missing is another position."""
     question, holds, so = (" ".join(clean(t).split()) for t in (m.question, m.holds, m.so))
     return Told(m.since, f"wonder_stand:{m.stand_id}:{m.version}", f"position: {holds}",
-                f'On "{question}", you said on {_day_words(_local(m.since).date())}: "{holds}" '
-                f'What you said you would do about it: "{so}" You have said more than once since then that you keep it.')
+                f'On "{question}", you hold: "{holds}" What you said you would do about it: "{so}" '
+                f'You first said it in these words on {_day_words(_local(m.since).date())}.')
 
 
 _PULLS = {"horizon": "the pull to look further ahead", "surprise": "the pull to settle something surprising",

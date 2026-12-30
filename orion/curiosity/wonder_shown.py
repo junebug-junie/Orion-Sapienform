@@ -50,7 +50,7 @@ def chat_block(mine: Sequence[Mine], *, budget: int = CHAT_CHARS) -> ChatBlock:
             used += len(line)
     left_out = len(mine) - len(shown)
     if left_out:
-        lines.append(f"- ({left_out} more left out for length. `dig wonder` shows them whole.)")
+        lines.append(f"- ({left_out} more left out for length. `dig wonder` writes them whole to its file.)")
     return ChatBlock(tuple(lines), tuple(shown), left_out)
 
 

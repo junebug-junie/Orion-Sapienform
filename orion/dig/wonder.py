@@ -2,7 +2,7 @@
 
 Design: docs/superpowers/specs/2026-12-25-orion-wonders-design.md (section 9).
 Positions stay closed to Orion until test 2 is read (POSITIONS_OPEN in orion/curiosity/wonder_mine.py). Then the ones that
-are *mine* are shown, whole. Meetings and turn words are never printed here.
+are *mine* are shown, never half of one. Meetings and turn words are never printed here.
 """
 from __future__ import annotations
 
@@ -97,12 +97,19 @@ def read_positions(runner: Any, *, now: datetime) -> tuple[Optional[list[Mine]],
     return mine_from_rows(stands, meetings, now=now), ""
 
 
-def position_lines(mine: Optional[list[Mine]], why: str) -> list[str]:
+def position_lines(mine: Optional[list[Mine]], why: str, *, room: Optional[int] = None) -> list[str]:
+    """All of them. With ``room`` (the screen), only those that fit whole, and how many are in the file alone."""
     if mine is None:
         return [f"positions you hold as yours: could not be read ({why})"]
     if not mine:
         return ["positions you hold as yours: none yet"]
-    return ["positions you hold as yours:", *(position_line(m) for m in mine)]
+    out, used = ["positions you hold as yours:"], 0
+    for line in map(position_line, mine):
+        if room is None or used + len(line) <= room:
+            out.append(line)
+            used += len(line)
+    left = len(mine) + 1 - len(out)
+    return out + ([f"({left} more did not fit here. The file below holds them whole.)"] if left else [])
 
 
 def _default_post(url: str, body: Mapping[str, Any]) -> tuple[int, dict[str, Any]]:

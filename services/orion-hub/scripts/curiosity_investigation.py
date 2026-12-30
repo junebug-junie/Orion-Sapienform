@@ -5008,18 +5008,22 @@ class CuriosityInvestigation:
             kept.append(q)
         return kept
 
-    async def _drop_stepped_back(self, pool: list, *, now: datetime) -> list:
-        """The pool without the old self-questions that a position Orion lived by took the place of (wonders design, W3).
-        Their stored answers stay. When the positions can not be read, the questions are asked as before."""
+    async def _stepped_back(self, *, now: Optional[datetime] = None) -> tuple[str, ...]:
+        """The old self-questions that a position Orion lived by took the place of (wonders design, W3). Their stored
+        answers stay. When the positions can not be read, none has stepped back."""
         if not positions_open():
-            return pool
+            return ()
+        now = now or datetime.now(timezone.utc)
         try:
             async with self._pool_provider().acquire() as conn:
                 mine = mine_from_rows(await conn.fetch(STANDS_SQL), await conn.fetch(MEETINGS_SQL), now=now)
         except Exception as exc:  # noqa: BLE001
             logger.warning("curiosity_self_questions_step_back_unread err=%s", type(exc).__name__, exc_info=exc)
-            return pool
-        back = stepping_back(mine)
+            return ()
+        return stepping_back(mine)
+
+    async def _drop_stepped_back(self, pool: list, *, now: datetime) -> list:
+        back = await self._stepped_back(now=now)
         return [q for q in pool if q.question_id not in back]
 
     # --- "Who am I now?" -----------------------------------------------------
@@ -6764,10 +6768,11 @@ class CuriosityInvestigation:
 
     async def _current_gists_for_prompt(self) -> list[CurrentLivedGist]:
         states = await self._read_lived_gist_states()
+        back = await self._stepped_back()  # chat does not carry these, and this list says that it does
         out: list[CurrentLivedGist] = []
         for qid, st in (states or {}).items():
             row = st.get("gist_row")
-            if st.get("state") == GIST_STATE_CURRENT and row:
+            if st.get("state") == GIST_STATE_CURRENT and row and qid not in back:
                 out.append(CurrentLivedGist(
                     question_id=qid, gist_entry_id=str(row.get("entry_id") or ""),
                     gist=str(row.get("content") or "").strip(),
@@ -6862,6 +6867,7 @@ class CuriosityInvestigation:
         states = await self._read_lived_gist_states()
         if not states:
             return 0
+        skip = skip | set(await self._stepped_back())
         due = [
             (qid, st) for qid, st in states.items()
             if qid not in skip and st.get("answer") and st.get("state") not in (GIST_STATE_CURRENT, GIST_STATE_RETIRED)

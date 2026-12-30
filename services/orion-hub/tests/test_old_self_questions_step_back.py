@@ -80,3 +80,33 @@ def test_the_self_inquiry_draw_and_the_list_a_run_reads_leave_them_out(monkeypat
     for name in ("drawn", "listed"):
         assert "lived.sentience_track" in seen[name]
         assert OLD & seen[name] == (set() if is_open else OLD), name
+
+
+def test_the_short_versions_a_run_is_shown_and_the_catch_up_leave_them_out(monkeypatch):
+    """The run's prompt says its list goes into every conversation, so it may hold only what chat still carries."""
+    import test_curiosity_lived_gist as lived
+
+    asked = []
+    for is_open in (False, True):
+        monkeypatch.setattr(wonder_mine, "POSITIONS_OPEN", is_open)
+        _bus, loop = lived._loop(lived._LivedReader(question_id="lived.reading_link_contact"), lived._catch_up_conn())
+        states = asyncio.run(loop._read_lived_gist_states())
+        states = {**states, "lived.becoming": {**states["lived.who_matters"]}}
+
+        async def read(states=states):
+            return states
+
+        async def back(*, now=None, is_open=is_open):
+            return wonder_mine.QUESTIONS_THAT_STEP_BACK if is_open else ()
+
+        async def write(text, *, question_id, **kw):
+            asked.append((is_open, question_id))
+            return None, "stopped_by_test"
+
+        monkeypatch.setattr(loop, "_read_lived_gist_states", read)
+        monkeypatch.setattr(loop, "_stepped_back", back)
+        monkeypatch.setattr(loop, "_write_gist", write)
+        shown = {g.question_id for g in asyncio.run(loop._read_current_gists_for_prompt())}
+        assert shown == ({"lived.who_matters"} if is_open else {"lived.who_matters", "lived.becoming"})
+        asyncio.run(loop._gist_catch_up("abcdef000009", "c", skip=set(), end=1e12, reserve=0.0, gpu_lease=None))
+    assert (False, "lived.alive") in asked and not [q for o, q in asked if o and q in OLD]

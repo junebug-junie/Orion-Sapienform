@@ -79,7 +79,7 @@ def test_closed_the_story_does_not_ask_and_does_not_change(tmp_path):
 
 def test_open_the_story_tells_a_position_in_orions_words(tmp_path, opened):
     story = _tell(tmp_path, _Life(KEPT, LIVED))
-    assert 'On "What is a promise?", you said on' in story.text and f'"{HOLDS}"' in story.text and f'"{SO}"' in story.text
+    assert 'On "What is a promise?", you hold: ' in story.text and f'"{HOLDS}"' in story.text and f'"{SO}"' in story.text
     assert "Friday 2027-01-01" in story.text and story.text.index("WHAT YOU HOLD") < story.text.index("THE DAYS SINCE")
     assert [r for r in story.records if r.ref == "wonder_stand:s1:3"]
 
@@ -112,11 +112,14 @@ class _Psql:
         return "\n".join([",".join(rows[0]), *cells]) + "\n", "", 0
 
 
-def _dig(monkeypatch, tmp_path, psql):
+def _dig(monkeypatch, tmp_path, psql, wrote=None):
     import orion.dig.__main__ as dig
+
+    wrote = {} if wrote is None else wrote
 
     class _Out:
         def write(self, name, value):
+            wrote.update(value)
             return tmp_path / name
 
     monkeypatch.setattr(dig, "_project_psql", lambda: psql)
@@ -135,3 +138,15 @@ def test_dig_wonder_is_the_same_while_closed_and_lists_positions_once_open(monke
     assert "none yet" in _dig(monkeypatch, tmp_path, _Psql(KEPT[:1], LIVED))
     refused = _dig(monkeypatch, tmp_path, _Psql(KEPT, LIVED, refuse=True))
     assert "could not be read (ERROR: permission denied" in refused and "none yet" not in refused
+
+
+def test_dig_wonder_leaves_room_for_the_pages_and_keeps_every_position_in_the_file(monkeypatch, tmp_path):
+    closed = _dig(monkeypatch, tmp_path, _Psql(KEPT, LIVED))
+    monkeypatch.setattr(wonder_mine, "POSITIONS_OPEN", True)
+    long, wrote = " ".join(["I keep it."] * 60), {}
+    stands = [stand(s["version"], s["move"], (s["created_at"] - T0).days, sid=f"s{i}", holds=long) for i in range(6) for s in KEPT]
+    meetings = [met(k, d, sid=f"s{i}") for i in range(6) for k, d in ((1, 2), (2, 9), (3, 20))]
+    shown = _dig(monkeypatch, tmp_path, _Psql(stands, meetings), wrote)
+    whole = shown.count(f'"{long}"')
+    assert 0 < whole < 6 and f"({6 - whole} more did not fit here" in shown and shown.endswith(closed)
+    assert sum(f'"{long}"' in line for line in wrote["positions"]) == 6

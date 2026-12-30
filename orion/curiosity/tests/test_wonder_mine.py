@@ -44,3 +44,11 @@ def test_newest_first_and_each_position_by_its_own_choices():
     both = mine_from_rows(KEPT + other, LIVED + [met(n, d, sid="s2") for n, d in ((1, 3), (2, 10), (3, 21))], now=NOW)
     assert [m.stand_id for m in both] == ["s2", "s1"]
     assert [m.stand_id for m in mine_from_rows(KEPT + other, LIVED, now=NOW)] == ["s1"]
+
+
+def test_a_position_kept_in_other_words_is_dated_from_those_words():
+    reworded = KEPT[:2] + [stand(3, "keep", 25, holds="A promise ends when it stops serving anyone.")]
+    (m,) = mine_from_rows(reworded, LIVED, now=NOW)
+    assert m.holds.startswith("A promise ends") and m.since == T0 + timedelta(days=25)
+    (m,) = mine_from_rows(KEPT[:2] + [stand(3, "keep", 25, so="I do another thing.")], LIVED, now=NOW)
+    assert m.since == T0 + timedelta(days=25)

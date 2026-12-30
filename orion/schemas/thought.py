@@ -256,7 +256,7 @@ class GroundingCapsuleV1(BaseModel):
     positions: list[str] = Field(default_factory=list)
 
     @model_serializer(mode="wrap")
-    def _no_empty_positions(self, handler: Any) -> dict[str, Any]:
+    def _no_empty_positions(self, handler: Any):  # no return type: with one, the published schema loses every field
         """While nothing may be shown, the stored and sent capsule is what it was before the field existed."""
         out = handler(self)
         if not self.positions:

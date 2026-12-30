@@ -3252,8 +3252,8 @@ def cmd_wonder(args: list[str], out: Out, runner=None, post=None, environ=None) 
     lines = render(pages, line_row, sittings=sittings).splitlines()
     full = {"pages": pages, "line": line_row, "sittings": sittings}
     if positions_open():
-        shown = position_lines(*read_positions(runner, now=datetime.now(timezone.utc)))
-        lines, full["positions"] = shown + lines, shown
+        read = read_positions(runner, now=datetime.now(timezone.utc))
+        lines, full["positions"] = position_lines(*read, room=MAX_CHARS // 2) + lines, position_lines(*read)
     path = out.write("wonder", full)
     return capped(lines, tail=f"full: {path}")
 

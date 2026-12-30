@@ -190,7 +190,7 @@ def _fake_psycopg2(monkeypatch, *, denied_table: str):
             elif "display_name AS text FROM person WHERE" in sql:
                 self.rows = [{"text": "Quillon"}]
             else:
-                self.rows = [{"source": "episode_memory:1", "text": "A lived memory sentence with enough words."}]
+                self.rows = [{"source": "episode_memory:1", "text": "A lived memory sentence with enough words.", "hers": True}]
 
         def fetchall(self):
             return self.rows

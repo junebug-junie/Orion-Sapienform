@@ -327,7 +327,11 @@ def _client(desk, host="127.0.0.1") -> TestClient:
     app = FastAPI()
     app.state.self_test_desk = desk
     app.include_router(router)
-    return TestClient(app, client=(host, 50000))
+
+    async def from_host(scope, receive, send):      # CI's Starlette has no ``TestClient(client=...)``
+        await app({**scope, "client": (host, 50000)} if scope["type"] == "http" else scope, receive, send)
+
+    return TestClient(from_host)
 
 
 class _Card:

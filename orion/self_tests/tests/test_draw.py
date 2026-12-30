@@ -2,9 +2,12 @@
 from __future__ import annotations
 
 import random
+import subprocess
+import sys
 from collections import Counter
 from dataclasses import fields, replace
 from itertools import combinations
+from pathlib import Path
 
 import pytest
 
@@ -94,3 +97,9 @@ def test_the_draw_refuses_a_block_that_is_not_its_own():
     for losses in (0, 8):
         with pytest.raises(ValueError, match="not a test"):
             d.next_loss([], losses)
+
+
+def test_hub_s_loop_loads_the_draw_without_numpy():
+    """Some of CI's jobs load Hub's curiosity loop on a machine without numpy. Only the answer needs it."""
+    code = "import sys; sys.modules['numpy'] = None; import orion.self_tests.store, orion.self_tests.card, orion.self_tests.size_act"
+    subprocess.run([sys.executable, "-c", code], check=True, cwd=Path(__file__).resolve().parents[3])

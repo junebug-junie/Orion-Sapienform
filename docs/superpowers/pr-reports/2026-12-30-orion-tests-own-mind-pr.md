@@ -112,6 +112,14 @@ Firefox, wide: passed.
 Static gates: 71 steps, 0 failed.
 ```
 
+After that GitHub's checks found three faults of this branch, all mended:
+
+- One job loads Hub's curiosity loop with no numpy installed. numpy is now loaded only where an answer is worked out (`test_hub_s_loop_loads_the_draw_without_numpy`).
+- `dig help` was over its cap together with what main had added. The `self-test` line is shorter; the cap is the same.
+- Two tests set the caller's address in a way that Hub's older Starlette does not have. Now it is set on the request, and the test that Orion's turns cannot say yes fails when the address is a local one.
+
+The numpy job and Hub's tests for this were run here with the packages those jobs install, and passed.
+
 ## Evals run
 
 ```text

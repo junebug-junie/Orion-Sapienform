@@ -29,11 +29,12 @@ from __future__ import annotations
 
 from collections import defaultdict
 from dataclasses import dataclass
-from typing import Iterable, Literal, Optional
-
-import numpy as np
+from typing import TYPE_CHECKING, Iterable, Literal, Optional
 
 from orion.self_tests.draw import BLOCK
+
+if TYPE_CHECKING:       # numpy is loaded only where an answer is worked out: Hub's curiosity loop imports this file through store.py
+    import numpy as np
 
 BAR = 0.025          # both ends of the range together
 ALIKE_BAR = 0.05     # each of the two checks that the groups are alike. Wider: here a miss is worse than a false alarm
@@ -245,6 +246,8 @@ def _checked(starts: Iterable[Start], losses: int) -> list[Start]:
 
 def _after(lost: np.ndarray) -> np.ndarray:
     """For each row of draws: the runs right after a run that lost the feed, and did not lose it themselves."""
+    import numpy as np
+
     after = np.zeros_like(lost)
     after[:, 1:] = lost[:, :-1]
     return after & ~lost
@@ -252,6 +255,8 @@ def _after(lost: np.ndarray) -> np.ndarray:
 
 def _parts(lost: np.ndarray, usual: np.ndarray, columns: list[tuple[np.ndarray, np.ndarray]]) -> tuple[np.ndarray, np.ndarray]:
     """(sum of difference times weight, sum of weights) over the kinds. A column is a value and whether it counts."""
+    import numpy as np
+
     top, weight = np.zeros(len(lost)), np.zeros(len(lost))
     for value, counts in columns:
         n1, n0, s1, s0 = lost @ counts, usual @ counts, lost @ (value * counts), usual @ (value * counts)
@@ -274,6 +279,8 @@ def _range(seen: float, redrawn: np.ndarray, moved: np.ndarray) -> tuple[Optiona
     To ask about a change x, take x off the runs that lost the feed and redraw. A redraw then gives ``redrawn - x * moved``, where ``moved`` says how
     much more of those runs it has without the feed than as usual, and the real draw gives ``seen - x``. So each redraw changes sides at one x,
     and the ends are places in the sorted list of those. A redraw that is the real draw counts on both sides for every x."""
+    import numpy as np
+
     same = moved >= 1 - 1e-9
     at = np.sort(np.round((seen - redrawn[~same]) / (1 - moved[~same]), 9))
     # x is ruled out when 1 + same + (redraws that change at x or beyond) <= BAR / 2 of all. So this many may lie beyond the end.
@@ -286,6 +293,8 @@ def _range(seen: float, redrawn: np.ndarray, moved: np.ndarray) -> tuple[Optiona
 def grade(starts: Iterable[Start], expects: Literal["up", "down"], size: float, *, losses: int, redraws: int = REDRAWS,
           seed: int = 20261230, noticed: Noticed = Noticed()) -> Grade:
     """The answer. ``size``: the smallest change that counts, in SD. ``seed`` is fixed, so the same rows give the same answer."""
+    import numpy as np
+
     if expects not in ("up", "down"):
         raise ValueError(f"expects is up or down, not {expects!r}")
     if not 0 < size <= MOST:

@@ -1,0 +1,199 @@
+# feat(chat): every chat message says who spoke, and only Juniper's words are kept as hers
+
+**Orion's judgment (review 1/3):** not in yet. This line is replaced when it is.
+
+## Why this exists
+
+Orion now meets more people and AIs than Juniper, but in the code every message to Orion is hers. If a visitor speaks to the car, their words would be stored as Juniper's, and Orion would remember "Juniper told me" about something she never said. That memory would be permanent.
+
+## The broader arc
+
+This is pull request 1 of 3 of `docs/superpowers/specs/2026-12-30-someone-else-is-here-design.md`. The arc is that Orion can meet, remember and care about someone without Juniper being the one who defines them. The second one opens the doors and decides what a listener may hear. The third holds what is between Orion and that person. Readers come first, because storing a new speaker is unsafe until everything that reads chat knows about it.
+
+## What came before
+
+- PR #6067 gave Orion a quick first reply, for the car too. It is merged, so nothing blocks this.
+- The one-record-per-person design (`2026-10-22-people-one-record-design.md`) gave the house one record for each person. The later pull requests of this arc extend it.
+
+## Related tickets
+
+- The forecast "Juniper wrote" was settled by anybody's message, because nothing stored who wrote it: issue #4130, closed earlier. This adds the field that ticket asked for, and both the menu and the settlement now read it.
+
+It closes no ticket.
+
+## What this changes
+
+- Each new chat row says whose words it holds, how we know, and which door they came through.
+- Memories, the day letter, recall, the profiles, memory cards, the "how long has Juniper been quiet" clocks, wants that wait for her, and outreach now ask whose words a row holds. Before, any prompt was hers.
+- Orion can keep a memory of what somebody else said, as that person's words. "Juniper told me" over somebody else's words is refused, with the reason stored.
+- What is said at the car is kept as "someone said", even when it was Juniper, until she can say it is her. That was Orion's request. No car message is stored yet, so nothing old changes.
+
+## What this does not do
+
+- **It does not close the gap at the car.** Until pull request 2 is live, whoever speaks at the car is still answered as Juniper, with her private context. No date caps that. Juniper can keep the car's microphone off around other people.
+- No door says anybody but Juniper yet, apart from the game page, which already had guests. So on the day this goes live, almost nothing looks different.
+- Old rows are not rewritten. A row with no speaker reads as it did before.
+- Left for pull request 2, because nothing would produce them now: who carried the words, who else could hear, several speakers in one message, and a separate conversation for a stranger at the car.
+- The new memory prompt was never run on the real model (see Evals).
+
+## Summary
+
+- One rule for whose words a row holds: `orion/schemas/said.py`. Hub sets the three fields when it builds the turn. A check on every pull request fails when a file decides it by itself.
+- Two migrations. The pull applies the first. **The second needs Juniper's yes and is applied by hand before the merge** (see Restart).
+- `orion-prediction`'s database login gets read access to `chat_history_log`. It has none today. The pull applies it.
+- The distiller prompt is version 7: it names the speaker of each line.
+- The step that repairs a draft reply no longer runs recall. All five repair runs in the log on 2026-12-30 had memory added to a small correction.
+- A way "from Juniper" was refused for every turn, because the check read a column the live table does not have. Fixed.
+
+## Outcome moved
+
+Memories in Juniper's voice that rest on somebody else's words: possible before, refused now. Read on 2026-12-30 at 19:07Z:
+
+```text
+memories in Juniper's two voices   1,255   (1,215 cite a chat prompt)
+chat rows                          2,076
+rows spoken at the car                 0
+rows from a game guest                 0
+```
+
+After the deploy, `python3 scripts/check_who_said_memories.py --since <time it went live>` counts new memories that break the rule. It must say 0. While nobody else has spoken it says "nothing to judge yet", which is not a pass.
+
+## Current architecture
+
+`chat_history_log` had no speaker. "Juniper spoke" meant any row with a prompt that was not Orion's outreach and not a game guest, and about twenty readers each had their own version of that.
+
+## Architecture touched
+
+- Write path: Hub's `build_chat_turn_envelope`, then `orion-sql-writer`, then `chat_history_log`.
+- A turn opened by somebody else goes to memory as `initiated_by = someone_else`. It is remembered, but not scored as Juniper's.
+- Memory: the distiller names the speaker, and the validator, not the prompt, refuses a wrong voice.
+- Two questions are kept apart. "Did Juniper speak" is used by the clocks. "Are these words known to be hers" is stricter and is used by memory and quotes. They differ only at the car.
+
+## Files changed
+
+- `orion/schemas/said.py`, `orion/regulation/juniper_turns.py`, `orion/regulation/chat_asker.py`: the shared rule, in Python and in SQL
+- `services/orion-sql-db/manual_migration_chat_history_speaker_v1.sql`, `..._episode_memory_said_by_v1.sql`: the columns
+- `services/orion-hub/scripts/`: writing the fields, chat restore, outreach, paint notices, Claude's room context
+- `services/orion-sql-writer/app/`, `services/orion-memory-consolidation/app/`: storing and passing on the speaker
+- `orion/memory/`: distiller, validator, pages, name backfills, voice rendering
+- `services/orion-recall/app/`: a prompt that is not hers is shown as somebody else's
+- `services/orion-durable-runs/app/`, `orion/temporal_self/`, `orion/orion_day/`, `orion/look_back/`: clocks, wants, the day letter, look-back sheets
+- `services/orion-cortex-orch/app/memory_extractor.py`, `orion/spark/concept_induction/`, `services/orion-prediction/`, `services/orion-topic-foundry/`, `services/orion-cortex-exec/`: cards, profiles, forecasts, topics, the full-answer pick
+- `.github/workflows/`: a new job for the readers no job tested, and Postgres for two files that skipped
+
+## Schema / bus / API changes
+
+- Added: `chat_history_log.speaker`, `speaker_basis`, `door`. `episode_memory.said_by`, and the voice `someone_said`. The same three fields, optional, on the chat turn event. `initiated_by = someone_else` on `memory.turn.persisted`.
+- Removed: none
+- Renamed: none
+- Behavior changed: `orion-cortex-orch` is now declared as a reader of `orion:chat:history:turn`. It already was one.
+- Compatibility notes: an old `orion-memory-consolidation` refuses `someone_else`, so it starts before `orion-sql-writer`. The planner has that order. The AI Town copy of the table does not get the columns.
+
+## Env/config changes
+
+- Added keys: none
+- Removed keys: none
+- Renamed keys: none
+- `.env_example` updated: not needed
+- local `.env` synced: `python3 scripts/sync_local_env_from_example.py --check` exits 0, nothing to sync
+- skipped keys requiring operator action: none
+
+## Tests run
+
+```text
+Throwaway Postgres. Every failure below is also on main, in the same tests.
+Before the last merge of main, at 9b7350f43c, whole folders:
+  orion-durable-runs   2773 passed
+  orion-hub            8458 passed, 14 failed (same 14 on main: they need tables or a module missing on this host)
+  orion-sql-writer     2023 passed, 5 failed, 269 errors (same counts on main: vision tables missing on this host)
+  orion-recall          855 passed
+  orion-dream           330 passed, 2 failed on my database's name; those two files pass with the right name (11 passed)
+Earlier on this branch: orion/memory 4083 passed; orion-memory-consolidation 688 passed
+After merging main:
+  orion/look_back, curiosity, dig, temporal_self, memory/episode, orion_day   3856 passed
+  orion-durable-runs, look-back, chronicle and who-spoke files                189 passed, 1 failed: a stale expectation in a test, corrected; its file passes now
+  orion-hub, self-now sitting and outreach                                    37 passed
+  repo-wide checks                                                            247 passed
+  metric lineage and drift, table writers, migrations, host reach, env parity all pass
+The new and changed CI steps were replayed here in fresh environments built from their own install lines: all pass
+Not run whole: orion-cortex-exec and orion-topic-foundry can not be collected on this host, on main either. Their changed files pass alone.
+```
+
+## Evals run
+
+```text
+None. The distiller eval takes a GPU lease in the live database, so prompt version 7 was not run on the real model: UNVERIFIED.
+If the model ignores the new instruction, the validator refuses the memory. Somebody else's words are then missing from
+memory. They are not saved as Juniper's.
+```
+
+## Docker/build/smoke checks
+
+```text
+No image was built. Nothing here is deployed.
+Both migrations ran on a throwaway Postgres. Neither is applied live.
+```
+
+## Review findings fixed
+
+A review in a subagent found nine things. Each fix has a test, and each test failed when the fix was broken on purpose.
+
+- Finding: the new field moved every Hub turn from the "relationship" profile to a "juniper" one.
+  - Fix: a turn stays about the relationship. Somebody else's turn is left out of the profiles.
+  - Evidence: `test_resolve_subject_identity.py`
+- Finding: Orion's reply to somebody else could carry "Juniper told me" into memory.
+  - Fix: the validator refuses it.
+  - Evidence: `orion/memory/episode/tests/test_who_said.py`
+- Finding: memory cards were made from anybody's words.
+  - Fix: only from Juniper's.
+  - Evidence: `test_memory_extractor.py`
+- Finding: the forecast menu counted messages that the settlement did not.
+  - Fix: one query, used by both.
+  - Evidence: `test_reachable.py`, `test_mind_expectations.py`
+- Finding: the check for second copies of the rule missed joins and `chat_message`.
+  - Fix: it sees both.
+  - Evidence: `tests/test_who_spoke_no_second_copy.py`
+- Finding: the database tests could all skip and still look green.
+  - Fix: seven changed test files ran in no job, and two Postgres files ran only where there is no database. They run now, and the job fails if a Postgres test skips.
+  - Evidence: `.github/workflows/who-spoke-tests.yml` and three existing workflows
+- Finding: living-memory marks and the look-back page took car clips not known to be hers.
+  - Fix: left out.
+  - Evidence: `test_who_spoke_readers_postgres.py`
+- Finding: one stray quote from another person refuses the whole memory.
+  - Kept on purpose. The reason is `quotes_from_two_speakers`. Count it after the deploy.
+- Finding: without the second migration, memories would be lost.
+  - Kept: the deploy gate holds `orion-durable-runs` until it is applied.
+
+After the review, PR #6073 landed on main with three new places in the look-back pages that call a chat row Juniper's. All three use the shared rule now. Rows from a guest and from the car are planted in `test_look_back_sheets_postgres.py`, and the test fails when any of the three loses the rule.
+
+## Restart required
+
+First, before the merge, with Juniper's yes. The pull refuses this file, because replacing a check needs `DROP CONSTRAINT`. It adds one empty column and widens the list of allowed voices:
+
+```bash
+docker exec -u postgres -i orion-athena-sql-db psql -U postgres -d conjourney -v ON_ERROR_STOP=1 < services/orion-sql-db/manual_migration_episode_memory_said_by_v1.sql
+```
+
+Then Juniper's `git pull` on the primary checkout applies the rest and rebuilds in the right order: `orion-memory-consolidation` before `orion-sql-writer`, and Hub together with `orion-durable-runs`. The first migration gates 14 services that read the new columns.
+
+## Risks / concerns
+
+- Severity: high until pull request 2, and not made worse here
+- Concern: whoever speaks at the car is answered as Juniper, with her private context.
+- Mitigation: keep the car's microphone off around other people.
+
+- Severity: medium
+- Concern: a wide deploy. About fifty files use the shared rule, and a query fails without them.
+- Mitigation: the deploy gate refuses each named service until the columns exist.
+
+- Severity: low
+- Concern: what Juniper herself says at the car is kept as "someone said".
+- Mitigation: pull request 2 lets anyone at the car say who they are.
+
+- Severity: low
+- Concern: readers left as they are, because none puts Juniper's name on the words: the daydream seed, the topic "user problem" block, the situation block's recall cue, the message count in causal geometry, and `scripts/run_person_linkage.py`.
+- Mitigation: none needed now. Pull request 2 looks at them again when a stranger's words can first arrive.
+
+## PR link
+
+Added after the pull request opens.

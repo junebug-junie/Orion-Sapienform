@@ -108,7 +108,8 @@ READS = {
     "attention: her turns": (_marks(world_first.CHAT_TURN_TIMES_SQL), {"since": LO.replace(tzinfo=None)}, SHE_SPOKE),
     "attention: what she said": (_marks(world_first.CHAT_LATEST_TURN_SQL), {"since": LO.replace(tzinfo=None)}, SHE_SAID),
     "look back: what she wrote next": (look_back.NEXT_CHAT_SQL, {"after": LO}, SHE_SAID),
-    "look back: it came up with her": (look_back.CHAT_NAMING_SQL, {"after": LO, "key": "pot"}, SHE_SPOKE),
+    # The line quotes the message beside her name, so the words have to be hers.
+    "look back: it came up with her": (look_back.CHAT_NAMING_SQL, {"after": LO, "key": "pot"}, SHE_SAID),
     "reverie: her last turn": (REHEARSE_LAST_TURN_SQL, {}, SHE_SAID),
     "promise ledger: her starts": (ledger.JUNIPER_STARTS_SQL, {"since": LO}, SHE_SPOKE),
 }

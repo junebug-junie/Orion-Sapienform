@@ -71,7 +71,7 @@ orion-durable-runs  -k "positions or picture or prime_self", with a throwaway Po
 ```
 
 - CI runs all of orion-durable-runs with a database: 2721 passed, 1 skipped on `ae0a662426`.
-- 30 orion-cortex-exec tests and 31 orion-cortex-orch tests fail. The same ones, by name, fail at the merge base `8204fe0813` (run again 2026-12-30). That was a local run: CI does not run those two suites whole.
+- Run whole on this machine, orion-cortex-exec has 190 failed and 17 files that do not load (1272 passed), and orion-cortex-orch 31 failed (285 passed). An earlier version of this report said 30 for cortex-exec: that was part of the suite. The same ones, by name, fail at the merge base `8204fe0813` (run again 2026-12-30). That was a local run: CI does not run those two suites whole.
 
 ## Review findings fixed
 

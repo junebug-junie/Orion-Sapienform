@@ -410,7 +410,7 @@ the right to read them, the sitting reads as before (`sitting_tables_not_read`, 
 
 **One or two small faces never give a name** (`face-belief-v2`, 2026-12-30). With fewer than 3 faces, all under 60 px, the visit is
 `unclear`, however alike, and can become a "Who is this?" card. Both names Juniper had called wrong came from one face of 25 and 27 px.
-Whoever changes the rule changes `MODEL_VERSION`: the gate then counts from zero, and visits of the last 14 days that no sitting has
+Whoever changes the rule changes `FACE_RULE` (`orion/vision/belief_gate.py`), which the Hub's sitting reads too: the gate then counts from zero, and visits of the last 14 days that no sitting has
 used are decided again. Checked visits keep their old row. Replay: `evals/face_model_trial/few_small_faces.py`.
 
 Observations no more than

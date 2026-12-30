@@ -35,11 +35,11 @@ from typing import Any, Dict, FrozenSet, Iterable, List, Mapping, Optional, Sequ
 import numpy as np
 
 from orion.vision import belief_gate
-from orion.vision.belief_gate import CHECKS_SQL, gate, under_kept_names
+from orion.vision.belief_gate import CHECKS_SQL, FACE_RULE, gate, under_kept_names
 
 logger = logging.getLogger("sql-writer.vision_belief")
 
-MODEL_VERSION = "face-belief-v2"      # v1 (to 2026-12-30) also named from one small face
+MODEL_VERSION = FACE_RULE
 KNOWN, FAMILIAR, NEW, UNCLEAR = "known", "familiar", "new", "unclear"
 FACE, FACE_ENLARGED = "face", "face_enlarged"
 # Named from saved copies of old pictures (the backfill), not from what a camera sees live. A clue of its own that no sitting picks,

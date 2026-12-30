@@ -1,4 +1,4 @@
-# One small face is no longer enough for a name, and Juniper's answers about people count as evidence
+# One small face is no longer enough for a name, and what Juniper says about who was on camera is evidence
 
 ## Why this exists
 
@@ -21,14 +21,16 @@ None. Juniper said yes to both parts on 2026-12-30.
 ## What this changes
 
 - A visit with only one or two faces, all under 60 pixels, gets no name, however alike they look. It can become a "Who is this?" card.
-- The count of checked face names starts from zero. Nineteen laptop visits she has not checked can count again, up to 10 for one person.
+- The count of checked face names starts from zero: the 18 answers under the old rule no longer count. That makes no new visits to check. Waiting now are 21 (19 Juniper at the laptop, 2 of one person at the door), which can bring the count to 12 of 60, with 2 of 8 people.
+- The sitting page says so before she starts: how far the visits there are can bring the count. It offers only visits the running rule decided.
 - Orion may use three kinds of moment as evidence for their picture of what is going on: a name a camera told them, a name Juniper called wrong, and who she said somebody was. An answer she took back supports nothing. A name she later called wrong does not count; her correction does.
+- What that means today: corrections of names given by the **body** match (38) and "Who is this?" answers (10). No correction of a **face** name can be evidence until a camera passes the gate. A face name that was never told to Orion is no moment of theirs, and neither is its correction. That is on purpose.
 
 ## What this does not do
 
 - No camera may say a name yet. It still needs 60 checked names, 8 people, 20 at that camera, at most 1 wrong.
 - It does not change the gate's numbers, or how faces are learned.
-- The three kinds stay out of game turns, where a guest may be playing, and the event of a new picture holds only counts. It adds no check on Orion's own words: a want or a concern that names somebody can reach a game turn today, before this change too.
+- It adds no check on where a name goes once a claim holds it. The three kinds themselves stay out of game turns, where a guest may be playing. Orion's own words (a want, a concern) can carry a name there, before this change too. The town's own code reads neither the picture nor these events; what Orion says there in a turn of their own is UNVERIFIED.
 - Not verified on the running system.
 
 ## Summary
@@ -36,7 +38,7 @@ None. Juniper said yes to both parts on 2026-12-30.
 - `services/orion-sql-writer/app/vision_belief.py`: `FEW, FEW_MIN_PX = 3, 60.0` in `decide`; `MODEL_VERSION` is `face-belief-v2`.
 - `orion/understanding/evidence.py`: `name_told`, `name_correction`, `who_told` move from excluded to allowed (44 allowed, 21 excluded). `withdrawn_at` makes one unreadable.
 - `orion/understanding/gather.py`: a `name_told` that a standing correction names (`told_event_id`) takes no seat.
-- `services/orion-hub/scripts/sitting_routes.py`: with no check yet the page says "0 of 60 checks count", not nothing.
+- `services/orion-hub/scripts/sitting_routes.py`: with no check yet the page says "0 of 60 checks count", not nothing. `could` and `could_people` say where the visits there are can bring it. The running rule is `FACE_RULE` in `orion/vision/belief_gate.py`, no longer the version of the newest row.
 - `evals/face_model_trial/few_small_faces.py` (new): the replay below.
 
 ## Env/config changes
@@ -47,7 +49,9 @@ None. No table, grant, channel or schema change.
 
 ```text
 sql-writer, throwaway Postgres 16: test_vision_belief.py, test_vision_body_match.py: 69 passed
-hub, throwaway Postgres 16: test_sitting_routes.py: 65 passed
+hub, throwaway Postgres 16: test_sitting_routes.py: 66 passed (also in the Hub's own image, Python 3.10)
+sitting.test.js: 8 passed
+test_sitting_browser_smoke.py: not run after the last change (34 skipped, no browser set up); only the words of one line changed
 orion/understanding, orion/exploration, benchmark prompt, choice hold, adaface silent: 686 passed, 9 skipped
 durable-runs test_understanding_health.py: 31 passed
 ```
@@ -74,7 +78,7 @@ Not run. No build input changed.
 
 After the merge, with Juniper's yes: `orion-athena-sql-writer`, `orion-athena-hub`, `orion-athena-durable-runs` (about 17 minutes down). Order does not matter.
 
-**No sitting may be open at that moment.** Cards already picked keep the old rule's version and would not count. So: check `GET /api/sitting` for `open: null` first, and start no sitting until the writer's first pass is done (a few minutes).
+**No sitting may be open at that moment.** Cards already picked keep the old rule's version and would not count. So the deploying session checks `GET /api/sitting` for `open: null` right before. After the Hub's restart no old-rule visit is offered, whether or not the writer has made its first pass. Proof afterwards, must be 0: `SELECT count(*) FROM vision_belief_check WHERE source = 'belief' AND model_version = 'face-belief-v1' AND picked_at > '<time of the Hub restart>'`.
 
 ## Review findings fixed
 

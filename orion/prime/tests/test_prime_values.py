@@ -224,6 +224,19 @@ def test_a_refused_move_alone_is_no_choice_and_neither_is_a_thought_that_only_ke
     assert pv.chose_text(chosen(applied(ASK, dropped=["c0 (x)"]), sent=False)) == "dropped:c0"
 
 
+def test_a_move_whose_outcome_is_unknown_counts_and_a_take_on_hub_refused_does_not():
+    stop = StopPursuitMoveV1(pursuit_id="pursuit_1", why="enough")
+    assert pv.chose_text(chosen(applied(), sent=False, unknown=stop)) == "move:stop_pursuit:pursuit_1"
+    assert chosen(applied(TAKE), order_refused={"c2"}) == [] == chosen(applied(also=[TAKE]), order_refused={"c2"})
+    assert pv.chose_text(chosen(applied(TAKE), order_refused={"c9"})) == "move:take_on:c2"
+
+
+def test_the_question_promises_no_more_than_is_true():
+    said = " ".join(pv.SYSTEM_PROMPT.split())
+    assert "Nothing gives your answer to a later thought of yours, unless you write about it yourself in a turn." in said
+    assert "no later thought" not in said and "a move you made" in pv.question_prompt(choice("t", pv.Chosen("move:regulate")), pv.read_value_texts(REPO))
+
+
 def test_a_very_long_list_is_cut_between_items_and_says_so():
     said = pv.chose_text(pv.Chosen("added", f"{n:032x}") for n in range(200))
     assert len(said) <= pv.CHOSE_MAX and re.search(r"; \+\d+ more$", said)

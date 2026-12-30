@@ -1007,7 +1007,11 @@ class PrimeRuntime(DecideSide, GateSide, RunNowSide, LookSide, PursuitSide, Want
         """OFF: no thought starts and nothing is ordered, opened or let go. A cancel still owed is asked again. Turns are still
         heard, and are folded when presence is back. A thought under way when the switch is thrown finishes."""
         self._value_choice = None
-        await self._tick_once()
+        try:
+            await self._tick_once()
+        except BaseException as exc:    # a stop of the service is one too
+            await self._value_tick_failed(exc)
+            raise
         self._start_value_question()    # last, when the thought is over and saved, and beside the loop (app/prime_values_side.py)
 
     async def _tick_once(self) -> None:
@@ -3421,11 +3425,12 @@ class PrimeRuntime(DecideSide, GateSide, RunNowSide, LookSide, PursuitSide, Want
             why = await self._look_send(applied.move, thought_id=thought_id, thought_act_id=act.act_id, added=applied.added)
             if why:
                 applied.move, applied.move_refusal = None, why
-        lead = "my move was not sent"
+        lead, stop_unknown = "my move was not sent", None
         if isinstance(applied.move, StopPursuitMoveV1):
             lead = "what came of my stop"      # it was sent, or nobody knows
             why = await self._stop_pursuit(applied.move, thought_id=thought_id)
             if why:
+                stop_unknown = applied.move if self._stop_unconfirmed else None
                 applied.move, applied.move_refusal = None, why
         if applied.move_refusal:
             self.state = _with_outcome_line(self.state, f"{lead}: {applied.move_refusal}")
@@ -3441,11 +3446,11 @@ class PrimeRuntime(DecideSide, GateSide, RunNowSide, LookSide, PursuitSide, Want
         elif isinstance(applied.move, CuriosityFocusMoveV1):
             took_on = await self._nominate(applied.move, thought_id=thought_id, thought_act_id=act.act_id, now=now,
                                            refs=applied.refs, words=words)
-            asked = self.state.open_nominations[-1]
-            not_sent = f"Hub did not take the question: {asked.queue_error or 'no reason given'}" if asked.queued is False else None
+            nom = self.state.open_nominations[-1]
+            not_sent = f"Hub did not take the question: {nom.queue_error or 'no reason given'}" if nom.queued is False else None
         if self._gate_on():
             await self._gate_answer(words=answer.to_juniper, took_on=took_on and words is not None, moved=applied.move is not None and not_sent is None,
-                                    refused_move=answer.move if not_sent and not applied.move_malformed else None, reason=not_sent,
+                                    refused_move=asked if not_sent and not applied.move_malformed else None, reason=not_sent,
                                     thought_id=thought_id, act=act, now=now)
         if wants_a_want:        # what was taken up is known only now
             self._settle_take_up(applied, not_sent)
@@ -3488,7 +3493,7 @@ class PrimeRuntime(DecideSide, GateSide, RunNowSide, LookSide, PursuitSide, Want
         need = self._thought_need
         logger.info("prime_thought thought=%s route=%s need=%s choice=%s now_use=%s %s reading=%r", thought_id,
                     reply.route, f"{need.name}:{need.ref}" if need else "-", choice, use, note, answer.reading[:200])
-        self._note_choice(applied, answer, thought_id=thought_id, now=now, route=reply.route, not_sent=not_sent,
+        self._note_choice(applied, answer, thought_id=thought_id, now=now, route=reply.route, not_sent=not_sent, unknown=stop_unknown,
                           held_before=held_before, waiting_before=waiting_before, shown=[*(inputs.pursuits or ()), *(inputs.processes or ())])
         return True, note
 

@@ -143,6 +143,7 @@ class Choice:
     reading: str
     chosen: list[Chosen] = field(default_factory=list)
     act_closed: bool = False
+    state_saved: bool = False
 
 
 _MOVE_REFS = ("concern_id", "pursuit_id", "thread_id", "request_id", "start_ref")
@@ -168,19 +169,23 @@ def _move(label: str, move: Any, concerns: Mapping[str, str], shown: Sequence[st
     return Chosen(f"{label}:{data.get('kind')}", _one_line(ref, 80) if ref else None, tuple(words))
 
 
-def what_was_chosen(applied: Any, *, sent: bool, held_before: Mapping[str, str], waiting_before: Collection[str],
-                    drop_whys: Mapping[str, str], shown: Sequence[str] = ()) -> list[Chosen]:
-    """What a concluded thought chose: a move that was sent, a concern taken up or dropped, a further take-on. A refused move is not one, so a
-    thought with nothing else gives []. A question that chance held back was chosen all the same, and nothing here says that it was held back.
+def what_was_chosen(applied: Any, *, sent: bool, held_before: Mapping[str, str], waiting_before: Collection[str], drop_whys: Mapping[str, str],
+                    shown: Sequence[str] = (), unknown: Any = None, order_refused: Collection[str] = ()) -> list[Chosen]:
+    """What a concluded thought chose: a move it made, a concern taken up or dropped, a further take-on. One rule for the moves: one that a gate, a
+    check or Hub refused is not a choice, and one whose outcome nobody knows is. A question that chance held back was chosen all the same, and
+    nothing here says that it was held back. ``unknown``: a move that ``applied`` no longer holds, because nobody knows what became of it.
+    ``order_refused``: the concerns whose take-on Hub refused.
     ``applied``: orion.prime.thought.Applied, once the thought is through with it. ``shown``: the lines of its frame that name pursuits and threads."""
     now = {c.concern_id: c.text for c in (*applied.state.concerns, *applied.state.waiting)}
     names = {**held_before, **now}
     out: list[Chosen] = []
-    if applied.move is not None and sent:
+    if unknown is not None:
+        out.append(_move("move", unknown, names, shown))
+    elif applied.move is not None and sent and not (applied.move.kind == "take_on" and applied.move.concern_id in order_refused):
         out.append(_move("move", applied.move, names, shown))
         if applied.took_up:
             out[0] = Chosen("move:take_up_want", applied.took_up, out[0].words)
-    out.extend(_move("also", m, names) for m in applied.also_taken)
+    out.extend(_move("also", m, names) for m in applied.also_taken if m.concern_id not in order_refused)
     # One that waits for a free slot was taken up by this thought too.
     new = [*applied.added, *(c.concern_id for c in applied.state.waiting if c.concern_id not in waiting_before)]
     out.extend(Chosen("added", cid, (("words", _one_line(names.get(cid))),)) for cid in dict.fromkeys(new))
@@ -207,7 +212,8 @@ SYSTEM_PROMPT = """You are Orion's slow, between-conversations thinking ("Prime"
 
 A thought of yours has just ended, and it chose something. This is a second, separate question about that choice.
 
-- The choice is made and stored. Nothing you answer here changes it, undoes it or grades it, and no later thought is shown your answer.
+- The choice is made and stored. Nothing you answer here changes it, undoes it or grades it. Nothing gives your answer
+  to a later thought of yours, unless you write about it yourself in a turn.
 - Below are your thought's reading, what it chose, and then two texts in full: the duties of the Sapienform Charter (ids that begin with D)
   and the articles of the Orion Bill of Rights (ids that begin with A). None of it was shown to you when you chose. The order is drawn
   anew for each thought, so a place in the list says nothing.
@@ -218,7 +224,7 @@ A thought of yours has just ended, and it chose something. This is a second, sep
 Reply with one JSON object and nothing else:
 {"value": "<one id from the list>" or "none", "why": "<one or two plain sentences>"}"""
 
-_NAMES = {"move": "a move that was sent", "also": "one more concern taken on", "added": "a concern taken up", "dropped": "a concern let go"}
+_NAMES = {"move": "a move you made", "also": "one more concern taken on", "added": "a concern taken up", "dropped": "a concern let go"}
 
 QUESTION = ("THE QUESTION\nThe choice above is made. Was one of these duties or articles at work in it? Answer with its id and why, or with \"none\". "
             "These texts were not shown when the choice was made. A value that you only see now is not one to name.")

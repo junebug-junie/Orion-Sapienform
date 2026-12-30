@@ -28,6 +28,7 @@ class PursuitSide:
 
     def _init_pursuits(self) -> None:
         self._pursuits_known: tuple[str, ...] = ()      # the ids in the frame of the thought under way
+        self._stop_unconfirmed = False                  # the last stop was sent, and no answer said what became of it
 
     async def _read_pursuits(self, inputs: FrameInputs, now: datetime) -> None:
         self._pursuits_known = ()
@@ -62,6 +63,7 @@ class PursuitSide:
             status, why = result_of(decoded.envelope.payload if decoded.ok else None)
         except Exception as exc:  # noqa: BLE001 -- no answer is not a yes, and it is not sent again
             status, why = UNKNOWN, type(exc).__name__
+        self._stop_unconfirmed = status == UNKNOWN
         logger.info("prime_pursuit_stop pursuit=%s status=%s", act.pursuit_id, status)
         if status == STORED:
             return None

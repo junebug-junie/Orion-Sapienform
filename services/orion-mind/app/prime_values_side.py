@@ -22,8 +22,9 @@ from datetime import datetime
 from typing import Any, Collection, Mapping, Optional, Sequence
 
 from orion.mindloop.backoff import classify_try
+from orion.prime import intention as it
 from orion.prime import values as pv
-from orion.prime.thought import Applied, PrimeAnswerV1, RegulateMoveV1
+from orion.prime.thought import Applied, PrimeAnswerV1, RegulateMoveV1, TakeOnMoveV1
 
 logger = logging.getLogger("orion-mind.prime")
 
@@ -35,6 +36,9 @@ SEAT_WAIT_LEAST_SEC = 5.0   # with less than this left for the wait, it is not a
 MAX_TOKENS = 400            # thinking is switched off in the request, as in Prime's own call, so none of this goes to it
 POST_TIMEOUT_SEC = 3.0
 VERB = "mind_prime_value"   # llm_call_usage.verb: its cost can be told from the cost of thinking
+
+# The second one: the gateway does not publish the question and its reply as a spark candidate. Its embedding of every reply has no such option.
+OPTIONS = {"verb": VERB, "skip_spark_candidate_publish": True}
 
 
 class ValuesSide:
@@ -49,8 +53,10 @@ class ValuesSide:
 
     # --- what the thought chose (reads only) ---------------------------------------------------------------------------------------
     def _note_choice(self, applied: Applied, answer: PrimeAnswerV1, *, thought_id: str, now: datetime, route: str, not_sent: Optional[str],
-                     held_before: Mapping[str, str], waiting_before: Collection[str], shown: Sequence[str] = ()) -> None:
-        """The last step of a thought that concluded. It changes nothing, and a fault in it never reaches the thought."""
+                     held_before: Mapping[str, str], waiting_before: Collection[str], shown: Sequence[str] = (), unknown: Any = None) -> None:
+        """The last step of a thought that concluded. It changes nothing, and a fault in it never reaches the thought.
+        One rule for every move: a refusal by a gate, a check or Hub is no choice, and an outcome nobody knows is one. ``unknown``: a pursuit stop
+        that may have been carried out (the thought is told so, and the loop no longer holds it as its move)."""
         self._value_choice = None
         if not self._values_on():
             return
@@ -59,11 +65,23 @@ class ValuesSide:
             if isinstance(applied.move, RegulateMoveV1) and self.state.open_regulations:
                 sent = sent and self.state.open_regulations[-1].written is not False
             chosen = pv.what_was_chosen(applied, sent=sent, held_before=held_before, waiting_before=waiting_before,
-                                        drop_whys={d.concern_id: d.why for d in answer.concerns.drop}, shown=shown)
+                                        drop_whys={d.concern_id: d.why for d in answer.concerns.drop}, shown=shown, unknown=unknown,
+                                        order_refused=self._orders_refused(applied))
             if chosen:
                 self._value_choice = pv.Choice(thought_id=thought_id, thought_at=now, route=route, reading=answer.reading, chosen=chosen)
+                self._state_saved = False       # only a save from here on holds this choice
         except Exception as exc:  # noqa: BLE001
             logger.warning("prime_choice_not_noted thought=%s err=%s", thought_id, type(exc).__name__)
+
+    def _orders_refused(self, applied: Applied) -> set[str]:
+        """The concerns this thought took on and Hub refused at once: their take-on is over already, or waits only for its close to be sent."""
+        out = set()
+        for m in (applied.move, *applied.also_taken):
+            if isinstance(m, TakeOnMoveV1):
+                op = it.find_open(self.intentions, m.concern_id)
+                if op is None or op.pending_close is not None:
+                    out.add(m.concern_id)
+        return out
 
     def _note_thought_closed(self, done: bool) -> None:
         if self._value_choice is not None:
@@ -75,10 +93,17 @@ class ValuesSide:
         choice, self._value_choice = self._value_choice, None
         if choice is None:
             return
+        choice.state_saved = self._state_saved      # read now: a later tick saves too
         waiting = any(not job.done() for job in self._value_jobs)
         job = asyncio.create_task(self._value_job(choice, waiting), name="orion-prime-value")
         self._value_jobs.add(job)
         job.add_done_callback(self._value_jobs.discard)
+
+    async def _value_tick_failed(self, exc: BaseException) -> None:
+        """The tick broke after a choice. Nothing is asked, and the row says so before the fault goes on its way."""
+        choice, self._value_choice = self._value_choice, None
+        if choice is not None:
+            await self._store_value(choice, pv.no_answer(f"not asked: the tick failed after the choice: {type(exc).__name__}"), None)
 
     async def _value_job(self, choice: pv.Choice, one_is_open: bool) -> None:
         version: Optional[str] = None
@@ -87,6 +112,8 @@ class ValuesSide:
                 answer = pv.no_answer("not asked: the question about the thought before it was still open")
             elif not choice.act_closed:
                 answer = pv.no_answer("not asked: the close of the thought was not recorded")
+            elif not choice.state_saved:
+                answer = pv.no_answer("not asked: the state with the choice could not be saved")
             elif self._is_off():
                 answer = pv.no_answer("not asked: Prime was switched off")
             elif self.turns.active():
@@ -117,7 +144,7 @@ class ValuesSide:
             parsed, err, meta = await asyncio.wait_for(asyncio.to_thread(
                 self.llm.request_json, system_prompt=pv.SYSTEM_PROMPT, user_prompt=pv.question_prompt(choice, texts), route=choice.route,
                 max_tokens=MAX_TOKENS, temperature=self.identity.temperature, thinking=False, timeout_sec=CALL_SEC,
-                pool_wait_sec=seat, extra_options={"verb": VERB}), min(LIMIT_SEC, seat + CALL_SEC + MARGIN_SEC))
+                pool_wait_sec=seat, extra_options=OPTIONS), min(LIMIT_SEC, seat + CALL_SEC + MARGIN_SEC))
         except asyncio.TimeoutError:
             return pv.no_answer(f"no answer within {min(LIMIT_SEC, seat + CALL_SEC + MARGIN_SEC):.0f} s")
         except Exception as exc:  # noqa: BLE001

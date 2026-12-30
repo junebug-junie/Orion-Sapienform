@@ -21,9 +21,11 @@ from orion.prime.reads import prime_reads
 from orion.prime.thought import system_prompt
 from orion.prime.wake import PrimeChangeV1
 from test_prime_hunger_loop import closed_note
-from test_prime_loop import MOVE, STATE_KEY, T0, runtime
-from test_prime_own_choice_loop import A, B, LETTER, concern, rt_with
+from test_prime_loop import MOVE, STATE_KEY, T0, Bus, runtime
+from test_prime_own_choice_loop import A, B, LETTER, concern, rt_with, take
+from test_prime_pursuit_loop import PID, STORED, think as think_of_pursuits
 from test_prime_wants_menu_loop import think as think_of_wants
+from test_prime_work_loop import tick as tick_work, world as work_world
 
 REPO = Path(__file__).resolve().parents[3]
 TEXTS = pv.read_value_texts(REPO)
@@ -179,7 +181,7 @@ def test_a_thought_that_chose_is_asked_once_on_its_own_route_and_leaves_one_row(
     rt = run()
     [call], [chose] = rt.llm.asked, rt.llm.choosing
     assert call["route"] == chose["route"] == "prime" and call["thinking"] is False and call["temperature"] == chose["temperature"]
-    assert call["max_tokens"] == side.MAX_TOKENS and call["extra_options"] == {"verb": "mind_prime_value"}
+    assert call["max_tokens"] == side.MAX_TOKENS and call["extra_options"] == {"verb": "mind_prime_value", "skip_spark_candidate_publish": True}
     assert all(t.words in call["user_prompt"] for t in TEXTS.texts) and MOVE["reading"] in call["user_prompt"]
     assert MOVE["move"]["question"] in call["user_prompt"]
     [(url, body)] = rt.rows
@@ -218,6 +220,64 @@ def test_a_question_that_chance_held_back_was_chosen_and_nobody_is_told():
     rt = run(runtime(answer=MOVE, holdback=1.0))
     assert rt.state.open_nominations[0].arm == "control" and rt.rows[0][1]["chose"].startswith("move:curiosity_focus")
     assert not re.search(r"control|held back|holdback|arm\b", rt.llm.asked[0]["user_prompt"].split("THE DUTIES AND")[0] + str(rt.rows))
+
+
+def chose_in(rt):
+    return [r["chose"] for _, r in rt.rows]
+
+
+def asked_of(rt):
+    """Switch the question on in a loop another file built. The thought answers as that file set it."""
+    llm, plain = rt.llm, rt.llm.request_json
+    ready(rt)
+    rt.llm, llm.asked = llm, []
+
+    def request_json(**kw):
+        if kw["system_prompt"] != pv.SYSTEM_PROMPT:
+            return plain(**kw)
+        llm.asked.append(kw)
+        return NAMED, None, {}
+    llm.request_json = request_json
+    rt.tick = lambda tick=rt.tick: through(SimpleNamespace(tick=tick, _value_jobs=rt._value_jobs))
+    return rt
+
+
+@pytest.mark.parametrize("error,counts", [("Hub's answer unknown", True), ("the queue is full", False)])
+def test_a_question_counts_when_hubs_answer_is_unknown_and_not_when_hub_refused_it(error, counts):
+    rt = run(runtime(answer=MOVE, bus=Bus(focus_reply={"ok": False, "error": error})))
+    assert rt.state.open_nominations[0].queued is (None if counts else False)
+    assert chose_in(rt)[0].startswith("move:curiosity_focus") is counts
+    said = rt.llm.asked[0]["user_prompt"].split("THE DUTIES AND")[0]
+    assert ("- a move you made (curiosity_focus)" in said) is counts and "was sent" not in said
+
+
+@pytest.mark.parametrize("says,counts", [
+    (STORED, True), (TimeoutError(), True), ({"status": "refused", "reason": "it has ended", "pursuit_id": PID, "summary": "no"}, False)])
+def test_a_stop_counts_when_nobody_knows_what_became_of_it_and_not_when_it_was_refused(says, counts):
+    rt, note = think_of_pursuits(says, prepare=asked_of)
+    assert chose_in(rt) == ([f"move:stop_pursuit:{PID}"] if counts else [])
+    if counts:
+        assert "three turns said the same" in rt.llm.asked[0]["user_prompt"] and "find the leak" in rt.llm.asked[0]["user_prompt"]
+    assert ("is unknown" in note) is isinstance(says, TimeoutError)     # what the thought is told stays as it was
+
+
+@pytest.mark.parametrize("kind", ["investigate", "request_review"])
+@pytest.mark.parametrize("bus,counts", [({}, True), ({"break_reply": True}, True), ({"no": "switched off"}, False), ({"nobody": True}, False)])
+def test_an_investigation_and_a_review_follow_the_same_rule(kind, bus, counts):
+    rt = asked_of(work_world(kind))
+    for name, value in bus.items():
+        setattr(rt.bus, name, value)
+    tick_work(rt)
+    assert any(c.startswith(f"move:{kind}") for c in chose_in(rt)) is counts
+
+
+@pytest.mark.parametrize("status,counts", [("submitted", True), ("unavailable", True), ("refused", False)])
+def test_a_take_on_counts_unless_hub_refused_its_order(status, counts):
+    rt = rt_with(concern(A, LETTER), answer=take(A), source="own_choice")
+    plain = rt.post_json
+    rt.post_json = lambda url, body: {**plain(url, body), "status": status} if url.endswith("/api/intention/run") else plain(url, body)
+    run(rt, first=take(A))
+    assert len(rt.orders) == 1 and chose_in(rt) == ([f"move:take_on:{A}"] if counts else [])
 
 
 # --- (d) it can not touch the thought -----------------------------------------------------------------------------------------------
@@ -343,6 +403,45 @@ def test_a_thought_whose_close_was_lost_is_not_asked(monkeypatch):
     monkeypatch.setattr(prime_loop.MindLoopRuntime, "_close", lost)
     asyncio.run(through(rt))
     assert len(rt.llm.calls) == 1 and "close of the thought" in rt.rows[0][1]["reason"]
+
+
+def test_a_choice_that_was_not_saved_is_not_asked_about():
+    rt = ready(runtime(answer=MOVE))
+    plain = rt.bus.redis.set
+
+    async def full(key, value, **kw):
+        if key == STATE_KEY and rt.llm.choosing:
+            raise ConnectionError("down")
+        return await plain(key, value, **kw)
+    rt.bus.redis.set = full
+    asyncio.run(through(rt))
+    [(_, row)] = rt.rows
+    assert rt.llm.asked == [] and row["status"] == "no_answer" and "could not be saved" in row["reason"] and row["chose"].startswith("move:")
+
+
+@pytest.mark.parametrize("fault", [RuntimeError("the bid could not be given back"), asyncio.CancelledError()])
+def test_a_tick_that_fails_after_the_choice_leaves_a_row_and_still_fails(fault):
+    rt = ready(runtime(answer=MOVE))
+
+    async def broken(*_a):
+        raise fault
+    rt.release = broken
+    with pytest.raises(type(fault)):
+        asyncio.run(rt.tick())
+    [(_, row)] = rt.rows
+    assert rt.llm.asked == [] and row["status"] == "no_answer" and f"the tick failed after the choice: {type(fault).__name__}" in row["reason"]
+    assert rt._value_choice is None and not rt._value_jobs
+
+
+def test_a_tick_that_fails_with_no_choice_made_leaves_no_row():
+    rt = ready(runtime(answer=MOVE), first={"reading": "calm", "concerns": {}, "move": None})
+
+    async def broken(*_a):
+        raise RuntimeError("down")
+    rt.release = broken
+    with pytest.raises(RuntimeError):
+        asyncio.run(rt.tick())
+    assert rt.rows == []
 
 
 def test_a_fault_while_the_choice_is_noted_does_not_reach_the_thought(monkeypatch):

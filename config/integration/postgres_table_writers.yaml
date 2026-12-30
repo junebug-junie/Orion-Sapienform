@@ -591,7 +591,8 @@ services:
       privileges: [INSERT, SELECT]
       ref: services/orion-durable-runs/app/prime_thought_attention.py
     - name: public.prime_choice_value
-      privileges: [INSERT, SELECT]
+      # INSERT only, on purpose: this service builds parts of what Prime is shown (tests/test_prime_values_stay_records.py)
+      privileges: [INSERT]
       ref: services/orion-durable-runs/app/prime_choice_value.py
       primary_basis: migration REQUIRED-BY
     - name: public.experience_shown_shuffle

@@ -122,13 +122,13 @@ def test_the_table_itself_keeps_a_missing_answer_apart_from_none():
     with_db(go)
 
 
-def test_the_writer_adds_and_changes_nothing_and_orion_only_reads():
+def test_the_writer_adds_and_can_not_read_or_change_and_orion_only_reads():
     """The grants as they will be applied, on roles made for this test and rolled back."""
     from psycopg.errors import InsufficientPrivilege
 
     writer = [ln for ln in WRITER_ROLE.splitlines() if ln.startswith("GRANT") and " public.prime_choice_value " in ln]
     reader = [ln for ln in READER_GRANT.splitlines() if ln.startswith("GRANT")]
-    assert writer == ["GRANT SELECT, INSERT ON public.prime_choice_value TO orion_durable_runs;"] and len(reader) == 1
+    assert writer == ["GRANT INSERT ON public.prime_choice_value TO orion_durable_runs;"] and len(reader) == 1
     named = {c.strip() for c in re.search(r"\((.+?)\)", reader[0])[1].split(",")}
     assert named == {*pv.PrimeChoiceValueV1.model_fields, "recorded_at"}
 
@@ -149,6 +149,8 @@ def test_the_writer_adds_and_changes_nothing_and_orion_only_reads():
             same = SimpleNamespace(connection=lambda: nullcontext(conn))        # this connection, so that it runs as the role
             await conn.execute("SET LOCAL ROLE choice_value_orion_durable_runs")
             assert [await store_choice_value(same, rec) for rec in (*FOUR, FOUR[0])] == [True] * 4 + [False]
+            for read in ("SELECT thought_id FROM prime_choice_value", "SELECT count(*) FROM prime_choice_value", "SELECT value_id, why FROM prime_choice_value"):
+                await refused(read)     # it builds parts of what Prime is shown
             await refused("UPDATE prime_choice_value SET status = 'none'")
             await refused("DELETE FROM prime_choice_value")
             await conn.execute("RESET ROLE")

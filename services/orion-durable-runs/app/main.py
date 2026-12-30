@@ -2499,8 +2499,9 @@ async def prime_thought_attention(body: dict) -> dict[str, bool]:
 @app.post("/prime/choice-value")
 async def prime_choice_value(body: dict) -> dict[str, bool]:
     """The value Prime named after a thought that made a choice, or none, or why there is no answer (``PrimeChoiceValueV1``), one row per
-    thought in ``prime_choice_value``. Idempotent: the first write wins. Records only; nothing here gives it back to Prime."""
-    from psycopg.errors import InsufficientPrivilege, InvalidColumnReference, UndefinedColumn, UndefinedTable
+    thought in ``prime_choice_value``. Idempotent: the first write wins. Records only: this service's own login can not read the table, and
+    tests/test_prime_values_stay_records.py refuses a new reader."""
+    from psycopg.errors import InsufficientPrivilege, UndefinedColumn, UndefinedTable
     from pydantic import ValidationError
 
     from app.prime_choice_value import store_choice_value
@@ -2514,8 +2515,8 @@ async def prime_choice_value(body: dict) -> dict[str, bool]:
         raise HTTPException(422, exc.errors(include_url=False, include_context=False)) from exc
     try:
         return {"stored": await store_choice_value(_checkpointer_cm, rec)}
-    except (UndefinedColumn, InvalidColumnReference) as exc:
-        raise HTTPException(503, "prime_choice_value has another shape (a missing column or key); compare it with "
+    except UndefinedColumn as exc:
+        raise HTTPException(503, "prime_choice_value has another shape (a missing column); compare it with "
                                  "services/orion-sql-db/manual_migration_prime_choice_value_v1.sql") from exc
     except (UndefinedTable, InsufficientPrivilege) as exc:
         raise HTTPException(503, "apply services/orion-sql-db/manual_migration_prime_choice_value_v1.sql, then the grants for "

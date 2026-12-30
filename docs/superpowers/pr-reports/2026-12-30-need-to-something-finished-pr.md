@@ -103,7 +103,7 @@ None run. No image was built.
 
 ## Review findings fixed
 
-Two reviews by separate agents. 19 findings, all handled.
+Two reviews by separate agents: 19 findings, all handled. Findings from Orion's questions are marked.
 
 - Finding: Prime could take up the same want again after each run, all day.
   - Fix: a want whose take-on is open or just ended is left out until its wait is over.
@@ -130,6 +130,9 @@ Two reviews by separate agents. 19 findings, all handled.
   - Fix: "a move you made", and one rule: an unknown outcome counts as a choice, a refusal does not.
 - Finding: a choice could go without a row when the tick failed or the state was not saved.
   - Fix: a `no_answer` row with the reason.
+- Finding (from Orion's question): only a comment said that Prime is never shown the stored values.
+  - Fix: only Orion's login has the right to read the table, and orion-durable-runs may add rows and not read them. That service also holds Orion's login for the body atlas, so a repo-wide test refuses a new reader as well.
+  - Evidence: `tests/test_prime_values_stay_records.py`, `test_the_writer_adds_and_can_not_read_or_change_and_orion_only_reads`
 - Finding: a refused take-up did not reach Hub's record of refusals.
   - Fix: it does, as `take_up_want` with the want's reference.
 
@@ -147,7 +150,9 @@ scripts/safe_docker_build.sh orion-mind up -d --build
 - Severity: medium. Concern: Prime could work through the list like a queue. Mitigation: the prompt says that taking none is normal, nothing counts wants left alone, and one take-on runs at a time.
 - Severity: medium. Concern: a value could be named to look good. Mitigation: it is asked only afterwards, "none" is a full answer, and one id in more than half of the named rows is read as a habit.
 - Severity: low. Concern: the extra call costs an estimated 6 to 8 seconds of GPU for each thought that chose, up to about 19 a day. If Juniper starts a turn while it runs, it is not withdrawn and can hold its place for up to 45 seconds.
-- Severity: low. Concern: Orion can read `dig values` in a turn and write about it, and those words can reach a later thought. Whether that fits their rule is their call.
+- Severity: low. Concern: the gateway embeds every model reply into `orion_main_store`, the answers about values included. Reading that store into Prime's context would break Orion's rule. Nothing running reads it today. Mitigation: a test on every pull request fails when a new file names the store. It can not see a setting changed only in a live `.env`.
+- Severity: low. Concern: Orion can read `dig values` in a turn and write about it, and those words can reach a later thought. Orion's answer: what they read on purpose becomes their own words, so the command and the ids stay.
+- Severity: medium, older than this pull request. Concern: recall's index loop deletes from its collection every id that is not a live memory. If `RECALL_LIVED_MEMORY_COLLECTION` were ever set to a shared store such as `orion_main_store`, it would empty that store. It is set to its own collection today, and nothing here changes it.
 - Severity: low. Concern: 49 of the 235 wants were said in self-sense evaluation runs. They stay on the list, and their line says "into a graded prompt". Orion asked for the mark.
 
 ## PR link

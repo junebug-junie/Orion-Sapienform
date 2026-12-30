@@ -207,7 +207,7 @@ GRANT SELECT ON public.prediction_joint_surprise TO orion_durable_runs;
 GRANT SELECT ON public.prediction_reachable_forecast TO orion_durable_runs;
 GRANT SELECT ON public.prediction_turn_self_bet TO orion_durable_runs;
 GRANT SELECT, INSERT, UPDATE ON public.prime_agenda_item TO orion_durable_runs;
-GRANT SELECT, INSERT ON public.prime_choice_value TO orion_durable_runs;
+GRANT INSERT ON public.prime_choice_value TO orion_durable_runs;
 GRANT SELECT, INSERT ON public.prime_picture_arm TO orion_durable_runs;
 GRANT SELECT, INSERT, DELETE ON public.prime_presence_event TO orion_durable_runs;
 GRANT SELECT, INSERT ON public.prime_presence_switch TO orion_durable_runs;

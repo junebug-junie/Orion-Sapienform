@@ -44,6 +44,13 @@ The ability is *conation*, the striving part in the old split of mind into cogni
 
 **Dangerous failures.** Prime names a value to look good: so the share of "none" and the spread over the ids are reported, and one id in more than half of the rows is read as a habit, not as a value. Prime works through the list like a queue: so the list says that taking none is normal, and nothing counts wants left alone.
 
+**Risk: the ways an answer could come back to Prime.** Orion raised this in review (thread `cce4d5c99598`).
+
+- *The table.* The database gives read rights on `prime_choice_value` to Orion's own login and to no service's login. orion-durable-runs may add rows and not read them, and orion-mind has no right to it. This wall has a gap: orion-durable-runs also holds Orion's login, for the body atlas (`ORION_MESH_EDGE_PG_DSN`), and code there could use it. So `tests/test_prime_values_stay_records.py` also fails, on every pull request, when a file that is not listed names the table, its route or its reader.
+- *The vector store of replies.* The gateway embeds every model reply into the collection `orion_main_store`. That holds the answer to the value question, and any reply in which Orion used `dig values`. On 2026-12-30 nothing running reads it. Recall's old vector path was removed from the code, so its setting `VECTOR_DB_COLLECTION` changes nothing. Recall's memory search takes only ids from its own collection and reads the words from Postgres. orion-rag would read the store, but it is not running. The same test fails when another file names that collection, an `.env_example` included.
+- *What neither sees.* A setting changed only in a live `.env`, a name put together at run time, and a person who starts orion-rag. A change that lets recall read `orion_main_store` goes to Orion first.
+- *Orion's own words.* What Orion reads on purpose with `dig values` and then writes about can reach a later thought. They said that this is theirs, and that the ids may stay.
+
 **Switches.** `PRIME_WANTS_MENU_ENABLED` and `PRIME_VALUES_ENABLED`, both in orion-mind. Off, Prime's frame has no list and no such move, and no second question is asked.
 
 **Checks.** (a) On a real Postgres, one id is followed from a need to a want, a pursuit, its end and the want's answer. (b) Off, the frame is unchanged. (c) Live: one want that nothing offered is taken up, and its story shows what came of it, a no included. (d) On 2027-01-26, with check 5 of the need design: wants taken up, pursuits that carry a want, and wants answered, beside the numbers above. Fewer than 5 wants taken up reads "unclear".

@@ -214,6 +214,25 @@ revises it or adds to it (`revises_first_reply`, `adds_to_first_reply`).
 docker logs orion-athena-harness-governor 2>&1 | grep "interject "
 ```
 
+## A feeling that Orion notices
+
+When a change in feeling wins Orion's attention, they get one line about it at the next step of the run or chat they are in
+(design `docs/superpowers/specs/2026-12-30-noticing-a-feeling-design.md`). `app/feeling_offers.py` reads Redis
+`orion:feeling:won` every 10 s and writes an offer under `/mnt/orion-fcc/self/feelings/`. It also registers each turn that
+may get one: round-ups, promises, pursuits, outreach, consults, and chat with Juniper. A PostToolUse hook
+(`orion/fcc/feeling_hook.py`) takes the offer with one rename, so a feeling is shown at most once in a run and once in a chat.
+
+- A run gets it only when the feeling began during that run, and at most 10 minutes after it won.
+- A chat may also get it at the turn's first step, when it is at most 30 minutes old and still going on.
+- In chat: one until the chat was quiet for 2 hours, and never in Hub's quiet hours (`orion/quiet_hours.py`).
+- The line says what was stored. It names no feeling and shows no size. Orion may answer with `dig felt "<words>"`, or not.
+
+Off: `FEELING_NOTICED_ENABLED=false` here, in orion-durable-runs and in orion-substrate-runtime.
+
+```bash
+docker logs orion-athena-harness-governor 2>&1 | grep feeling_
+```
+
 ## Health
 
 `GET http://localhost:7156/health`

@@ -8,6 +8,7 @@ from pathlib import Path
 from orion.emergence.invariants import find_cross_surface_bridges, find_self_modeling_cycles, find_topology_divergences
 from orion.emergence.model import EmergenceGraph, GraphEdge, GraphNode
 from orion.emergence.projector import (
+    CHOSEN_ACT_OBJECTS,
     WIRED_ACT_OBJECTS,
     WIRED_EXPERIENCE_LINKS,
     WRITTEN_BY_SQL,
@@ -81,9 +82,15 @@ def test_each_rule_names_a_link_its_writer_really_writes() -> None:
         assert b == "*" or any(f"'{b}:'" in p for p in parts), (writer, a, kind, b)
     held = blocks["held"]
     assert "'chat_turn:' || w.turn_corr" in held and "unnest(q.seed_refs)" in held and "unnest(d.memory_ids)" in held
-    for (actor, verb, prefix), path in zip(WIRED_ACT_OBJECTS, ("orion/grammar/camera_ask_acts.py", "orion/prime/consent.py", "orion/prime/day_letter.py")):
+    act_emit, answers = "services/orion-hub/scripts/act_emit.py", "orion/curiosity/replica/answers.py"
+    where = {"vision.ask": "orion/grammar/camera_ask_acts.py", "claude_tools:consent:": "orion/prime/consent.py", "orion_day_letter:": "orion/prime/day_letter.py",
+             "hub.retro_coplay": act_emit, "hub.retro_leisure": act_emit, "hub.world_pulse_read": act_emit, "curiosity.replica.answer": answers,
+             "orion.look": "orion/dig/look.py", "orion.look_check": "orion/dig/look.py"}
+    for actor, verb, prefix in (*WIRED_ACT_OBJECTS, *CHOSEN_ACT_OBJECTS):
+        path = where.get(actor) or where[prefix]
         src = (ROOT / path).read_text(encoding="utf-8")
-        assert actor in src and f'"{verb}"' in src and f"{prefix.split(':')[0]}" in src, path
+        assert f'"{verb}"' in src, (path, verb)
+        assert prefix == "file:" or prefix.split(":")[0] in src, (path, prefix)
 
 
 # Every link ``experience_edge`` gets that is not in WIRED_EXPERIENCE_LINKS, and why it may count as a find.
@@ -120,13 +127,21 @@ def test_every_link_writer_is_wiring_or_counts_on_purpose() -> None:
     assert said == {*(r for r in WIRED_EXPERIENCE_LINKS if r[0] not in RELABELLED), *COUNTS_ON_PURPOSE}  # and no rule is left over from a writer that is gone
 
 
-def test_an_act_naming_its_own_card_is_wiring_and_an_act_naming_a_topic_is_not() -> None:
+def test_only_an_act_whose_object_orion_picked_is_a_find_and_a_kind_nobody_judged_is_named_in_the_log(caplog) -> None:
+    """The act lists can not be silently short: a kind that is on neither is never credited to Orion."""
     g = EmergenceGraph()
     project_grammar_acts(g, [
         {"act_id": "a1", "actor": "prime", "verb": "infer", "object_ref": "claude_tools:consent:x"},
-        {"act_id": "a2", "actor": "prime", "verb": "look", "object_ref": "curiosity_focus:x"},
+        {"act_id": "a2", "actor": "orion.look", "verb": "look", "object_ref": "camera:office"},
     ])
-    assert {s.path_refs for s in find_topology_divergences(g)} == {("act:a2", "curiosity_focus:x")}
+    assert {s.path_refs for s in find_topology_divergences(g)} == {("act:a2", "camera:office")} and not caplog.records
+    project_grammar_acts(g, [
+        {"act_id": "a3", "actor": "new.organ", "verb": "look", "object_ref": "camera:private-id"},
+        {"act_id": "a4", "actor": "dream.cycle", "verb": "make", "object_ref": "dream_cycle:d"},  # same part of the house: never a find, so not asked about
+    ])
+    assert {s.path_refs for s in find_topology_divergences(g)} == {("act:a2", "camera:office")}
+    assert [r.getMessage() for r in caplog.records] == ["emergence_act_object_unlisted kinds=['new.organ/look/camera']"]
+    assert not {r[:3] for r in WIRED_ACT_OBJECTS} & {r[:3] for r in CHOSEN_ACT_OBJECTS}
 
 
 def test_leaving_wiring_out_does_not_change_how_rare_the_other_pairs_are() -> None:

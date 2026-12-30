@@ -389,6 +389,18 @@ def build_moments(
     for one in (*(f"want:{w}" for w in folded), *(f"pursuit:{p}" for p in by_pid), *(f"wiki:{s}" for s in pages)):
         members[root(one)].add(one)
 
+    def parts_of(mine: Iterable[str]) -> list[set[str]]:
+        """One set for each want in the story, with the pursuits that serve it. A pursuit that serves none goes with the wants it names.
+        With no want at all, each pursuit is a part."""
+        parts = {m: {m} for m in mine if m.startswith("want:")}
+        if not parts:
+            return [{m} for m in mine if m.startswith("pursuit:")]
+        for m in mine:
+            serves = f"want:{by_pid[m[8:]].get('want_id')}" if m.startswith("pursuit:") else ""
+            if serves in parts:
+                parts[serves].add(m)
+        return list(parts.values())
+
     def key_of_pursuit(pid: str) -> str:
         return root(f"pursuit:{pid}")
 
@@ -430,11 +442,14 @@ def build_moments(
 
     def add(key: str, group: str, *, title: Any, about: str, trail: list[dict[str, Any]], held: list[Mapping[str, Any]], why: str,
             began_in: Optional[Mapping[str, str]], ended: str, seeds: Iterable[str], marks: Iterable[str] = (), why_words: Any = None,
-            also: Iterable[str] = (), one_turn: bool = False) -> dict[str, Any]:
+            also: Iterable[str] = (), parts: Iterable[set[str]] = (), one_turn: bool = False) -> dict[str, Any]:
         trail, seeds = sorted(trail, key=lambda i: i["at"] or "9999"), list(seeds)
         names = {key, *also, *seeds}
-        # A hidden page hides itself only: Juniper did not judge the larger story that a step later joined it to.
+        # Juniper judged one thing, not a larger story that a step later joined it to. So a page hides itself only, and a story made of
+        # several ``parts`` is hidden when she hid it by its own key, or hid every part. A want and the pursuits that serve it are one part.
         hid = {n for n in hidden & names if n == key or not n.startswith("wiki:")}
+        if key not in hidden and not all(part & hidden for part in parts):
+            hid = set()
         story = {
             "key": key, "group": group, "title": clean(title, 280) or "No words were kept for this one", "about": about,
             "reason": clean(why_words, 400), "one_turn": one_turn, "marks": list(marks), "why_here": why,
@@ -527,7 +542,7 @@ def build_moments(
             began_in=who_prompted(turns.get(str(first[1] or ""))), ended=last_state,
             seeds=[*(f"pursuit:{p}" for p in reversed(pids)), *(f"want:{w['want_id']}" for w in said),
                    *(f"orion_want:{e.get('event_id')}" for w in said for e in w["history"])],
-            marks=(["Changed or corrected"] if changed else []), also=mine,
+            marks=(["Changed or corrected"] if changed else []), also=mine, parts=parts_of(mine),
             why_words=(want["origin"].get("because") if want else lead.get("why")))
 
     for qid in sorted(loops):

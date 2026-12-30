@@ -252,3 +252,21 @@ def test_a_hidden_page_does_not_hide_a_larger_story_it_becomes_part_of_and_is_hi
                           steps=[{"pursuit_id": "p", "step_id": "s1", "kind": "note", "at": "2026-12-02T01:00:00Z", "refs": ["page:birds@v1"]}])["stories"]
     assert [(s["key"], s["hidden"], s["hidden_as"]) for s in cited] == [("pursuit:p", False, [])]
     assert "wiki:birds" in cited[0]["names"]
+
+
+def test_a_hidden_want_hides_the_pursuit_that_serves_it_but_not_a_story_that_only_names_it() -> None:
+    """A want and its pursuit are one thing going on. A step of another pursuit naming the want joins the stories, and Juniper did not judge that one."""
+    wants = [_want("a", "2026-12-01T00:00:00Z"), _want("b", "2026-12-01T01:00:00Z")]
+
+    def told(hidden: list[str], *refs: str) -> list[tuple[str, bool, list[str]]]:
+        pursuits = [_pursuit("p", "2026-12-03T00:00:00Z", want="b")]
+        steps = [{"pursuit_id": "p", "step_id": "s1", "kind": "note", "turn_id": "t3", "at": "2026-12-03T02:00:00Z", "refs": list(refs)}]
+        seen = [_s("diachronic_reach", "pursuit:p", "turn:t3")]
+        return [(s["key"], s["hidden"], s["hidden_as"]) for s in build_moments(seen, want_events=wants, pursuits=pursuits, steps=steps, hidden=hidden)["stories"]]
+
+    names_a = "orion_want:a-2026-12-01T00:00:00Z"
+    assert told(["want:b"]) == [("pursuit:p", True, ["want:b"])]
+    assert told(["want:a"], names_a) == [("pursuit:p", False, [])]
+    assert told(["want:b"], names_a) == [("pursuit:p", False, [])]
+    assert told(["want:a", "want:b"], names_a) == [("pursuit:p", True, ["want:a", "want:b"])]
+    assert told(["pursuit:p"], names_a) == [("pursuit:p", True, ["pursuit:p"])]

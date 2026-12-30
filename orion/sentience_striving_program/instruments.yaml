@@ -808,7 +808,9 @@ instruments:
           on each run and is not stored, so old sighting rows keep the old basis. Re-run on the new basis on 2026-12-30:
           the rest state still passes (>= 90%), and drill-downs are unchanged. That pass is no evidence for the new basis:
           leaving links out makes more episodes quiet (except where a run had reached the 50-loop limit). Far fewer loops are left, so a quiet self_modeling_cycle
-          says that most earlier loops were the house's, not that Orion changed.
+          says that most earlier loops were the house's, not that Orion changed. Both versions were run minutes apart on the same rows
+          on 2026-12-30. The numbers are kept off GitHub. wired_by is worked out from stored rows, so the old basis can be run
+          again from the commit before PR #6076 for as long as those rows are kept.
       - id: emergence_projector_has_recent_run
         question: >-
           Has the periodic projector stored at least one ok run in the last 24 hours? Needs

@@ -172,6 +172,16 @@ them, looked up and never put in front of them. That still waits on Juniper.
   - Now held by `test_a_hidden_page_does_not_hide_a_larger_story_it_becomes_part_of_and_is_hidden_again_alone`
 - They found that the replay does not run in their container. PR #6071 fixes it.
 
+Review 3/3 is on this pull request. They approve the page and the wiring rule, on conditions. The hidden list still waits on Juniper.
+
+- They asked who takes the reading from before. It was taken on 2026-12-30: main and this branch, 30 days, same rows, minutes apart. The numbers are on the host, off GitHub.
+- They asked for a check that the list of acts that name an object is complete.
+  - Fix: every kind on another surface now has an answer (`WIRED_ACT_OBJECTS`, `CHOSEN_ACT_OBJECTS`). A kind on neither is not credited to Orion, and the log names it. All kinds stored so far are judged.
+  - Evidence: `test_only_an_act_whose_object_orion_picked_is_a_find_and_a_kind_nobody_judged_is_named_in_the_log`
+- They asked if a hidden want should hide a pursuit. Yes when the pursuit serves it, but it also hid a story that only named it beside another want.
+  - Fix: a story with several wants is hidden only when each is hidden, or by its own key.
+  - Evidence: `test_a_hidden_want_hides_the_pursuit_that_serves_it_but_not_a_story_that_only_names_it`
+
 ## Restart required
 
 The pull applies `manual_migration_emergence_moment_hidden_v1.sql` and the new Hub grants by itself (`check_ready_to_pull.py --pr 6076`), and

@@ -2963,7 +2963,9 @@ last ran and how it ended, never a count, because Orion can read it. The log lin
 no more, and a failed tick logs the error type and place without its message: Orion can read `docker logs` too.
 
 A link that code writes by itself is wiring, not a find (2026-12-30). `orion/emergence/projector.py` marks it with `wired_by`,
-from a list tied to the code that writes each one (`WIRED_EXPERIENCE_LINKS`, `WIRED_ACT_OBJECTS`, turn stamps). It never makes a
+from a list tied to the code that writes each one (`WIRED_EXPERIENCE_LINKS`, `WIRED_ACT_OBJECTS`, turn stamps). An act whose object is on
+another surface is a find only when its kind is in `CHOSEN_ACT_OBJECTS`. A kind on neither list is left out too, and the log line
+`emergence_act_object_unlisted` names it: decide which list it belongs on. Wiring never makes a
 `topology_divergence` or a `cross_surface_bridge`, but it still counts in how common a pair is. A `self_modeling_cycle` does not
 count when the house wrote every link in it (one link Orion made is enough for it to count), when a turn in it is held only by
 turn stamps, when it is one turn and one page, or when it is closed by a `found_in` link (a finding page's link to where it was

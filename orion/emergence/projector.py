@@ -6,11 +6,14 @@ so unit tests run in milliseconds without touching live Postgres or FalkorDB.
 from __future__ import annotations
 
 import json
+import logging
 import re
 from pathlib import Path
 from typing import Any, Iterable, Mapping
 
 from orion.emergence.model import EmergenceGraph, GraphEdge, GraphNode
+
+logger = logging.getLogger("orion.emergence.projector")
 
 # Matches SQL table references in Orion's psql tool invocations.
 _SQL_TABLE_RE = re.compile(
@@ -288,6 +291,7 @@ def project_grammar_acts(graph: EmergenceGraph, acts: Iterable[Mapping[str, Any]
     ``act_links`` can resurrect them.
     """
     act_list = list(acts)
+    unlisted: set[str] = set()
     for act in act_list:
         act_id = str(act.get("act_id") or "").strip()
         if not act_id:
@@ -375,7 +379,9 @@ def project_grammar_acts(graph: EmergenceGraph, acts: Iterable[Mapping[str, Any]
             )
             # Same-surface act -> object_ref output is designed plumbing, not cross-surface surplus.
             edge_layer = "designed" if obj_surface == surface else "observed"
-            names_itself = any((actor, verb) == (a, v) and obj_ref.startswith(p) for a, v, p in WIRED_ACT_OBJECTS)
+            wired_by = act_object_wiring(actor, verb, obj_ref) if edge_layer == "observed" else None
+            if wired_by == "unlisted":
+                unlisted.add(f"{actor}/{verb}/{obj_kind}")
             graph.add_edge(
                 GraphEdge(
                     src=ref,
@@ -385,9 +391,11 @@ def project_grammar_acts(graph: EmergenceGraph, acts: Iterable[Mapping[str, Any]
                     ts=ts,
                     source_table="orion_scope.grammar_acts",
                     source_id=f"obj:{act_id}",
-                    meta={"wired_by": "act_object"} if names_itself else {},
+                    meta={"wired_by": wired_by} if wired_by else {},
                 )
             )
+    if unlisted:
+        logger.warning("emergence_act_object_unlisted kinds=%s", sorted(unlisted))
 
 
 def project_act_links(graph: EmergenceGraph, links: Iterable[Mapping[str, Any]]) -> None:
@@ -446,12 +454,32 @@ WRITTEN_BY_SQL = (
     "WHEN EXISTS (SELECT 1 FROM curiosity_focus_request f WHERE e.evidence_ref = 'curiosity_focus_request:' || f.focus_id "
     "AND starts_with(f.chat_correlation_id, 'letter_verify:')) THEN 'letter_verify' ELSE e.written_by END AS written_by"
 )
-# (actor, verb, start of object_ref): an act that names the card, call or letter it is itself about.
+# (actor, verb, start of object_ref), for acts whose object is on another surface. Each kind has one answer, here or in
+# CHOSEN_ACT_OBJECTS. One that is on neither list is not a find either, and the log names it: see act_object_wiring.
+# Wired: the act names the card, call, letter, session or page it is itself about, or a question it was handed.
 WIRED_ACT_OBJECTS: tuple[tuple[str, str, str], ...] = (
     ("vision.ask", "ask", "orion_ask:"),             # orion/grammar/camera_ask_acts.py
     ("prime", "infer", "claude_tools:consent:"),     # orion/prime/consent.py
     ("prime", "make", "orion_day_letter:"),          # orion/prime/day_letter.py, opened by a daily clock
+    ("hub.retro_coplay", "play", "retro_session:"),  # services/orion-hub/scripts/act_emit.py, the session being played
+    ("hub.retro_leisure", "play", "retro_session:"),  # services/orion-hub/scripts/act_emit.py, the session being played
+    ("hub.world_pulse_read", "look", "file:"),       # services/orion-hub/scripts/act_emit.py, the page being read, like a web address
+    ("curiosity.replica.answer", "ask", "curiosity_focus:"),  # orion/curiosity/replica/answers.py, the question it was handed
+    ("curiosity.replica.answer", "ask", "prime_signal:"),     # orion/curiosity/replica/answers.py, the signal it was handed
 )
+# Orion picked the object, so the link can be a find.
+CHOSEN_ACT_OBJECTS: tuple[tuple[str, str, str], ...] = (
+    ("orion.look", "look", "camera:"),               # orion/dig/look.py, which camera to look through
+    ("orion.look_check", "infer", "vision_record:"),  # orion/dig/look.py, which record to check against the look
+)
+
+
+def act_object_wiring(actor: str, verb: str, obj_ref: str) -> str | None:
+    """Why this act's link to its object is not a find, or None when Orion picked the object."""
+    for rules, why in ((WIRED_ACT_OBJECTS, "act_object"), (CHOSEN_ACT_OBJECTS, None)):
+        if any((actor, verb) == (a, v) and obj_ref.startswith(p) for a, v, p in rules):
+            return why
+    return "unlisted"
 
 
 def wired_experience_link(written_by: str, src: str, kind: str, dst: str) -> str | None:

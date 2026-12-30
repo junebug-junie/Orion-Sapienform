@@ -14,6 +14,6 @@ def card_body(rows: list[dict]) -> dict[str, Any]:
     for r in rows:
         state = ("answered" if r["words"] else "stopped") if r["ended_at"] else "running" if r["started_at"] else "waiting" if r["yes_at"] else "asked"
         tests.append({"test_id": r["test_id"], "state": state, "losses": r["losses"], "of": BLOCK, "expects": r["expects"], "because": r["because"],
-                      "added_by": r["added_by"], "stopped_by": r["stopped_by"], "words": json.loads(r["words"]) if r["words"] else [],
+                      "size": r["size_sd"], "needs": list(r["needs"]), "added_by": r["added_by"], "stopped_by": r["stopped_by"], "words": json.loads(r["words"]) if r["words"] else [],
                       **{k: r[k].isoformat() if r[k] else None for k in ("yes_at", "started_at", "ends_at", "ended_at")}})
     return {"ok": True, "enabled": True, "open": sum(t["state"] in ("asked", "waiting", "running") for t in tests), "tests": tests}

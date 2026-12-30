@@ -6,9 +6,9 @@ give no count before the end. The page is hers: Orion reads and stops tests with
 from __future__ import annotations
 
 import logging
-from typing import Any, Awaitable
+from typing import Any, Awaitable, Optional
 
-from fastapi import APIRouter, HTTPException, Path, Request
+from fastapi import APIRouter, HTTPException, Path, Query, Request
 
 from .docker_caller_guard import is_docker_network_caller
 
@@ -32,13 +32,16 @@ async def _asked(step: str, work: Awaitable[Any]) -> Any:
         raise HTTPException(status_code=503, detail=f"self_tests_{step}_unknown") from exc
 
 
-async def _change(request: Request, step: str, test_id: str) -> dict[str, Any]:
+async def _change(request: Request, step: str, test_id: str, size: Optional[float] = None) -> dict[str, Any]:
     desk = _desk(request)
     if desk is None:
         raise HTTPException(409, "tests on Orion's own mind are switched off")
-    done = await _asked(step, desk.say_yes(test_id) if step == "yes" else desk.stop_test(test_id))
-    if not done:
-        raise HTTPException(409, "there is no such test waiting for a yes" if step == "yes" else "there is no such open test")
+    if step == "yes":
+        lacks = await _asked(step, desk.say_yes(test_id, size))
+    else:
+        lacks = [] if await _asked(step, desk.stop_test(test_id)) else ["There is no such open test."]
+    if lacks:
+        raise HTTPException(409, " ".join(lacks))
     logger.info("self_test_%s test=%s by=juniper", step, test_id)
     return {"ok": True}
 
@@ -52,8 +55,9 @@ async def tests(request: Request) -> dict[str, Any]:
 
 
 @router.post("/{test_id}/yes")
-async def yes(request: Request, test_id: str = TestId) -> dict[str, Any]:
-    return await _change(request, "yes", test_id)
+async def yes(request: Request, test_id: str = TestId, size: Optional[float] = Query(None)) -> dict[str, Any]:
+    """``size``: Orion's number as the card showed it. The yes is refused when it has changed since."""
+    return await _change(request, "yes", test_id, size)
 
 
 @router.post("/{test_id}/stop")

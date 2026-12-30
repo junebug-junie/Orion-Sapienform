@@ -24,7 +24,7 @@ BAD = 'made-up hunch <img src=x onerror="window.hacked=1"> ' + "and a long word 
 
 
 def _body(**kw) -> dict:
-    row = {"test_id": "feed-1", "losses": 2, "expects": "down", "because": BAD, "added_by": "orion", "yes_at": None, "started_at": None, "ends_at": None,
+    row = {"test_id": "feed-1", "losses": 2, "expects": "down", "because": BAD, "added_by": "orion", "size_sd": 0.35, "needs": [], "yes_at": None, "started_at": None, "ends_at": None,
            "ended_at": None, "stopped_by": None, "words": None}
     return card_body([{**row, **kw}])
 
@@ -34,7 +34,8 @@ class Api:
         self.answer, self.status, self.asked, self.sent, self.post_status = _body(), 200, 0, [], 200
 
     def __call__(self, route):
-        path = re.sub(r"^https?://[^/]+", "", route.request.url).split("?")[0]
+        path = re.sub(r"^https?://[^/]+", "", route.request.url)
+        path, query = (path.split("?") + [""])[:2]
         if path == "/":
             html = (HUB / "templates" / "index.html").read_text(encoding="utf-8").replace("{{NOTIFY_TOAST_SECONDS}}", "8")
             return route.fulfill(body=re.sub(r"\{\{\w+\}\}", "", html), content_type="text/html")
@@ -47,7 +48,7 @@ class Api:
             return route.fulfill(status=self.status, body=json.dumps(self.answer), content_type="application/json")
         if path.startswith("/api/self-tests/"):
             assert route.request.method == "POST"
-            self.sent.append(path)
+            self.sent.append(path + ("?" + query if query else ""))
             if self.post_status == 200:
                 self.answer = _body(yes_at=T) if path.endswith("/yes") else _body(ended_at=T, stopped_by="juniper")
             return route.fulfill(status=self.post_status, body='{"ok": true}', content_type="application/json")
@@ -93,7 +94,8 @@ def test_a_yes_and_a_stop_ask_once_more_and_then_say_what_is_stored(opened):
     expect(tile.locator("[data-hub-tile-count]")).to_have_text("1")
     tile.click()
     card = page.locator('[data-self-test-id="feed-1"]')
-    for words in ("Orion's hunch", "made-up hunch <img", "Needs your yes", "2 of every 8", "new ideas go down"):
+    # Beside her yes: what it holds back and for how long, and Orion's number.
+    for words in ("Your yes also holds something back for eight weeks", "still asked in their own runs", "0.35 of the usual spread", "Orion's hunch", "made-up hunch <img", "Needs your yes", "2 of every 8", "new ideas go down"):
         expect(card).to_contain_text(words)
     card.get_by_role("button", name="Yes, start this test").click()
     assert api.sent == [], "one press sends nothing"
@@ -101,7 +103,7 @@ def test_a_yes_and_a_stop_ask_once_more_and_then_say_what_is_stored(opened):
     card.get_by_role("button", name="Yes, start this test").click()
     card.get_by_role("button", name="Yes, start it").click()
     expect(card).to_contain_text("You said yes on 2026-12-29")
-    assert api.sent == ["/api/self-tests/feed-1/yes"]
+    assert api.sent == ["/api/self-tests/feed-1/yes?size=0.35"]     # with the number she saw
     api.post_status = 503
     card.get_by_role("button", name="Stop this test").click()
     card.get_by_role("button", name=re.compile("Yes, stop it")).click()
@@ -112,6 +114,19 @@ def test_a_yes_and_a_stop_ask_once_more_and_then_say_what_is_stored(opened):
     expect(card).to_contain_text("Stopped by you on 2026-12-29. There is no answer.")
     assert card.locator("button").count() == 0 and page.evaluate("window.hacked") is None and card.locator("img").count() == 0
     assert page.evaluate("document.documentElement.scrollWidth <= document.documentElement.clientWidth + 1")
+
+
+def test_a_test_that_lacks_something_says_what_and_offers_no_yes(opened):
+    from playwright.sync_api import expect
+
+    page, api, go = opened
+    api.answer = _body(size_sd=None, needs=["Orion has not said yet how large a change counts."])
+    go()
+    page.locator('[data-hub-tile="selftests"]').click()
+    card = page.locator('[data-self-test-id="feed-1"]')
+    expect(card).to_contain_text("It cannot start yet. Orion has not said yet how large a change counts.")
+    expect(card).to_contain_text("Not ready yet")
+    assert card.get_by_role("button").all_inner_texts() == ["No"]
 
 
 def test_running_ended_switched_off_and_unreadable(opened):

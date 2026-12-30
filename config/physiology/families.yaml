@@ -77,6 +77,13 @@ families:
     note: >-
       Orion stopping a test on their own mind, from inside a turn (`dig self-test stop`, orion/dig/self_test.py, 2026-12-30). A choice
       made inside a turn that already won its slot, like orion.shown_choice: never bids. The act row (verb regulate) is the record; Hub reads it.
+  orion.self_test_size:
+    tier: 0
+    priority: perception
+    note: >-
+      Orion saying how large a change counts in a test on their own mind, from inside a turn (`dig self-test size`, orion/self_tests/size_act.py,
+      2026-12-30). A choice made inside a turn that already won its slot, like orion.self_test_stop: never bids. The act row (verb regulate) is the
+      record; Hub reads it.
   orion.memory_hold:
     tier: 0
     priority: perception

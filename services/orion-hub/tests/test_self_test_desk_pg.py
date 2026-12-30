@@ -18,7 +18,7 @@ REPO = Path(__file__).resolve().parents[3]
 FILES = [REPO / f"services/orion-sql-db/manual_migration_{n}_v1.sql" for n in ("orion_self_test", "curiosity_finding_register", "experience_graph", "self_answer_check")]
 FILES.append(REPO / "scripts/sql/2026-12-30_orion_scope_self_test.sql")
 MADE_ELSEWHERE = """
-CREATE TABLE grammar_acts (act_id varchar PRIMARY KEY, actor varchar, verb varchar, object_ref text, opened_at timestamptz);
+CREATE TABLE grammar_acts (act_id varchar PRIMARY KEY, actor varchar, verb varchar, object_ref text, test_before text, opened_at timestamptz);
 CREATE TABLE cockpit_turn_sighting (correlation_id varchar, seq int, stage varchar, raw jsonb, PRIMARY KEY (correlation_id, seq));
 CREATE TABLE journal_entries (source_ref varchar, body text);
 CREATE TABLE self_concept_history (entry_id varchar);"""
@@ -30,6 +30,7 @@ async def test_from_the_yes_to_orion_s_stop_and_to_an_answer():
     from orion.dig import self_test as st
     from orion.self_tests import store
     from orion.self_tests.never_touch import RunFacts
+    from orion.self_tests.size_act import IN_SCORES_SQL
     from scripts.self_test_desk import SelfTestDesk
 
     facts = RunFacts(kind="investigate", question_id="", family="", from_juniper=False, urgent=False, forced=False, carried_over=False, naming=False,
@@ -49,7 +50,29 @@ async def test_from_the_yes_to_orion_s_stop_and_to_an_answer():
         await desk.tick()
         (test,) = (await desk.card())["tests"]
         assert test["state"] == "asked" and await desk.draw("r", facts, pinned=False) == store.USUAL
-        assert await desk.say_yes(test["test_id"]) and (await desk.card())["tests"][0]["state"] == "waiting"
+        # No yes before Orion said how large a change counts. The newest number counts, and one that is no number does not.
+        assert test["needs"] == ["Orion has not said yet how large a change counts."] == await desk.say_yes(test["test_id"], None)
+        for minutes, number in ((2, 0.8), (3, 0.35)):
+            sent = []
+            st.size(None, number, rows=lambda _sql: [{"test_id": "feed-1"}], publish=sent.extend, session_id="turn-0")
+            act = sent[0].act
+            await pool.execute("INSERT INTO grammar_acts VALUES ($1, $2, $3, $4, $5, now() + $6::int * interval '1 minute')", act.act_id, act.actor, act.verb,
+                               act.object_ref, act.test_before, minutes)
+            if number == 0.8:
+                await desk.tick()
+                assert (await desk.card())["tests"][0]["size"] == 0.8
+        # The second number came after the card was drawn. Her yes to the first is refused, and says why.
+        assert "is now 0.35" in (await desk.say_yes("feed-1", 0.8))[0]
+        await pool.execute("INSERT INTO grammar_acts VALUES ('odd', $1, $2, $3, 'self_test_size:9.99', now() + interval '1 hour')", act.actor, act.verb, act.object_ref)
+        await desk.tick()
+        (test,) = (await desk.card())["tests"]
+        assert (test["size"], test["needs"]) == (0.35, [])
+        # What the help of `dig self-test size` is made of.
+        await pool.execute("INSERT INTO curiosity_finding_register (run_id, line, novelty) SELECT 's' || i, 'investigate', i / 100.0 FROM generate_series(1, 20) i")
+        got = await pool.fetch(IN_SCORES_SQL)
+        assert [r["size"] for r in got] == [0.2, 0.4, 0.8] and 0 <= got[2]["still_top"] <= got[0]["still_top"] <= 1
+        await pool.execute("DELETE FROM curiosity_finding_register")
+        assert await desk.say_yes(test["test_id"], test["size"]) == [] and (await desk.card())["tests"][0]["state"] == "waiting"
         assert (await desk.draw("r0", facts, pinned=True)).takes_part and (await desk.card())["tests"][0]["state"] == "running"
 
         # Orion stops it from a turn. The very next run is a usual one, before any minute has passed.
@@ -61,16 +84,16 @@ async def test_from_the_yes_to_orion_s_stop_and_to_an_answer():
         found = await rows(st.TESTS_SQL)
         lines, _ = st.stop(None, rows=lambda _sql: found, publish=sent.extend, session_id="turn-1")
         act = sent[0].act
-        await pool.execute("INSERT INTO grammar_acts VALUES ($1, $2, $3, $4, now())", act.act_id, act.actor, act.verb, act.object_ref)
+        await pool.execute("INSERT INTO grammar_acts VALUES ($1, $2, $3, $4, NULL, now())", act.act_id, act.actor, act.verb, act.object_ref)
         assert await desk.draw("r0", facts, pinned=False) == await desk.draw("r1", facts, pinned=False) == store.USUAL
         (test,) = (await desk.card())["tests"]
         assert (test["state"], test["stopped_by"], test["words"]) == ("stopped", "orion", [])
         await desk.tick()
-        assert len((await desk.card())["tests"]) == 1 and not await desk.say_yes(test["test_id"])
+        assert len((await desk.card())["tests"]) == 1 and await desk.say_yes(test["test_id"], 0.35)
 
         # Another test, to its end. The old stop does not reach it.
         await store.add_test(pool, test_id="t2", expects="down", because="made up", added_by="orion")
-        assert await desk.say_yes("t2")
+        assert await store.set_size(pool, "t2", 0.4) and await desk.say_yes("t2", 0.4) == []
         start = datetime.now(timezone.utc) - timedelta(weeks=9)
         for i in range(24):
             at = start + timedelta(hours=i)
@@ -85,7 +108,9 @@ async def test_from_the_yes_to_orion_s_stop_and_to_an_answer():
         beside = json.loads(await pool.fetchval("SELECT answer FROM orion_self_test WHERE test_id = 't2'"))["beside"]
         assert 1 <= beside["without"]["reached_attention"] + beside["usual"]["reached_attention"] <= 4
         # A run that never finished does not use the answer up. One that finished does.
-        assert test["words"][0] in "\n".join(await desk.tell("cut short")) and await desk.tell("n1")
+        # The prompt says that there is an answer and how to read it, and holds nothing of it: a prompt is kept.
+        told = "\n".join(await desk.tell("cut short"))
+        assert "self-test t2" in told and not any(w in told for w in test["words"]) and await desk.tell("n1")
         desk.note_turn("n1", "turn n1")
         await asyncio.gather(*desk._notes)
         assert await desk.tell("n2") == [] and await pool.fetchval("SELECT told_run FROM orion_self_test WHERE test_id = 't2'") == "n1"

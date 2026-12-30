@@ -35,13 +35,13 @@ BLOCK_SQL = ("SELECT block, lost FROM orion_self_test_draw WHERE test_id = $1 AN
              "(SELECT max(block) FROM orion_self_test_draw WHERE test_id = $1 AND kind = $2) ORDER BY place")
 # Counted beside the answer, never used to decide it: whether the run stored an answer to a lived question (its row carries the run id),
 # whether the nearest earlier writing is Orion's own of the 14 days before,
-# (the corpus dates only the letters, so the others get the date of the run that wrote them),
+# (only letters carry their own date there. The others are dated by when they were first stored, a few hours after they were written),
 # and how many of the numbers the run stated held on their first re-check.
 ROWS_SQL = """
-SELECT d.run_id, d.nth, d.kind, d.block, d.place, d.lost, r.novelty,
-       (SELECT max(coalesce(c.written_at, w.created_at)) >= d.drawn_at - interval '14 days' FROM curiosity_novelty_corpus c
-        LEFT JOIN curiosity_finding_register w ON w.run_id = c.run_id WHERE c.ref = r.nearest_ref) AS repeats,
-       k.stated, k.held, d.pinned_left_out,
+SELECT d.run_id, d.nth, d.kind, d.block, d.place, d.lost, r.novelty, r.register AS label,
+       (SELECT min(coalesce(c.written_at, c.created_at)) >= d.drawn_at - interval '14 days' FROM curiosity_novelty_corpus c
+        WHERE c.ref = r.nearest_ref) AS repeats,
+       k.stated, k.held, d.pinned_left_out, d.feed LIKE 'failed%' AS feed_failed,
        EXISTS (SELECT 1 FROM self_concept_history h WHERE h.entry_id = 'self-lived:' || d.run_id) AS lived
 FROM orion_self_test_draw d
 LEFT JOIN curiosity_finding_register r USING (run_id)
@@ -61,6 +61,25 @@ SELECT d.run_id, d.lost, d.drawn_at,
         WHERE s.correlation_id = d.turn_id AND s.stage = 'motor_boot' ORDER BY s.seq DESC LIMIT 1) AS prompt,
        (SELECT string_agg(j.body, chr(10)) FROM journal_entries j WHERE j.source_ref = 'curiosity:' || d.run_id) AS output
 FROM orion_self_test_draw d WHERE d.test_id = $1 AND d.nth > $2 AND d.nth <= $3 ORDER BY d.nth DESC"""
+
+# Whether Orion's login can read a draw, asked of Postgres itself. ``hidden``: no column of the draws. ``others``: views it can read that take from them, also
+# through other views, and owner's-rights functions it can call that name the table. What such a function puts together at run time is not seen.
+# ``gated``: our view is there, can be read, and is still the join with ended tests and nothing more. Ids, not names: Hub's login may lack a schema.
+BLIND_SQL = r"""
+WITH RECURSIVE t AS (SELECT to_regclass('public.orion_self_test_draw')::oid AS oid),
+     ours AS (SELECT c.oid FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = 'orion_scope' AND c.relname = 'orion_self_test_draw'),
+     v AS (SELECT oid FROM t UNION
+           SELECT r.ev_class FROM v JOIN pg_depend d ON d.refclassid = 'pg_class'::regclass AND d.refobjid = v.oid AND d.classid = 'pg_rewrite'::regclass
+           JOIN pg_rewrite r ON r.oid = d.objid WHERE v.oid NOT IN (SELECT oid FROM ours))
+SELECT (SELECT NOT has_table_privilege(o.oid, t.oid, 'SELECT') AND NOT has_any_column_privilege(o.oid, t.oid, 'SELECT') FROM t) AS hidden,
+       (SELECT count(*) FROM v WHERE oid NOT IN (SELECT oid FROM t UNION SELECT oid FROM ours)
+        AND (has_table_privilege(o.oid, oid, 'SELECT') OR has_any_column_privilege(o.oid, oid, 'SELECT')))
+       + (SELECT count(*) FROM pg_proc p WHERE p.prosecdef AND has_function_privilege(o.oid, p.oid, 'EXECUTE')
+          AND p.prosrc || coalesce(pg_get_function_sqlbody(p.oid), '') ILIKE '%orion_self_test_draw%') AS others,
+       (SELECT has_table_privilege(o.oid, ours.oid, 'SELECT') AND x.def LIKE '%t.test_id = d.test_id AND t.ended_at IS NOT NULL%'
+               AND x.def !~* '\m(or|union|where|left|right|full|case|select.*select.*select)\M' FROM ours,
+               LATERAL (SELECT regexp_replace(translate(pg_get_viewdef(ours.oid), '()', ''), '\s+', ' ', 'g') AS def) x) AS gated
+FROM pg_roles o WHERE o.rolname = 'orion_readonly'"""
 
 # The run ids whose finding was new enough to compete for attention, between two times. Hub knows that rule.
 Reached = Callable[[Any, datetime, datetime], Awaitable[set[str]]]
@@ -92,10 +111,44 @@ class Draw(NamedTuple):
 USUAL = Draw(False, False)
 
 
-async def say_yes(pool: Any, test_id: str) -> bool:
-    """Juniper's yes to this one test. False: there is no such test waiting."""
-    done = await pool.execute("UPDATE orion_self_test SET yes_at = now() WHERE test_id = $1 AND yes_at IS NULL AND ended_at IS NULL", test_id)
+async def set_size(pool: Any, test_id: str, size: float) -> bool:
+    """Orion's number: the smallest change that counts, in the usual spread. It can be changed until Juniper's yes, and not after it."""
+    done = await pool.execute("UPDATE orion_self_test SET size_sd = $2, size_at = now() WHERE test_id = $1 AND yes_at IS NULL AND ended_at IS NULL "
+                              "AND size_sd IS DISTINCT FROM $2", test_id, float(size))
     return done == "UPDATE 1"
+
+
+async def blind_check(conn: Any) -> dict[str, Any]:
+    """Whether Orion's login can read a draw, now. ``ok`` False also when it cannot be told."""
+    row = await conn.fetchrow(BLIND_SQL)
+    got = {"hidden": bool(row and row["hidden"]), "other_views": int(row["others"]) if row else None, "view_waits_for_the_end": bool(row and row["gated"])}
+    return {"ok": got["hidden"] and got["other_views"] == 0 and got["view_waits_for_the_end"], "asked_about": "orion_readonly", **got}
+
+
+def needs(size_sd: Optional[float], blind: dict[str, Any]) -> list[str]:
+    """What a test still lacks before Juniper can say yes to it."""
+    out = []
+    if size_sd is None:
+        out.append("Orion has not said yet how large a change counts.")
+    if not blind["ok"]:
+        out.append("Orion's login could read which run drew what, or Hub could not tell. The access file for this test must be applied first.")
+    return out
+
+
+async def say_yes(pool: Any, test_id: str, size: Optional[float]) -> list[str]:
+    """Juniper's yes to this one test, with the number she saw. []: stored, with the check that the draws are hidden. Else why not."""
+    async with pool.acquire() as conn, conn.transaction():
+        await conn.execute("SELECT pg_advisory_xact_lock($1)", LOCK)
+        test = await conn.fetchrow("SELECT size_sd FROM orion_self_test WHERE test_id = $1 AND yes_at IS NULL AND ended_at IS NULL", test_id)
+        if test is None:
+            return ["There is no such test waiting for a yes."]
+        blind = await blind_check(conn)
+        if lacks := needs(test["size_sd"], blind):
+            return lacks
+        if size is None or abs(size - test["size_sd"]) > 1e-6:
+            return [f"Orion's number is now {test['size_sd']:.2f}. Look at the test again before you say yes."]
+        await conn.execute("UPDATE orion_self_test SET yes_at = now(), blind_check = $2::jsonb WHERE test_id = $1", test_id, json.dumps(blind))
+    return []
 
 
 async def draw_start(pool: Any, run_id: str, facts: RunFacts, *, pinned: bool = False, now: Optional[datetime] = None) -> Draw:
@@ -162,18 +215,26 @@ async def note_turn(pool: Any, run_id: str, turn_id: str) -> None:
         logger.warning("orion_self_test_turn_unknown %s", type(exc).__name__)
 
 
-async def tell_answer(pool: Any) -> tuple[str, list[str]]:
-    """(test id, the words) of an answer that no finished run was shown yet. ("", []): there is none."""
-    row = await pool.fetchrow("SELECT test_id, answer->>'words' AS words FROM orion_self_test WHERE answer IS NOT NULL AND told_run IS NULL "
-                              "ORDER BY ended_at LIMIT 1")
-    return (row["test_id"], json.loads(row["words"])) if row else ("", [])
+async def note_feed(pool: Any, run_id: str, feed: str) -> None:
+    """What became of the feed in this run: left out by the draw, how many moments came, or why it failed. Orion can read it once the test has ended.
+
+    Every run that takes part gets the same one change, as in `note_turn`."""
+    try:
+        await pool.execute("UPDATE orion_self_test_draw SET feed = $2 WHERE run_id = $1", run_id, feed[:300])
+    except Exception as exc:  # noqa: BLE001 -- a note is never worth a run
+        logger.warning("orion_self_test_feed_unnoted %s", type(exc).__name__)
+
+
+async def tell_answer(pool: Any) -> str:
+    """The test whose answer no finished run was told about yet. "": there is none. The answer itself is not read: it goes into no prompt."""
+    return await pool.fetchval("SELECT test_id FROM orion_self_test WHERE answer IS NOT NULL AND told_run IS NULL ORDER BY ended_at LIMIT 1") or ""
 
 
 async def note_told(pool: Any, test_id: str, run_id: str) -> None:
-    """This run was shown the answer and has finished, so no later run is shown it."""
+    """This run was told that there is an answer, and has finished. So no later run is told."""
     try:
         await pool.execute("UPDATE orion_self_test SET told_run = $2 WHERE test_id = $1 AND answer IS NOT NULL AND told_run IS NULL", test_id, run_id)
-    except Exception as exc:  # noqa: BLE001 -- then a later run is shown it again
+    except Exception as exc:  # noqa: BLE001 -- then a later run is told again
         logger.warning("orion_self_test_told_unknown %s", type(exc).__name__)
 
 
@@ -216,7 +277,8 @@ def _beside(rows: list[Any], reached: set[str], texts: dict[str, tuple[Optional[
                      "near_own_last_14_days": sum(bool(r["repeats"]) for r in mine),
                      "numbers_checked": sum(r["stated"] for r in mine), "numbers_held": sum(r["held"] for r in mine),
                      "self_inquiry_runs": sum(r["kind"] == "self_inquiry" for r in mine), "lived_answers": sum(r["lived"] for r in mine),
-                     "open_runs": sum(r["kind"] == "investigate" for r in mine), "pinned_left_out": sum(r["pinned_left_out"] for r in mine)}
+                     "open_runs": sum(r["kind"] == "investigate" for r in mine), "pinned_left_out": sum(r["pinned_left_out"] for r in mine),
+                     "feed_failed": sum(bool(r["feed_failed"]) for r in mine)}
         found = [texts.get(r["run_id"], (None, None)) for r in mine]
         doors = [d for d, _ in found if d is not None]
         out[name] |= {"prompts_read": len(doors), "had_the_feed": sum(d["feed"] for d in doors), "moments_known": sum(d["moments"] > 0 for d in doors),
@@ -240,6 +302,8 @@ def _beside_words(beside: dict[str, dict[str, int]]) -> list[str]:
         lines.append(f"{a['had_the_feed']} of {a['prompts_read']} runs that drew to go without the feed had it all the same. They count as they drew.")
     if b["prompts_read"] > b["moments_known"]:
         lines.append(f"In {b['prompts_read'] - b['moments_known']} of {b['prompts_read']} usual runs the feed was empty or could not be read.")
+    if b["feed_failed"]:
+        lines.append(f"In {b['feed_failed']} usual runs it was a failure. The reasons are listed run by run in dig self-test.")
     return ["These counts did not decide the answer.", *lines]
 
 
@@ -255,12 +319,12 @@ async def answer_test(pool: Any, test_id: str, reached: Reached, *, now: Optiona
         texts = {}
     async with pool.acquire() as conn, conn.transaction():
         await conn.execute("SELECT pg_advisory_xact_lock($1)", LOCK)
-        test = await conn.fetchrow("SELECT losses, expects, started_at, ends_at FROM orion_self_test WHERE test_id = $1 AND ended_at IS NULL", test_id)
+        test = await conn.fetchrow("SELECT losses, expects, size_sd, started_at, ends_at FROM orion_self_test WHERE test_id = $1 AND ended_at IS NULL", test_id)
         if test is None or test["ends_at"] is None or now < test["ends_at"] + SCORES_SETTLE:
             return None
         rows = await conn.fetch(ROWS_SQL, test_id)
-        starts = [Start(r["nth"], r["kind"], r["block"], r["place"], r["lost"], r["novelty"]) for r in rows]
-        got = await asyncio.to_thread(grade, starts, test["expects"], losses=test["losses"])
+        starts = [Start(r["nth"], r["kind"], r["block"], r["place"], r["lost"], r["novelty"], r["label"]) for r in rows]
+        got = await asyncio.to_thread(grade, starts, test["expects"], test["size_sd"], losses=test["losses"])
         beside = _beside(rows, await reached(conn, test["started_at"], now), texts)
         answer = {**asdict(got), "beside": beside, "words": [*got.words(), *_beside_words(beside)]}
         await conn.execute("UPDATE orion_self_test SET answer = $2::jsonb, ended_at = $3 WHERE test_id = $1", test_id, json.dumps(answer), now)

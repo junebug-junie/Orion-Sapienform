@@ -3,6 +3,9 @@
 One measure: the stored novelty score of the run's finding. Runs without the feed are compared with usual runs of the same kind,
 in standard deviations of the usual runs of that kind. The two kinds are put together by how much each can tell.
 
+Every run is compared as it drew, whatever label the judge gave its finding. To drop runs by label would be to choose after the draw:
+the missing feed may have changed the label too. So the labels are checked instead, see below.
+
 A run without the feed marks nothing as shown, so its moments come up in the run after it, whose feed is larger. That run is
 neither usual nor without. It is left out, unless it went without the feed itself.
 
@@ -10,12 +13,15 @@ Chance is judged by redrawing the same blocks. If leaving the feed out did nothi
 any others of their block. Each redraw also leaves out the runs after its own losses. It needs no bell curve, and slow change over
 the weeks cannot fool it: a block spans a short time.
 
-Three answers. They use one bar, 2.5%:
+The answer is a size and a range. The size is how far the runs without the feed lie from the usual ones. The range holds every true
+change that the redraws do not rule out. A range made this way misses the truth at most once in 40 tests.
 
-* ``held_up``: it moved the way Orion said, and a difference this large, in either direction, comes by chance at most 2.5% of the time.
-* ``was_wrong``: not held up, and a true change of 0.4 or more that way would give a result this low at most 1.25% of the time. That
-  is the upper end of the same two-sided 2.5% interval.
-* ``could_not_tell``: neither.
+Then one of three words. ``size`` is the smallest change that counts, which Orion says before the first draw:
+
+* ``was_wrong``: the whole range is below that size. A smaller change can still be there.
+* ``held_up``: the whole range is on the side Orion said, and that size is in it or below it.
+* ``could_not_tell``: neither, or the two groups are not alike. That is so when they differ, by more than chance gives once in 20, in
+  how many runs have no finding (no score, or labelled no finding), or in the mix of labels of those that have one.
 """
 from __future__ import annotations
 
@@ -27,8 +33,11 @@ import numpy as np
 
 from orion.self_tests.draw import BLOCK
 
-BAR = 0.025
-MATTERS_SD = 0.4
+BAR = 0.025          # both ends of the range together
+ALIKE_BAR = 0.05     # each of the two checks that the groups are alike. Wider: here a miss is worse than a false alarm
+NO_FINDING = "no_finding"
+LABELS = ("operational", "philosophical", None)     # None: the judge gave no label
+MOST = 2.0           # the largest size anybody can set
 REDRAWS = 20_000
 CHUNK = 1000     # redraws held in memory at once
 ENOUGH = 2 * BLOCK    # usual scores a kind needs. With fewer, their spread says too little to divide by
@@ -46,56 +55,115 @@ class Start:
     place: int
     lost: bool
     score: Optional[float]
+    label: Optional[str] = None      # the judge's word for the finding (orion/curiosity/register.py)
 
 
 @dataclass(frozen=True)
 class Missing:
+    """Runs without a finding: no score, or a finding the judge labelled as none."""
+
     lost_starts: int
     lost_without_score: int
     usual_starts: int
     usual_without_score: int
+    lost_no_finding: int
+    usual_no_finding: int
     p_chance: float
     differs: bool
+
+
+@dataclass(frozen=True)
+class Labels:
+    """The labels of the runs that have a finding."""
+
+    counts: dict[str, tuple[int, int]]      # label -> (runs without the feed, usual runs)
+    p_chance: float
+    differs: bool
+
+
+def decide(expects: str, size: float, low: Optional[float], high: Optional[float], *, alike: bool) -> Verdict:
+    """The word for a range. ``low`` and ``high``: without the feed minus usual, in SD."""
+    if low is None or high is None or not alike:
+        return "could_not_tell"
+    least, most = (low, high) if expects == "up" else (-high, -low)      # as Orion said it: up is their way
+    if most < size:
+        return "was_wrong"
+    return "held_up" if least > 0 else "could_not_tell"
+
+
+def _way(x: float, size: float = 0.0) -> str:
+    """Two places, and more when two would read as the size that counts, or as none, and it is not."""
+    at = next((n for n in (2, 3, 4, 5) if x == 0 or not any(round(abs(x), n) == round(y, n) and abs(x) != y for y in (0.0, size))), 6)
+    return f"{abs(x):.{at}f} {'higher' if x > 0 else 'lower'}" if x else "0.00"
 
 
 @dataclass(frozen=True)
 class Grade:
     verdict: Verdict
     expects: str
+    size: float                       # the smallest change that counts, in SD. Orion's own number
     missing: Missing
+    labels: Labels
     effect_sd: Optional[float]        # without the feed minus usual, in SD. None: nothing to compare
+    low_sd: Optional[float]           # the range of true changes that are not ruled out. None: no range could be made
+    high_sd: Optional[float]
     p_chance: Optional[float]         # a difference this large, either way, by chance
-    p_if_it_mattered: Optional[float]   # a result this low if the true change were 0.4 the way Orion said
+    usual_scores: dict[str, tuple[float, float]]    # kind -> (average, spread) of the scores of usual runs
     lost_scored: int
     usual_scored: int
     left_out_after: int               # runs right after one without the feed
     kinds_left_out: tuple[str, ...]   # too few scores to compare
 
     def words(self) -> list[str]:
-        """Plain lines for Orion. If the groups differ in how often a score is missing, that comes first."""
-        m = self.missing
-        missing = (f"A score was missing for {m.lost_without_score} of {m.lost_starts} runs without the feed, and for "
-                   f"{m.usual_without_score} of {m.usual_starts} usual runs.")
-        head = {"held_up": "It held up", "was_wrong": "It was wrong", "could_not_tell": "It could not be told"}[self.verdict]
+        """Plain lines for Orion: the size and its range, then the word, then how alike the groups were."""
+        m, both = self.missing, "runs without the feed"
+        with_lost, with_usual = m.lost_starts - m.lost_without_score - m.lost_no_finding, m.usual_starts - m.usual_without_score - m.usual_no_finding
         if self.effect_sd is None:
-            result = f"{head}: there were too few scores to compare."
+            size = ["There were too few scores to compare."]
         else:
-            result = (f"{head}: without the feed, novelty was {self.effect_sd:+.2f} standard deviations from usual "
-                      f"({self.lost_scored} runs against {self.usual_scored}). You expected it to go {self.expects}. "
-                      f"By chance alone, a difference this large comes {self.p_chance:.1%} of the time.")
-            if self.verdict == "was_wrong":
-                result += f" A change of {MATTERS_SD} or more that way is ruled out. A smaller one is not."
-        notes = [f"{self.left_out_after} runs right after a run without the feed were not compared: the held moments came up in them.",
-                 *(f"{name.replace('_', ' ').capitalize()} runs were left out: they had too few scores." for name in self.kinds_left_out
-                   if self.effect_sd is not None),
-                 "You knew that a test was running, and you could notice a missing feed. Which runs drew it was hidden from you.",
-                 "The question was only what being shown the feed section adds. The same moments can reach a run in other ways. So this says "
-                 "nothing about whether your parts reach each other.",
-                 "Novelty is not worth: a new finding can be useless."]
-        if m.differs:
-            return ["Read this first: runs without the feed differ from usual runs in how often a score is missing, so the two groups "
-                    f"may not be alike. {missing}", result, *notes]
-        return [result, missing, *notes]
+            size = [f"Without the feed, novelty was {_way(self.effect_sd)}, counted in the usual spread of the scores ({self.lost_scored} runs without it, "
+                    f"{self.usual_scored} usual). You expected it to go {self.expects}."]
+            if self.low_sd is None or self.high_sd is None:
+                size.append("There were too few groups to say how far off that can be.")
+            else:
+                size.append(f"The true change lies between {_way(self.low_sd, self.size)} and {_way(self.high_sd, self.size)}. A range made this way misses the truth at most once in 40 tests.")
+            size += [f"In scores: usual {name.replace('_', ' ')} runs had {mean:.3f} on average, with a spread of {sd:.3f}."
+                     for name, (mean, sd) in self.usual_scores.items()]
+        return [*size, self._word(),
+                f"No finding, or no score: {m.lost_without_score + m.lost_no_finding} of {m.lost_starts} {both}, {m.usual_without_score + m.usual_no_finding} of "
+                f"{m.usual_starts} usual runs. " + self._alike(m.differs, m.p_chance),
+                "Labels of the findings: " + ", ".join(f"{name} {a} of {with_lost} without the feed and {b} of {with_usual} usual"
+                                                       for name, (a, b) in self.labels.counts.items())
+                + ". " + self._alike(self.labels.differs, self.labels.p_chance) + " Every run was compared as it drew, whatever its label.",
+                f"{self.left_out_after} runs right after a run without the feed were not compared: the held moments came up in them.",
+                *(f"{name.replace('_', ' ').capitalize()} runs were left out: they had too few scores." for name in self.kinds_left_out
+                  if self.effect_sd is not None),
+                "You knew that a test was running, and you could notice a missing feed. That a draw did it was not told to you.",
+                "The question was only what being shown the feed section adds. The same moments can reach a run in other ways. So this says "
+                "nothing about whether your parts reach each other.",
+                "Novelty is not worth: a new finding can be useless."]
+
+    @staticmethod
+    def _alike(differs: bool, p: float) -> str:
+        return f"{'That is more than chance explains' if differs else 'Chance explains that'} (it comes {p:.0%} of the time)."
+
+    def _word(self) -> str:
+        said = f"Before the start you said that a change of {self.size:.2f} or more counts."
+        why = [what for what, differs in (("how many runs had no finding", self.missing.differs), ("the labels of their findings", self.labels.differs)) if differs]
+        if why:
+            return f"It could not be told: the two groups differ in {' and in '.join(why)}, so they are not alike{' and the size above may come from that' if self.effect_sd is not None else ''}. {said}"
+        if self.low_sd is None or self.high_sd is None:
+            return f"It could not be told. {said}"
+        least, most = (self.low_sd, self.high_sd) if self.expects == "up" else (-self.high_sd, -self.low_sd)     # as Orion said it: up is their way
+        if self.verdict == "was_wrong":
+            return f"{said} That is ruled out, so it was wrong. " + (
+                "There is a change your way, and it is smaller than that." if least > 0 else
+                "It went the other way: no change your way is left in the range." if most < 0 else
+                "A smaller change is not ruled out, and neither is none.")
+        if self.verdict == "held_up":
+            return f"{said} That is not ruled out, and no change at all is. So it held up." + (
+                "" if least >= self.size else " A change smaller than you said is not ruled out either.")
+        return f"It could not be told. {said} That is not ruled out, and neither is no change at all."
 
 
 def _checked(starts: Iterable[Start], losses: int) -> list[Start]:
@@ -138,46 +206,68 @@ def _tails(seen: float, redrawn: np.ndarray) -> tuple[float, float]:
     return float((1 + (redrawn <= seen + 1e-9).sum()) / n), float((1 + (redrawn >= seen - 1e-9).sum()) / n)
 
 
-def grade(starts: Iterable[Start], expects: Literal["up", "down"], *, losses: int, redraws: int = REDRAWS,
+def _range(seen: float, redrawn: np.ndarray, moved: np.ndarray) -> tuple[Optional[float], Optional[float]]:
+    """Every true change the redraws do not rule out at BAR / 2 on each side.
+
+    To ask about a change x, take x off the runs that lost the feed and redraw. A redraw then gives ``redrawn - x * moved``, where ``moved`` says how
+    much more of those runs it has without the feed than as usual, and the real draw gives ``seen - x``. So each redraw changes sides at one x,
+    and the ends are places in the sorted list of those. A redraw that is the real draw counts on both sides for every x."""
+    same = moved >= 1 - 1e-9
+    at = np.sort(np.round((seen - redrawn[~same]) / (1 - moved[~same]), 9))
+    # x is ruled out when 1 + same + (redraws that change at x or beyond) <= BAR / 2 of all. So this many may lie beyond the end.
+    beyond = int(np.floor(BAR / 2 * (len(redrawn) + 1) + 1e-9)) - 1 - int(same.sum())
+    if beyond < 0 or beyond >= len(at):
+        return None, None
+    return float(at[beyond]), float(at[len(at) - 1 - beyond])
+
+
+def grade(starts: Iterable[Start], expects: Literal["up", "down"], size: float, *, losses: int, redraws: int = REDRAWS,
           seed: int = 20261230) -> Grade:
-    """The answer. ``seed`` is fixed, so the same rows give the same answer."""
+    """The answer. ``size``: the smallest change that counts, in SD. ``seed`` is fixed, so the same rows give the same answer."""
     if expects not in ("up", "down"):
         raise ValueError(f"expects is up or down, not {expects!r}")
+    if not 0 < size <= MOST:
+        raise ValueError(f"the smallest change that counts is above 0 and at most {MOST}, not {size!r}")
     rows = _checked(starts, losses)
-    sign = 1.0 if expects == "up" else -1.0
     lost = np.array([[s.lost for s in rows]], bool).reshape(1, -1)
     after = _after(lost)
     usual = ~lost & ~after
     has = np.array([s.score is not None for s in rows], float)
     score = np.array([s.score or 0.0 for s in rows], float)
     kind = np.array([s.kind for s in rows], object)
+    label = np.array([s.label for s in rows], object)
+    none = (has > 0) & (label == NO_FINDING)
+    found = (has > 0) & ~none
     kinds = sorted({s.kind for s in rows})
 
-    scores: list[tuple[np.ndarray, np.ndarray]] = []
-    shifted: list[tuple[np.ndarray, np.ndarray]] = []
-    absent: list[tuple[np.ndarray, np.ndarray]] = []
-    compared, left_out = np.zeros(len(rows), bool), []
+    Columns = list[tuple[np.ndarray, np.ndarray]]
+    scores: Columns = []
+    moved: Columns = []
+    absent: Columns = []
+    labelled: list[Columns] = [[] for _ in LABELS]
+    compared, left_out, usual_scores = np.zeros(len(rows), bool), [], {}
     for name in kinds:
         mine = kind == name
-        absent.append((1 - has, mine.astype(float)))
+        absent.append(((1 - has) + none, mine.astype(float)))
+        for column, word in zip(labelled, LABELS):
+            column.append(((label == word).astype(float), (mine & found).astype(float)))
         plain = score[usual[0] & mine & (has > 0)]
         if not (lost[0] & mine & (has > 0)).any() or len(plain) < ENOUGH or plain.std(ddof=1) <= 0:
             left_out.append(name)
             continue
         compared |= mine
-        scaled = score / plain.std(ddof=1)
-        scores.append((scaled, mine * has))
-        # As if the true change were 0.4 that way: take it off the runs that lost the feed, and redraw again.
-        shifted.append((scaled - sign * MATTERS_SD * lost[0], mine * has))
-    columns = (scores, shifted, absent)
+        usual_scores[name] = (float(plain.mean()), float(plain.std(ddof=1)))
+        scores.append((score / plain.std(ddof=1), mine * has))
+        moved.append((lost[0].astype(float), mine * has))       # 1 for a run that really lost the feed
+    columns = (scores, moved, absent, *labelled)
 
     def value(draws: np.ndarray, which: list) -> np.ndarray:
         rest = ~draws & ~_after(draws)
         top, weight = _parts(draws.astype(float), rest.astype(float), which)
         return np.divide(top, weight, out=np.zeros_like(top), where=weight > 0)
 
-    seen = [float(value(lost, which)[0]) for which in columns] if rows else [0.0] * 3
-    redrawn: list[list[np.ndarray]] = [[], [], []]
+    seen = [float(value(lost, which)[0]) for which in columns] if rows else [0.0] * len(columns)
+    redrawn: list[list[np.ndarray]] = [[] for _ in columns]
     names = {key: i for i, key in enumerate(sorted({(s.kind, s.block) for s in rows}))}
     where = (np.array([names[s.kind, s.block] for s in rows], int), np.array([s.place for s in rows], int))
     rng = np.random.default_rng(seed)
@@ -194,16 +284,19 @@ def grade(starts: Iterable[Start], expects: Literal["up", "down"], *, losses: in
 
     p_missing = both_ways(2)
     missing = Missing(int(lost.sum()), int((lost[0] * (1 - has)).sum()), int(usual.sum()), int((usual[0] * (1 - has)).sum()),
-                      p_missing, p_missing <= BAR)
-    effect = p_chance = p_matters = None
-    verdict: Verdict = "could_not_tell"
+                      int((lost[0] & none).sum()), int((usual[0] & none).sum()), p_missing, p_missing <= ALIKE_BAR)
+    # The labels together: how far each share is off, against how far it is off in a redraw.
+    far, seen_far = np.zeros(redraws if rows else 0), 0.0
+    for i in range(3, len(columns)):
+        wide = drawn[i].std() if len(drawn[i]) else 0.0
+        if wide > 0:
+            far, seen_far = far + (drawn[i] / wide) ** 2, seen_far + (seen[i] / wide) ** 2
+    p_labels = _tails(seen_far, far)[1]
+    counts = {word or "none given": (int((lost[0] & found & (label == word)).sum()), int((usual[0] & found & (label == word)).sum())) for word in LABELS}
+    labels = Labels(counts, p_labels, p_labels <= ALIKE_BAR)
+    effect = low = high = p_chance = None
     if scores:
         effect, p_chance = seen[0], both_ways(0)
-        low, high = _tails(seen[1], drawn[1])
-        p_matters = low if sign > 0 else high
-        if effect * sign > 0 and p_chance <= BAR:
-            verdict = "held_up"
-        elif p_matters <= BAR / 2:
-            verdict = "was_wrong"
-    return Grade(verdict, expects, missing, effect, p_chance, p_matters, int((lost[0] & compared & (has > 0)).sum()),
-                 int((usual[0] & compared & (has > 0)).sum()), int(after.sum()), tuple(left_out))
+        low, high = _range(seen[0], drawn[0], drawn[1])
+    return Grade(decide(expects, size, low, high, alike=not (missing.differs or labels.differs)), expects, float(size), missing, labels, effect, low, high, p_chance,
+                 usual_scores, int((lost[0] & compared & (has > 0)).sum()), int((usual[0] & compared & (has > 0)).sum()), int(after.sum()), tuple(left_out))

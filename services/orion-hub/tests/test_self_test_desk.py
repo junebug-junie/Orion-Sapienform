@@ -46,6 +46,12 @@ class _Feed(_Now):
     def log_not_shown(self, run_id, why):
         return None
 
+    def keep_reason(self, run_id):
+        return None
+
+    def take_reason(self, run_id):
+        return ""
+
     async def record_turn_cites(self, *_a, **_kw):
         return None
 
@@ -54,7 +60,7 @@ class _Desk:
     """The desk of a run: it draws what the test says, when the run may draw at all."""
 
     def __init__(self, lost=None, answer=()) -> None:
-        self.lost, self.answer, self.drawn, self.told, self.turns = lost, list(answer), [], [], []
+        self.lost, self.answer, self.drawn, self.told, self.turns, self.feeds = lost, list(answer), [], [], [], []
 
     async def draw(self, run_id, facts, *, pinned):
         self.drawn.append((facts, pinned))
@@ -66,6 +72,9 @@ class _Desk:
 
     def note_turn(self, run_id, turn_id):
         self.turns.append((run_id, turn_id))
+
+    def note_feed(self, run_id, feed):
+        self.feeds.append(feed)
 
 
 class _Shown:
@@ -214,13 +223,37 @@ def test_the_log_does_not_tell_a_draw_from_a_feed_that_could_not_be_read(line, m
     for lost, desk in ((True, _Desk(True)), (False, _Desk(False)), (None, None)):
         caplog.clear()
         reader = CuriosityNow(enabled=True, durable_runs_url="http://made.up", pool_provider=lambda: None, client_factory=unreachable)
-        if desk is not None:
-            reader.hide_reasons()
         monkeypatch.setattr(sys.modules[__name__], "_Feed", lambda r=reader: r)
         _run(line, desk, monkeypatch=monkeypatch)
         said[lost] = [re.sub(r"run=\w+", "run=R", r.getMessage()) for r in caplog.records if "now" in r.getMessage().lower()]
+        if lost is not None:
+            assert desk.feeds == ["left out by the draw" if lost else "failed: err=OSError: made up"], "the true reason is kept with the draw"
     assert said[True] == said[False] and "curiosity_now_not_shown run=R" in said[True]
     assert any("curiosity_now_unavailable run=R err=OSError" in x for x in said[None]), "with no test the reason is still written"
+
+
+@pytest.mark.parametrize("line", LINES)
+def test_a_run_that_does_not_take_part_still_logs_why_its_feed_failed(line, monkeypatch, caplog):
+    """Tests are switched on, and this run is in none: a real failure stays in the log for Juniper."""
+    from scripts.curiosity_now import CuriosityNow
+
+    def unreachable():
+        raise OSError("made up")
+
+    caplog.set_level("INFO")
+    reader = CuriosityNow(enabled=True, durable_runs_url="http://made.up", pool_provider=lambda: None, client_factory=unreachable)
+    monkeypatch.setattr(sys.modules[__name__], "_Feed", lambda: reader)
+    desk = _Desk(None)
+    _run(line, desk, monkeypatch=monkeypatch)
+    assert any("curiosity_now_unavailable" in r.getMessage() and "made up" in r.getMessage() for r in caplog.records) and desk.feeds == []
+
+
+@pytest.mark.parametrize("line", LINES)
+def test_a_feed_that_came_is_noted_with_how_many_moments(line, monkeypatch):
+    desk = _Desk(False)
+    _run(line, desk, monkeypatch=monkeypatch)
+    now = asyncio.run(_Now().read_for_kickoff("r"))
+    assert desk.feeds == [f"came with {len(now.items)} moments"]
 
 
 def test_a_refused_feed_request_does_not_name_its_run_in_the_log(monkeypatch, caplog):
@@ -238,14 +271,19 @@ def test_a_refused_feed_request_does_not_name_its_run_in_the_log(monkeypatch, ca
         caplog.clear()
         reader = CuriosityNow(enabled=True, durable_runs_url="http://made.up", pool_provider=lambda: None, client_factory=client)
         if hide:
-            reader.hide_reasons()
+            reader.hide_requests()
+            reader.keep_reason("run-made-up")
         assert asyncio.run(reader.read_for_kickoff("run-made-up")) is None
         named = [r.getMessage() for r in caplog.records if "run-made-up" in r.getMessage()]
         assert named == ["curiosity_now_not_shown run=run-made-up"] if hide else len(named) == 2
 
 
-def test_the_loop_hides_the_reason_only_while_there_is_a_desk():
-    assert _graph_loop(_FakeBus())._now_reader.hide_why is False and _graph_loop(_FakeBus(), self_test_desk=_Desk())._now_reader.hide_why is True
+def test_the_loop_hides_the_request_only_while_there_is_a_desk(monkeypatch):
+    monkeypatch.setattr(logging.getLogger("httpx"), "filters", [])
+    _graph_loop(_FakeBus())
+    assert logging.getLogger("httpx").filters == []
+    _graph_loop(_FakeBus(), self_test_desk=_Desk())
+    assert len(logging.getLogger("httpx").filters) == 1
 
 
 def test_the_trials_question_is_told_nothing(monkeypatch):
@@ -273,7 +311,7 @@ def test_a_run_whose_stop_or_table_cannot_be_read_is_a_usual_run(caplog):
 
 
 def _row(**kw):
-    return {"test_id": "feed-1", "left_out": "feed", "losses": 2, "expects": "down", "because": "made up", "added_by": "orion", "created_at": T, "yes_at": None,
+    return {"test_id": "feed-1", "left_out": "feed", "losses": 2, "expects": "down", "because": "made up", "added_by": "orion", "size_sd": 0.4, "needs": [], "created_at": T, "yes_at": None,
             "started_at": None, "ends_at": None, "ended_at": None, "stopped_by": None, "words": None, **kw}
 
 
@@ -299,11 +337,11 @@ class _Card:
     async def card(self):
         return card_body([_row()])
 
-    async def say_yes(self, test_id):
+    async def say_yes(self, test_id, size):
         if self.fail:
             raise RuntimeError("made up")
-        self.said.append(("yes", test_id))
-        return self.done
+        self.said.append(("yes", test_id, size))
+        return [] if self.done else ["made-up lack"]
 
     async def stop_test(self, test_id):
         self.said.append(("stop", test_id))
@@ -315,9 +353,11 @@ def test_the_routes():
     assert _client(None).post("/api/self-tests/feed-1/yes").status_code == 409
     desk = _Card()
     assert _client(desk).get("/api/self-tests").json()["tests"][0]["state"] == "asked"
-    assert [_client(desk).post(f"/api/self-tests/feed-1/{x}").json() for x in ("yes", "stop")] == [{"ok": True}] * 2
-    assert desk.said == [("yes", "feed-1"), ("stop", "feed-1")]
-    assert _client(_Card(done=False)).post("/api/self-tests/feed-1/yes").status_code == 409
+    assert [_client(desk).post(f"/api/self-tests/feed-1/{x}").json() for x in ("yes?size=0.35", "stop")] == [{"ok": True}] * 2
+    assert desk.said == [("yes", "feed-1", 0.35), ("stop", "feed-1")]
+    refused = _client(_Card(done=False)).post("/api/self-tests/feed-1/yes")
+    assert refused.status_code == 409 and refused.json()["detail"] == "made-up lack", "Juniper reads what is missing"
+    assert _client(_Card(done=False)).post("/api/self-tests/feed-1/stop").status_code == 409
     assert _client(_Card(fail=True)).post("/api/self-tests/feed-1/yes").status_code == 503      # not known is never "done"
     assert _client(desk).post("/api/self-tests/Bad%20Name/yes").status_code == 422
 

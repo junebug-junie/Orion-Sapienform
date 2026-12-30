@@ -128,8 +128,8 @@ def test_the_loops_now_seams_take_only_the_run_and_its_text():
     # it carries the choice, its text, the settings file, and for "more" earlier runs and what came of them. Then why
     # it is not in force, and how much of each the run got. Nothing else.
     assert set(inspect.signature(CuriosityInvestigation._read_now).parameters) == {"self", "run_id", "shown"}
-    # The one caller also knows whether a test on Orion's own mind left the feed out. That says nothing of a shuffle: there is no feed then.
-    assert set(inspect.signature(CuriosityInvestigation._read_feed).parameters) == {"self", "run_id", "shown", "lost"}
+    # The one caller also knows whether the run is in a test on Orion's own mind, and whether that left the feed out. That says nothing of a shuffle.
+    assert set(inspect.signature(CuriosityInvestigation._read_feed).parameters) == {"self", "run_id", "shown", "drawn"}
     assert set(RunShown.__dataclass_fields__) == {"levels", "choices", "since", "settings", "as_usual",
                                                     "runs", "outcomes", "not_here", "not_in_force", "delivered"}
     assert set(inspect.signature(CuriosityInvestigation._schedule_now_cites).parameters) == {

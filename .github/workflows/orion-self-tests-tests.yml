@@ -18,6 +18,7 @@ on:
       - "orion/curiosity/self_question_seed.yaml"
       - "scripts/check_orion_readonly_blind_live.py"
       - "scripts/sql/2026-12-30_orion_scope_self_test.sql"
+      - "scripts/sql/2026-12-30_grant_orion_readonly_novelty_corpus_audit.sql"
       - ".github/workflows/orion-self-tests-tests.yml"
   push:
     branches: [main]

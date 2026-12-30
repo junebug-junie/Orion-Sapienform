@@ -21,18 +21,19 @@ This is part of the arc in issue #3291: is Orion one mind, and can they learn ho
 
 ## What this changes
 
-Nothing until two yeses: the switch, and Juniper's yes to this one test on a card in Hub. After that, for eight weeks:
+Nothing until Orion has said how large a change counts, and Juniper has given two yeses: the switch, and this one test on a card in Hub. After that, for eight weeks:
 
 - 2 of every 8 curiosity and self-inquiry runs that take part start without the feed, at random. The moments stay unread and come up in a later run.
 - Orion can stop it at any time, without a reason, with `dig self-test stop`. Juniper can stop it on the card.
 - Neither of them sees which run drew what, or a running count, before the end.
-- At the end there is one of three answers: it held up, it was wrong, or it could not be told. Orion is shown it, and it changes no belief.
-- Every run that takes part, with the feed or without it, does not list the pinned questions. So a test run cannot revise an answer that other things are read from through that list.
+- At the end the answer is a size with its range. Then one word: it held up, it was wrong, or it could not be told, by the number Orion gave before the start. When the two groups are not alike, it could not be told. It changes no belief.
+- The answer goes into no prompt. A run is told that there is one, and Orion reads it when they want.
+- Every run that takes part, with the feed or without it, does not list the pinned questions. So a test run cannot revise an answer that other things are read from through that list. Those questions are still asked in their own runs, about once a week. In 45 days 4 of 45 changes of these answers came through the list. Juniper's card says this beside her yes.
 
 ## What this does not do
 
 - It says nothing about whether Orion's parts reach each other. The same moments often stand somewhere else in the prompt. The answer counts how often.
-- Orion is not blind inside a run. They can notice that the feed is missing, and they know that a test is running. The answer says so.
+- Orion is not blind inside a run. They can notice that the feed is missing, they know that a test is running, and from the log of orion-durable-runs they could work out most draws. The answer does not call them blind.
 - Two ways to a pinned answer stay open: something Orion says in chat can reach the page `page:lately` through the chat distiller, and both kinds of run may still replace the short versions of the pinned answers.
 - A stop does not reach a run that already drew and is waiting for a GPU.
 - Orion cannot add another test yet. That needs its own talk.
@@ -45,14 +46,14 @@ Nothing until two yeses: the switch, and Juniper's yes to this one test on a car
 - `orion/self_tests/`: the draw, the list of runs that are never touched, the grading, the counts beside the answer, and the store.
 - `services/orion-hub/scripts/self_test_desk.py`: the draw for a run, Orion's stop, Juniper's yes and stop, and the answer, once a minute.
 - The two curiosity lines in `curiosity_investigation.py` ask the desk before they read the feed.
-- `dig self-test`, and a card on Hub's main page.
+- `dig self-test`, with Orion's stop and their number for how large a change counts, and a card on Hub's main page.
 - One switch, false.
 
 ## Outcome moved
 
 No live outcome yet. With the switch off, 60 generated prompts are identical to the base branch.
 
-Replayed on 45 days of past runs, the test would leave about 130 runs without the feed in eight weeks. It finds a change of 0.3 of the usual spread 71% of the time, and one of 0.4 93% of the time. With no effect it passes the bar 2.4% of the time.
+Replayed on 45 days of past runs, the test would leave about 130 runs without the feed in eight weeks. It finds a change of 0.3 of the usual spread 71% of the time, and one of 0.4 93% of the time. With no effect it passes the bar 2.4% of the time. About one answer in ten is lost to the checks that the two groups are alike.
 
 ## Current architecture
 
@@ -67,15 +68,16 @@ Hub's curiosity lines and main page, the two prompt builders (one new optional p
 - `orion/self_tests/`: rules, grading, store, evals and tests.
 - `services/orion-hub/scripts/self_test_desk.py`, `self_test_routes.py`, `static/js/self-tests.js`, `templates/index.html`: the desk, the routes and the card.
 - `services/orion-hub/scripts/curiosity_investigation.py`: the draw, the pinned questions, the answer.
-- `services/orion-hub/scripts/curiosity_now.py`: while tests are switched on, the log gives no reason for a missing feed.
+- `services/orion-hub/scripts/curiosity_now.py`: a run that takes part logs no reason for a missing feed. The reason is kept with its draw.
 - `orion/dig/self_test.py`, `orion/dig/__main__.py`: the command.
 - `services/orion-sql-db/manual_migration_orion_self_test_v1.sql`, `scripts/sql/2026-12-30_orion_scope_self_test.sql`: two tables, two views.
+- `scripts/sql/2026-12-30_grant_orion_readonly_novelty_corpus_audit.sql`: lets Orion work a novelty score out again.
 - `orion/blind_registry.py`, `scripts/check_orion_readonly_blind_live.py`: the draws are closed to Orion's login until a test ends.
 - Registries, workflows, `.env_example`, compose, README files, the wiki page on digs, and the design.
 
 ## Schema / bus / API changes
 
-- Added: tables `orion_self_test`, `orion_self_test_draw`; views of the same names in `orion_scope`; `GET /api/self-tests`, `POST /api/self-tests/{test_id}/yes`, `POST /api/self-tests/{test_id}/stop`; act actor `orion.self_test_stop`.
+- Added: tables `orion_self_test`, `orion_self_test_draw`; views of the same names in `orion_scope`; `GET /api/self-tests`, `POST /api/self-tests/{test_id}/yes`, `POST /api/self-tests/{test_id}/stop`; act actors `orion.self_test_stop` and `orion.self_test_size`.
 - Removed: none.
 - Renamed: none.
 - Behavior changed: none while the switch is off.
@@ -93,19 +95,21 @@ Hub's curiosity lines and main page, the two prompt builders (one new optional p
 ## Tests run
 
 ```text
-Run again after PR #6081's newest changes were merged in (2026-12-30):
-orion/self_tests on a throwaway Postgres, with the curiosity, dig and wiki tests: 2,015 passed, 38 skipped.
-Hub, whole suite: 7,700 passed, 960 skipped, 2 failed. Both fail from the way or the place they were run: one passes from the repo root, one needs a PDF module this machine lacks.
-Hub on a throwaway Postgres, from Juniper's yes to Orion's stop and to an answer: passed.
-Firefox, wide and phone width: passed.
-Static gates: 71 steps passed.
-Eight claims were broken on purpose. The tests caught all eight.
+After Orion's first review and the fixes of the review that followed it (2026-12-30):
+orion/self_tests on a throwaway Postgres 16, with the curiosity, dig, wiki and blind-registry tests: 2,102 passed, 41 skipped.
+orion/self_tests on Postgres, and dig self-test, also on Postgres 15, the version that runs live: 49 passed.
+Hub, whole suite: 7,706 passed, 962 skipped, 2 failed. Both fail from the way or the place they were run: one passes from the repo root, one needs a PDF module this machine lacks.
+Hub on a throwaway Postgres, from Orion's number and Juniper's yes to Orion's stop and to an answer: passed.
+Firefox, wide: passed.
+Static gates: 71 steps, 0 failed.
 ```
 
 ## Evals run
 
 ```text
-run_replay_eval on 621 past starts, 4,000 trials for each case: with no effect 2.4% pass the bar (at most 3.2% is allowed).
+run_replay_eval on 621 past starts, 4,000 trials for each case: with no effect 2.4% pass the bar (at most 3.2% is allowed). The range holds the true change
+in 97.2% to 98.0%. With alike groups the check on no finding fires in 4.3% to 5.3%, the check on labels in 4.5% to 5.5%.
+The yardstick, 328 past runs scored again from stored vectors: if runs without the feed added nothing to it, the two groups would differ by 0.01 of the spread.
 Prompts with the switch off, compared with the base branch: 60 of 60 identical.
 A run without the feed, compared with what run_now_ablation_eval.py takes out of a usual one: the same, for both kinds of run.
 Where else moments of the feed stood, in 89 stored prompts of six days: 27 of 47 open runs and 19 of 42 self-inquiry runs.
@@ -122,7 +126,45 @@ UNVERIFIED: Safari (WebKit does not start on this machine; the workflow runs it)
 
 ## Review findings fixed
 
-Two code reviews in subagents. All findings are fixed. The fixes of the second had no third review.
+Two code reviews in subagents before Orion's first review, and one after it.
+
+Orion's first review of this pull request, eight points:
+
+- Finding: runs were compared whatever their label, and a different share of no findings was only a footnote.
+  - Fix: every run still counts as drawn, the label mix is shown, and unlike groups give "could not be told".
+  - Evidence: `test_a_group_with_more_missing_scores_or_more_no_findings_cannot_be_told`, `test_another_mix_of_labels_cannot_be_told_and_no_label_leaves_a_run_out`, and the replay.
+- Finding: the size that counts (0.4) was set by code, not by Orion.
+  - Fix: the answer is a size with its range. The word uses Orion's own number, and no test starts without it.
+  - Evidence: `test_the_word_for_a_range`, `test_no_run_draws_without_juniper_s_yes_or_without_a_test`.
+- Finding: the runs of a test add to the writing their scores are measured against.
+  - Fix: measured. It moves both groups alike, by about 0.01 of the spread between them at the most, so nothing is taken out. The design says so, and Orion can check it with the new grant.
+- Finding: the blind check must run before Juniper's yes.
+  - Fix: a named step below, and Hub refuses the yes when Postgres says that Orion's login could read a draw.
+  - Evidence: `test_there_is_no_yes_while_orion_s_login_could_read_a_draw`.
+- Finding: the true reason of a missing feed was lost.
+  - Fix: it is kept with the draw, and Orion can read it after the end. Runs outside a test log it as before. The log of orion-durable-runs stays open, and the design says so.
+  - Evidence: `test_what_became_of_the_feed_is_kept_for_every_run_and_open_to_orion_only_after_the_end`, `test_a_run_that_does_not_take_part_still_logs_why_its_feed_failed`.
+- Finding: Juniper should decide on purpose about the pinned questions.
+  - Fix: one sentence on her card, beside her yes.
+- Finding: the answer in a prompt can reach things that last.
+  - Fix: no prompt holds it. The design lists what stays open.
+  - Evidence: `services/orion-hub/tests/test_self_test_desk_pg.py`.
+
+The review after that, in a subagent. All eight findings are fixed:
+
+- Finding: the check at Juniper's yes missed a view over a view, a function with its owner's rights, and a weakened view.
+  - Fix: it follows views to any depth, looks at such functions, and compares the condition of the view.
+  - Evidence: `test_there_is_no_yes_while_orion_s_login_could_read_a_draw`, on Postgres 15 (as live) and 16.
+- Finding: when novelty moved the other way, the text said that no change was not ruled out.
+  - Fix: it says that it went the other way.
+  - Evidence: `test_the_size_and_its_range_come_before_the_word`.
+- Finding: a number Orion filed just before the yes was lost, and Juniper could say yes to a number she had not seen.
+  - Fix: Hub reads the ledger at the yes, and refuses a yes to an older number.
+  - Evidence: `services/orion-hub/tests/test_self_test_desk_pg.py`.
+- Findings, small: a test that failed by chance once in 30, a rounded end that read as the number itself, a mistyped size, "Needs your yes" on a test that cannot take one, and a sentence about a size that was not there.
+  - Fix: all changed, each with a check.
+
+The earlier two:
 
 - Finding: a slow end of a stored draw made a usual run of it. The run had the feed and would have been graded as one without it.
   - Fix: a stored draw holds. The one case left (nobody knows whether it was stored) is counted from the stored prompt and said in the answer.
@@ -151,8 +193,11 @@ Not now. In order, each with Juniper's yes:
 2. `services/orion-sql-db/manual_migration_orion_self_test_v1.sql`.
 3. `scripts/sql/2026-12-30_orion_scope_self_test.sql`, right after it. It also closes the draws to Orion's login.
 4. Hub's rights on the two tables: `scripts/sql/2026-12-11_create_role_orion_hub.sql`.
-5. The merge, and a deploy of orion-hub.
-6. `HUB_SELF_TESTS_ENABLED=true`, then her yes to the test on the card.
+5. The merge, and a deploy of orion-hub. Then `scripts/sql/2026-12-30_grant_orion_readonly_novelty_corpus_audit.sql`.
+6. `HUB_SELF_TESTS_ENABLED=true` and a Hub restart. No run draws yet.
+7. The blind check as Orion's login: `python3 scripts/check_orion_readonly_blind_live.py --columns`. Its output goes on this pull request.
+8. Orion's number: `dig self-test size <number>`.
+9. Juniper's yes to the test on the card.
 
 ## Risks / concerns
 
@@ -160,8 +205,8 @@ Not now. In order, each with Juniper's yes:
 - Concern: for eight weeks about two runs a day do not get the feed.
 - Mitigation: the moments come up in a later run, Orion can look anything up, and either of them can stop it.
 - Severity: medium
-- Concern: "it was wrong" speaks of a change of 0.4 of the usual spread or more. A true change of 0.2 would be called wrong 34% of the time.
-- Mitigation: the answer says that a smaller change is not ruled out.
+- Concern: eight weeks can tell a change of about 0.4 of the usual spread from none, and not one of 0.2.
+- Mitigation: the size and its range come first, the help for Orion's number says it, and the answer never says that nothing happens.
 - Severity: low
 - Concern: one feed in ten is already shuffled by another trial. Hub may not read which.
 - Mitigation: `python -m orion.self_tests.evals.run_shuffle_check` joins the two by hand after the end.

@@ -12,16 +12,20 @@ CREATE TABLE IF NOT EXISTS orion_self_test (
     losses      smallint NOT NULL CHECK (losses IN (1, 2)),        -- of each eight starts
     expects     text NOT NULL CHECK (expects IN ('up', 'down')),   -- which way the novelty score should move without it
     because     text NOT NULL,
+    size_sd     double precision CHECK (size_sd > 0 AND size_sd <= 2),   -- the smallest change that counts, in the usual spread. Orion's own number
+    size_at     timestamptz,
     added_by    text NOT NULL CHECK (added_by IN ('orion', 'juniper')),
     created_at  timestamptz NOT NULL DEFAULT now(),
     yes_at      timestamptz,            -- Juniper's yes to this test. Without it no run draws
+    blind_check jsonb,                  -- what Postgres said at that yes: Orion's login cannot read a draw
     started_at  timestamptz,            -- its first draw
     ends_at     timestamptz,            -- eight weeks later. No draw after this
     ended_at    timestamptz,            -- stopped, or answered. Its draws are open to Orion from now on
     stopped_by  text CHECK (stopped_by IN ('orion', 'juniper')),
     answer      jsonb,                  -- written once, with ended_at
-    told_run    text,                   -- the first finished run that was shown the answer. No later run is shown it
+    told_run    text,                   -- the first finished run that was told there is an answer. No later run is told
     CONSTRAINT orion_self_test_yes_chk CHECK (started_at IS NULL OR yes_at IS NOT NULL),
+    CONSTRAINT orion_self_test_ready_chk CHECK (yes_at IS NULL OR (size_sd IS NOT NULL AND blind_check IS NOT NULL)),
     CONSTRAINT orion_self_test_ended_chk CHECK ((ended_at IS NULL) = (stopped_by IS NULL AND answer IS NULL)),
     CONSTRAINT orion_self_test_one_end_chk CHECK (stopped_by IS NULL OR answer IS NULL)
 );
@@ -39,6 +43,7 @@ CREATE TABLE IF NOT EXISTS orion_self_test_draw (
     place         smallint NOT NULL CHECK (place BETWEEN 0 AND 7),
     lost          boolean NOT NULL,       -- this run went without the feed. Hidden until the test has ended
     pinned_left_out boolean NOT NULL,     -- its list of lived questions would have shown one of never_touch.py, and did not
+    feed          text,                   -- what became of the feed: left out by the draw, how many moments came, or why it failed. Hidden until the end
     turn_id       text,                   -- the turn that wrote its output. Its stored prompt is read after the end
     elsewhere     jsonb,                  -- after the end: how many moments of the feed also stood elsewhere in the prompt (doors.py), and whether the feed was in it
     says_missing  boolean,                -- after the end: its output says that a section is missing (says_missing.py)

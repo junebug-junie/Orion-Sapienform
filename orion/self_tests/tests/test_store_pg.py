@@ -6,6 +6,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import random
 import uuid
 from collections import Counter
 from dataclasses import replace
@@ -16,6 +17,7 @@ import pytest
 
 from orion.curiosity.now_section import HEADER as FEED_HEADER
 from orion.self_tests import store
+from orion.self_tests.draw import next_loss
 from orion.self_tests.evals.run_shuffle_check import check as shuffle_check
 from orion.self_tests.never_touch import RunFacts
 
@@ -69,7 +71,7 @@ def run(body):
 
 async def open_test(pool, test_id="t", losses=2, expects="down"):
     await store.add_test(pool, test_id=test_id, expects=expects, because="ideas come from it", added_by="orion", losses=losses)
-    assert await store.say_yes(pool, test_id)
+    assert await store.set_size(pool, test_id, 0.4) and await store.say_yes(pool, test_id, 0.4) == []
 
 
 async def nobody(conn, start, end):
@@ -103,7 +105,15 @@ def test_no_run_draws_without_juniper_s_yes_or_without_a_test():
         await store.add_test(pool, test_id="t", expects="down", because="b", added_by="orion")
         assert [await draw(pool, f"r{i}", PLAIN, now=T0) for i in range(8)] == [False] * 8
         assert await pool.fetchval("SELECT count(*) FROM orion_self_test_draw") == 0
-        assert await store.say_yes(pool, "t") is True and await store.say_yes(pool, "t") is False and await store.say_yes(pool, "x") is False
+        # Without Orion's number for what counts there is no yes, and none can be written past the code.
+        assert await store.say_yes(pool, "t", None) == ["Orion has not said yet how large a change counts."]
+        with pytest.raises(Exception, match="orion_self_test_ready_chk"):
+            await pool.execute("UPDATE orion_self_test SET yes_at = now()")
+        assert await store.set_size(pool, "t", 0.3) and await store.set_size(pool, "t", 0.35) and not await store.set_size(pool, "t", 0.35)
+        assert "is now 0.35. Look" in (await store.say_yes(pool, "t", 0.3))[0] and "is now 0.35" in (await store.say_yes(pool, "t", None))[0]     # not what she saw
+        assert await store.say_yes(pool, "t", 0.35) == [] and "no such test" in (await store.say_yes(pool, "t", 0.35))[0] and "no such test" in (await store.say_yes(pool, "x", 1))[0]
+        assert not await store.set_size(pool, "t", 0.8) and await pool.fetchval("SELECT size_sd FROM orion_self_test") == 0.35     # fixed by the yes
+        assert json.loads(await pool.fetchval("SELECT blind_check FROM orion_self_test"))["ok"] is True
         assert sum([await draw(pool, f"r{i}", PLAIN, now=T0) for i in range(8)]) == 2
     run(body)
 
@@ -228,16 +238,17 @@ def test_the_answer_comes_without_the_prompts_and_is_told_to_one_run():
         await store.add_first_test(pool)
         await store.add_first_test(pool)
         assert await draw(pool, "r0", PLAIN, now=T0) is False and await pool.fetchval("SELECT count(*) FROM orion_self_test_draw") == 0
-        assert await store.say_yes(pool, "feed-1") and not await store.say_yes(pool, "feed-1")
+        await store.set_size(pool, "feed-1", 0.4)
+        assert await store.say_yes(pool, "feed-1", 0.4) == []
         await draw(pool, "r0", PLAIN, now=T0)
-        assert await store.tell_answer(pool) == ("", [])
+        assert await store.tell_answer(pool) == ""
         await pool.execute("DROP TABLE cockpit_turn_sighting")
         answer = await store.answer_test(pool, "feed-1", nobody, now=T0 + timedelta(weeks=9))
         assert answer["verdict"] == "could_not_tell" and answer["beside"]["usual"]["prompts_read"] == 0
-        assert await store.tell_answer(pool) == ("feed-1", answer["words"]) == await store.tell_answer(pool)     # building a prompt uses nothing up
+        assert await store.tell_answer(pool) == "feed-1" == await store.tell_answer(pool)     # building a prompt uses nothing up
         await store.note_told(pool, "feed-1", "n1")
         await store.note_told(pool, "feed-1", "n2")
-        assert await store.tell_answer(pool) == ("", []) and await pool.fetchval("SELECT told_run FROM orion_self_test") == "n1"
+        assert await store.tell_answer(pool) == "" and await pool.fetchval("SELECT told_run FROM orion_self_test") == "n1"
         await store.add_first_test(pool)      # it does not come back
         assert await pool.fetchval("SELECT count(*) FROM orion_self_test") == 1
     run(body)
@@ -264,8 +275,68 @@ def test_orion_cannot_read_a_draw_until_its_test_has_ended_and_the_live_check_ag
         await draw(pool, "late", PLAIN, now=T0)
         assert len(await as_orion(pool, VIEW)) == 8 and await pool.fetchval(self_test_sql(table, view)) == "0|8|8"
         await pool.execute(f"CREATE OR REPLACE VIEW {view} AS SELECT run_id, test_id, nth, drawn_at, kind, block, place, lost, "
-                           f"pinned_left_out, elsewhere, says_missing FROM {table}")
+                           f"pinned_left_out, elsewhere, says_missing, feed FROM {table}")
         assert await pool.fetchval(self_test_sql(table, view)) == "1|9|8"
+    run(body)
+
+
+WEAKER = ("CREATE OR REPLACE VIEW orion_scope.orion_self_test_draw AS SELECT d.run_id, d.test_id, d.nth, d.drawn_at, d.kind, d.block, d.place, d.lost, "
+          "d.pinned_left_out, d.elsewhere, d.says_missing, d.feed FROM orion_self_test_draw d JOIN orion_self_test t ON t.test_id = d.test_id AND ({})")
+
+
+def test_a_view_over_our_own_view_is_no_leak():
+    async def body(pool):
+        await pool.execute("CREATE VIEW fine AS SELECT * FROM orion_scope.orion_self_test_draw; GRANT SELECT ON fine TO orion_readonly")
+        assert (await store.blind_check(pool))["ok"] is True
+    run(body)
+
+
+@pytest.mark.parametrize("change", [
+    "GRANT SELECT ON orion_self_test_draw TO orion_readonly", "GRANT SELECT (feed) ON orion_self_test_draw TO orion_readonly", "GRANT SELECT ON orion_self_test_draw TO PUBLIC",
+    "CREATE VIEW leak AS SELECT run_id, lost FROM orion_self_test_draw; GRANT SELECT ON leak TO orion_readonly",
+    "CREATE VIEW v1 AS SELECT run_id, lost FROM orion_self_test_draw; CREATE VIEW v2 AS SELECT * FROM v1; GRANT SELECT ON v2 TO orion_readonly",
+    "CREATE FUNCTION leak() RETURNS SETOF boolean LANGUAGE sql SECURITY DEFINER AS 'SELECT lost FROM orion_self_test_draw'",
+    "CREATE FUNCTION leak() RETURNS SETOF boolean LANGUAGE sql SECURITY DEFINER BEGIN ATOMIC SELECT lost FROM orion_self_test_draw; END",
+    WEAKER.format("t.ended_at IS NOT NULL OR t.yes_at IS NULL"), WEAKER.format("t.ended_at IS NOT NULL OR true"),
+    "DROP VIEW orion_scope.orion_self_test_draw",
+    "CREATE OR REPLACE VIEW orion_scope.orion_self_test_draw AS SELECT run_id, test_id, nth, drawn_at, kind, block, place, lost, pinned_left_out, elsewhere, says_missing, feed "
+    "FROM orion_self_test_draw"])
+def test_there_is_no_yes_while_orion_s_login_could_read_a_draw(change):
+    async def body(pool):
+        await store.add_test(pool, test_id="t", expects="down", because="b", added_by="orion")
+        await store.set_size(pool, "t", 0.4)
+        assert (await store.blind_check(pool))["ok"] is True
+        await pool.execute(change)
+        assert "could read which run drew what" in (await store.say_yes(pool, "t", 0.4))[0]
+        assert await pool.fetchval("SELECT count(yes_at) FROM orion_self_test") == 0
+    run(body)
+
+
+def test_orion_can_work_a_novelty_score_out_again_with_the_audit_grant():
+    async def body(pool):
+        await pool.execute("INSERT INTO curiosity_novelty_corpus (ref, text_sha256, kind, run_id, embed_model, embedding) VALUES ('w', 'x', 'finding', 'r', 'm', '{1,0}')")
+        for f in (REPO / "scripts/sql/2026-12-30_grant_orion_readonly_novelty_corpus_audit.sql",) * 2:
+            await pool.execute(f.read_text())
+        (row,) = await as_orion(pool, "SELECT * FROM curiosity_novelty_corpus")
+        assert list(row["embedding"]) == [1.0, 0.0] and row["run_id"] == "r"
+        assert (await store.blind_check(pool))["ok"] is True
+    run(body)
+
+
+def test_what_became_of_the_feed_is_kept_for_every_run_and_open_to_orion_only_after_the_end():
+    async def body(pool):
+        await open_test(pool)
+        for i in range(8):
+            lost = await draw(pool, f"r{i}", PLAIN, now=T0)
+            before = await pool.fetchval("SELECT xmin::text FROM orion_self_test_draw WHERE run_id = $1", f"r{i}")
+            await store.note_feed(pool, f"r{i}", "left out by the draw" if lost else "failed: made up" if i > 5 else "came with 3 moments")
+            assert await pool.fetchval("SELECT xmin::text FROM orion_self_test_draw WHERE run_id = $1", f"r{i}") != before
+        sql = "SELECT feed FROM orion_scope.orion_self_test_draw ORDER BY nth"
+        assert await as_orion(pool, sql) == []
+        with pytest.raises(Exception, match="permission denied"):
+            await as_orion(pool, "SELECT feed FROM public.orion_self_test_draw")
+        await store.stop_test(pool, "t", by="orion")
+        assert Counter(r["feed"].split(" ")[0] for r in await as_orion(pool, sql))["left"] == 2
     run(body)
 
 
@@ -420,7 +491,9 @@ def test_a_hunch_nobody_can_test_is_refused(bad):
     run(body)
 
 
-def test_the_whole_life_of_a_test_ends_in_the_right_answer_once():
+def test_the_whole_life_of_a_test_ends_in_the_right_answer_once(monkeypatch):
+    fixed = random.Random(7)        # by chance one true draw in 30 has unlike groups, and then the answer is another
+    monkeypatch.setattr(store, "next_loss", lambda so_far, losses: next_loss(so_far, losses, fixed))
     async def body(pool):
         await open_test(pool)
         asked = []
@@ -434,13 +507,13 @@ def test_the_whole_life_of_a_test_ends_in_the_right_answer_once():
             at = T0 + timedelta(hours=4 * i)
             lost.append(await draw(pool, f"r{i}", PLAIN if i % 3 else SELF, now=at))
             if i % 40:      # a run without a score is counted
-                await pool.execute("INSERT INTO curiosity_finding_register (run_id, line, novelty, nearest_ref) VALUES ($1, 'x', $2, $3)",
+                await pool.execute("INSERT INTO curiosity_finding_register (run_id, line, novelty, nearest_ref, register) VALUES ($1, 'x', $2, $3, 'operational')",
                                    f"r{i}", 0.4 + 0.01 * (i * 7 % 10) - (0.06 if lost[-1] else 0), f"w{i % 2}")
-        # Only a letter has its own date. A finding has the date of the run that wrote it. w0 is long before every run here.
-        for ref, kind, run_id, at in (("w0", "letter", None, T0 - timedelta(days=90)), ("w1", "finding", "writer", None)):
-            await pool.execute("INSERT INTO curiosity_novelty_corpus (ref, text_sha256, kind, run_id, written_at, embed_model, embedding) "
-                               "VALUES ($1, 'x', $2, $3, $4, 'm', '{1}')", ref, kind, run_id, at)
-        await pool.execute("INSERT INTO curiosity_finding_register (run_id, line, created_at) VALUES ('writer', 'x', $1)", T0 + timedelta(hours=4 * 318))
+        # Only a letter has its own date. A finding has the date it was first stored. w0 is long before every run here.
+        for ref, kind, run_id, at, stored in (("w0", "letter", None, T0 - timedelta(days=90), T0 + timedelta(hours=4 * 318)),
+                                              ("w1", "finding", "writer", None, T0 + timedelta(hours=4 * 318))):
+            await pool.execute("INSERT INTO curiosity_novelty_corpus (ref, text_sha256, kind, run_id, written_at, embed_model, embedding, created_at) "
+                               "VALUES ($1, 'x', $2, $3, $4, 'm', '{1}', $5)", ref, kind, run_id, at, stored)
         first = next(i for i in range(320) if lost[i])
         await pool.execute("INSERT INTO self_answer_check (check_id, run_id, question_id, slot, written_at, claim, query, expected_op, expected_a) "
                            "VALUES ('c', $1, 'q', 0, now(), 'c', 'SELECT 1', '==', 1)", f"r{first}")
@@ -452,7 +525,8 @@ def test_the_whole_life_of_a_test_ends_in_the_right_answer_once():
         assert await store.answer_test(pool, "t", nobody, now=end) is None         # the last scores may still be on their way
         done = end + timedelta(days=1)
         answer = await store.answer_test(pool, "t", reached, now=done)
-        assert asked == [(T0, done)] and answer["verdict"] == "held_up"
+        assert asked == [(T0, done)] and answer["verdict"] == "held_up" and answer["size"] == 0.4
+        assert sum(answer["labels"]["counts"]["operational"]) == answer["lost_scored"] + answer["usual_scored"]      # the labels are read
         assert answer["missing"]["usual_without_score"] + answer["missing"]["lost_without_score"] <= 8 and answer["lost_scored"] >= 72
         a, b = answer["beside"]["without"], answer["beside"]["usual"]
         after = {i for i in range(1, 320) if lost[i - 1] and not lost[i]}

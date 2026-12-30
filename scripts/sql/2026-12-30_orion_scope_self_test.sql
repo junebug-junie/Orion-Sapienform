@@ -14,7 +14,7 @@ SET LOCAL lock_timeout = '10s';
 CREATE SCHEMA IF NOT EXISTS orion_scope;
 CREATE OR REPLACE VIEW orion_scope.orion_self_test AS
   SELECT t.test_id, t.left_out, t.losses, t.expects, t.because, t.added_by, t.created_at, t.yes_at, t.started_at, t.ends_at, t.ended_at,
-         t.stopped_by, t.answer, t.told_run
+         t.stopped_by, t.answer, t.told_run, t.size_sd, t.size_at, t.blind_check
     FROM public.orion_self_test t;
 COMMENT ON VIEW orion_scope.orion_self_test IS 'Tests on your own mind: what some runs go without, how many of each eight, which way you expect novelty to move, and the answer once a test has ended. Which run drew what is hidden until then. The runs no test may touch are listed in orion/self_tests/never_touch.py.';
 -- A reader's own filter must not run on rows this view hides: an error, or the row counts of EXPLAIN ANALYZE, would tell a draw.
@@ -22,7 +22,7 @@ COMMENT ON VIEW orion_scope.orion_self_test IS 'Tests on your own mind: what som
 CREATE OR REPLACE VIEW orion_scope.orion_self_test_draw WITH (security_barrier) AS
   SELECT s.* FROM (
     SELECT d.run_id, d.test_id, d.nth, d.drawn_at, d.kind, d.block, d.place, d.lost, d.pinned_left_out, d.elsewhere,
-           d.says_missing
+           d.says_missing, d.feed
       FROM public.orion_self_test_draw d
       JOIN public.orion_self_test t ON t.test_id = d.test_id AND t.ended_at IS NOT NULL
     OFFSET 0) s;

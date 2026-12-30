@@ -71,9 +71,9 @@ class CuriosityNow:
         self.root = str(durable_runs_url or "").strip().rstrip("/")
         self._pool_provider = pool_provider
         self.timeout_sec = float(timeout_sec)
-        # A test on Orion's own mind can be on (scripts/self_test_desk.py). Then a run without the feed logs one and the same line, whatever the
-        # reason: Orion can read the logs, and that a draw did it is hidden until the test has ended.
-        self.hide_why = False
+        # Runs that take part in a test on Orion's own mind (scripts/self_test_desk.py), and why each went without the feed. Such a run logs one and
+        # the same line, whatever the reason: Orion can read the logs, and that a draw did it is hidden until the test has ended.
+        self._kept: dict[str, str] = {}
         self._client_factory = client_factory or (lambda: httpx.AsyncClient(timeout=self.timeout_sec))
         # run_id -> (shown_id, shown event ids) for turns in this process (the decision row is the durable copy).
         self._shown: dict[str, tuple[str, list[str]]] = {}
@@ -118,16 +118,23 @@ class CuriosityNow:
                 ids = []
         return str(row["shown_id"]), [str(i) for i in ids] if isinstance(ids, list) else []
 
-    def hide_reasons(self) -> None:
-        """A test can be on: from now on this process also does not log the request itself, whose line holds the run id."""
-        self.hide_why = True
+    def hide_requests(self) -> None:
+        """A test can be on: from now on this process does not log the feed request itself, whose line holds the run id."""
         requests = logging.getLogger("httpx")
         if _not_a_feed_request not in requests.filters:
             requests.addFilter(_not_a_feed_request)
 
+    def keep_reason(self, run_id: str) -> None:
+        """This run takes part in a test, so its log line gives no reason. ``take_reason`` has it, for the row of the draw."""
+        self._kept[run_id] = ""
+
+    def take_reason(self, run_id: str) -> str:
+        return self._kept.pop(run_id, "")
+
     def log_not_shown(self, run_id: str, why: str) -> None:
-        """This run goes without the feed. ``why`` is written only while no test can be on."""
-        if self.hide_why:
+        """This run goes without the feed. A run in a test logs no reason."""
+        if run_id in self._kept:
+            self._kept[run_id] = why
             logger.info("curiosity_now_not_shown run=%s", run_id)
         else:
             logger.info("curiosity_now_unavailable run=%s %s", run_id, why)

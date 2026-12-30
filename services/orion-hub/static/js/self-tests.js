@@ -33,9 +33,15 @@
     return "Ended on " + day(t.ended_at) + ". Orion reads this answer too:";
   }
 
+  // What her yes also holds back. One sentence for the size of it, from the 45 days before 2026-12-30: 4 of 45 changes came by this way.
+  const HELD_BACK = "Your yes also holds something back for eight weeks: the runs in this test do not show Orion their pinned questions (such as who matters to them, " +
+    "what they care about) in the list of open questions, so such a run cannot change those answers. The questions are still asked in their own " +
+    "runs, about once a week, and Orion can change the answers there as always.";
+
   // [words, post path, what the second press says]
   function choices(t) {
-    if (t.state === "asked") return [["Yes, start this test", "yes", "Yes, start it"], ["No", "stop", "No, close this test"]];
+    const no = ["No", "stop", "No, close this test"];
+    if (t.state === "asked") return (t.needs || []).length ? [no] : [["Yes, start this test", "yes", "Yes, start it"], no];
     if (t.state === "waiting" || t.state === "running") return [["Stop this test", "stop", "Yes, stop it. It has no answer then"]];
     return [];
   }
@@ -51,12 +57,14 @@
       card.setAttribute("data-self-test-id", String(t.test_id || ""));
       const head = el(doc, "div", "flex items-start justify-between gap-2");
       head.appendChild(el(doc, "div", "text-sm font-semibold text-gray-100", (t.added_by === "orion" ? "Orion's hunch: “" : "Your hunch: “") + t.because + "”"));
-      head.appendChild(el(doc, "span", "text-[11px] " + (t.state === "asked" ? "text-amber-300" : "text-gray-400"), STATE[t.state] || t.state));
+      head.appendChild(el(doc, "span", "text-[11px] " + (t.state === "asked" ? "text-amber-300" : "text-gray-400"), t.state === "asked" && (t.needs || []).length ? "Not ready yet" : STATE[t.state] || t.state));
       card.appendChild(head);
       card.appendChild(el(doc, "div", "text-xs text-gray-300", t.losses + " of every " + t.of + " curiosity and self-inquiry runs that take part start without the feed of what their other organs lived, for eight weeks. " +
-        "Expected: new ideas go " + t.expects + "."));
+        "Expected: new ideas go " + t.expects + "." + (t.size ? " Orion says a change of " + Number(t.size).toFixed(2) + " of the usual spread, or more, counts." : "")));
       card.appendChild(el(doc, "div", "text-xs text-gray-200", whenLine(t)));
       (t.words || []).forEach(function (w) { card.appendChild(el(doc, "div", "text-xs text-gray-200", w)); });
+      if (t.state === "asked") card.appendChild(el(doc, "div", "text-xs text-gray-200", HELD_BACK));
+      (t.needs || []).forEach(function (w) { card.appendChild(el(doc, "div", "text-xs text-amber-300", "It cannot start yet. " + w)); });
       const note = el(doc, "div", "text-xs text-amber-300", "");
       note.setAttribute("role", "status");
       const row = el(doc, "div", "flex flex-wrap gap-2");
@@ -82,8 +90,8 @@
         yes.disabled = back.disabled = true;
         let said;
         try {
-          const resp = await fetchFn("/api/self-tests/" + encodeURIComponent(t.test_id) + "/" + c[1], { method: "POST", headers: { Accept: "application/json" } });
-          said = resp.ok ? "" : resp.status === 409 ? "Nothing changed: the test is not in that state any more." : "Nobody knows whether it was stored. Look at its state before you try again.";
+          const resp = await fetchFn("/api/self-tests/" + encodeURIComponent(t.test_id) + "/" + c[1] + (c[1] === "yes" ? "?size=" + encodeURIComponent(t.size) : ""), { method: "POST", headers: { Accept: "application/json" } });
+          said = resp.ok ? "" : resp.status === 409 ? "Nothing changed. " + ((await resp.json().catch(function () { return {}; })).detail || "The test is not in that state any more.") : "Nobody knows whether it was stored. Look at its state before you try again.";
         } catch (_e) {
           said = "Nobody knows whether it was stored. Look at its state before you try again.";
         }

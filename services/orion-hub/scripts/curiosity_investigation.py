@@ -1507,7 +1507,7 @@ class CuriosityInvestigation:
         self._shown_desk = shown_desk
         self._self_test_desk = self_test_desk
         if self_test_desk is not None:
-            self._now_reader.hide_reasons()
+            self._now_reader.hide_requests()
         self.orion_day_corrections_enabled = bool(orion_day_corrections_enabled)
         self.focus_enabled = bool(focus_enabled)
         self.ask_juniper_enabled = bool(ask_juniper_enabled)
@@ -2056,7 +2056,7 @@ class CuriosityInvestigation:
         return await self._self_test_desk.draw(run_id, facts, pinned=pinned)
 
     async def _read_self_test_answer(self, run_id: str, facts: Optional[RunFacts]) -> list[str]:
-        """The answer to a test that has ended, until one run finished with it. [] in a run that no test may touch."""
+        """That a test has ended and how to read its answer, until one run finished with it. [] in a run that no test may touch."""
         if facts is None or never_touch_reason(facts):
             return []
         return await self._self_test_desk.tell(run_id)
@@ -2118,12 +2118,24 @@ class CuriosityInvestigation:
             return shown
         return shown.fell_back("now")
 
-    async def _read_feed(self, run_id: str, shown: Optional[RunShown], *, lost: bool):
-        """Orion's now for this run's kickoff. ``lost``: a test on Orion's own mind left it out. Then it is not asked for, so its moments stay unread."""
-        if not lost:
+    async def _read_feed(self, run_id: str, shown: Optional[RunShown], drawn: Draw):
+        """Orion's now for this run's kickoff. When a test on Orion's own mind left it out, it is not asked for, so its moments stay unread.
+        What became of the feed of a run in the test is kept with its draw: the log does not say it."""
+        reader = self._now_reader
+        if not drawn.takes_part:
             return await self._read_now(run_id, shown)
-        self._now_reader.log_not_shown(run_id, "")
-        return None
+        reader.keep_reason(run_id)
+        try:
+            if drawn.lost:
+                reader.log_not_shown(run_id, "")
+                self._self_test_desk.note_feed(run_id, "left out by the draw")
+                return None
+            now_read = await self._read_now(run_id, shown)
+            self._self_test_desk.note_feed(run_id, f"failed: {reader.take_reason(run_id) or 'no reason known'}" if now_read is None
+                                           else f"came with {len(now_read.items)} moments")
+            return now_read
+        finally:
+            reader.take_reason(run_id)
 
     async def _read_now(self, run_id: str, shown: Optional[RunShown] = None):
         """Orion's now for this run's kickoff, or None. Never raises, bounded by the reader's timeout.
@@ -3783,7 +3795,7 @@ class CuriosityInvestigation:
             open_lived_questions = [q for q in lived_ranked if q.question_id not in NEVER_TOUCHED][:LIVED_OPEN_QUESTIONS_CAP]
         today_fact, personality_cue, now_read = await asyncio.gather(
             self._read_today_fact(view_shown, now), self._read_personality_cue(now),
-            self._read_feed(run_id, shown, lost=self_test.lost),
+            self._read_feed(run_id, shown, self_test),
         )
         shown = self._shown_after_now(shown, now_read)
         prompt = build_kickoff_prompt(
@@ -5828,7 +5840,7 @@ class CuriosityInvestigation:
             from_juniper="juniper" in (picked.minted_by, picked.words_by), carried_over=False,
         )
         self_test = await self._draw_self_test(run_id, self_test_facts)
-        now_task = asyncio.create_task(self._read_feed(run_id, shown, lost=self_test.lost))
+        now_task = asyncio.create_task(self._read_feed(run_id, shown, self_test))
 
         logger.info(
             "curiosity_self_inquiry_starting run=%s definitions=%s self_priors=%s/%s "

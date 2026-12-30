@@ -35,24 +35,41 @@ def launch_args(pid: int) -> tuple[str, ...]:
 
 
 def last_touches(path: Path | None = None,
-                 launched: dict[str, tuple[str, ...]] | None = None) -> dict[str, dict[str, Any]]:
+                 launched: dict[str, tuple[str, ...]] | None = None,
+                 counts: dict[str, int] | None = None) -> dict[str, dict[str, Any]]:
     """session id -> {at, text} of the last prompt a person submitted there. launched holds each
-    running session's own command line, whose prompt nobody typed. A missing or unreadable
-    ledger raises OSError: an empty answer would call every terminal an orphan."""
+    running session's own command line, whose prompt nobody typed. counts gets the lines read,
+    unreadable, and skipped as machine text or as a launch prompt. A missing ledger raises OSError,
+    and one with no readable line raises ValueError: an empty answer would call every terminal an
+    orphan."""
     out: dict[str, dict[str, Any]] = {}
+    n = {"lines": 0, "unreadable": 0, "machine": 0, "launch": 0}
     with open(path or HISTORY, encoding="utf-8", errors="replace") as fh:
         for line in fh:
+            n["lines"] += 1
             try:
                 row = json.loads(line)
                 sid, at, text = row["sessionId"], float(row["timestamp"]) / 1000, row["display"]
+                if not isinstance(sid, str) or not isinstance(text, str):
+                    raise TypeError("not a prompt line")
             except (ValueError, KeyError, TypeError):
-                continue  # a line being written right now, or not a prompt
-            if not isinstance(sid, str) or not isinstance(text, str) or not text.strip() or machine_typed(text):
+                n["unreadable"] += 1  # a line being written right now, or a format this does not know
+                continue
+            if not text.strip():
+                continue
+            if machine_typed(text):
+                n["machine"] += 1
                 continue
             if text in (launched or {}).get(sid, ()):
+                n["launch"] += 1
                 continue
             if sid not in out or at >= out[sid]["at"]:
                 out[sid] = {"at": at, "text": " ".join(text.split())}
+    if n["lines"] == n["unreadable"]:
+        raise ValueError(f"no line of {path or HISTORY} could be read as a prompt ({n['lines']} lines). "
+                         "Claude Code may have changed its format, so no terminal can be judged.")
+    if counts is not None:
+        counts.update(n)
     return out
 
 
@@ -82,13 +99,17 @@ def _own_file_ids(sessions_dir: Path, pid: int) -> list[str]:
 def pane_ids(pid: int, name: str, args: tuple[str, ...], agent: dict[str, Any] | None, known: list[str],
              ended_dir: Path, sessions_dir: Path) -> tuple[list[str], bool]:
     """Every session id tied to this terminal, and whether Claude in it has ended. A short id
-    is widened to the full ones that start with it."""
+    is widened to the full one that starts with it. When several do, no id is given: which session
+    this is cannot be told, and a guess could give it another terminal's touch."""
     saved, ended = _saved(ended_dir, name)
     attached = [b for a, b in zip(args, args[1:]) if a == "attach"]
     raw = attached + ([agent["session_id"]] if agent else []) + _own_file_ids(sessions_dir, pid) + saved
     ids: list[str] = []
     for i in raw:
-        ids += [i] if len(i) >= 36 else [k for k in known if len(i) >= 8 and k.startswith(i)] or [i]
+        full = [k for k in known if len(k) >= 36 and k.startswith(i)] if 8 <= len(i) < 36 else []
+        if len(full) > 1:
+            return [], ended and agent is None
+        ids += full or [i]
     return list(dict.fromkeys(ids)), ended and agent is None
 
 
@@ -150,11 +171,19 @@ def _line(r: dict[str, Any], now: float) -> str:
 
 
 def render(groups: dict[str, list[dict[str, Any]]], days: float, now: float, *, orphans: bool = False,
-           live_error: str | None = None) -> str:
+           live_error: str | None = None, failed: dict[str, str] | None = None,
+           ledger: dict[str, int] | None = None) -> str:
     n, d = {k: len(v) for k, v in groups.items()}, f"{days:g}"
     out = []
     if live_error:
         out.append(f"Claude's list of running sessions could not be read ({live_error}), so states are missing.")
+    if failed:
+        out.append(f"{len(failed)} terminals did not answer and are in no list or count below: "
+                   + ", ".join(f"cc {k} ({_clip(v, 60)})" for k, v in sorted(failed.items())))
+    ledger = ledger or {}
+    if ledger.get("unreadable", 0) > 1:  # one can be a line being written right now
+        out.append(f"{ledger['unreadable']} of {ledger['lines']} ledger lines could not be read, so a terminal can "
+                   "look untouched when it is not. Claude Code may have changed its format.")
     if not orphans:
         out.append(f"{n['recent']} open terminals you typed in during the last {d} days, newest first:")
         out += [_line(r, now) for r in groups["recent"]]
@@ -170,13 +199,19 @@ def render(groups: dict[str, list[dict[str, Any]]], days: float, now: float, *, 
         out.append(f"{n['unsure']} open terminals that could not be matched to a session. You may have typed in "
                    "these, so look before you close one:")
         out += [_line(r, now) for r in groups["unsure"]]
+        if ledger:
+            out.append(f"Not counted as your typing, in all sessions: {ledger['machine']} prompts that start like the "
+                       f"control plane's, {ledger['launch']} given on the command line of an open terminal.")
     return "\n".join(out)
 
 
 def report(state: Path, days: float = DEFAULT_DAYS, *, orphans: bool = False, as_json: bool = False,
            history: Path | None = None, run=live_mod._run, socket_dir: Path | None = None,
            sessions_dir: Path | None = None, args_of=launch_args, now: float | None = None) -> str:
-    live, panes = live_mod.live_sessions(run, socket_dir), live_mod.tmux_panes(run, socket_dir)
+    failed: dict[str, str] = {}
+    ledger: dict[str, int] = {}
+    panes = live_mod.tmux_panes(run, socket_dir, failed)
+    live = live_mod.live_sessions(run, socket_dir, panes)
     by_pid = {s["pid"]: s for s in live["sessions"] if s.get("pid") is not None}
     known = list(dict.fromkeys([*last_touches(history), *(s["session_id"] for s in live["sessions"])]))
     ids_of, launched = {}, {}
@@ -186,9 +221,11 @@ def report(state: Path, days: float = DEFAULT_DAYS, *, orphans: bool = False, as
                                sessions_dir or SESSIONS_DIR)
         for i in ids_of[pid][0]:
             launched[i] = launched.get(i, ()) + args
-    rows = terminals(last_touches(history, launched), live, panes, ids_of)
+    rows = terminals(last_touches(history, launched, ledger), live, panes, ids_of)
     now = time.time() if now is None else now
     groups = split(rows, days, now)
     if as_json:
-        return json.dumps({"days": days, "live_error": live.get("error"), **groups}, indent=2)
-    return render(groups, days, now, orphans=orphans, live_error=live.get("error"))
+        return json.dumps({"days": days, "live_error": live.get("error"), "not_answering": failed,
+                           "ledger": ledger, **groups}, indent=2)
+    return render(groups, days, now, orphans=orphans, live_error=live.get("error"), failed=failed,
+                  ledger=ledger)

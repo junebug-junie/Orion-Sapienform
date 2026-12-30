@@ -145,6 +145,63 @@ def test_a_half_written_line_is_skipped_but_a_missing_ledger_is_an_error(tmp_pat
         touched.last_touches(tmp_path / "missing")
 
 
+def test_a_server_that_does_not_answer_is_named_and_a_dead_socket_is_not(tmp_path):
+    import subprocess
+    base, socks = _world(tmp_path, [_agent("a", 1)], {"cc-a": 1, "cc-dead": 2, "cc-hung": 3})
+    reads = []
+
+    def run(cmd):
+        if cmd[0] == "tmux":
+            reads.append(cmd[2])
+        if "cc-dead" in cmd:
+            raise RuntimeError("no server running on /tmp/tmux-1000/cc-dead")
+        if "cc-hung" in cmd:
+            raise subprocess.TimeoutExpired(cmd, 15)
+        return base(cmd)
+
+    hist = _history(tmp_path / "h", ("a", 1, "yes"))
+    assert _report(tmp_path, run, socks, hist)["not_answering"] == {"cc-hung": "timed out"}
+    assert sorted(reads) == ["cc-a", "cc-dead", "cc-hung"]  # each server is asked once
+    for orphans in (False, True):
+        out = touched.report(tmp_path, 5, orphans=orphans, history=hist, run=run, socket_dir=socks,
+                             sessions_dir=tmp_path / "sessions", args_of=lambda pid: (), now=NOW)
+        assert "1 terminals did not answer" in out and "cc cc-hung (timed out)" in out and "cc-dead" not in out
+
+
+def test_a_short_id_that_fits_two_sessions_is_unsure_not_a_guess(tmp_path):
+    other = FULL[:8] + "-0000-4298-b80f-30988aeceb76"
+    run, socks = _world(tmp_path, [], {"cc-a": 1})
+    (tmp_path / "sessions").mkdir()
+    (tmp_path / "sessions" / "1.json").write_text(json.dumps({"parkedJobId": FULL[:8]}))
+    hist = _history(tmp_path / "h", (FULL, 4, "yes"), (other, 1, "no"))
+    got = _report(tmp_path, run, socks, hist)
+    assert _names(got)["unsure"] == ["cc-a"] and not got["recent"]
+
+
+def test_a_changed_ledger_format_is_an_error_or_is_said(tmp_path):
+    run, socks = _world(tmp_path, [_agent("a", 1)], {"cc-a": 1})
+    new = "".join(json.dumps({"prompt": "hi", "time": "2026-12-30", "session": "a"}) + "\n" for _ in range(3))
+    hist = tmp_path / "h"
+    kw = dict(history=hist, run=run, socket_dir=socks, sessions_dir=tmp_path / "sessions", args_of=lambda pid: (), now=NOW)
+    for text in (new, ""):
+        hist.write_text(text)
+        with pytest.raises(ValueError, match="changed its format"):
+            touched.report(tmp_path, 5, **kw)
+    _history(hist, ("a", 9, "before the change"))
+    hist.write_text(hist.read_text() + new)
+    assert "3 of 4 ledger lines could not be read" in touched.report(tmp_path, 5, **kw)
+
+
+def test_skipped_prompts_are_counted_out_loud(tmp_path):
+    run, socks = _world(tmp_path, [_agent("a", 1)], {"cc-a": 1})
+    hist = _history(tmp_path / "h", ("a", 3, "the brief"), ("a", 2, "[from prime] x"), ("a", 1, "[flag y"))
+    kw = dict(history=hist, run=run, socket_dir=socks, sessions_dir=tmp_path / "sessions",
+              args_of=lambda pid: ("claude", "the brief"), now=NOW)
+    assert json.loads(touched.report(tmp_path, 5, as_json=True, **kw))["ledger"] == {
+        "lines": 3, "unreadable": 0, "machine": 2, "launch": 1}
+    assert "2 prompts that start like the control plane's, 1 given" in touched.report(tmp_path, 5, orphans=True, **kw)
+
+
 def test_the_text_names_the_command_that_opens_each_one(tmp_path):
     run, socks = _world(tmp_path, [_agent("a", 1), _agent("b", 2, "busy", days=2)], {"cc-a": 1, "cc-b": 2})
     hist = _history(tmp_path / "h", ("a", 1, "line one\nline\x1b[31m two"))

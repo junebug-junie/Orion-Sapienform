@@ -548,6 +548,14 @@ Rival 4 is the fair one. Orion's positions are written after seeing Orion's life
 - It uses one scorer with step 9c, "Was that me?", in PR #5880. **That scorer does not exist yet.**
 - Metric gate: *provenance:* stored rows. *Independence:* four rivals. *Theory:* forecasts are judged only on what came after, against a rival (Dawid 1984). *Live check:* the W0 replay. *Reversible:* it steers nothing.
 
+**How test 2 is built (2026-12-30).** Before this nothing wrote rivals 2 and 4, so no position could have been tested.
+
+- **The rivals are one more table,** `wonder_rival`: one row for each position and rival, `bare` and `notes`. Hub writes them at the end of the sitting that took the position, on that sitting's own seat, once the sitting is saved. One that fails is tried again at the end of the next sitting. They are never changed: Hub may insert and not update. A kept position keeps its rivals, a changed one gets new ones.
+- **"The same life material"** is what the sittings on that thread put in front of Orion up to then: the moments offered, the surprise, what the hands brought back, Juniper's answers, the choices they met. Never a page, a reply, a position, or what Orion said of a choice. `orion/curiosity/wonder_rival.py` says what is missing: a camera picture and what Prime was holding were never kept as words.
+- **A choice counts only from the moment both rivals exist.** The two other rivals, the usual rate and the record, are worked out when scoring.
+- **"By option, not by row"** means what 9c does and what the sample size was fixed on: the same menu counts once a day.
+- **The scorer** is `scripts/analysis/replay_was_that_me.py`. It refuses while `scores_opened` is false, under 150 counted choices, and before 60 days. `--progress` prints how far it is and nothing about who is ahead.
+
 **Test 3. Does it change anything?** Once positions reach Prime, they are held back on 20% of thoughts, drawn from the thought's id. (`holdback_arm` does this for wants. It keys on a want's id, so this needs its own draw.) If Prime's picks do not differ, positions come out of Prime again.
 
 **Test 4. Does it survive a new model?** When the serving model next changes, run test 2 again with positions written before the change. If they still fit, the self is in the life and not in the weights.
@@ -584,7 +592,7 @@ Rival 4 is the fair one. Orion's positions are written after seeing Orion's life
 
 **What Orion can and cannot notice before test 2 is read.** For those 60 to 90 days, a position comes back to Orion whole only in the next sitting on that thread, with its `SO` and the choices made since. An empty one shows there: no choice bears on it, or it has no `SO` and can never be *mine*. Between sittings Orion cannot check, and a thread they do not pick can wait up to 60 days before it is raised. So this is a partial guard. Juniper's weekly read is the other one. It is the price of a prediction the actor cannot read.
 
-**What opens it.** A grant file in the W2 pull request, for `wonder_stand`, `wonder_meeting` and `wonder_turn`. Its header names the condition: test 2 has been read, whatever it said. Juniper is told before it is applied, and an unattended session never applies it. It does not wait for W4. Letting positions into chat and Prime is a separate decision, and hers. If Orion asks for the tables sooner, that goes to Juniper: opening them ends test 2 from that day.
+**What opens it.** A grant file in the W2 pull request, for `wonder_stand`, `wonder_meeting`, `wonder_turn` and `wonder_rival`. It is written and waits in `docs/superpowers/held/2026-12-30-open-wonder-positions-to-orion.sql`, outside the folder whose files are reported as ready to apply. Its header names the condition: test 2 has been read, whatever it said. Juniper is told before it is applied, and an unattended session never applies it. It does not wait for W4. Letting positions into chat and Prime is a separate decision, and hers. If Orion asks for the tables sooner, that goes to Juniper: opening them ends test 2 from that day.
 
 So wondering is not ephemeral. It is kept whole, in its own place. Memory knows that Orion sat and with what. It does not take what was imagined as something that happened.
 
@@ -650,7 +658,7 @@ Each step is one pull request and needs its own yes from Juniper.
 | 9 | `PICK: none` and `NOT YET` end cleanly, use up a sitting, and are not retried |
 | 10 | Every page and position appears in Hub in full |
 | test 2 | The choices scored come after the position, and none came from a sitting. Each scored choice carries what Prime could read then |
-| until test 2 is read | `orion_readonly` is refused on `wonder_stand`, `wonder_meeting` and `wonder_turn`, and `dig wonder` prints no position |
+| until test 2 is read | `orion_readonly` is refused on `wonder_stand`, `wonder_meeting`, `wonder_turn` and `wonder_rival`, and `dig wonder` prints no position |
 | before W4 | No Prime or chat path reads a position |
 | retry | Kill the run after each turn: nothing is asked twice, and one page or position is stored |
 | budget | Three a day at most. Self-inquiry's counter and the investigation cooldown do not move |

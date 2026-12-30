@@ -39,9 +39,11 @@ HISTORY = timedelta(days=28)
 # never count it as evidence, or they would follow their own output. The others are readings taken every few seconds, not something
 # that happened.
 # look_back_day: that Orion looked back at an act of theirs. It names the act and is no news about it.
+# feeling_noticed: what Orion said of a feeling is not a thing to look into.
 # understanding_version: what Orion made of events, not a thing that happened. Its claims cite the events themselves.
 SKIP_KINDS = frozenset({"dream_hypothesis", "attention_row", "metacog_observation", "field_dominance_run", "hub_browse",
-                        "exploration_finding", "understanding_version", "wonder_sitting", "look_back_day"})
+                        "exploration_finding", "understanding_version", "wonder_sitting", "look_back_day",
+                        "feeling_noticed"})
 # A thing Prime's answer rules out comes back when a newer record names it. Prime's own next thought about it is not news, and nor is a finding.
 NO_NEWS = SKIP_KINDS | {"prime_thought"}
 CHRONICLE_KINDS = frozenset(get_args(TemporalSourceKind)) - SKIP_KINDS

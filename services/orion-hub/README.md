@@ -3778,16 +3778,16 @@ the placeholder `self-sense eval`; its `questions` list is the count:
   anything about what you feel changed in the last day, and which of your own
   records shows the change?" No fixed question asked a feeling word before it, so
   the felt lane (`feeling_transition`, `feeling_daily_rollup`) was written and read
-  by Attention and Understanding and never asked about here. **Its
-  `grounded_record_score` is not about feeling.** It counts records the answer
-  names, and nothing checks that the named change is real (issue #5820). On this
-  key only, naming `feeling_transition` or `feeling_daily_rollup` counts as a
-  record. The row's notes say `felt_lane=<name>:<origin>` for each name, or
-  `felt_lane=not_named`, plus `grounded_score_is_not_about_feeling`. The origin is
+  by Attention and Understanding and never asked about here. **The answer is kept and not graded:**
+  a feeling is not right or wrong. Both scores are stored as 0 and the notes say
+  `a feeling is not scored; scores are not a measurement`, so every reader shows them as blank. Rows from
+  2026-12-28 to 2026-12-30 were graded and carry `grounded_score_is_not_about_feeling`: readers blank those too.
+  The notes still say which of Orion's feeling records the answer named (`feeling_transition`, `feeling_noticed`,
+  `feeling_daily_rollup`), as `felt_lane=<name>:<origin>` or `felt_lane=not_named`. The origin is
   `prompt_had_it` (the turn's own prompt already held the name, so it can be an echo),
   `not_in_prompt`, or `prompt_not_seen` (nobody looked: a run by the host script, an
   older Hub, or a prompt or scorer Hub could not load). Hub reads it off the prompt it built (`prompt_felt_lane` on the final
-  frame, self-sense turns only). It does not change the score. `tests/test_self_sense_scorers.py` now fails if the fixed set ever stops
+  frame, self-sense turns only). `tests/test_self_sense_scorers.py` now fails if the fixed set ever stops
   asking a feeling word, or if a prompt arrives pre-loaded with digits.
 
 The answer text is read from `harness_turn_trace.run_artifact->>'final_text'`

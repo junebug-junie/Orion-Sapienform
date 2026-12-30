@@ -223,6 +223,8 @@ def build_replay_graph(*, days: int, falkor_host: str, falkor_port: int, wiki_di
     wiki_problem = project_scratch_wiki(g, wiki_dir, since=datetime.now(timezone.utc) - timedelta(days=int(days)))
     if wiki_problem:
         print(f"NOTE: {wiki_problem}")
+    else:
+        print("wiki: read")
     return g
 
 

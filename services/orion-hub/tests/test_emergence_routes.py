@@ -279,6 +279,7 @@ def _seed_store() -> dict[str, Any]:
             "status": "ok",
             "error": None,
             "read_back_to": {"turns": "2026-12-27T18:26:55Z"},
+            "error": None,
             "stored_at": datetime(2026, 12, 29, 17, 53, 20, tzinfo=timezone.utc),
         },
         "sightings": [

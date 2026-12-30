@@ -258,6 +258,11 @@ def _is_blanked_text(text: str) -> bool:
     return not residual
 
 
+def _why_partial(problem: Any) -> str:
+    """The run's own reason, in the words ``run_problems`` stored: names of surfaces, never a count."""
+    return str(problem or "").strip()[:200] or "its reason was not stored"
+
+
 def build_unlock_snapshot(
     seed_ref: str,
     sightings: Iterable[Mapping[str, Any]],
@@ -270,6 +275,7 @@ def build_unlock_snapshot(
     window_days: int | None = None,
     turn_window_days: int | None = None,
     read_back_to: Mapping[str, str | None] | None = None,
+    projector_problem: str | None = None,
     runs_used: Iterable[Mapping[str, Any]] | None = None,
     sighting_scan_truncated: bool = False,
     seed_scan_truncated: bool = False,
@@ -302,16 +308,14 @@ def build_unlock_snapshot(
     if kept and all(_is_blanked_text(m.scaffolding_account) and _is_blanked_text(m.surplus_summary) for m in kept):
         warnings.append(f"Warning: all {len(kept)} returned sighting(s) are blanked under redaction or missing text.")
     if runs_list:
-        partial_runs = [str(r.get("run_id") or "?") for r in runs_list if r.get("status") == "partial"]
+        partial_runs = [r for r in runs_list if r.get("status") == "partial"]
         if partial_runs:
-            warnings.append(
-                f"Warning: contributing projector run(s) {', '.join(partial_runs[:3])} had status=partial "
-                "(a source read hit its row cap or was not read in full; see runs_used.read_back_to)."
-            )
+            named = "; ".join(f"{r.get('run_id') or '?'}: {_why_partial(r.get('problem'))}" for r in partial_runs[:2])
+            if len(partial_runs) > 2:
+                named += f"; and {len(partial_runs) - 2} more, see runs_used"
+            warnings.append(f"Warning: contributing projector run(s) had status=partial. {named}.")
     elif projector_status == "partial":
-        warnings.append(
-            "Warning: latest projector run status was partial (a source read hit its row cap or was not read in full; see read_back_to)."
-        )
+        warnings.append(f"Warning: latest projector run status was partial: {_why_partial(projector_problem)}.")
     if len(scoped) > len(selected):
         warnings.append(
             f"Warning: {'at least ' if any_scan_cut else ''}{len(scoped)} sighting(s) matched; only the nearest, "

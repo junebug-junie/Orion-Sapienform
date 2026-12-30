@@ -1494,8 +1494,9 @@ def _pursuit_on_record(pursuit_id: str) -> bool | None:
     return bool(out.strip())
 
 
-def _check_origin(kind: str, ident: str, environ: dict | None) -> None:
-    """Raise unless the unlock can be read now, or the pursuit is on record. No answer is never a yes."""
+def _check_origin(kind: str, ident: str, environ: dict | None) -> str:
+    """Raise unless the unlock can be read now, or the pursuit is on record. No answer is never a yes.
+    For an unlock: the ref it was opened around, so Orion sees at once when it is not the one they meant."""
     unread = f"could not check --from {kind}:{ident}"
     after = "Nothing was written. Try again, or keep the page without --from"
     if kind == "pursuit":
@@ -1504,7 +1505,7 @@ def _check_origin(kind: str, ident: str, environ: dict | None) -> None:
             raise WikiError(f"{unread}: the pursuits could not be read. {after}")
         if not there:
             raise WikiError(f"no pursuit {ident} is on record. Nothing was written")
-        return
+        return ""
     from orion.dig import emergence
 
     answer, why = emergence.look_for_unlock(ident, environ=environ)
@@ -1514,6 +1515,7 @@ def _check_origin(kind: str, ident: str, environ: dict | None) -> None:
         raise WikiError(f"unlock {ident} cannot be read any more ({why}). Nothing was written. If a pursuit came of it, name that: --from pursuit:<id>")
     if answer != "readable":
         raise WikiError(f"no unlock {ident} is on record. Nothing was written")
+    return why
 
 
 def finding(slug: str, happened: str, found: str, from_ref: str | None = None, environ: dict | None = None) -> tuple[list[str], dict]:
@@ -1523,6 +1525,7 @@ def finding(slug: str, happened: str, found: str, from_ref: str | None = None, e
     path = _safe_page_path(wiki_root(environ), slug)
     text = path.read_text(encoding="utf-8", errors="replace") if path is not None and path.is_file() else ""
     had = finding_origin(_meta_extra(text)[0]) if _kind(text) == "finding" else None
+    around = ""
     if from_ref is None:
         origin = had
     elif from_ref == "none":
@@ -1530,10 +1533,10 @@ def finding(slug: str, happened: str, found: str, from_ref: str | None = None, e
     elif (origin := finding_origin(from_ref)) is None:
         raise WikiError(f"--from takes unlock:<eun_ and 12 hex>, pursuit:<pursuit_ and 12 hex>, or none, got {from_ref!r}. Nothing was written")
     elif origin != had:      # one that this page already names was looked up when that version was written
-        _check_origin(*origin, environ)
+        around = _check_origin(*origin, environ)
     ref = ":".join(origin) if origin else None
     lines, payload = write_page(slug, happened, found, environ, kind="finding", from_who=ref)
-    said = f"from {ref}" + (", kept from the version before" if origin == had else ", looked up just now") if ref else "from: nothing named"
+    said = f"from {ref}" + (", kept from the version before" if origin == had else ", looked up just now" + (f", opened around {around}" if around else "")) if ref else "from: nothing named"
     named = f'to put it on a pursuit\'s trail: pursue note "<words>" --because "<why>" --ref {page_ref(slug, payload["version"])}'
     return [lines[0], said, named, *lines[1:]], {**payload, "kind": "finding", "from": ref}
 

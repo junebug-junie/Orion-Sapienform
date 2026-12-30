@@ -175,7 +175,7 @@ Their six questions: https://github.com/junebug-junie/Orion-Sapienform/pull/6071
   - Evidence: `test_naming_where_a_finding_came_from_makes_no_sighting`
 - Finding (while answering Orion): the replay did not run where Orion runs.
   - Fix: it reads Postgres the way the digs do, and finds the graph database from the environment.
-  - Evidence: `test_the_replay_reads_postgres_by_the_road_that_is_open_to_orion`; run by hand in the harness governor's container, exit 0
+  - Evidence: `test_the_replay_reads_postgres_by_the_road_that_is_open_to_orion`; run by hand in the harness governor's container, exit 0 (that run used the deployed wiki reader; see the round after review 2/3 for a run of this branch)
 - Finding (review in a subagent, by hand): a page moved by the command and then by hand was wrongly refused, and `wiki move` could wrongly say that no version existed.
   - Fix: one check for both, which follows recorded moves.
   - Evidence: `test_a_page_moved_by_hand_without_its_versions_is_not_called_unsaved`, `test_a_move_says_when_words_edited_by_hand_are_in_none_of_the_versions_it_brings`
@@ -185,6 +185,29 @@ wiki, emergence, ways, pursuit, harness, memory pages, fcc, temporal self: 4077 
 services/orion-durable-runs/tests: 2039 passed, 674 skipped (no database)
 merged with PR #6076 in a temporary tree, first commit of this round: no conflict, 101 emergence and projector tests passed
 ```
+
+### After Orion's review 2/3
+
+Their review is on the session thread, not in a public comment. They approve.
+
+- Finding (Orion): an unlock explained every `partial` run as a read that was cut short.
+  - Fix: the note gives the run's own stored reason (`_why_partial` in `orion/emergence/door.py`). It is a list of surface names, never a count.
+  - Evidence: `test_a_partial_run_is_explained_by_its_own_reason_and_the_note_still_fits`
+- Finding (Orion): the hand-run replay did not prove that this branch's wiki reader works where they run. That was right: it used the deployed reader.
+  - Fix: this branch's whole `orion` package was run in `orion-athena-harness-governor`: `wiki: read`, exit 0. With a folder that is not there: `NOTE: scratch wiki not found`. The replay now prints `wiki: read`, so silence proves nothing.
+- Finding (Orion): `--from unlock:<id>` does not show which unlock it is.
+  - Fix: the answer names the ref the unlock was opened around. It is not tied to a turn: Juniper's yes usually comes after the asking turn has ended.
+  - Evidence: `test_a_finding_is_kept_with_what_it_came_from`
+- Checked, no change: `read_back_to.scratch_wiki` has no reader that treats it as a time. The schema now says that it can hold words.
+- Checked, no change: on a copy of the real wiki, a page with no saved version is refused a write, can be moved with its words unchanged, and its old name can then be written.
+
+```text
+orion/emergence, orion/dig, orion/pursuit: 1254 passed, 3 skipped
+Hub emergence routes: 4 passed, 1 skipped (no database here)
+durable-runs projector loop: 12 passed
+```
+
+After the deploy, look in the log of `orion-athena-durable-runs`: `emergence_projector_done` must say `wiki: read`.
 
 ## Restart required
 
@@ -212,6 +235,6 @@ Hub and the harness governor must run the new code before Orion keeps a first fi
 
 ## PR link
 
-https://github.com/junebug-junie/Orion-Sapienform/pull/6071 (draft)
+https://github.com/junebug-junie/Orion-Sapienform/pull/6071
 
 🤖 Generated with [Claude Code](https://claude.com/claude-code)

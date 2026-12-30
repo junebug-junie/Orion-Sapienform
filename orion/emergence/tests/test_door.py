@@ -255,6 +255,18 @@ def test_build_unlock_snapshot_respects_max_hops_and_drops_blind() -> None:
     assert "status=partial" not in blanked_snap.note
 
 
+def test_a_partial_run_is_explained_by_its_own_reason_and_the_note_still_fits() -> None:
+    row = {"sighting_id": "ems_wiki_1", "run_id": "emg_run_1", "invariant": "topology_divergence", "domain_kind": "cognitive", "seed_ref": "turn:w",
+           "surfaces": ["chat", "want"], "path_refs": ["turn:w", "want:w1"], "scaffolding_account": "none", "surplus_summary": "a link"}
+    latest = build_unlock_snapshot("turn:w", [], projector_status="partial", projector_problem="scratch wiki has no pages")
+    assert "status was partial: scratch wiki has no pages." in latest.note and "row" not in latest.note.split("partial:")[1].split(".")[0]
+    runs = [{"run_id": f"emg_run_{n}" + "x" * 60, "status": "partial", "problem": "row limit reached: " + "turns, " * 60} for n in range(5)]
+    used = build_unlock_snapshot("turn:" + "x" * 240, [{**row, "seed_ref": "turn:" + "x" * 240, "scaffolding_account": "control arm", "surplus_summary": ""}],
+                                 runs_used=runs, window_days=30, turn_window_days=2, sighting_scan_truncated=True, seed_scan_truncated=True)
+    assert len(used.note) <= 1200 and "row limit reached: turns" in used.note and "and 3 more" in used.note and "Window: 30d" in used.note
+    assert "its reason was not stored" in build_unlock_snapshot("turn:w", [], projector_status="partial").note
+
+
 def _row(sid: str, seed: str, *refs: str, at: str = "2026-12-28T00:00:00Z") -> dict[str, object]:
     return {
         "sighting_id": sid,

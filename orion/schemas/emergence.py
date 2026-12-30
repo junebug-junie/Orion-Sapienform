@@ -105,7 +105,8 @@ class EmergenceProjectorRunV1(BaseModel):
     elapsed_sec: float = Field(ge=0.0)
     status: Literal["ok", "partial", "skipped", "error"] = "ok"
     error: str | None = None
-    #: surface -> time of the oldest row read. A read that hit its row limit makes the run ``partial``.
+    #: surface -> time of the oldest row read, or null when nothing in the window was found. A read that hit its row limit makes the run
+    #: ``partial``. ``scratch_wiki`` can also hold words ("switched off", "scratch wiki not found"): why there is no time. Show it, do not parse it.
     read_back_to: dict[str, str | None] = Field(default_factory=dict)
     stored_at: datetime | None = None
 

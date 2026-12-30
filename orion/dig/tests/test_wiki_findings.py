@@ -23,7 +23,7 @@ UNLOCK, PURSUIT = "eun_0123456789ab", "pursuit_0123456789ab"
 @pytest.fixture(autouse=True)
 def looked_up(monkeypatch):
     """What Hub and the database would say. Nothing here reaches either."""
-    said = {"hub": {"unlock": {"unlock_id": UNLOCK, "status": "open"}}, "pursuit": True, "asked": []}
+    said = {"hub": {"unlock": {"unlock_id": UNLOCK, "status": "open", "seed_ref": "turn:seed-1"}}, "pursuit": True, "asked": []}
 
     def call(method, url, body, timeout):
         said["asked"].append((method, url))
@@ -39,7 +39,7 @@ def looked_up(monkeypatch):
 def test_a_finding_is_kept_with_what_it_came_from(world, capsys, marks, looked_up):
     code, out, err = run(capsys, "wiki", "finding", "asks/twice", HAPPENED, FOUND, "--from", f"unlock:{UNLOCK}")
     assert code == 0, err
-    assert f"from unlock:{UNLOCK}, looked up just now" in out and "--ref page:asks/twice@1" in out
+    assert f"from unlock:{UNLOCK}, looked up just now, opened around turn:seed-1" in out and "--ref page:asks/twice@1" in out
     assert looked_up["asked"][0][1].endswith(f"/api/orion/emergence/unlocks/{UNLOCK}?turn_id=turn-wiki-1")
     first = (wiki_dir(world) / "asks" / "twice.v1.md").read_text().splitlines()
     assert first[0].endswith(f" kind:finding from:unlock:{UNLOCK}") and first[1:] == [HAPPENED, FOUND]

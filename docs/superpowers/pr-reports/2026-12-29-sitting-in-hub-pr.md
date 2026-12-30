@@ -47,6 +47,7 @@ None. No schema, channel, table or grant changes.
 
 ```text
 Browser, Playwright 1.66 image: test_sitting_browser_smoke.py (Firefox 1280 px, WebKit 390 px) and test_hub_home_browser_smoke.py: 45 passed
+After the review fixes: test_sitting_browser_smoke.py 32 passed; its 8 new or changed cases fail on the script before them
 node --test services/orion-hub/static/js/*.test.js: 755 passed
 test_hub_home_layout.py and the parts of test_sitting_routes.py that need no database: passed. Its Postgres tests run in CI; no route changed.
 ```
@@ -59,7 +60,20 @@ None apply: this changes a page, not a judgement.
 
 ## Review findings fixed
 
-Review running; filled in before this is marked ready.
+An independent review found four, all in opening the pop-up again. Each has a browser test that fails on the script before the fix.
+
+- Finding: the second tap of a double tap on "Go on" could answer the card under it.
+  - Fix: opening starts the same 300 ms pause a new card has.
+  - Evidence: `test_a_double_tap_on_go_on_answers_nothing`
+- Finding: after a finished sitting, U on the start page took back a saved answer.
+  - Fix: opening from the start or end page forgets the last sitting.
+  - Evidence: last step of `test_the_sitting_is_a_tile_and_a_pop_up_on_the_hub_home`
+- Finding: closing while an answer was being saved left an old number on the tile, and a failed save was never told.
+  - Fix: the line is read again when the save ends, and the message waits until she opens the pop-up again.
+  - Evidence: `test_an_answer_that_ends_after_closing_is_counted_and_a_failed_one_is_told`
+- Finding: a slow start page could cover a card that was already shown.
+  - Fix: a start page that comes after something else was shown is dropped.
+  - Evidence: `test_a_start_page_that_comes_late_does_not_cover_a_card`
 
 ## Restart required
 

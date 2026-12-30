@@ -580,9 +580,90 @@ def test_the_sitting_is_a_tile_and_a_pop_up_on_the_hub_home(opened):
     pop.locator("#sittingRoot [data-hub-pop-close]").click()
     expect(pop).to_be_hidden()
     assert api.new_sittings == 1
-    # After the end it opens on the start page, not on the old result.
+    # After the end it opens on the start page, not on the old result, and U there takes nothing back.
     page.locator("#sittingOpen").click()
     expect(page.locator("[data-action=start]")).to_be_visible()
+    posts = len(api.posts)
+    page.keyboard.press("u")
+    page.wait_for_timeout(300)
+    assert len(api.posts) == posts and page.locator("[data-action=start]").is_visible()
+
+
+def _open_first_card(page) -> None:
+    _home(page)
+    page.locator('[data-hub-tile="sitting"]').click()
+    page.locator("#sittingOpen").click()
+    page.locator("[data-action=start]").click()
+    page.locator("#sittingCount").wait_for()
+
+
+def test_a_double_tap_on_go_on_answers_nothing(opened):
+    page, api, _ = opened
+    _open_first_card(page)
+    page.wait_for_timeout(SETTLE)
+    # Closed, opened, and an answer pressed at once, by the page itself: no waiting between them.
+    tap = """(action) => { document.querySelector('#hubPopSitting [data-hub-pop-close]').click(); document.getElementById('sittingOpen').click();
+        return new Promise(done => setTimeout(() => { document.querySelector('[data-action=' + action + ']').click(); done(); }, 120)); }"""
+    page.evaluate(tap, "right")
+    page.locator("[data-action=wrong]").click(delay=0)           # inside the pause as well, or it only opens the names
+    page.wait_for_timeout(SETTLE)
+    if page.locator("[data-action=person]").count() == 0:
+        page.locator("[data-action=wrong]").click()
+    page.wait_for_timeout(SETTLE)
+    page.evaluate(tap, "person")
+    page.wait_for_timeout(300)
+    assert api.posts == []
+
+
+def test_an_answer_that_ends_after_closing_is_counted_and_a_failed_one_is_told(opened):
+    from playwright.sync_api import expect
+
+    page, api, _ = opened
+    _open_first_card(page)
+    held = []
+    page.context.route("**/api/sitting/checks/*/answer", lambda r: held.append(r))
+    close = lambda: page.locator("#hubPopSitting .hub-pop__head [data-hub-pop-close]").click()  # noqa: E731
+    page.wait_for_timeout(SETTLE)
+    page.locator("[data-action=right]").click()
+    close()
+    expect(page.locator("#sittingStatus")).to_have_text("4 left to check. You have done 0 of 4.")
+    page.wait_for_timeout(200)
+    api(held.pop())
+    expect(page.locator("#sittingStatus")).to_have_text("3 left to check. You have done 1 of 4.")
+    page.locator("#sittingOpen").click()
+    expect(page.locator("#sittingCount")).to_have_text("2 of 4")
+    page.wait_for_timeout(SETTLE)
+    page.locator("[data-action=right]").click()
+    close()
+    page.wait_for_timeout(200)
+    api.fail_next = True
+    api(held.pop())
+    page.wait_for_timeout(200)
+    page.locator("#sittingOpen").click()
+    expect(page.locator("#sittingRoot .error")).to_have_text("The database did not answer. Please try again in a moment.")
+    expect(page.locator("#sittingCount")).to_have_text("2 of 4")
+
+
+def test_a_start_page_that_comes_late_does_not_cover_a_card(opened):
+    from playwright.sync_api import expect
+
+    page, api, _ = opened
+    _home(page)
+    page.locator('[data-hub-tile="sitting"]').click()
+    expect(page.locator("#sittingStatus")).to_have_text("4 to check.")
+    held = []
+    page.context.route("**/api/sitting", lambda r: held.append(r))
+    page.locator("#sittingOpen").click()
+    page.locator("#hubPopSitting .hub-pop__head [data-hub-pop-close]").click()
+    page.locator("#sittingOpen").click()
+    page.wait_for_timeout(300)
+    assert len(held) == 3                                             # the start page, the tile's line, the start page again
+    api(held[0])
+    page.locator("[data-action=start]").click()
+    expect(page.locator("#sittingCount")).to_have_text("1 of 4")
+    api(held[2]), api(held[1])
+    page.wait_for_timeout(300)
+    expect(page.locator("#sittingCount")).to_have_text("1 of 4")
 
 
 def test_a_hub_that_cannot_read_the_sitting_says_so_and_shows_no_number(opened):

@@ -88,7 +88,8 @@
   }
 
   // ``pop``: the Hub pop-up it is in, or nothing on its own page. Closed, it answers to no key and asks the server nothing.
-  function mount(doc, fetchFn, pop) {
+  // ``savedClosed``: called when something she pressed before closing is through.
+  function mount(doc, fetchFn, pop, savedClosed) {
     const root = doc.getElementById("sittingRoot");
     const panel = pop && pop.querySelector(".hub-pop__panel");
     function shown() { return !pop || !pop.hidden; }
@@ -97,6 +98,8 @@
     let each = null;        // while picking "each": {pictures, answers, at}
     let again = null;       // {ids, at}: looking again at cards of a finished sitting. The server keeps what they counted as.
     let ran = false;        // she went through the sitting on this page, so its last answer may be undone here
+    let drawn = 0;          // counts what was shown, so a start page that comes late does not cover a card
+    let missed = "";        // what went wrong after she closed the pop-up: said when she opens it again
     let lastAgain = null;   // the last card she answered that way: undo on the end page shows it again, and reopens nothing
 
     function button(cls, text, onClick, action) {
@@ -108,6 +111,7 @@
     }
 
     function show() {
+      drawn += 1;
       while (root.firstChild) root.removeChild(root.firstChild);
       for (let i = 0; i < arguments.length; i++) if (arguments[i]) root.appendChild(arguments[i]);
       if (panel) panel.scrollTop = 0;
@@ -147,9 +151,11 @@
         await work();
       } catch (e) {
         say(e.message);
+        if (!shown()) missed = e.message;
       } finally {
         buttons.forEach(function (b) { b.disabled = false; });
         busy = false;
+        if (!shown()) savedClosed();
       }
     }
 
@@ -162,10 +168,13 @@
     // ---- start ----
     async function intro() {
       at = -1;
+      const before = drawn;
       let state;
       try {
         state = await call("/api/sitting");
+        if (drawn !== before) return;
       } catch (e) {
+        if (drawn !== before) return;
         show(el(doc, "h1", "title", "Who was it?"), errorLine(), button("wide", "Try again", intro, "retry"));
         say(e.message);
         return;
@@ -213,6 +222,7 @@
       if (busy || picking || again || !sitting || done) return;
       return run(async function () {
         const s = await load(sitting.sitting_id);
+        shownAt = Date.now();       // the buttons were off until now
         if (at >= 0 && answeredKeys(s.cards) === answeredKeys(cards)) return;
         take(s);
         await next();
@@ -580,10 +590,21 @@
     });
 
     // Opened again: the card she left is still there. From the start or the end page she gets a fresh start page.
-    function reopen() {
+    async function reopen() {
+      shownAt = Date.now();         // the second tap of a double tap on "Go on" must not answer the card under it
       if (busy) return;
-      if (at < 0) return intro();
-      return catchUp();
+      const wrong = missed;
+      missed = "";
+      if (at < 0) {
+        // Nothing of the last sitting stays: U on the start page must not take back an answer of it.
+        sitting = again = lastAgain = each = null;
+        cards = [];
+        people = [];
+        picking = "";
+        ran = done = false;
+        await intro();
+      } else await catchUp();
+      if (wrong) say(wrong);
     }
 
     return pop ? { reopen: reopen } : intro();
@@ -592,8 +613,9 @@
   // The Hub home: the card's line, and the sitting itself once its pop-up opens. hub-home.js opens and closes the pop-up.
   function mountHub(doc, win, fetchFn) {
     const pop = doc.getElementById("hubPopSitting"), status = doc.getElementById("sittingStatus"), go = doc.getElementById("sittingOpen");
-    let ui = null;
+    let ui = null, asked = 0;
     async function refresh() {
+      const mine = ++asked;
       let line, label = "Start";
       try {
         const resp = await fetchFn("/api/sitting", {});
@@ -607,12 +629,13 @@
         line = "Could not load this. The Hub did not answer.";
         label = "Open";
       }
+      if (mine !== asked) return;       // a newer one is on its way
       status.textContent = line;
       go.textContent = label;
     }
     new win.MutationObserver(function () {
       if (pop.hidden) return refresh();
-      if (!ui) ui = mount(doc, fetchFn, pop);
+      if (!ui) ui = mount(doc, fetchFn, pop, refresh);
       ui.reopen();
     }).observe(pop, { attributes: true, attributeFilter: ["hidden"] });
     // She may have gone on with it on her phone.

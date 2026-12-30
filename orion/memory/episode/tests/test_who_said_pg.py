@@ -167,3 +167,17 @@ def test_somebody_elses_quote_never_grounds_a_name_as_junipers(monkeypatch):
             (["I am painting the garden shed"], [("a", "I am painting the garden shed")]), ([], [("a", "I am painting the garden shed")])]
 
     asyncio.run(_with_db(body))
+
+
+def test_the_outbound_guard_reads_every_message_and_whose_it_is():
+    from orion.memory.mesh_edge import CHAT_MESSAGES_SQL
+
+    async def body(pool):
+        async with pool.connection() as conn:
+            await _tables(conn)
+            for kind in SAID:
+                await _chat(conn, kind, f"{kind}: a message", kind)
+        hers = {text.split(":")[0]: h for text, h in await _all(pool, CHAT_MESSAGES_SQL)}
+        assert hers == {k: k in ("not recorded", "juniper", "juniper said so at the car") for k in SAID}
+
+    asyncio.run(_with_db(body))

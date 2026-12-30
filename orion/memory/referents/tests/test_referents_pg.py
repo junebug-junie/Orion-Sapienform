@@ -91,6 +91,7 @@ async def _with_dbs(fn):
     apg = await asyncpg.create_pool(dsn=dsn, min_size=1, max_size=2)
     try:
         async with pg.connection() as conn:
+            await conn.execute("CREATE TABLE chat_history_log (correlation_id text, speaker text, speaker_basis text, door text)")
             for f in ("manual_migration_episode_memory_v1.sql", "manual_migration_substrate_graph_journal_v1.sql",
                       "manual_migration_referent_alias_v1.sql"):
                 await conn.execute((SQL / f).read_text())
@@ -230,6 +231,22 @@ def test_checkpoint_backfill_recovers_aliases_and_is_idempotent():
         async with pg.connection() as conn:
             await backfill_all(conn, now=NOW, policy=ReferentPolicy())
         assert await state() == after_one
+    asyncio.run(_with_dbs(body))
+
+
+@pytest.mark.parametrize("said,hers", [((None, None, None), True), (("juniper", "assumed", "hub"), True),
+                                       (("unknown", "none", "game"), False), (("juniper", "assumed", "car"), False)])
+def test_the_backfill_reads_only_quotes_that_are_junipers(said, hers):
+    from orion.memory.referents.backfill import _EVIDENCE
+
+    async def body(pg, apg):
+        await _persist(pg, policy=None)
+        async with pg.connection() as conn:
+            for turn in TURNS:
+                await conn.execute("INSERT INTO chat_history_log VALUES (%s, %s, %s, %s)", (turn.correlation_id, *said))
+            ids = [r["memory_id"] for r in await _table(pg, "SELECT memory_id FROM episode_memory")]
+            rows = await (await conn.execute(_EVIDENCE, (ids,))).fetchall()
+        assert bool(rows) is hers
     asyncio.run(_with_dbs(body))
 
 

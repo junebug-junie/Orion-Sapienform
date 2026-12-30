@@ -73,8 +73,8 @@
     note.className = 'om-quick-none';
     note.setAttribute('role', 'status');
     note.textContent = how === 'stopped'
-      ? 'You stopped this turn, so no real answer came. What it said on autopilot is not settled.'
-      : 'This turn failed, so no real answer came. What it said on autopilot is not settled.';
+      ? 'You stopped this turn, so no real answer came. What Orion said on autopilot is not settled.'
+      : 'This turn failed, so no real answer came. What Orion said on autopilot is not settled.';
     row.appendChild(note);
     noteSource(row);
     return note;

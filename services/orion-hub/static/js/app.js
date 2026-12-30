@@ -94,6 +94,10 @@ const speechGate = window.OrionVoiceCues.createSpeechGate();
 let speechHoldTimer = null;
 // The chime before any reply (continuer.js). It plays through playAudio, so it can never sound over a reply.
 let continuer = null;
+// Orion's quick lines (quick-ack.js): when one may sound.
+let asides = null;
+// The id Hub gave a message at the ack -> its turn here, also when that turn is over.
+const ackedTurns = new Map();
 let orionState = 'idle';
 // Her messages Orion is still working on (turn-tracker.js). There can be several: Hub
 // runs one turn per compute lane at once. A socket turn ends on the server's
@@ -8612,7 +8616,7 @@ document.addEventListener("DOMContentLoaded", () => {
     let skippedWithoutId = 0;
     let el = anchorEl;
     while (el && out.length < maxTurns) {
-      if (el.parentElement === conversationDiv) {
+      if (el.parentElement === conversationDiv && !(el.dataset && el.dataset.quickAck)) {
         if (el.dataset && el.dataset.turnId) {
           const body = el.querySelector('p.whitespace-pre-wrap');
           out.push({
@@ -10756,6 +10760,7 @@ document.addEventListener("DOMContentLoaded", () => {
       turn.hushed = true; // no server id yet: nameTurn or turn_closed hushes it
     });
     if (continuer) continuer.drop('voice_off');
+    if (asides) asides.drop();
     speechGate.hushAll([
       ...turnTracker.running().map((turn) => turn.correlationId),
       ...audioQueue.map((clip) => clip.corr),
@@ -12104,6 +12109,16 @@ document.addEventListener("DOMContentLoaded", () => {
             continuer.receive(d).catch((err) => console.warn('[voice] continuer failed', err));
             return;
           }
+          if (d.kind === 'quick_ack' || d.kind === 'quick_mutter') {
+            showQuickLine(d);
+            return;
+          }
+          if (d.aside) {
+            // The voice of a quick line. Returns before the generic branch: it is no part of the reply, so it ends no wait
+            // and changes no state.
+            asides.receive(d);
+            return;
+          }
           if (d.kind === 'consult_turn' || d.kind === 'consult_brief') {
             // A consult between Orion and Claude (static/js/consult.js). Not an
             // Orion turn: returns before the generic branch so it cannot
@@ -12324,6 +12339,12 @@ document.addEventListener("DOMContentLoaded", () => {
                 place.settle();
               } catch (err) { console.warn('draft settle failed', err); }
             }
+            if (d.type === 'final' && d.adds_to_first_reply === false && finalNode) {
+              const place = window.OrionChatScroll.before(conversationDiv);
+              window.OrionQuickAck.foldReply(conversationDiv, finalNode, d.correlation_id);
+              place.settle();
+            }
+            (d.interjections || []).forEach((item) => noteAnsweredBelow(ackedTurns.get(item.id)));
             updateMemoryPanelFromResponse(d);
             syncSocialInspectionFromRouteDebug(d.routing_debug);
           }
@@ -12359,6 +12380,7 @@ document.addEventListener("DOMContentLoaded", () => {
             const closing = turnTracker.find({ clientTurnId: d.client_turn_id, correlationId: d.correlation_id });
             if (closing && closing.hushed) speechGate.hush([d.correlation_id]);
             finishTurn(closing, { note: d.stopped ? 'stopped' : (closing && closing.problem) || '' });
+            if (d.answered_in) noteAnsweredBelow(closing);
             return;
           }
           if (d.kind === 'notification' && d.notification) {
@@ -13128,6 +13150,10 @@ document.addEventListener("DOMContentLoaded", () => {
     }
     voiceCapture.surface = surface;
     continuer.drop('newer_message'); // she speaks again: an older chime must not sound into the mic
+    asides.drop();
+    if (isPlayingAudio && String(playingCorr || '').startsWith('quick-')) { // a quick line must not either
+      try { if (currentAudioSource) currentAudioSource.stop(); } catch (_) { /* already stopped */ }
+    }
     const captureGen = ++voiceCapture.generation;
     voiceCapture.stopRequested = false;
     voiceCapture.starting = true;
@@ -13296,6 +13322,20 @@ document.addEventListener("DOMContentLoaded", () => {
     },
   });
 
+  asides = window.OrionQuickAck.createAsides({
+    blockedBy: () => {
+      if (!textToSpeechToggle || !textToSpeechToggle.checked) return 'voice_off';
+      if (voiceCapture.starting || (pcmCapture && pcmCapture.capturing)) return 'mic_open';
+      return isPlayingAudio || audioQueue.length || speechGate.isPending() ? 'voice_busy' : null;
+    },
+    play: (clip) => {
+      isPlayingAudio = true;
+      syncVoicePulse();
+      playingCorr = clip.corr;
+      playAudio(clip, false);
+    },
+  });
+
   // The small mark on her message. It names Hub, so it can not read as Orion's words. What she says at the car has no message on this page, so the status line says it.
   function showHeard(frame) {
     const turn = turnTracker.find({ clientTurnId: frame.client_turn_id });
@@ -13309,6 +13349,24 @@ document.addEventListener("DOMContentLoaded", () => {
     }
     if (frame.surface === 'car') updateStatus('Hub got your words from the car.');
     document.dispatchEvent(new CustomEvent('orion-hub-heard', { detail: { surface: frame.surface || 'unknown' } }));
+  }
+
+  function showQuickLine(frame) {
+    const turn = turnTracker.find({ clientTurnId: frame.client_turn_id, correlationId: frame.correlation_id });
+    // No nameTurn: the message can still be waiting, and a waiting message has no Cockpit.
+    if (turn && frame.kind === 'quick_ack') ackedTurns.set(frame.correlation_id, turn);
+    const place = window.OrionChatScroll.before(conversationDiv);
+    if (!window.OrionQuickAck.show(conversationDiv, frame, { after: turn && turn.node })) return;
+    place.settle();
+    document.dispatchEvent(new CustomEvent('orion-hub-chat-message', { detail: { sender: 'Orion' } }));
+  }
+
+  // She sent it while a turn ran, and that turn read it and answered both. Also for one that this page gave up on when the
+  // socket dropped ("connection lost").
+  function noteAnsweredBelow(turn) {
+    if (!turn || !turn.chip || turn.endedAt === null) return; // still open: its clock runs on, and turn_closed says it
+    turn.chip.textContent = `${turn.chip.textContent.split(' · ')[0]} · answered below`;
+    turn.chip.title = 'Orion read this while working on your message before it. One reply answers both.';
   }
 
   // Hub says when a reply starts to be spoken, never when it has been heard.
@@ -13331,6 +13389,7 @@ document.addEventListener("DOMContentLoaded", () => {
       if (!isPlayingAudio && audioQueue.length) {
         speechHoldTimer = window.setTimeout(processAudioQueue, Math.max(50, speechGate.holdMs(audioQueue)));
       }
+      if (!isPlayingAudio) asides.next();
       return;
     }
     playingCorr = next.clip.corr;
@@ -13423,7 +13482,7 @@ document.addEventListener("DOMContentLoaded", () => {
         console.error('[tts] playback failed', e);
         if (item.continuer) {
           continuer.ended(item.continuer, true); // Hub notes it. The reply is still coming, so no warning here.
-        } else {
+        } else if (!item.aside) { // a quick line is on the page
           appendMessage('System', `TTS playback failed: ${e.message || e}`, 'text-yellow-400');
           updateStatus('TTS playback failed.');
         }

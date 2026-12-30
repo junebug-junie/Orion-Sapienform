@@ -346,7 +346,8 @@
   // The Hub chat thread as plain rows, read from #conversation.
   function mirrorRows(container) {
     if (!container) return [];
-    return Array.from(container.children).filter((node) => node.dataset && node.dataset.sender).map((node) => {
+    // A reply that adds nothing to the quick line is a small folded note there, and no message here.
+    return Array.from(container.children).filter((node) => node.dataset && node.dataset.sender && !node.dataset.nothingToAdd).map((node) => {
       const body = node.querySelector('[data-message-body]');
       return {sender: node.dataset.sender, text: (node.dataset.mdSource || (body ? body.textContent : '') || '').trim()};
     }).filter((row) => row.text);
@@ -1222,7 +1223,7 @@
     // ---- talk: the same thread and the same socket as the Hub chat
     function syncChat() {
       const rows = mirrorRows(byId('conversation'));
-      const key = rows.length + '|' + (rows.length ? rows[rows.length - 1].text.length + rows[rows.length - 1].sender : '');
+      const key = rows.length + '|' + rows.reduce((sum, row) => sum + row.text.length, 0) + (rows.length ? rows[rows.length - 1].sender : '');
       if (key === chatBox.dataset.key) return;
       const atBottom = chatBox.scrollHeight - chatBox.scrollTop - chatBox.clientHeight < 40;
       chatBox.dataset.key = key;

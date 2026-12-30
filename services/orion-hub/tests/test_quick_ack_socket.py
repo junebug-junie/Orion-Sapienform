@@ -1,0 +1,273 @@
+"""The quick ack, the mutters and a message sent mid-turn, through the real websocket_endpoint.
+
+Only the small model, the governor's mailbox, the speech service and the turn are stand-ins.
+"""
+from __future__ import annotations
+
+import asyncio
+from types import SimpleNamespace
+
+import pytest
+
+from orion.schemas.harness_finalize import HarnessRunInterjectResultV1
+
+from test_durable_chat_delivery import _SCRIPTS, _one_set_of_modules  # noqa: F401 -- a fixture for every test here
+from test_turn_lanes import DEEP, _lines, _msg, _quiet, _until, hub, wh  # noqa: F401 -- hub is the fixture
+from test_voice_continuer import _continuers, _spoken, talk  # noqa: F401 -- talk is the fixture
+
+inter = _SCRIPTS["scripts.interjections"]
+
+
+def _of(page, kind: str) -> list[dict]:
+    return [f for f in page.frames if f.get("kind") == kind]
+
+
+@pytest.fixture
+def small(monkeypatch):
+    """The small model, and what Orion's motor has done so far."""
+    world = SimpleNamespace(acks=[], mutters=[], hold=None, line="Mm, one sec.", work=(0, []), doing="", spoke=[])
+
+    async def ack_line(**kw):
+        world.acks.append(kw)
+        if world.hold is not None:
+            await world.hold.wait()
+        return world.line
+
+    async def mutter_line(**kw):
+        world.mutters.append(kw)
+        return f"mutter {len(world.mutters)}"
+
+    monkeypatch.setattr(wh.quick_ack, "ack_line", ack_line)
+    monkeypatch.setattr(wh.quick_ack, "mutter_line", mutter_line)
+    monkeypatch.setattr(wh, "get_runtime_activity",
+                        lambda: SimpleNamespace(doing_now=lambda: world.doing, work_of=lambda _id: world.work))
+    for name, value in {"HUB_QUICK_ACK_ENABLED": True, "HUB_QUICK_MUTTER_EVERY_SEC": 0.02, "HUB_INTERJECT_ENABLED": True}.items():
+        monkeypatch.setattr(wh.settings, name, value, raising=False)
+    return world
+
+
+@pytest.fixture
+def motor(monkeypatch):
+    """The governor's side: takes every message, unless ``takes`` is off."""
+    world = SimpleNamespace(asked=[], takes=True)
+
+    async def ask(_bus, _settings, request):
+        world.asked.append(request)
+        return HarnessRunInterjectResultV1(chat_correlation_id=request.chat_correlation_id, message_id=request.message_id,
+                                           accepted=world.takes, reason=None if world.takes else "closed")
+
+    monkeypatch.setattr(inter, "_ask", ask)
+    monkeypatch.setattr(inter, "TRY_EVERY_SEC", 0.01)
+    monkeypatch.setattr(inter, "OFFER_AGAIN_SEC", 0.01)
+    return world
+
+
+# ---- the ack -----------------------------------------------------------------------------------------------------
+
+def test_the_ack_runs_beside_the_turn_and_never_in_front_of_it(hub, small, motor):  # noqa: F811
+    async def scenario(page, model):
+        small.hold = asyncio.Event()
+        small.doing = "reading the news"
+        page.send(_msg("hi"))
+        await _until(lambda: model.started == ["hi"] and small.acks)
+        assert _of(page, "quick_ack") == [], "the turn started without waiting for the line"
+        small.hold.set()
+        await _until(lambda: _of(page, "quick_ack"))
+        frame = _of(page, "quick_ack")[0]
+        assert (frame["text"], frame["client_turn_id"], frame["correlation_id"]) == ("Mm, one sec.", "hi", model.corr["hi"])
+        assert small.acks[0]["doing"] == "reading the news" and small.acks[0]["message_id"] == model.corr["hi"]
+        assert model.finished == [] and "llm_response" not in frame
+    hub(scenario)
+
+
+def test_no_line_changes_nothing(hub, small, motor):  # noqa: F811
+    async def scenario(page, model):
+        small.line = None
+        page.send(_msg("hi"))
+        await _until(lambda: small.acks and model.started)
+        model.finish("hi", "hello")
+        await _until(lambda: page.closed() == ["hi"])
+        assert _of(page, "quick_ack") == []
+        assert any(f.get("llm_response") == "hello" for f in page.frames)
+    hub(scenario)
+
+
+def test_a_line_that_comes_after_the_reply_is_not_said(hub, small, motor):  # noqa: F811
+    async def scenario(page, model):
+        small.hold = asyncio.Event()
+        page.send(_msg("hi"))
+        await _until(lambda: small.acks and model.started)
+        model.finish("hi", "hello")
+        await _until(lambda: page.closed() == ["hi"])
+        small.hold.set()
+        await _quiet()
+        assert _of(page, "quick_ack") == []
+    hub(scenario)
+
+
+def test_the_line_is_in_no_history(hub, small, motor):  # noqa: F811
+    async def scenario(page, model):
+        page.send(_msg("one"))
+        await _until(lambda: _of(page, "quick_ack") and model.started)
+        model.finish("one", "The reply.")
+        await _until(lambda: page.closed() == ["one"])
+        page.send(_msg("two"))
+        await _until(lambda: len(model.started) == 2)
+        assert _lines(model.saw["two"]) == [("user", "one"), ("assistant", "The reply."), ("user", "two")]
+        assert "The reply." in small.acks[1]["before"] and "two" not in small.acks[1]["before"]
+    hub(scenario)
+
+
+@pytest.mark.parametrize("extra", [{"mode": "brain", "verb": "chat_quick"}, {"surface_context": {"surface": "retro"}}])
+def test_only_a_message_for_orion_gets_one(hub, small, motor, extra):  # noqa: F811
+    async def scenario(page, model):
+        page.send(_msg("hi", **extra))
+        await _quiet()
+        assert small.acks == []
+    hub(scenario)
+
+
+# ---- mutters -----------------------------------------------------------------------------------------------------
+
+def test_it_mutters_only_about_new_steps_and_stops_with_the_turn(hub, small, motor):  # noqa: F811
+    async def scenario(page, model):
+        page.send(_msg("dig in"))
+        await _until(lambda: model.started)
+        await _quiet()
+        assert small.mutters == [], "nothing was done yet"
+        small.work = (2, ["Read the log", "Grep bench"])
+        await _until(lambda: _of(page, "quick_mutter"))
+        await _quiet()
+        assert len(small.mutters) == 1, "no new step, no new line"
+        assert small.mutters[0]["steps"] == ["Read the log", "Grep bench"]
+        small.work = (3, ["Grep bench", "Read bench.py"])
+        await _until(lambda: len(_of(page, "quick_mutter")) == 2)
+        assert small.mutters[1]["said"] == ["mutter 1"]
+        assert [f["correlation_id"] for f in _of(page, "quick_mutter")] == [model.corr["dig in"]] * 2
+        model.finish("dig in", "Found it.")
+        await _until(lambda: page.closed() == ["dig in"])
+        small.work = (9, ["something else"])
+        await _quiet()
+        assert len(small.mutters) == 2
+    hub(scenario)
+
+
+# ---- a message sent while the turn runs -----------------------------------------------------------------------------
+
+def test_a_message_the_running_turn_read_is_answered_once(hub, small, motor):  # noqa: F811
+    async def scenario(page, model):
+        page.send(_msg("the red one?"))
+        await _until(lambda: model.started)
+        page.send(_msg("and the blue one?"))
+        await _until(lambda: motor.asked)
+        put = motor.asked[0]
+        assert (put.op, put.chat_correlation_id, put.message.text) == ("put", model.corr["the red one?"], "and the blue one?")
+        assert put.message.ack == "Mm, one sec."
+        model.on_final["the red one?"] = {"interjections": [{"id": put.message_id, "text": "and the blue one?"}]}
+        model.finish("the red one?", "Both are fine.")
+        await _until(lambda: page.closed() == ["the red one?", "and the blue one?"])
+        await _quiet()
+        assert model.started == ["the red one?"], "it had no turn of its own"
+        closed = {f["client_turn_id"]: f for f in _of(page, "turn_closed")}
+        assert closed["and the blue one?"]["answered_in"] == model.corr["the red one?"]
+        assert "answered_in" not in closed["the red one?"]
+        page.send(_msg("thanks"))
+        await _until(lambda: len(model.started) == 2)
+        assert _lines(model.saw["thanks"]) == [("user", "the red one?\n\nand the blue one?"), ("assistant", "Both are fine."),
+                                               ("user", "thanks")]
+    hub(scenario)
+
+
+@pytest.mark.parametrize("ending", ["not_read", "failed", "refused"])
+def test_a_message_no_reply_names_runs_as_its_own_turn(hub, small, motor, ending):  # noqa: F811
+    async def scenario(page, model):
+        motor.takes = ending != "refused"
+        page.send(_msg("one"))
+        await _until(lambda: model.started)
+        page.send(_msg("two"))
+        await _until(lambda: motor.asked)
+        if ending == "failed":
+            model.crash("one")
+        else:
+            model.finish("one", "First.")
+        await _until(lambda: model.started == ["one", "two"])
+        model.finish("two", "Second.")
+        await _until(lambda: page.closed() == ["one", "two"])
+        assert not any("answered_in" in f for f in _of(page, "turn_closed"))
+        assert sum(f.get("llm_response") == "Second." for f in page.frames) == 1
+    hub(scenario)
+
+
+@pytest.mark.parametrize("extra", [{"session_id": "another"}, {"no_write": False}, {"attachments": [{"sha256": "a" * 64}]}])
+def test_what_does_not_belong_to_the_running_turn_waits(hub, small, motor, extra):  # noqa: F811
+    async def scenario(page, model):
+        page.send(_msg("one"))
+        await _until(lambda: model.started)
+        page.send(_msg("two", **extra))
+        await _until(lambda: len(small.acks) == 2)
+        await _quiet()
+        assert motor.asked == []
+    hub(scenario)
+
+
+def test_stop_takes_an_offered_message_back(hub, small, motor):  # noqa: F811
+    async def scenario(page, model):
+        page.send(_msg("one"))
+        await _until(lambda: model.started)
+        page.send(_msg("two"))
+        await _until(lambda: motor.asked)
+        await _quiet()
+        await wh.cancel_turns_for_connection(page.connection_id, bus=None, client_turn_id="two")
+        await _until(lambda: any(r.op == "withdraw" for r in motor.asked))
+        await _until(lambda: page.closed() == ["two"])
+        model.finish("one", "First.")
+        await _until(lambda: page.closed() == ["two", "one"])
+        assert model.started == ["one"]
+    hub(scenario)
+
+
+# ---- the voice ---------------------------------------------------------------------------------------------------
+
+def test_a_spoken_message_hears_the_line_and_no_chime_after_it(talk, small, motor):  # noqa: F811
+    async def scenario(page, model):
+        page.send(_spoken("clip"))
+        await _until(lambda: any(f.get("aside") for f in page.frames))
+        frame = next(f for f in page.frames if f.get("aside"))
+        assert frame["aside"] == "ack" and wh.quick_ack.is_speech_id(frame["correlation_id"]) and frame["audio_response"]
+        assert talk.voice.spoken == ["Mm, one sec."]
+        small.work = (1, ["Read the log"])
+        await _until(lambda: "mutter 1" in talk.voice.spoken)
+        model.finish("words of clip", "The reply.")
+
+        def reply():
+            return [f["correlation_id"] for f in page.frames
+                    if f.get("audio_response") and not f.get("aside") and f.get("kind") != "continuer"]
+        await _until(reply)
+        assert reply() == [model.corr["words of clip"]]
+        assert sum(f.get("aside") == "ack" for f in page.frames) == 1
+    talk.run(scenario)
+
+
+def test_a_typed_message_only_reads_it(talk, small, motor):  # noqa: F811
+    async def scenario(page, model):
+        page.send(_msg("hi", disable_tts=False))
+        small.work = (1, ["Read the log"])
+        await _until(lambda: _of(page, "quick_ack") and _of(page, "quick_mutter"))
+        await _quiet()
+        assert talk.voice.spoken == []
+        model.finish("hi", "hello")
+        await _until(lambda: talk.voice.spoken == ["hello"])
+    talk.run(scenario)
+
+
+def test_a_reply_with_nothing_to_add_is_not_spoken(talk, small, motor):  # noqa: F811
+    async def scenario(page, model):
+        page.send(_msg("thanks", disable_tts=False))
+        await _until(lambda: model.started)
+        model.on_final["thanks"] = {"adds_to_first_reply": False}
+        model.finish("thanks", "You are welcome.")
+        await _until(lambda: page.closed() == ["thanks"])
+        await _quiet()
+        assert talk.voice.spoken == []
+        assert any(f.get("type") == "final" and f["adds_to_first_reply"] is False for f in page.frames)
+    talk.run(scenario)

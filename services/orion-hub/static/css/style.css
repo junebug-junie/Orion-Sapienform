@@ -603,6 +603,14 @@ input[type=range]::-moz-range-thumb {
 .om-turn-clock.is-running { color: rgb(252 211 77); }
 /* Her words arrived (continuer.js). Quiet on purpose: it is not an answer. */
 .om-turn-heard { font-size: 10px; font-weight: 600; color: rgb(134 239 172); }
+/* Orion's quick line and mutters (quick-ack.js). Smaller than a reply: it is not one. */
+.om-quick { margin-left: 0.75rem; padding-left: 0.625rem; border-left: 2px solid rgb(134 239 172 / 0.35); }
+.om-quick-who { font-size: 11px; font-weight: 700; color: rgb(134 239 172); }
+.om-quick-badge { margin-left: 0.5rem; font-size: 10px; font-weight: 400; color: rgb(156 163 175); }
+.om-quick-line { color: rgb(229 231 235); white-space: pre-wrap; overflow-wrap: anywhere; }
+.om-quick-mutter { font-size: 12px; font-style: italic; color: rgb(156 163 175); overflow-wrap: anywhere; }
+.om-nothing-to-add > summary { cursor: pointer; font-size: 11px; color: rgb(156 163 175); }
+.om-nothing-to-add > summary:hover { color: rgb(209 213 219); }
 
 /* GPU leases modal (gpu_pool_leases.js): the lend switch. The knob slides and the track turns
    green on aria-checked, so the flip is visible before and after the pool answers. */

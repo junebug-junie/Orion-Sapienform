@@ -9,6 +9,7 @@ import logging
 import os
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from types import SimpleNamespace
 from uuid import uuid4
 
 import pytest
@@ -32,8 +33,10 @@ CREATE TABLE orion_day_letter (letter_date date PRIMARY KEY, note_md text, mater
 CREATE TABLE dream_day (day date PRIMARY KEY, note text, day_text text, created_at timestamptz DEFAULT now());
 CREATE TABLE journal_entries (entry_id text PRIMARY KEY, body text, created_at timestamptz DEFAULT now());
 CREATE TABLE prime_gate_event (concern_id text, event_ref text);
+CREATE TABLE gpu_pool_events (lease_id text, event text, generated_at timestamptz, detail jsonb);
 CREATE TABLE temporal_self_event (event_id text PRIMARY KEY, source_kind text, occurred_at timestamptz, verdict text, payload_json jsonb);
 """
+SEAT = SimpleNamespace(lease_id="SEAT")
 ORIONS = ("PAGEWORD", "HOLDWORD", "WHYWORD", "SOWORD", "REPLYWORD", "THINKWORD", "QUESTIONWORD")
 STAND = "HOLD: HOLDWORD I stay.\nBECAUSE: WHYWORD the river.\nSO: SOWORD I ask before I go.\nWOULD CHANGE IT: REPLYWORD."
 RIVAL = "HOLD: RIVALWORD one.\nBECAUSE: RIVALWORD two.\nSO: RIVALWORD three."
@@ -73,7 +76,7 @@ def test_rivals_follow_the_sittings(monkeypatch, caplog, positions_open):
             return {t: sorted(str(tuple(r)) for r in await pool.fetch(f"SELECT * FROM {t}")) for t in OTHERS}
 
         async def rival(_bus, *, prompt, run_id, gpu_lease, **_k):
-            assert gpu_lease == "the sitting's own", "a rival uses the seat the sitting has"
+            assert gpu_lease is SEAT, "a rival uses the seat the sitting has"
             assert await pool.fetchval("SELECT outcome FROM wonder_sitting WHERE sitting_id = $1", run_id), "the sitting has ended first"
             if not before:
                 before.update(await dump())
@@ -94,7 +97,7 @@ def test_rivals_follow_the_sittings(monkeypatch, caplog, positions_open):
             monkeypatch.setattr(wonder_run, "run_wonder_grounded_turn", turn)
             ended = await wonder_run.execute_wonder_sitting_run(
                 pool=pool, bus=object(), source_ref=None, cortex_request_channel="", cortex_result_prefix="", durable_runs_url="",
-                hub_url="", run_id=run_id, timeout_sec=600.0, gpu_lease="the sitting's own")
+                hub_url="", run_id=run_id, timeout_sec=600.0, gpu_lease=SEAT)
             if before:
                 assert await dump() == before, "a rival changes nothing but its own table"
             return ended
@@ -105,6 +108,9 @@ def test_rivals_follow_the_sittings(monkeypatch, caplog, positions_open):
         async def hand(run_id, name, source):
             await pool.execute("UPDATE wonder_sitting SET hands = hands || $2::jsonb WHERE sitting_id = $1", run_id,
                                json.dumps([{"hand": name, "day": "2026-01-01", "source": source}]))
+
+        await pool.execute("INSERT INTO gpu_pool_events VALUES ('SEAT', 'granted', now(), $1)",
+                           json.dumps({"grant": {"model_file": "seat-file.gguf"}}))
 
         # An opening sitting takes no position, so nothing is asked.
         assert await sit("w1", ["PICK: 1\nTHINKWORD", "REPLYWORD", "PAGEWORD about the river.\nREADY"]) == "page"
@@ -120,8 +126,10 @@ def test_rivals_follow_the_sittings(monkeypatch, caplog, positions_open):
         # The closing one takes a position. The call for `notes` fails: the sitting is a stand all the same.
         fail.add("notes")
         assert await sit("w2", [STAND, "NOTHING NOW"]) == "stand"
-        assert await rivals() == [(1, "bare", "RIVALWORD one.", "model-x")]
+        assert await rivals() == [(1, "bare", "RIVALWORD one.", "seat-file.gguf")]
         assert len(asked) == 2
+        # The position and its rival are named by one source, the seat, though the two calls named their model differently.
+        assert await pool.fetchval("SELECT served_model FROM wonder_sitting WHERE sitting_id = 'w2'") == "seat-file.gguf"
         thread = await pool.fetchval("SELECT thread_id FROM wonder_sitting WHERE sitting_id = 'w2'")
         question = await pool.fetchval("SELECT words FROM wonder_thread WHERE thread_id = $1", thread)
         bare, notes = asked

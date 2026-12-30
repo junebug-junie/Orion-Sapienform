@@ -22,8 +22,9 @@ answer to a small true gain. It is not a no and not a yes: whether positions lea
 
 BESIDE THE VERDICT: "notes" had less than the sittings did. A camera picture and what Prime was holding were never kept as words. So "better than
 notes" can be partly missing material. ``rivals`` counts, for each kind of source, what gave the rival words and what gave none, and
-names the models on both sides. A position whose rival came from another model is not dropped: the two roads name one model
-differently, so a name that differs proves nothing. It is there to be read with the verdict.
+names the model on both sides: the file on the GPU seat each was written on, from the pool's own grant. A name that starts with
+"reported:" is only what the call said, and proves nothing. A position with a rival from another model is counted, not dropped, and
+the count is there to be read with the verdict.
 
 Reads only. The result goes to the person who runs it, and ``--out`` is private (mode 600). No result per arm belongs in a PR.
 
@@ -38,7 +39,7 @@ import os
 import sys
 from collections import Counter, defaultdict
 from dataclasses import asdict, dataclass, field
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Mapping, Optional, Sequence
 
@@ -164,7 +165,8 @@ def progress(live: Mapping[str, Sequence[Mapping[str, Any]]], choices: Sequence[
         (passed < int(cfg["window_days"][0]), f"{cfg['window_days'][0]} days from the first position with both rivals are needed"),
     ) if wait]
     return {"positions": len(began), "positions_with_both_rivals": len(ready), "countable_choices": countable, "days": len(days),
-            "days_since_the_first_position_with_both_rivals": passed, "can_be_read_yet": not waits, "waits_for": waits,
+            "days_since_the_first_position_with_both_rivals": passed,
+            "window_ends_on": (min(ready) + timedelta(days=int(cfg["window_days"][1]))).date().isoformat() if ready else None, "can_be_read_yet": not waits, "waits_for": waits,
             "rivals": rivals_beside(live)}
 
 
@@ -173,8 +175,15 @@ def rivals_beside(live: Mapping[str, Sequence[Mapping[str, Any]]]) -> dict[str, 
     began = {(r["stand_id"], r["version"]) for r in live["stands"] if r["move"] in ("first", "change")}
     models: dict[str, Counter[str]] = {"orion": Counter(str(r.get("served_model") or "unknown") for r in live["stands"]
                                                         if (r["stand_id"], r["version"]) in began)}
-    had, lacked, short = Counter(), Counter(), set()
+    wrote = {(r["stand_id"], r["version"]): str(r.get("served_model") or "unknown") for r in live["stands"]}
+    had, lacked, short, other, unsure = Counter(), Counter(), set(), set(), set()
     for r in live["rivals"]:
+        key = (r["stand_id"], r["version"])
+        names = (wrote.get(key, "unknown"), str(r.get("served_model") or "unknown"))
+        if any(n in ("unknown", "wonder") or n.startswith("reported:") for n in names):  # "wonder" is the route, not a model
+            unsure.add(key)
+        elif names[0] != names[1]:
+            other.add(key)
         models.setdefault(r["rival"], Counter())[str(r.get("served_model") or "unknown")] += 1
         if r["rival"] == "notes":
             refs = r.get("material") or {}
@@ -183,7 +192,8 @@ def rivals_beside(live: Mapping[str, Sequence[Mapping[str, Any]]]) -> dict[str, 
             if refs.get("left_out"):
                 short.add((r["stand_id"], r["version"]))
     return {"written_by": {who: dict(n) for who, n in models.items()}, "notes_had": dict(had), "notes_lacked": dict(lacked),
-            "positions_where_notes_lacked_something": len(short)}
+            "positions_where_notes_lacked_something": len(short), "positions_with_a_rival_from_another_model": len(other),
+            "positions_where_the_model_is_not_known": len(unsure)}
 
 
 def prompt_for(c: Asked, arm: str) -> str:

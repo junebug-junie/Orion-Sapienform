@@ -1,4 +1,4 @@
-"""Positions may leave the sittings only after wonders test 2 was read (design section 8). Opening them ends the test."""
+"""Positions may leave the sittings only after wonders test 2 was read and said yes (design section 8). Opening them ends the test."""
 import json
 import re
 from pathlib import Path
@@ -11,11 +11,22 @@ from orion.curiosity import wonder_mine
 CONFIG = json.loads((Path(__file__).resolve().parents[1] / "config/wonder_test.json").read_text())
 
 
-def test_positions_stay_closed_until_the_test_was_read():
-    read = CONFIG.get("read") or {}
+def may_open(config):
+    """Only a yes from the scorer, on enough choices. "unclear", "no" and an empty score keep the switch closed. Opening on anything
+    else is Juniper's to decide, and then this rule is changed where everyone can see it."""
+    read = config.get("read") or {}
+    return bool(config.get("scores_opened") and read.get("on") and str(read.get("result") or "").startswith("yes: ")
+                and int(read.get("counted") or 0) >= config["min_counted"] >= 150)
+
+
+def test_positions_stay_closed_until_the_test_said_yes():
     if wonder_mine.POSITIONS_OPEN:
-        assert CONFIG["scores_opened"] and read.get("on") and read.get("result"), \
-            "config/wonder_test.json must say when test 2 was read and what it said before a position leaves the sittings"
+        assert may_open(CONFIG), "config/wonder_test.json, read: on, result (the scorer's verdict, a yes) and counted"
+    good = {**CONFIG, "scores_opened": True, "read": {"on": "2027-04-01", "result": "yes: the positions fit", "counted": 150}}
+    assert may_open(good) and not may_open({**good, "scores_opened": False})
+    for wrong in ({"result": "unclear: neither shown nor ruled out"}, {"result": "unclear: yes only with the menus that quote a position"},
+                  {"result": "no: habits"}, {"result": "no score"}, {"result": ""}, {"counted": 149}, {"counted": None}, {"on": None}):
+        assert not may_open({**good, "read": {**good["read"], **wrong}}), wrong
     assert wonder_mine.positions_open() is wonder_mine.POSITIONS_OPEN
 
 

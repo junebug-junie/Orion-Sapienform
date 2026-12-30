@@ -26,6 +26,11 @@ WHAT IT CAN NOT TELL APART: the words, and the prompt being longer by them. A se
 characters, about 375 tokens; Prime's prompt was 14,769 tokens with a spread of 2,440 over 156 calls, 2026-12-30), and filler in the
 held-back thoughts would be a treatment of its own. So "they change it" means the section does, not that Orion's words do.
 
+WHO IS IN IT. Only thoughts that were given a group and had the section on offer. A thought with no position to show (none are Orion's yet,
+none fit, or a read or the draw failed) has no group and is in neither. A thought asked for a second time is given nothing, whatever
+its group was, and is lost with those whose answer came too late. ``drawn_and_lost`` counts the lost per group when the comparison is
+over. A low ``lost_p`` means one group lost more than the other, and then the answer is not to be trusted.
+
 METRIC GATE
 - Provenance: prime_position_arm (orion-durable-runs, at the draw), personality_choice (Prime's own pick, stored by orion-mind), and
   prime_thought_attention.prime_reads (the thought really had the section on offer; an answer that came too late does not count).
@@ -54,7 +59,7 @@ from typing import Any, Mapping, Optional, Sequence
 
 sys.path[:0] = [str(Path(__file__).resolve().parents[2]), str(Path(__file__).resolve().parent)]
 import prime_self_holdback as sibling  # noqa: E402
-from orion.prime.evals.run_prime_report import ALPHA  # noqa: E402
+from orion.prime.evals.run_prime_report import ALPHA, fisher_exact_two_sided  # noqa: E402
 from orion.schemas.prime_positions import POSITIONS_OFFERED  # noqa: E402
 
 PER_GROUP = 150
@@ -67,9 +72,9 @@ NO_ANSWER = "too few thoughts in time: no answer, Juniper decides if the section
 DECLINED = "CASE WHEN jsonb_array_length(c.alternatives) >= 2 OR NOT c.declined_all THEN c.declined_all END AS declined_all"
 
 SQL = f"""
-SELECT a.thought_id, a.drawn_at, a.arm, {DECLINED}, p.arm AS picture
+SELECT a.thought_id, a.drawn_at, a.arm, {DECLINED}, p.arm AS picture, t.thought_id IS NOT NULL AS on_offer
 FROM prime_position_arm a
-JOIN prime_thought_attention t ON t.thought_id = a.thought_id AND %(header)s = ANY(t.prime_reads)
+LEFT JOIN prime_thought_attention t ON t.thought_id = a.thought_id AND %(header)s = ANY(t.prime_reads)
 LEFT JOIN personality_choice c ON c.choice_id = 'prime:' || a.thought_id AND c.lane = 'prime'
 LEFT JOIN prime_picture_arm p ON p.thought_id = a.thought_id
 ORDER BY a.drawn_at, a.thought_id
@@ -97,6 +102,7 @@ def in_window(rows: Sequence[Mapping[str, Any]], per_group: int) -> tuple[list[M
 
 
 def readout(rows: Sequence[Mapping[str, Any]], *, now: datetime, per_group: int = PER_GROUP) -> dict[str, Any]:
+    lost, rows = [r for r in rows if not r.get("on_offer", True)], [r for r in rows if r.get("on_offer", True)]
     used, full = in_window(rows, per_group)
     if not full:
         late = bool(rows) and now > rows[0]["drawn_at"] + timedelta(days=MAX_DAYS)
@@ -109,12 +115,15 @@ def readout(rows: Sequence[Mapping[str, Any]], *, now: datetime, per_group: int 
         had = [r["picture"] == "shown" for r in used if r["arm"] == group and r["picture"]]
         return round(sum(had) / len(had), 2) if had else None
 
+    gone = {g: sum(r["arm"] == g and r["drawn_at"] <= used[-1]["drawn_at"] for r in lost) for g in GROUPS}
+    kept = {g: sum(r["arm"] == g for r in used) for g in GROUPS}
     return {
         "status": "READY", "per_group": per_group, "alpha": ALPHA,
         **{g: {k: got[g][k] for k in ("with_choice", "no_choice", "declined", "acted", "decline_rate")} for g in GROUPS},
         "decline_gap": got["decline_gap"], "decline_ci_95": got["decline_ci_95"], "decline_p": got["decline_p"],
         "no_choice_p": got["no_choice_p"],
         "had_the_picture": {g: picture_share(g) for g in GROUPS},
+        "drawn_and_lost": gone, "lost_p": fisher_exact_two_sided(gone["shown"], kept["shown"], gone["held_back"], kept["held_back"]),
         "verdict": "the positions change how often Prime picks something" if got["decline_p"] < ALPHA else COMES_OUT,
     }
 

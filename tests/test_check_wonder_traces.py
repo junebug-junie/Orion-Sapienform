@@ -76,6 +76,26 @@ def test_a_slow_store_is_left_at_the_first_timeout_and_never_reads_as_clean(stor
     assert check.scan_main_store(url, ["a"]) == check.FAILED and len(asked) == 1
 
 
+def test_every_closing_is_checked_and_one_finding_fails_them_all(monkeypatch, capsys):
+    monkeypatch.setattr(check, "closings", lambda _dsn: ["w1", "w2", "w3"])
+    seen, bad = [], {"w1"}
+    monkeypatch.setattr(check, "check_sitting", lambda sid, _args: seen.append(sid) or int(sid in bad))
+    argv = ["--every-closing", "--dsn", "x"]
+    assert check.main(argv) == 1 and seen == ["w1", "w2", "w3"] and '"clean": 2' in capsys.readouterr().out
+    bad.clear()
+    assert check.main(argv) == 0
+
+    def hub_is_down(sid, _args):
+        seen.append(sid)
+        raise OSError("SECRETWORD")
+
+    monkeypatch.setattr(check, "check_sitting", hub_is_down)
+    seen.clear()
+    assert check.main(argv) == 1 and seen == ["w1", "w2", "w3"] and "SECRETWORD" not in capsys.readouterr().out
+    monkeypatch.setattr(check, "closings", lambda _dsn: [])
+    assert check.main(argv) == 1, "nothing checked is not clean"
+
+
 def test_a_kept_reply_of_a_sitting_fails_the_check(store, monkeypatch, capsys):
     url, asked, held, _ = store
     monkeypatch.setattr(check, "fetch_sitting_from_hub", lambda *_a: {"turns": [{"reply": "words that are long enough to look for"}]})

@@ -26,6 +26,17 @@ def test_no_difference_takes_the_section_out_and_a_difference_does_not():
     assert set(apart["had_the_picture"]) == {"shown", "held_back"} and all(0.5 < v < 0.8 for v in apart["had_the_picture"].values())
 
 
+def test_a_thought_that_was_drawn_and_lost_is_counted_per_group_and_never_compared():
+    whole = rows(0.5, 0.5)
+    lost = [{**r, "on_offer": False, "declined_all": True} for r in whole if r["arm"] == "shown"][:60]
+    got = m.readout(sorted(whole + lost, key=lambda r: r["drawn_at"]), now=T0)
+    clean = m.readout(whole, now=T0)
+    assert got["drawn_and_lost"] == {"shown": 60, "held_back": 0} and got["lost_p"] < 0.05
+    assert clean["drawn_and_lost"] == {"shown": 0, "held_back": 0} and clean["lost_p"] == 1.0
+    assert all(got[k] == clean[k] for k in ("shown", "held_back", "decline_p", "verdict"))
+    assert "drawn_and_lost" not in m.readout(whole[:50] + lost, now=T0), "no number per group before the end"
+
+
 def test_later_thoughts_never_change_the_answer():
     first = rows(0.5, 0.5)
     more = [{**r, "drawn_at": r["drawn_at"] + timedelta(days=40), "declined_all": r["arm"] == "shown"} for r in first]

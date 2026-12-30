@@ -182,7 +182,7 @@ def test_progress_says_when_and_never_who(monkeypatch, tmp_path, capsys):
     got = json.loads(capsys.readouterr().out)
     assert got["positions"] == 2 and got["positions_with_both_rivals"] == 1 and got["can_be_read_yet"] is False and got["scores_opened"] is False
     assert set(got) == {"positions", "positions_with_both_rivals", "countable_choices", "days", "can_be_read_yet", "waits_for", "scores_opened",
-                        "days_since_the_first_position_with_both_rivals", "rivals"}
+                        "days_since_the_first_position_with_both_rivals", "window_ends_on", "rivals"}
     # Opened and too early: refused before a model is asked.
     cfg.write_text(json.dumps(CFG))
     monkeypatch.setattr(m.nine, "ask_all", lambda *_a, **_k: pytest.fail("a model was asked"))
@@ -235,5 +235,14 @@ def test_what_the_rivals_lacked_and_who_wrote_them_is_told_beside_the_verdict_an
     got = m.rivals_beside(live([], stands, rivals))
     assert got == {"written_by": {"orion": {"big": 1}, "bare": {"big": 1}, "notes": {"unknown": 1}},
                    "notes_had": {"offered": 1, "journal": 1}, "notes_lacked": {"camera": 1, "offered": 1},
-                   "positions_where_notes_lacked_something": 1}
+                   "positions_where_notes_lacked_something": 1, "positions_with_a_rival_from_another_model": 0,
+                   "positions_where_the_model_is_not_known": 1}
+    other = m.rivals_beside(live([], stands, [{**bare, "served_model": "small"}, {**notes, "served_model": "big"}]))
+    assert (other["positions_with_a_rival_from_another_model"], other["positions_where_the_model_is_not_known"]) == (1, 0)
+    said = m.rivals_beside(live([], stands, [{**bare, "served_model": "reported:small"}]))
+    assert (said["positions_with_a_rival_from_another_model"], said["positions_where_the_model_is_not_known"]) == (0, 1)
+    route = m.rivals_beside(live([], [{**stand(1), "served_model": "wonder"}], rivals[:1]))
+    assert (route["positions_with_a_rival_from_another_model"], route["positions_where_the_model_is_not_known"]) == (0, 1)
+    ends = m.progress(live([], stands, rivals), [], CFG, now=T0)["window_ends_on"]
+    assert ends == (rivals[0]["created_at"] + timedelta(days=90)).date().isoformat(), "counted from the first position with both rivals"
     assert m.progress(live([], stands, rivals), [], CFG, now=T0)["rivals"] == got

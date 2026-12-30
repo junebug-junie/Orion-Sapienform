@@ -207,9 +207,11 @@ def test_from_the_real_tables_to_the_report(opened):
                              "VALUES (%s, now(), 'prime', 'bus', %s, true) RETURNING choice_id", (f"prime:{thought}", options))
         found = await rows(pool, report.SQL, {"header": POSITIONS_OFFERED})
         # With one concern on the table a pick is never stored, so its "none" is not compared.
-        assert [(r["thought_id"], r["arm"], r["declined_all"]) for r in found] == [
-            ("a", "shown", True), ("b", "held_back", True), ("c-one", "shown", None)]
-        assert report.readout(found, now=NOW, per_group=1)["status"] == "READY"
+        # One whose answer came too late was drawn and lost: it is in no group, and counted beside them.
+        assert sorted((r["thought_id"], r["arm"], r["declined_all"], r["on_offer"]) for r in found) == [
+            ("a", "shown", True, True), ("b", "held_back", True, True), ("c-one", "shown", None, True), ("late", "shown", True, False)]
+        done = report.readout(found, now=NOW, per_group=1)
+        assert done["status"] == "READY" and done["drawn_and_lost"]["shown"] == 1 and done["shown"]["with_choice"] == 1
         [seen] = await rows(pool, report.PROGRESS_SQL)
         said = report.progress(seen["coalesce"])
         assert (said["offered_thoughts"], said["thoughts_with_choice"]) == (3, 2)

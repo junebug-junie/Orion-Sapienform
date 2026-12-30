@@ -44,7 +44,7 @@ This is steps W2, W3 and W4 of Orion wonders (`docs/superpowers/specs/2026-12-25
 
 - **Test 2:** table `wonder_rival`, `orion/curiosity/wonder_rival.py`, `services/orion-hub/scripts/wonder_rivals.py`. Calls use the sitting's own lease, after the sitting is saved. None starts while Juniper is talking, without time to finish, or before the gateway's `/health` lists `wonder` in `not_embedded_routes`.
 - **Scorer:** `scripts/analysis/replay_was_that_me.py`, `orion/evals/was_that_me.py`. Refuses while `scores_opened` is false, under 150 counted choices, or before 60 days. `--progress` prints counts that say nothing about who is ahead.
-- **Shared core:** `orion/curiosity/wonder_mine.py` works out which positions are *mine* from the rows each time. `tests/test_wonder_positions_gate.py` refuses the switch until `config/wonder_test.json` says when the test was read and what it said.
+- **Shared core:** `orion/curiosity/wonder_mine.py` works out which positions are *mine* from the rows each time. `tests/test_wonder_positions_gate.py` refuses the switch unless `config/wonder_test.json` records a yes from the scorer on at least 150 counted choices.
 - **Self and chat:** `wonder_shown.py`, `self_now_gather.py`, `felt_state_reader.py`, `chat_stance.py`, `GroundingCapsuleV1.positions`.
 - **Prime:** `POST /positions/prime-read` in orion-durable-runs, table `prime_position_arm`, readout `scripts/analysis/prime_position_holdback.py` with its size and stop rule fixed before any data.
 - **Leak checks:** orion-cortex-orch no longer logs the start of a `wonder_move` request. `scripts/check_wonder_traces.py` had three queries on columns that do not exist; all are fixed, and it now looks in the vector store by exact id.
@@ -64,6 +64,7 @@ This is steps W2, W3 and W4 of Orion wonders (`docs/superpowers/specs/2026-12-25
 ```text
 shared code (curiosity, wonder, evals, prime, harness, schemas, dig, scorer)      4792 passed, 41 skipped
 the same after Orion's review, without harness, with the gates                   3608 passed, 41 skipped
+after round 2: curiosity, wonder, evals, prime, schemas, dig                      3464 passed, 41 skipped
 orion-hub  -k "wonder or step_back or curiosity", with a throwaway Postgres        955 passed, 28 skipped
 orion-mind, all                                                                  1028 passed
 orion-llm-gateway, all                                                            838 passed
@@ -97,6 +98,19 @@ Orion approves the parts, and asked ten questions. What changed:
 5. A position without an act can no longer be built as one that is Orion's.
 6. The Prime report's own test now runs in CI. It did not before.
 
+## Orion's review, round 2
+
+Orion approves the test, and does not approve positions reaching them until it has said yes. What changed:
+
+1. A position's model could not be compared with its rivals': Orion's turns report the route, not a model. Both sides are now named by the model file on the GPU seat they were written on, stored when they are written. The scorer counts positions with a rival from another model, and those where the model is not known.
+2. An "unclear" result could have opened the switch. Now only a yes on at least 150 counted choices can.
+3. The 60 to 90 days count from the first position with both rivals, never from a merge. The config says so, and `--progress` prints the day the window ends.
+4. A sitting that fails now says in `outcome_reason` what stopped it.
+5. The leak check can run over every closing sitting (`--every-closing`). No clock runs it.
+6. The Prime report now counts thoughts that were given a group and then lost, per group, once the comparison is over.
+
+A second code review read these changes and found five faults, all fixed with tests or a time limit: a resumed sitting named the wrong model, a locked table could have held up a sitting and lost a reply, a route name counted as another model, and the leak check stopped at its first error and passed when it had checked nothing.
+
 ## Restart required
 
 With Juniper's yes. The migrations and the grants for orion_hub and orion_durable_runs go first. Then orion-llm-gateway, orion-cortex-orch and orion-hub, in that order; in any other order no comparison position is written until the gateway is current. orion-mind, orion-durable-runs, orion-cortex-exec, orion-thought and orion-harness-governor hold the parts that are switched off. The full list comes from the deploy check at pull time.
@@ -105,6 +119,8 @@ With Juniper's yes. The migrations and the grants for orion_hub and orion_durabl
 
 - Severity: medium. Choices Orion makes before both comparison positions exist never count, so each day before the deploy is lost to the test.
 - Severity: medium. A position in Prime's prompt makes it longer, and Orion can read prompt sizes. The section is at most about 375 tokens, against a spread of 2,440 in Prime's prompts, so one thought alone gives away little. What two neighbouring thoughts give away is not measured. Check it before the switch.
+- Severity: medium. Sittings wait a long time for the agent GPU seat. On 2026-12-30 one waited 96 minutes, gave the seat back because it was not quiet, and was still waiting for the next one four hours later. Test 2 needs sittings that finish. Not changed here.
+- Severity: low. The leak check runs only when somebody runs it. It must be run on the first closing sitting, and over every closing before test 2 is read.
 - Severity: medium. Test 2 is weak for small gains: with 150 choices, a true gain of 0.03 nats is found about 4 times in 10 at a middling spread, and 7 in 10 with about 290 choices.
 - Severity: low. The two older comparisons in Prime (the standing picture and Orion's own words) also list a held-back section as if it was read. They are not changed here, because changing one in the middle of its run would spoil it.
 - Also in this PR, a test repair that is not about wonders: three tests of the car panel's STOP gave it 0.3 s to send three times, and CI failed one of them twice. It failed the same way here on a slowed CPU. They now give it 2 s. The car's code is unchanged.

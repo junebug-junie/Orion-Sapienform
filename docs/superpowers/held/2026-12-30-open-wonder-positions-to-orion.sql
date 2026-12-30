@@ -18,6 +18,7 @@ GRANT SELECT (stand_id, version, thread_id, sitting_id, move, holds, because, so
   ON public.wonder_stand TO orion_readonly;
 GRANT SELECT (stand_id, version, sitting_id, choice_id, orion_says, second_reading) ON public.wonder_meeting TO orion_readonly;
 GRANT SELECT (sitting_id, n, shown, reply, at) ON public.wonder_turn TO orion_readonly;
+GRANT SELECT (hands) ON public.wonder_sitting TO orion_readonly;
 GRANT SELECT (stand_id, version, rival, holds, because, so, served_model, prompt_sha256, material, created_at)
   ON public.wonder_rival TO orion_readonly;
 COMMIT;

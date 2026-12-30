@@ -5424,7 +5424,9 @@ class CuriosityInvestigation:
             outcome = "gave_up_waiting" if never_started else "failed"
             await pool.execute(
                 # What Orion finished stands, even when the run then failed: a position or page of theirs is not a failure.
-                "UPDATE wonder_sitting s SET finished_at = $2, outcome_reason = $4, outcome = CASE "
+                # The reason carries what last stopped it, so a hand that failed never reads as "nothing to think about".
+                "UPDATE wonder_sitting s SET finished_at = $2, "
+                "outcome_reason = left(concat_ws(' | ', $4::text, nullif(unreadable->>'last_stop', '')), 300), outcome = CASE "
                 "WHEN EXISTS (SELECT 1 FROM wonder_stand w WHERE w.sitting_id = s.sitting_id) THEN 'stand' "
                 "WHEN EXISTS (SELECT 1 FROM wonder_page p WHERE p.sitting_id = s.sitting_id) THEN 'page' ELSE $3 END "
                 "WHERE sitting_id = $1 AND outcome IS NULL",

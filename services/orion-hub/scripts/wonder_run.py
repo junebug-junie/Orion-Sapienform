@@ -567,15 +567,35 @@ async def execute_wonder_sitting_run(
         logger.info("wonder_rivals_wait sitting=%s reason=%s", run_id, why)
         return False
 
+    async def ask_rival(prompt: str) -> tuple[str, Optional[str]]:
+        reply, reported = await call_wonder_rival(bus, prompt=prompt, **call)
+        return reply, await model_named(pool, gpu_lease, reported)
+
     left = deadline - time.monotonic()
     if bus is not None and left > RIVAL_WAIT_SEC:
         try:
             # The limit can only cut a database read: no call starts that could still be running then.
             await asyncio.wait_for(
-                write_missing_rivals(pool, ask=lambda prompt: call_wonder_rival(bus, prompt=prompt, **call), may_ask=may_ask), left)
+                write_missing_rivals(pool, ask=ask_rival, may_ask=may_ask), left)
         except Exception as exc:  # noqa: BLE001 -- the next sitting tries again. The type only: a fault can quote what it was given
             logger.warning("wonder_rivals_stopped sitting=%s err=%s", run_id, type(exc).__name__)
     return ended
+
+
+SEAT_MODEL_SQL = """
+SELECT detail->'grant'->>'model_file' FROM gpu_pool_events WHERE lease_id = $1 AND event = 'granted' ORDER BY generated_at DESC LIMIT 1
+"""
+
+
+async def model_named(pool: Any, gpu_lease: Optional[GpuLeaseRefV1], reported: Optional[str]) -> Optional[str]:
+    """The model file on the seat, so a position and its rivals are named by one source. The roads name one model differently:
+    Orion's turns report the route ("wonder"), the bus reports the file. Stored now, because the pool's events are kept 30 days."""
+    try:
+        name = await pool.fetchval(SEAT_MODEL_SQL, gpu_lease.lease_id, timeout=5) if gpu_lease is not None else None
+    except Exception as exc:  # noqa: BLE001 -- a name never stops a sitting; the row then says where its name came from
+        logger.warning("wonder_seat_model_unread err=%s", type(exc).__name__)
+        name = None
+    return str(name) if name else (f"reported:{reported}" if reported else None)
 
 
 async def _run_sitting(
@@ -656,8 +676,7 @@ async def _run_sitting(
             page_turn=step == PAGE_STEP,
             corr=wonder_turn_correlation_id(turn_corr, turn_n) if turn_corr else None,
         )
-        if model:
-            served_model_holder["model"] = model
+        served_model_holder["model"] = await model_named(pool, gpu_lease, model) or served_model_holder["model"]
         return text
 
     async def classify_move(writing: str) -> str:

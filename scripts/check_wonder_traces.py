@@ -7,6 +7,10 @@ Prints counts only — never prints a single word from the sitting.
 Modes:
   1. Offline / CI: --needles-file <file> --haystack-file <file>
   2. Live post-deploy: --sitting-id <id> [--hub-url http://localhost:8080] [--dsn ...] [--log-file ...]
+  3. Before test 2 is read: --every-closing --dsn ...
+
+Clean is exit 0: every place was read, and none holds a word. A place that could not be read is a failure, never clean.
+No clock runs it. The session that ships a change to the sittings does, and whoever reads test 2.
 """
 from __future__ import annotations
 
@@ -150,6 +154,7 @@ def main(argv=None) -> int:
     ap.add_argument("--needles-file", help="private file of words; never printed")
     ap.add_argument("--haystack-file", help="file of lines to scan in CI/offline mode")
     ap.add_argument("--sitting-id", help="live sitting id to fetch words from Hub")
+    ap.add_argument("--every-closing", action="store_true", help="every closing sitting so far. Run it before test 2 is read")
     ap.add_argument("--hub-url", default=os.environ.get("ORION_DIG_HUB_URL", "http://localhost:8080"))
     ap.add_argument("--dsn", default=os.environ.get("ORION_CURIOSITY_PG_DSN", ""))
     ap.add_argument("--main-store", default=MAIN_STORE, help="url of the collection orion_main_store; empty to leave it out")
@@ -163,15 +168,39 @@ def main(argv=None) -> int:
         print(json.dumps({"rows": len(hay), "rows_with_a_word": hits}))
         return 0 if hits == 0 else 1
 
+    if args.every_closing:
+        if not args.dsn:
+            ap.error("--every-closing needs --dsn")
+        found = []
+        for sid in closings(args.dsn):
+            try:
+                found.append(check_sitting(sid, args))
+            except Exception as exc:  # noqa: BLE001 -- the others are still checked. The type only: a fault can hold words
+                print(json.dumps({"sitting_id": sid, "not_read": type(exc).__name__}))
+                found.append(1)
+        print(json.dumps({"closings": len(found), "clean": found.count(0)}))
+        return max(found, default=1)  # nothing to check is not clean
     if not args.sitting_id:
-        ap.error("provide either (--needles-file and --haystack-file) or --sitting-id")
+        ap.error("provide (--needles-file and --haystack-file), --sitting-id or --every-closing")
+    return check_sitting(args.sitting_id, args)
 
-    sitting = fetch_sitting_from_hub(args.hub_url, args.sitting_id)
+
+def closings(dsn: str) -> list[str]:
+    import psycopg
+
+    with psycopg.connect(dsn, options=f"-c statement_timeout={READ_LIMIT_MS} -c default_transaction_read_only=on") as conn:
+        return [r[0] for r in conn.execute("SELECT sitting_id FROM wonder_sitting WHERE kind = 'take_a_stand' AND started_at IS NOT NULL "
+                                           "AND finished_at IS NOT NULL ORDER BY finished_at").fetchall()]
+
+
+def check_sitting(sitting_id: str, args: argparse.Namespace) -> int:
+    """0 only when every place was read and none holds a word of the sitting."""
+    sitting = fetch_sitting_from_hub(args.hub_url, sitting_id)
     needles = extract_needles(sitting)
-    checked, ids = len(needles), turn_ids(args.sitting_id)
+    checked, ids = len(needles), turn_ids(sitting_id)
     surfaces: dict[str, dict[str, int]] = {}
     if args.dsn:
-        surfaces, ids, checked = scan_postgres(args.dsn, args.sitting_id, needles)
+        surfaces, ids, checked = scan_postgres(args.dsn, sitting_id, needles)
     if args.main_store:
         surfaces["orion_main_store"] = scan_main_store(args.main_store, ids)
     for path in args.log_file:
@@ -185,7 +214,7 @@ def main(argv=None) -> int:
     print(
         json.dumps(
             {
-                "sitting_id": args.sitting_id,
+                "sitting_id": sitting_id,
                 "needles_checked": checked,
                 "surfaces": surfaces,
                 "surface_errors": errors,

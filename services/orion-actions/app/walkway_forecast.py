@@ -6,6 +6,9 @@ world-design.md). The rhythm reducer in orion-sql-writer writes
 scores each one `met` / `missed` / `unscorable` once its window closes. This
 module turns those rows into two journal triggers a night:
 
+  Since 2026-12-30 both also carry the parts of the day (walkway_bands.py), and
+  the per-subject rows are named things only: a car nobody has named is left out.
+
   walkway_grade     what was expected today and what happened, in the old reverie
                     vocabulary (met -> confirmed, missed -> disconfirmed,
                     unscorable -> unscored), plus a 14-day tally per subject.
@@ -30,7 +33,8 @@ composed entry about nothing is exactly the empty-shell cognition AGENTS.md
 bans. So:
 
   * table missing / DSN unset / query failed  -> no entry, reason logged.
-  * no expectations for today                 -> no grade entry.
+  * no expectations and no bands for today     -> no grade entry.
+  * bands could not be read                   -> the entries go out without them.
   * no sightings at all in the last 14 days   -> no forecast entry. The camera
     is not producing; "I do not have enough days yet" would be a claim about a
     street nobody is watching.
@@ -64,6 +68,7 @@ from orion.vision.walkway_rollup import (
     unsupported_numbers,
 )
 
+from . import walkway_bands
 from .daily_retry_gate import AttemptPolicy, DailyAttemptGate, DailyAttemptResult
 from .vision_pg import fetch_rows
 
@@ -114,6 +119,12 @@ _EXPECTATION_COLUMNS = (
     "status, emitted_at, scored_at"
 )
 
+# Named people, dogs and cars only. An unnamed car's label is "vehicle #" and the first six characters of its
+# id (individual_display_label, orion-sql-writer); the reducer no longer states those, but rows it stated
+# before 2026-12-30 are still in the table. %% because psycopg2 reads % as a parameter.
+_NAMED_SUBJECT = """subject_key LIKE 'individual:%%'
+  AND subject_label IS DISTINCT FROM 'vehicle #' || substr(subject_key, 12, 6)"""
+
 # Latest expectation per subject that applies to tomorrow's kind of day.
 FORECAST_SQL = f"""
 SELECT DISTINCT ON (subject_key) {_EXPECTATION_COLUMNS}
@@ -121,6 +132,7 @@ FROM vision_percept_expectation
 WHERE stream_id = %(stream_id)s
   AND day_kind IN (%(day_kind)s, 'any')
   AND emitted_at > now() - make_interval(days => %(fresh_days)s)
+  AND {_NAMED_SUBJECT}
 ORDER BY subject_key, emitted_at DESC
 """
 
@@ -129,10 +141,11 @@ SELECT {_EXPECTATION_COLUMNS}
 FROM vision_percept_expectation
 WHERE stream_id = %(stream_id)s
   AND window_start >= %(day_start)s AND window_start < %(day_end)s
+  AND {_NAMED_SUBJECT}
 ORDER BY window_start
 """
 
-CALIBRATION_SQL = """
+CALIBRATION_SQL = f"""
 SELECT subject_key, max(subject_label) AS subject_label,
        count(*) FILTER (WHERE status = 'met')        AS met,
        count(*) FILTER (WHERE status = 'missed')     AS missed,
@@ -141,6 +154,7 @@ FROM vision_percept_expectation
 WHERE stream_id = %(stream_id)s
   AND status IN ('met', 'missed', 'unscorable')
   AND window_start > now() - make_interval(days => %(days)s)
+  AND {_NAMED_SUBJECT}
 GROUP BY subject_key
 ORDER BY subject_key
 """
@@ -219,8 +233,13 @@ def build_forecast_seed(
     tz: ZoneInfo,
     min_support_days: int,
     days_watched: int,
+    bands: dict[str, Any] | None = None,
 ) -> dict[str, Any] | None:
-    """Rows in, seed out -- or None when there is nothing honest to say."""
+    """Rows in, seed out -- or None when there is nothing honest to say.
+
+    ``bands`` is ``walkway_bands.forecast_part``: with it there is always something to say, so
+    "I do not have enough days yet" is never written next to it.
+    """
     wanted_kinds = {day_kind_for(tomorrow), "any"}
     latest: dict[str, dict[str, Any]] = {}
     below_support = 0
@@ -253,6 +272,12 @@ def build_forecast_seed(
         "min_support_days": min_support_days,
         "days_watched_last_14": days_watched,
     }
+
+    if bands:
+        base = {**base, "bands": bands["bands"], "band_rule": walkway_bands.RULE}
+    if not latest and bands:
+        return {**base, "enough_days": True, "forecasts": [], "least_sure": None,
+                "expectations_below_support": below_support, "lines": list(bands["lines"])}
 
     if not latest:
         if days_watched <= 0:
@@ -292,7 +317,8 @@ def build_forecast_seed(
     forecasts.sort(key=lambda f: f["around"] or "")
     forecasts = forecasts[:MAX_LINES]
 
-    lines = [
+    lines = list(bands["lines"]) if bands else []
+    lines += [
         "Tomorrow on the walkway I expect: "
         + "; ".join(f"{f['subject']} around {f['around']}" for f in forecasts)
         + "."
@@ -378,7 +404,7 @@ def _grade_seed_chars(seed: dict[str, Any]) -> int:
     return len(json.dumps(seed, sort_keys=True, default=str))
 
 
-def _bounded_grade_seed(seed: dict[str, Any]) -> dict[str, Any]:
+def _bounded_grade_seed(seed: dict[str, Any], band_lines: Sequence[str] = ()) -> dict[str, Any]:
     """Shrink the grade seed to ``GRADE_SEED_MAX_CHARS``, least-used detail first.
 
     Three tiers, stopped at the first that fits, so an ordinary day comes through
@@ -413,7 +439,7 @@ def _bounded_grade_seed(seed: dict[str, Any]) -> dict[str, Any]:
 
     out["graded"] = [_slim(row) for row in _spread(graded, GRADE_SEED_MAX_ROWS)]
     out["not_scored_yet"] = [_slim(row) for row in _spread(pending, GRADE_SEED_MAX_ROWS)]
-    out["lines"] = _grade_lines(graded, pending, names_cap=GRADE_SEED_MAX_NAMES_PER_LINE)
+    out["lines"] = [*band_lines, *_grade_lines(graded, pending, names_cap=GRADE_SEED_MAX_NAMES_PER_LINE)]
     # Calibration rows are one per subject and have no place in the day, so
     # "spread over the day" means nothing here: keep the best evidenced.
     out["calibration_last_14_days"] = sorted(
@@ -431,7 +457,7 @@ def _bounded_grade_seed(seed: dict[str, Any]) -> dict[str, Any]:
     # and the calibration list are built out of them, so the prose is fitted too:
     # the budget is a promise about the compose prompt, not a tendency.
     del out["graded"], out["not_scored_yet"]
-    out["lines"] = [
+    out["lines"] = [*band_lines] + [
         fit_to_budget(line, GRADE_SEED_LINE_MAX_CHARS)
         for line in _grade_lines(graded, pending, names_cap=GRADE_SEED_MAX_NAMES_PER_LINE, partial=True)
     ]
@@ -449,16 +475,19 @@ def grade_seed_note(trigger: Any) -> str:
     ``seed=whole rows=92/92``, or ``seed=<seed_trimmed> rows=200/600``: rows with
     their own detail in the seed, over rows the day had. The last tier has no rows
     of its own, so it gives the day's totals: ``day_graded=600 day_not_scored_yet=0``.
+    ``bands=15`` is how many parts-of-the-day forecasts it held; 0 means none were stated or readable.
     """
     if getattr(trigger, "trigger_kind", None) != "walkway_grade":
         return ""
     try:
         seed = json.loads(trigger.prompt_seed or "")
         tier = seed.get("seed_trimmed") or "whole"
+        bands = f" bands={len(seed.get('bands') or [])}"
         if "graded" not in seed:
-            return f"seed={tier} day_graded={seed['graded_rows']} day_not_scored_yet={seed['not_scored_yet_rows']}"
+            return (f"seed={tier} day_graded={seed['graded_rows']} "
+                    f"day_not_scored_yet={seed['not_scored_yet_rows']}{bands}")
         kept = len(seed["graded"]) + len(seed["not_scored_yet"])
-        return f"seed={tier} rows={kept}/{seed['graded_rows'] + seed['not_scored_yet_rows']}"
+        return f"seed={tier} rows={kept}/{seed['graded_rows'] + seed['not_scored_yet_rows']}{bands}"
     except (ValueError, KeyError, TypeError, AttributeError):
         return "seed=unreadable"
 
@@ -469,8 +498,10 @@ def build_grade_seed(
     *,
     day: date,
     tz: ZoneInfo,
+    bands: dict[str, Any] | None = None,
 ) -> dict[str, Any] | None:
-    """Today's expectations with their verdicts. None when there were none.
+    """Today's expectations with their verdicts. None when there were none and no ``bands``
+    (``walkway_bands.grade_part``) either.
 
     The seed is bounded to ``GRADE_SEED_MAX_CHARS``: it carries one item per
     expectation the day made, so on a busy street it grew until the compose
@@ -497,10 +528,15 @@ def build_grade_seed(
             pending.append(item)
         else:
             graded.append({**item, "verdict": verdict})
-    if not graded and not pending:
+    if not graded and not pending and not bands:
         return None
 
-    lines = _grade_lines(graded, pending)
+    band_lines = list(bands["lines"]) if bands else []
+    lines = band_lines + _grade_lines(graded, pending)
+    extra: dict[str, Any] = {}
+    if bands:
+        extra = {k: v for k, v in bands.items() if k != "lines"}
+        extra["band_rule"] = walkway_bands.RULE
 
     calibration: list[dict[str, Any]] = []
     for row in calibration_rows:
@@ -531,7 +567,9 @@ def build_grade_seed(
             "not_scored_yet": pending,
             "calibration_last_14_days": calibration,
             "lines": lines,
-        }
+            **extra,
+        },
+        band_lines,
     )
 
 
@@ -657,8 +695,10 @@ def guard_walkway_draft(draft: Any, trigger: JournalTriggerV1) -> tuple[Any, lis
         return draft, []
     lines = [str(x) for x in (seed.get("lines") or []) if str(x).strip()]
     # Rollup entries: people and dogs are a range, so "79 people" / "6 dogs" is refused even though
-    # the number is a fact (it is the top of the range, not a head count).
-    people = bare_living_counts if trigger.trigger_kind in ROLLUP_KIND_BY_GRAIN.values() else (lambda _t: [])
+    # the number is a fact (it is the top of the range, not a head count). The same for an entry with
+    # parts of the day: its counts are arrivals, not heads.
+    ranged = trigger.trigger_kind in ROLLUP_KIND_BY_GRAIN.values() or bool(seed.get("bands"))
+    people = bare_living_counts if ranged else (lambda _t: [])
     body_bad = unsupported_numbers(str(draft.body or ""), seed) + people(str(draft.body or ""))
     title_bad = unsupported_numbers(str(draft.title or ""), seed) + people(str(draft.title or ""))
     if not body_bad and not title_bad:
@@ -720,6 +760,30 @@ def expected_walkway_kinds(night: date) -> list[str]:
 
 def _dedupe_key(kind: str, stream_id: str, for_date: str, node: str) -> str:
     return f"actions:journal:{kind}:{stream_id}:{for_date}:{node}"
+
+
+async def _read_bands(
+    dsn: str | None, *, stream_id: str, today: date, tomorrow: date, skips: list[str]
+) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
+    """(tomorrow's part, today's part). A failed read is named in ``skips`` and blocks no entry."""
+    rows = await fetch_rows(
+        dsn, walkway_bands.BANDS_SQL, {"stream_id": stream_id, "today": today, "tomorrow": tomorrow},
+        label="walkway_bands")
+    if rows is None:
+        skips.append("bands_unreadable")
+        return None, None
+    if not rows:
+        return None, None
+    graded = await fetch_rows(
+        dsn, walkway_bands.BAND_SKILL_SQL, {"stream_id": stream_id, "today": today, "days": CALIBRATION_LOOKBACK_DAYS},
+        label="walkway_band_skill") or []
+    try:
+        return (walkway_bands.forecast_part(rows, tomorrow=tomorrow),
+                walkway_bands.grade_part(rows, graded, today=today, tomorrow=tomorrow))
+    except (KeyError, TypeError, ValueError) as exc:
+        logger.warning("walkway_bands_unusable err=%s: %s", type(exc).__name__, exc)
+        skips.append("bands_unusable")
+        return None, None
 
 
 async def collect_walkway_jobs(
@@ -787,13 +851,14 @@ async def collect_walkway_jobs(
         # Table missing or unreadable. The forecast reads the same table, so
         # there is nothing more to try tonight (the rollup jobs above stand).
         return jobs, skips + ["expectations_unreadable"]
-    if grade_rows:
+    band_forecast, band_grade = await _read_bands(dsn, stream_id=stream_id, today=today, tomorrow=tomorrow, skips=skips)
+    if grade_rows or band_grade:
         calibration = await fetch_rows(
             dsn, CALIBRATION_SQL,
             {"stream_id": stream_id, "days": CALIBRATION_LOOKBACK_DAYS},
             label="walkway_calibration",
         ) or []
-        grade = build_grade_seed(grade_rows, calibration, day=today, tz=tz)
+        grade = build_grade_seed(grade_rows, calibration, day=today, tz=tz, bands=band_grade)
         if grade is not None:
             jobs.append(
                 WalkwayJournalJob(
@@ -827,6 +892,7 @@ async def collect_walkway_jobs(
             tz=tz,
             min_support_days=min_support_days,
             days_watched=days_watched,
+            bands=band_forecast,
         )
         if forecast is None:
             skips.append("forecast_no_sightings")

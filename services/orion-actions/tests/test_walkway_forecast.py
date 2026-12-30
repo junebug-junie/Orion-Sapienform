@@ -214,13 +214,13 @@ def test_the_act_note_says_how_whole_the_night_was() -> None:
         seed = build_grade_seed(rows, [], day=FRI, tz=TZ)
         return wf.grade_seed_note(wf.build_walkway_trigger("walkway_grade", seed, stream_id="walkway"))
 
-    assert note(_busy_day_rows(92)) == "seed=whole rows=92/92"
-    assert note(_busy_day_rows(600)) == "seed=row_ids_dropped_rows_capped_names_counted rows=100/600"
-    # the last tier has no rows of its own: it gives the day's totals, never "rows=0/600".
+    assert note(_busy_day_rows(92)) == "seed=whole rows=92/92 bands=0"
+    assert note(_busy_day_rows(600)) == "seed=row_ids_dropped_rows_capped_names_counted rows=100/600 bands=0"
+    # the last tier has no rows of its own: it gives the day's totals, never "rows=0/600 bands=0".
     long_rows = [_exp(f"s:{i}", "the " + "thing " * 300 + str(i), 360 + i, status="met") for i in range(599)]
     pending = _exp("s:last", "the " + "thing " * 300 + "last", 1000, status="pending")
     assert note([*long_rows, pending]) == (
-        "seed=per_row_detail_dropped_prose_fitted day_graded=599 day_not_scored_yet=1")
+        "seed=per_row_detail_dropped_prose_fitted day_graded=599 day_not_scored_yet=1 bands=0")
     forecast = wf.build_walkway_trigger("walkway_forecast", {"for_date": "2026-09-25"}, stream_id="walkway")
     assert wf.grade_seed_note(forecast) == ""
 
@@ -344,7 +344,8 @@ def test_collect_unreadable_table_writes_nothing(monkeypatch) -> None:
 
 def test_collect_empty_street_writes_nothing(monkeypatch) -> None:
     monkeypatch.setattr(wf, "fetch_rows", _fake_fetch({
-        "walkway_rollup_day": [], "walkway_grade": [], "walkway_forecast": [], "walkway_watch_days": [{"days": 0}],
+        "walkway_rollup_day": [], "walkway_grade": [], "walkway_bands": [], "walkway_forecast": [],
+        "walkway_watch_days": [{"days": 0}],
     }))
     jobs, skips = asyncio.run(collect_walkway_jobs(
         dsn="x", stream_id="walkway", tz_name="America/Denver", now_utc=NOW,
@@ -358,6 +359,7 @@ def test_collect_builds_both_with_distinct_dedupe_keys(monkeypatch) -> None:
         "walkway_rollup_day": [],
         "walkway_grade": [_exp("individual:d1", "the black dog", 460, status="met")],
         "walkway_calibration": [],
+        "walkway_bands": [],
         "walkway_forecast": [_exp("individual:d1", "the black dog", 460)],
         "walkway_watch_days": [{"days": 7}],
     }))

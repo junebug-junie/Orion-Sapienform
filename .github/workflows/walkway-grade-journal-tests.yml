@@ -2,13 +2,17 @@ name: walkway-grade-journal-tests
 
 # The nightly walkway grade must fit the smallest seat it can land on, and a compose that fails must name
 # its cause. Four nights between 2026-12-21 and 12-28 have no entry because neither held (PR #6052).
-# No DB, bus or LLM.
+# No bus or LLM. One test runs the real queries on a scratch Postgres.
 
 on:
   pull_request:
     paths:
       - "services/orion-actions/app/walkway_forecast.py"
       - "services/orion-actions/tests/test_walkway_forecast.py"
+      - "services/orion-actions/app/walkway_bands.py"
+      - "services/orion-actions/tests/test_walkway_bands.py"
+      - "orion/prediction/street_bands.py"
+      - "services/orion-sql-db/manual_migration_street_band_forecast_v1.sql"
       - "services/orion-actions/app/daily_retry_gate.py"
       - "orion/text_fit.py"
       - "orion/situational/street_material.py"
@@ -29,6 +33,10 @@ on:
     paths:
       - "services/orion-actions/app/walkway_forecast.py"
       - "services/orion-actions/tests/test_walkway_forecast.py"
+      - "services/orion-actions/app/walkway_bands.py"
+      - "services/orion-actions/tests/test_walkway_bands.py"
+      - "orion/prediction/street_bands.py"
+      - "services/orion-sql-db/manual_migration_street_band_forecast_v1.sql"
       - "services/orion-actions/app/daily_retry_gate.py"
       - "orion/text_fit.py"
       - "orion/situational/street_material.py"
@@ -79,6 +87,15 @@ jobs:
     name: the grade seed bound (orion-actions)
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: scouttest
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U postgres" --health-interval 5s --health-timeout 5s --health-retries 10
     steps:
       - uses: actions/checkout@v4
       - uses: ./.github/actions/setup-orion-python
@@ -95,4 +112,9 @@ jobs:
           cache-dependency-path: services/orion-actions/requirements.txt
       - name: The night's data is bounded, whole on an ordinary night, and says when it is not
         working-directory: services/orion-actions
-        run: PYTHONPATH=${{ github.workspace }} python -m pytest -q -p no:cacheprovider tests/test_walkway_forecast.py
+        env:
+          ORION_SCOUT_TEST_DSN: postgresql://postgres:postgres@127.0.0.1:5432/scouttest
+        run: |
+          set -o pipefail
+          PYTHONPATH=${{ github.workspace }} python -m pytest -q -rs -p no:cacheprovider tests/test_walkway_forecast.py tests/test_walkway_bands.py | tee walkway.log
+          if grep -q "SKIPPED" walkway.log; then echo "the scratch Postgres test was skipped" >&2; exit 1; fi

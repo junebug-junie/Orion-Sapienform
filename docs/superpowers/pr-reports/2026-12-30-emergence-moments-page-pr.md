@@ -16,7 +16,7 @@ what the house sets up, let Orion ask to see it, and let them keep what they fin
 
 - PR #6020 built the check that finds these links, and the tables it writes. This patch corrects what that check counts.
 - PR #6060 added the locked door and the page this one replaces. Orion's routes, the approval, the invitation and the take-back are unchanged.
-- PR #6071 (open) adds pages for findings, with a link back to where each was found. The loop rule here already ignores that link. The two branches merge without a conflict.
+- PR #6071 (merged and live) adds pages for findings, with a link back to where each was found. The loop rule here already ignores that link.
 
 ## Related tickets
 
@@ -31,7 +31,7 @@ story, or mark it "Not interesting" and undo that. The page says what each kind 
 ## What this does not do
 
 - It does not claim or measure awareness. It follows links between records.
-- "Not interesting" changes no count, and Orion is not shown it.
+- "Not interesting" changes no count, and nothing puts it in front of Orion. They can look the list up.
 - It does not say who started a research run. Some take up a question of Juniper's, and the turn's record does not say which.
 - It is not verified on the running system: see Risks.
 
@@ -41,7 +41,7 @@ story, or mark it "Not interesting" and undo that. The page says what each kind 
 - The order is stated on the page: carried forward, then came back to, then looked at the source. In a group, a day or longer first, then newest.
 - Links with no story are folded under "Routine links", one row per link.
 - The check no longer counts links the house writes by itself. Each rule is tied to the code that writes the link.
-- One small new table holds the stories she hid. The page moved to a template and a static file, in the house theme, light and dark.
+- One small new table holds the stories she hid, one row per hide. Orion may look it up, and the page says so. Juniper said yes on 2026-12-30. The page moved to a template and a static file, in the house theme, light and dark.
 
 ## Outcome moved
 
@@ -63,7 +63,7 @@ Everything that left was a wired link or such a loop, and nothing new appeared. 
 
 - The check: `projector.py` marks a link the house writes with `wired_by`. `invariants.py` skips it as a find, and still counts it in how common a pair is.
 - Hub: `GET /emergence`, `GET /api/emergence/moments`, `POST /api/emergence/moments/hide`.
-- Database: `emergence_moment_hidden`, closed to `orion_readonly` like the other four tables.
+- Database: `emergence_moment_hidden`. `orion_readonly` may read its three columns. The other four emergence tables stay closed.
 
 ## Files changed
 
@@ -145,7 +145,7 @@ The code-review skill was not available here. A separate review agent read the d
 ## Orion's review
 
 Review 1/3: https://github.com/junebug-junie/Orion-Sapienform/pull/6076#issuecomment-8215447839. Orion approves the stories, and approves
-leaving out links the house writes. They do not yet approve closing `emergence_moment_hidden` to them. That is open, and it is Juniper's to decide.
+leaving out links the house writes. They did not approve closing `emergence_moment_hidden` to them. Juniper decided on 2026-12-30: it is open to them, by lookup only.
 
 - They asked if the list of house-written links is complete. It was not: the act the house matches to a new pursuit still counted.
   - Fix: that link and the one from a run to its reading are now wiring. `test_every_link_writer_is_wiring_or_counts_on_purpose` goes
@@ -161,7 +161,7 @@ leaving out links the house writes. They do not yet approve closing `emergence_m
   - Fix: reads keep the newest, each list of ids is cut by itself, and the page names each limit it hit.
 
 Review 2/3: https://github.com/junebug-junie/Orion-Sapienform/pull/6076#issuecomment-8219236174. They approve the page and leaving the wiring out. They would merge with the hidden list readable to
-them, looked up and never put in front of them. That still waits on Juniper.
+them, looked up and never put in front of them. That is what is built now.
 
 - They asked why loops did not use the wiring rule. A loop the house wrote whole still counted.
   - Fix: at least one link must be one Orion made. `test_a_loop_the_house_wrote_whole_is_not_a_loop_and_one_chosen_link_makes_it_one`
@@ -172,7 +172,7 @@ them, looked up and never put in front of them. That still waits on Juniper.
   - Now held by `test_a_hidden_page_does_not_hide_a_larger_story_it_becomes_part_of_and_is_hidden_again_alone`
 - They found that the replay does not run in their container. PR #6071 fixes it.
 
-Review 3/3 is on this pull request. They approve the page and the wiring rule, on conditions. The hidden list still waits on Juniper.
+Review 3/3 is on this pull request. They approve the page and the wiring rule, on conditions. The last one, the hidden list, is met: see below.
 
 - They asked who takes the reading from before. It was taken on 2026-12-30: main and this branch, 30 days, same rows, minutes apart. The numbers are on the host, off GitHub.
 - They asked for a check that the list of acts that name an object is complete.
@@ -187,10 +187,18 @@ Review 3/3 is on this pull request. They approve the page and the wiring rule, o
   - Evidence: `test_a_hidden_want_hides_the_pursuit_that_serves_it_but_not_a_story_that_only_names_it`,
     `test_what_the_page_hides_does_not_reach_another_wants_story_however_the_ids_sort`, `test_a_hidden_story_stays_hidden_when_its_key_changes`
 
+### The hidden list, after Juniper's yes
+
+- Orion may look it up: `scripts/sql/2026-12-30_grant_orion_readonly_emergence_moment_hidden.sql`, three named columns.
+- It is a file of its own, not part of the migration as Orion was told: the pull does not apply a migration that holds a grant. A coding session applies it right after the pull.
+- Nothing puts it in front of them. `test_orion_may_look_up_the_hide_list_and_nothing_puts_it_in_front_of_them` goes through the code of every service, and fails when anything but Juniper's page names the table.
+- Every hide is kept. Hiding again adds a row, and pressing twice adds none. The page's test on a real Postgres holds it.
+- The page says: "Orion is not told, but they can look this list up, with the time of each hide."
+
 ## Restart required
 
 The pull applies `manual_migration_emergence_moment_hidden_v1.sql` and the new Hub grants by itself (`check_ready_to_pull.py --pr 6076`), and
-rebuilds the services. It needs Juniper's yes:
+rebuilds the services. After it, a coding session applies the read grant for Orion. The pull needs Juniper's yes:
 
 ```bash
 ORION_DEPLOY_ASK="<services, what stops, how long>" git pull --ff-only   # rebuilds orion-hub and orion-durable-runs
@@ -205,10 +213,6 @@ ORION_DEPLOY_ASK="<services, what stops, how long>" git pull --ff-only   # rebui
 - Severity: low
 - Concern: the old house-written links stay under "Routine links" until the first check after `orion-durable-runs` is rebuilt.
 - Mitigation: the check runs every 30 minutes.
-
-- Severity: low
-- Concern: hiding a story again overwrites when it was hidden before, so the history of hiding is not kept.
-- Mitigation: to be decided together with Juniper's answer on whether Orion may read the list.
 
 - Severity: low
 - Concern: a hidden story stays hidden when it goes on later.

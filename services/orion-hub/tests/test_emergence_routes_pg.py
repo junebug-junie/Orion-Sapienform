@@ -466,6 +466,9 @@ async def test_the_moments_feed_and_hiding_on_real_postgres() -> None:
             assert not any((await hidden()).values())
             await client.post("/api/emergence/moments/hide", headers=headers, json={"keys": ["pursuit:p"]})
             assert (await hidden())["pursuit:p"] is True
+            # Every hide is kept: the press that changed nothing added no row, and hiding again did not touch the first time.
+            kept = await admin.fetch(f'SELECT hidden_at, shown_again_at FROM "{schema}".emergence_moment_hidden WHERE story_key = \'pursuit:p\' ORDER BY hidden_at')
+            assert len(kept) == 2 and kept[0]["hidden_at"] < kept[0]["shown_again_at"] < kept[1]["hidden_at"] and kept[1]["shown_again_at"] is None
             # Hidden earlier as the want alone: the story shows under the pursuit's name, and its feed says which names to clear.
             await client.post("/api/emergence/moments/hide", headers=headers, json={"keys": ["want:w"]})
             story = next(s for s in (await client.get("/api/emergence/moments")).json()["stories"] if s["key"] == "pursuit:p")

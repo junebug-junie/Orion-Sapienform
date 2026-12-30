@@ -1,6 +1,7 @@
 """Moments: sightings put back together as stories. Every word in here is made up."""
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -209,9 +210,17 @@ def test_blind_rows_and_blind_words_never_reach_the_page() -> None:
     assert clean("  ") is None and clean(None) is None and len(clean("x " * 2000, 50) or "") <= 51
 
 
-def test_the_hide_table_is_closed_to_orion_like_the_others() -> None:
+def test_orion_may_look_up_the_hide_list_and_nothing_puts_it_in_front_of_them() -> None:
+    from orion.blind_registry import EXPERIMENTS
     from orion.emergence.door import _sanitize_text
-    assert "emergence_moment_hidden" not in _sanitize_text("read emergence_moment_hidden today")[0]
+    closed = next(e for e in EXPERIMENTS if e.name == "emergence_locked_door").hidden
+    assert sorted(closed) == ["emergence_invitation", "emergence_projector_run", "emergence_sighting", "emergence_unlock"]
+    assert "emergence_moment_hidden" in _sanitize_text("read emergence_moment_hidden today")[0]
+    # Lookup only: Juniper's page is the one place in the code that reads or writes it. A prompt, a cue or a dig that names it fails here.
+    root = Path(__file__).resolve().parents[3]
+    names_it = {str(p.relative_to(root)) for top in ("orion", "services") for p in (root / top).rglob("*.py")
+                if "tests" not in p.parts and "emergence_moment_hidden" in p.read_text(encoding="utf-8", errors="replace")}
+    assert names_it == {"orion/blind_registry.py", "services/orion-hub/scripts/emergence_moments.py", "services/orion-hub/scripts/emergence_routes.py"}
 
 
 def test_only_ids_a_sighting_names_are_read_and_a_blind_row_names_none() -> None:

@@ -60,6 +60,7 @@ from orion.curiosity.self_inquiry import (
 from orion.curiosity.worldview import WorldviewSnapshot, _clip
 from orion.personality.voice_habits import HABITS_BY_NAME, MIN_REPLY_CHARS
 from orion.curiosity.answer_check import shown_lines, takes_checks, write_lines
+from orion.curiosity.shown import MORE, OFF, RunShown, shown_view, untouched_question
 from orion.personality.voice_mirror import CHOICE_VALUES, MIN_RATE_N, NO_CHOICE, VoiceReadout, habit_property
 from orion.text_fit import fit_to_budget
 from orion.harness.task_anchor import render_task_header
@@ -379,7 +380,9 @@ def build_gist_check_prompt(answer: str, gist: str) -> str:
     ])
 
 
-def _previous_lived_section(previous: Optional[PreviousLivedAnswer]) -> list[str]:
+def _previous_lived_section(previous: Optional[PreviousLivedAnswer], shown: Optional[RunShown] = None) -> list[str]:
+    """``shown``: Orion can set their earlier answer to more, short or off (orion/curiosity/shown.py). An answer that is not shown
+    is named, never denied, and the checks left on it stay: one that no longer holds is a correction."""
     if previous is not None and previous.unreadable:
         return ["Whether you have answered this question before could not be read this time.", ""]
     if previous is None or not previous.content.strip():
@@ -387,17 +390,29 @@ def _previous_lived_section(previous: Optional[PreviousLivedAnswer]) -> list[str
             "You have not written an answer to this question before.",
             "",
         ]
-    header = "You last wrote about this question:"
-    if previous.run_id:
-        header += f" (run {previous.run_id})"
+    where = f" (run {previous.run_id})" if previous.run_id else ""
+    if shown is not None and shown.level("previous_lived") == OFF:
+        return [f"You have answered this question before{where}. That answer is not shown, because you set "
+                "previous_answer to off.", "",
+                *shown_lines(previous.checks, shown_run_id=previous.run_id, answer_shown=False)]
+    header = "You last wrote about this question:" + where
     lines = [
         header + ":",
         "",
     ]
-    lines += _answer_lines(previous.content)
+    cap = shown.limit("previous_lived", "answer_chars") if shown is not None else None
+    if cap is not None and len(" ".join(previous.content.split())) > cap:
+        lines += [*_answer_lines(_clip(previous.content, cap)), "",
+                  "    (Cut short, because you set previous_answer to short.)"]
+    else:
+        lines += _answer_lines(previous.content)
     if previous.evidence:
         lines.append("")
         lines.append(_cited_line(previous.evidence))
+    if shown is not None and shown.level("previous_lived") == MORE:
+        came = shown.outcome("previous_lived", previous.run_id)
+        lines += ["", "  Which run wrote it is not stored, so what came of that run is not known." if not previous.run_id else
+                  f"  What came of that run: {came[1] if came else 'could not be read this time'}."]
     lines += [
         "",
         "This is yours to revise, extend, or contradict. Reaffirming it "
@@ -816,13 +831,15 @@ def build_self_inquiry_prompt(
     voice_readout: Optional[VoiceReadout] = None,
     showing_readout=None,
     current_gists: Sequence[CurrentLivedGist] = (),
+    shown: Optional[RunShown] = None,
 ) -> str:
     """Assemble the whole invitation. Same three graph states as
     `build_kickoff_prompt`, same gating: read sections on `graph_enabled`,
     write sections on readability. ``now`` (``TemporalNowV1``): Orion's now for
     the curiosity organ (integration patch 3), after the senses; None renders nothing.
     The `self.now` question has no prompt here: its turns are in orion/curiosity/self_now.py.
-    ``showing_readout`` belongs to ``showing.chat`` / ``showing.prime`` and to no other."""
+    ``showing_readout`` belongs to ``showing.chat`` / ``showing.prime`` and to no other.
+    ``shown``: as in `build_kickoff_prompt`. Refused on a question whose run is never changed."""
     from orion.curiosity.self_showing import is_showing_question, showing_readout_section
 
     if question is not None and question.question_id == SELF_NOW_QUESTION_ID:
@@ -830,7 +847,10 @@ def build_self_inquiry_prompt(
     showing = question is not None and is_showing_question(question.question_id)
     if showing_readout is not None and not showing:
         raise ValueError("showing_readout goes with a showing.* question, and only with it")
-    view = view or WorldviewSnapshot()
+    if shown is not None and untouched_question(question.question_id if question is not None else BODY_QUESTION_ID):
+        raise ValueError("this question's run is never changed by what Orion set for the start of their runs")
+    as_read = view or WorldviewSnapshot()
+    view = shown_view(as_read, shown)
     writable = graph_enabled and not view.is_unavailable and bool(run_id)
     family: Family = question.family if question is not None else "anatomy"
     question_id = question.question_id if question is not None else BODY_QUESTION_ID
@@ -849,10 +869,15 @@ def build_self_inquiry_prompt(
             habits=habits,
         )
 
+    if shown is not None and family != "lived":
+        shown = shown.without_answer()
+    if shown is not None:
+        lines += shown.section("self_inquiry", graph=writable, missing=shown.what_is_missing(
+            "self_inquiry", view=as_read, now=now, graph_enabled=graph_enabled))
     if graph_enabled:
         lines += _continuation_section(view.continuation)
         if family == "lived":
-            lines += _previous_lived_section(previous_lived)
+            lines += _previous_lived_section(previous_lived, shown)
         elif shows_previous_definition(graph_enabled=True, question_id=question_id):
             lines += _previous_section(
                 latest, count=definition_count, asked=question.ask_count if question is not None else 0)

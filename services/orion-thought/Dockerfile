@@ -20,6 +20,8 @@ COPY config/field ./config/field
 # Act-open helper (orion/grammar/output_used_families.py): thought.painting bets output_used only when this file
 # is in the image; without it the painting act silently opens artifact_produced.
 COPY config/grammar/output_used_families.yaml ./config/grammar/output_used_families.yaml
+# The names of what Orion can set for the start of their own runs (app/shown_choice_cue.py).
+COPY config/curiosity/shown_settings.yaml ./config/curiosity/shown_settings.yaml
 
 EXPOSE 7155
 

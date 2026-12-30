@@ -64,6 +64,13 @@ families:
       Orion turning the watch on a person's game off, quiet or on from inside a turn (`dig watch`, orion/dig/watch.py,
       game company patch 2, 2026-11-18). A choice made inside a turn that already won its slot, like orion.look: never
       bids. The act row (verb regulate, Orion's own words as the note) is the record; Hub's Retro gateway reads it.
+  orion.shown_choice:
+    tier: 0
+    priority: perception
+    note: >-
+      Orion setting what they are shown at the start of their own curiosity and self-inquiry runs, from inside a turn
+      (`dig shown`, orion/dig/shown.py, 2026-12-30). A choice made inside a turn that already won its slot, like
+      orion.watch_choice: never bids. The act row (verb regulate, Orion's own words as the note) is the record; Hub reads it.
   orion.memory_hold:
     tier: 0
     priority: perception

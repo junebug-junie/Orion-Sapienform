@@ -23,6 +23,7 @@ TABLE_NAMES = (
     "wonder_page",
     "wonder_stand",
     "wonder_meeting",
+    "wonder_rival",
     "wonder_line_state",
     "orion_want_event",
     "orion_day_letter",
@@ -58,6 +59,15 @@ FEELING_WORDS_RE = re.compile(
     r"valence\s*=\s*[+-]?\d+(?:\.\d+)?|activation\s*=\s*[+-]?\d+(?:\.\d+)?)\b",
     re.I,
 )
+
+HAND_NAMES = ("remember", "reread", "see", "feel", "what_i_chose", "ask_juniper")
+LIVING_IT_NAMES = ("make_want", "hand_concern")
+
+
+def called_names(*, allow_living_it: bool = False) -> tuple[str, ...]:
+    """The names a call must use. The engine leaves a call by the short name as plain text, and it never runs."""
+    return tuple(f"mcp__orion-wonder__{n}" for n in HAND_NAMES + (LIVING_IT_NAMES if allow_living_it else ()))
+
 
 Fetch = Callable[[str, Mapping[str, Any]], Optional[Mapping[str, Any]]]
 

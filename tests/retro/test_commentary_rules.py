@@ -90,6 +90,14 @@ def test_guest_stated_and_juniper_stated():
     assert "Juniper, as stated on the game page" in jun
 
 
+def test_the_prompt_names_the_line_as_unasked():
+    # the unscripted frame must be in the words the turn is given, not only in client_meta after the send, and it
+    # must be said before the game block and the ask -- a frame read after the ask is read too late to shape the line
+    prompt = C.build_prompt(game_title="Z", minutes_played=5, player_stated=None, groups=[], n_frames=3)
+    assert "Nobody asked you for this line" in prompt
+    assert prompt.index("Nobody asked you for this line") < prompt.index("Game: Z") < prompt.index("The ask:")
+
+
 def test_the_prompt_names_the_real_frame_count_and_never_zero():
     assert "Attached: 3 frames" in C.build_prompt(game_title="Z", minutes_played=5, player_stated=None, groups=[],
                                                   n_frames=3)

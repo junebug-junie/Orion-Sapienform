@@ -99,6 +99,13 @@ CONTEXT_PROVENANCE_REGISTRY: dict[str, ContextKeyProvenance] = {
             "The one full pinned lived answer a Juniper turn touches (relevance pick in cortex-exec); "
             "rendered in WHO YOU ARE under the gists.",
         ),
+        _entry(
+            "orion_positions",
+            "live_runtime_projection",
+            "The positions Orion took in wonder sittings and then lived by for weeks, in their own words "
+            "(wonder_stand and wonder_meeting, orion/curiosity/wonder_mine.py); rendered in WHO YOU ARE. "
+            "Absent while POSITIONS_OPEN is False.",
+        ),
         _entry("juniper_relationship_summary", "static_identity_config", "Relationship summary lines."),
         _entry(
             "orion_core_page_juniper",

@@ -17,10 +17,28 @@ on:
       - 'orion/curiosity/tests/test_wonder*.py'
       - 'orion/wonder/**'
       - 'orion/schemas/wonder.py'
+      - 'orion/curiosity/self_now_gather.py'
+      - 'orion/substrate/felt_state_reader.py'
+      - 'orion/substrate/tests/test_felt_state_positions.py'
+      - 'scripts/sql/*.sql'
+      - 'scripts/sql/when_positions_open/**'
+      - 'orion/blind_registry.py'
+      - 'config/integration/postgres_table_writers.yaml'
+      - 'orion/dig/__main__.py'
+      - 'tests/test_wonder_positions_gate.py'
       - 'orion/dig/wonder.py'
       - 'scripts/check_wonder_traces.py'
       - 'services/orion-hub/scripts/wonder_*.py'
       - 'services/orion-hub/tests/test_wonder_routes.py'
+      - 'tests/test_wonder_rival_closed.py'
+      - 'tests/test_check_wonder_traces.py'
+      - 'tests/test_prime_position_holdback.py'
+      - 'scripts/analysis/prime_position_holdback.py'
+      - 'orion/schemas/prime_positions.py'
+      - 'docs/superpowers/held/**'
+      - 'services/orion-sql-db/manual_migration_wonder*_v1.sql'
+      - 'scripts/sql/*wonder*.sql'
+      - 'orion/blind_registry.py'
       - '.github/workflows/wonder-w0-tests.yml'
   push:
     branches: [main]
@@ -50,5 +68,5 @@ jobs:
         with:
           python-version: "3.12"
           cache-dependency-path: .github/workflows/wonder-w0-tests.yml
-      - run: python -m pytest -q -p no:cacheprovider orion/evals/tests/test_was_that_me.py scripts/analysis/tests/test_wonder_practice.py scripts/analysis/tests/test_replay_was_that_me.py scripts/analysis/tests/test_replay_self_predicts_choices.py orion/curiosity/tests/test_wonder.py orion/curiosity/tests/test_wonder_sitting.py orion/curiosity/tests/test_wonder_acceptance.py
+      - run: python -m pytest -q -p no:cacheprovider orion/evals/tests/test_was_that_me.py scripts/analysis/tests/test_wonder_practice.py scripts/analysis/tests/test_replay_was_that_me.py scripts/analysis/tests/test_replay_self_predicts_choices.py orion/curiosity/tests/test_wonder.py orion/curiosity/tests/test_wonder_sitting.py orion/curiosity/tests/test_wonder_acceptance.py orion/curiosity/tests/test_wonder_rival.py tests/test_wonder_rival_closed.py tests/test_check_wonder_traces.py orion/curiosity/tests/test_wonder_mine.py orion/curiosity/tests/test_wonder_shown.py orion/substrate/tests/test_felt_state_positions.py tests/test_wonder_positions_gate.py tests/test_prime_position_holdback.py
       - run: PYTHONPATH="${{ github.workspace }}/services/orion-hub:${{ github.workspace }}" python -m pytest -q -p no:cacheprovider services/orion-hub/tests/test_wonder_routes.py

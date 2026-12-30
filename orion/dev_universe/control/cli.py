@@ -13,6 +13,7 @@
     tell "<PR number or words>" "<text>"  type a line to that one session; "prime" is the Prime seat
     digest [--since N] [--mark-read]      print Prime's digest (Prime's own read moves its cursor)
     prime start                           start the one Prime seat
+    touched [--days 5] [--orphans]        open terminals by when Juniper last typed in them (no control plane)
 
 Who is acting: the Prime seat (ORION_DEV_UNIVERSE_SEAT=prime) acts as prime with prime.token.
 Otherwise a Claude session acts as session:<id> (CLAUDE_CODE_SESSION_ID, or --session), and
@@ -40,6 +41,7 @@ import uuid
 from pathlib import Path
 from typing import Any
 
+from orion.dev_universe import touched as touched_mod
 from orion.dev_universe.control import find as find_mod
 from orion.dev_universe.control import flags as flags_mod
 from orion.dev_universe.control import handoff as handoff_mod
@@ -275,6 +277,10 @@ def build_parser() -> argparse.ArgumentParser:
     d.add_argument("--mark-read", action="store_true", help="move Prime's cursor even when you are not Prime")
     d.add_argument("--json", action="store_true")
     sub.add_parser("prime").add_subparsers(dest="sub", required=True).add_parser("start")
+    tc = sub.add_parser("touched", help="open terminals by when Juniper last typed in them")
+    tc.add_argument("--days", type=float, default=touched_mod.DEFAULT_DAYS)
+    tc.add_argument("--orphans", action="store_true", help="the ones not typed in for that long, or never")
+    tc.add_argument("--json", action="store_true")
     return ap
 
 
@@ -309,6 +315,11 @@ def run(argv: list[str] | None = None, *, env: dict[str, str] | None = None, cli
     state = state_dir()
     page: Path | None = None
     try:
+        if args.cmd == "touched":  # a local read: no actor, no control plane
+            if not args.days > 0:
+                raise CliError("--days must be more than 0")
+            print(touched_mod.report(state, args.days, orphans=args.orphans, as_json=args.json), file=out)
+            return 0
         actor, sid, token_name = who(args, env)
         if args.cmd == "handoff" and args.sub == "new":
             if not sid:

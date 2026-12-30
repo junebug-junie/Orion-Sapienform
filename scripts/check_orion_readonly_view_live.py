@@ -41,6 +41,13 @@ GRANT_FILE = Path(__file__).resolve().parent / "sql/2026-11-30_grant_orion_reado
 # its table is live, a repair runs this file too, or the repair itself would take the cover off in silence.
 COVER_FILE = Path(__file__).resolve().parent / "sql/2026-12-29_orion_scope_marks_covered_while_looking_back.sql"
 COVER_LIVE_SQL = "SELECT to_regclass('public.look_back_open') IS NOT NULL"
+# The file above sets a second view, temporal_self_event, and this one replaced it (the run of a concern is covered too). It needed Juniper's
+# own yes, so a repair runs it only where it was live before.
+COVER_RUN_FILE = Path(__file__).resolve().parent / "sql/2026-12-30_orion_scope_cover_the_run_of_a_concern.sql"
+# It is known by the sentence it puts in the place of the label, which no other SQL file has. A kind's name alone would also match a later view
+# that only mentions it.
+COVER_RUN_SAYS = "how code says this closed is covered while Orion looks back at it; it comes back after the answer is saved"
+COVER_RUN_LIVE_SQL = f"SELECT coalesce(strpos(pg_get_viewdef(to_regclass('orion_scope.temporal_self_event')), '{COVER_RUN_SAYS}') > 0, false)"
 VIEW_RE = re.compile(r"CREATE OR REPLACE VIEW orion_scope\.substrate_action_outcomes AS\s+SELECT (.+?)\s+"
                      r"FROM public\.substrate_action_outcomes;", re.S)
 LIVE_SQL = ("SELECT column_name FROM information_schema.columns "
@@ -106,10 +113,13 @@ NEVER = ("arm",)
 
 
 def apply_grant_file() -> None:
-    """Re-apply the grant file, then the covering file where it was applied before. Each is one BEGIN ... COMMIT, so a failure (say, its
+    """Re-apply the grant file, then each covering file that was live before. Each is one BEGIN ... COMMIT, so a failure (say, its
     migration is not applied yet and the view names a column the table lacks) changes nothing."""
-    live = subprocess.run([*psql_cmd(), "-Atc", COVER_LIVE_SQL], capture_output=True, text=True, check=True, timeout=60)
-    for path in (GRANT_FILE, *((COVER_FILE,) if live.stdout.strip() == "t" else ())):
+    def live(sql: str) -> bool:
+        return subprocess.run([*psql_cmd(), "-Atc", sql], capture_output=True, text=True, check=True, timeout=60).stdout.strip() == "t"
+
+    covers = [path for path, sql in ((COVER_FILE, COVER_LIVE_SQL), (COVER_RUN_FILE, COVER_RUN_LIVE_SQL)) if live(sql)]
+    for path in (GRANT_FILE, *covers):
         with path.open() as fh:
             subprocess.run([*psql_cmd(stdin=True), "-q", "-v", "ON_ERROR_STOP=1"], stdin=fh,
                            capture_output=True, text=True, check=True, timeout=120)

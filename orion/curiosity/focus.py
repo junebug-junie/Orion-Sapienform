@@ -583,10 +583,7 @@ async def refuse_focus(
     """The organ refuses a pending Prime focus: it leaves the slot as REFUSED_BY_ORGAN with the reason, and
     no run is shown it. Raises OrganRefusalNotAllowed (nothing written) when ``organ_refusal_blocker`` names a
     reason, when the reason is empty or longer than REFUSAL_REASON_MAX, or when the row changed between the
-    read and the write. Database errors raise, as in ``queue_focus``.
-
-    Whether a refusal is APPLIED (this call) or held back (recorded on the plan row only, the focus still
-    shown) is the caller's draw (design section 9, holdback); this function only applies."""
+    read and the write. Database errors raise, as in ``queue_focus``."""
     words = " ".join(str(reason or "").split())
     if not words:
         raise OrganRefusalNotAllowed("a refusal must carry a reason")

@@ -149,6 +149,12 @@ def test_this_acts_mark_counts_before_everything_else_and_another_acts_only_when
         assert of(tmp_path) == Lookups(len(results), marks)
 
 
+def test_a_mark_on_the_work_of_a_concern_is_a_mark_of_that_concern(tmp_path):
+    turn(tmp_path, ("sql x", json.dumps([{"source_ref": OTHER, "outcome_value": 1}])), (SAVE, None))
+    assert of(tmp_path).marks == "another_act"
+    assert lookups.of_answer(tmp_path, DAY, 1, ACT, None, work=[OTHER], wait_s=0).marks == "yes"
+
+
 def test_a_helper_kept_its_commands_elsewhere(tmp_path):
     turn(tmp_path, (("Agent", {"prompt": "look"}), "it was fine"), (SAVE, None))
     assert of(tmp_path) == Lookups(1, "cannot_tell")

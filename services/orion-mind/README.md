@@ -89,8 +89,7 @@ settings `CURIOSITY_REPLICA_*`, logs `curiosity_replica_*`.
   hash (every tick) and Hub's pending focus row (every 60 s, read-only Postgres); a new Prime act wakes ONE reply
   thought (bid, one short call, a stance-only frame) even with no plan request.
 - **Every answer is an act:** actor `curiosity.replica.answer` (its own actor: answers stay out of the
-  `curiosity.replica` family's history; nothing bids as it, so it has no families.yaml entry), verb `ask`, parent = Prime's act, `test_before =
-  holdback:<arm>`, closed at once; the note starts with the stance (`refuse: <reason> | ...`).
+  `curiosity.replica` family's history; nothing bids as it, so it has no families.yaml entry), verb `ask`, parent = Prime's act, closed at once; the note starts with the stance (`refuse: <reason> | ...`).
 - **What it does:** refuse a focus -> the RPC `orion:curiosity:replica:focus_refusal:request` (Hub runs
   `refuse_focus`; the focus is not shown to the run). Refuse a signal -> `PrimeChargeRefusalV1` next to the
   signal in `orion:prime:regulate:durable.curiosity_investigate`; the market stops applying the charge from the
@@ -99,16 +98,16 @@ settings `CURIOSITY_REPLICA_*`, logs `curiosity_replica_*`.
   section and its settle notes.
 - **Caps:** `CURIOSITY_REPLICA_ANSWERS_PER_DAY` (3) in any 24 h, `CURIOSITY_REPLICA_ANSWER_REFRACTORY_SEC` (1800)
   apart, never an answer to an answer.
-- **Holdback:** `CURIOSITY_REPLICA_REFUSAL_HOLDBACK_FRACTION` (0.2) of refusals are recorded but not applied;
-  `CURIOSITY_REPLICA_CHALLENGE_HOLDBACK_FRACTION` (0.2) of challenges are never shown to Prime. Deterministic per
-  Prime act. Held-back answers are never in the replies view.
+- **Every answer is delivered.** The random holdback ended on 2026-12-30: its draw and its two settings are gone.
 - **Guard:** its frames show its own refusal rate over its last 20 answers;
   `scripts/analysis/curiosity_replica_answers_readout.py` reports it daily (above 50% for 14 days: back to Juniper).
 - Off: `CURIOSITY_REPLICA_ANSWERS_ENABLED=false` (stances recorded on the plan row only; Prime shows no section).
-- **Deploy order:** orion-durable-runs (the market must read a signal refusal before one is written; an old market
+- **Deploy order:** orion-durable-runs (its chronicle must accept a reply thought with no stored arm, or that thought
+  stays out of the now; and the market must read a signal refusal before one is written; an old market
   keeps charging while the replica records the refusal as delivered), then orion-hub (the focus refusal
   listener; without it a refusal fails fast as not delivered), then orion-mind.
-- **Rollback:** switch answering off first (above). Rolling orion-mind code back past this patch makes the older
+- **Rollback:** switch answering off first (above). Code from before 2026-12-30 cannot read an
+  answer saved after it (it wants an `arm`), so that rollback also starts the replica empty. Rolling orion-mind code back past this patch makes the older
   replica refuse its saved state (three new fields, `extra="forbid"`): it starts empty, and its open plan acts
   expire at the ledger horizon ungraded. The replies view expires on its own after 48 h.
 - A reply thought that is not funded, or that its act gate refuses, waits 5 minutes before it bids again. A plan

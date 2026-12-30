@@ -208,6 +208,7 @@ from orion.prime import decide
 from orion.prime import day_letter as dl
 from orion.prime import hunger as hg
 from orion.prime import intention as it
+from orion.prime import organ_outage as oo
 from orion.prime.intention_sources import attention_win, own_choice
 from orion.prime import project_choice as project_choice
 from orion.prime import project_concerns as project_concerns
@@ -654,6 +655,11 @@ class PrimeRuntime(DecideSide, GateSide, RunNowSide, LookSide, PursuitSide, Agen
         self._letter_offer_checked_at: Optional[datetime] = None
         self._letter_lived_pending: list[tuple[str, str]] = []
         self._letter_lived_since: dict[tuple[str, str], datetime] = {}
+        # An organ that stopped working (orion/prime/organ_outage.py): what Prime was told about, under a key of its own. None: not read yet, so
+        # nothing is told, or the same outage could be told twice.
+        self._outages_told: Optional[dict[str, datetime]] = None
+        self._outages_told_unsaved = False
+        self._outage_checked_at: Optional[datetime] = None
         # concern_id -> when its bet was last refused (re-check throttle; also: never a late bet for it).
         self._bet_refused_at: dict[str, datetime] = {}
         self._last_settle: Optional[datetime] = None
@@ -1189,6 +1195,7 @@ class PrimeRuntime(DecideSide, GateSide, RunNowSide, LookSide, PursuitSide, Agen
         elif not self._decide_loaded:
             await self._load_decisions()   # so that what was held then is not compared when the rule is on again
         await super().save()
+        await self._save_outages_told()
         await self._presence_step()
         await self._save_agenda()
         if self._handback_on():
@@ -1267,6 +1274,7 @@ class PrimeRuntime(DecideSide, GateSide, RunNowSide, LookSide, PursuitSide, Agen
             await self._chore_offer(now)
             if bool(getattr(self.s, "PRIME_LETTER_CHORE_ENABLED", False)):
                 await self._letter_chore_offer(now)
+        await self._organ_outage(now)
         # The concern contest (orion/prime/slots.py): after every path that opens, ends or queues a concern this tick,
         # before the concern acts are flushed, so a seated concern opens its act and a displaced one closes on this tick.
         if self._decide_on():
@@ -2165,6 +2173,40 @@ class PrimeRuntime(DecideSide, GateSide, RunNowSide, LookSide, PursuitSide, Agen
             logger.info("prime_chore_lived_unstored verb=%s issue=%s err=%s", verb, issue, err or data)
             return False
         return True
+
+    # --- an organ that stopped working (orion/prime/organ_outage.py) -------------------------------------------------
+    async def _organ_outage(self, now: datetime) -> None:
+        """Ask orion-durable-runs whether conversation threads still work. A read that failed changes nothing. Never raises into the tick."""
+        last = self._outage_checked_at
+        if last is not None and (now - last).total_seconds() < oo.CHECK_SEC:
+            return
+        self._outage_checked_at = now
+        try:
+            if self._outages_told is None:
+                raw = await self.bus.redis.get(oo.TOLD_KEY)
+                self._outages_told = dict(oo.OutagesToldV1.model_validate_json(raw).told) if raw else {}
+            data, err = await self._read(f"{self.s.PRIME_DURABLE_RUNS_URL.rstrip('/')}{oo.OUTAGE_PATH}")
+            report = oo.OutageReport.model_validate(data) if data is not None else None
+            if report is None:
+                logger.warning("prime_organ_outage_unread err=%s", err)
+            before, was = {c.concern_id for c in (*self.state.concerns, *self.state.waiting)}, self._outages_told
+            self.state, self._outages_told = oo.apply_outage(self.state, report, now, was)
+            self._outages_told_unsaved = self._outages_told_unsaved or self._outages_told != was
+            after = {c.concern_id for c in (*self.state.concerns, *self.state.waiting)}
+            if before != after:
+                logger.info("prime_organ_outage opened=%s closed=%s", ",".join(sorted(after - before)) or "-", ",".join(sorted(before - after)) or "-")
+        except Exception:  # noqa: BLE001
+            logger.warning("prime_organ_outage_failed", exc_info=True)
+
+    async def _save_outages_told(self) -> None:
+        """After the state. A stop between the two leaves the concern in the state, and that is how the next tick knows it was told."""
+        if not self._outages_told_unsaved or self._outages_told is None:
+            return
+        try:
+            await self.bus.redis.set(oo.TOLD_KEY, oo.OutagesToldV1(told=self._outages_told).model_dump_json())
+            self._outages_told_unsaved = False
+        except Exception as exc:  # noqa: BLE001 -- the next save tries again
+            logger.warning("prime_organ_outages_save_failed err=%s", type(exc).__name__)
 
     # --- one fix from a written daily letter (orion/chores/letter_chore.py), and its live check (letter_verify.py) ---
     async def _letter_chore_offer(self, now: datetime) -> None:

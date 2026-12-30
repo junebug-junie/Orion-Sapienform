@@ -44,6 +44,7 @@ from orion.memory.threads.checks import Turn, Unreadable
 from orion.memory.threads.embed import HostEmbed
 from orion.memory.threads.fold import fold
 from orion.memory.threads.keeper import RECENT_TURNS, CallFailed, Embed, Kept, NotAsked, Reply, find_older, keep_turn
+from orion.memory.threads.retell import with_titles
 from orion.memory.threads.source import OTHER_SESSIONS, is_juniper_chat, turn_from_row
 from orion.schemas.chat_thread import DroppedV1, ThreadKeepV1
 from orion.schemas.cortex.contracts import CortexClientContext, CortexClientRequest, RecallDirective
@@ -382,7 +383,7 @@ class ChatThreadKeeper:
             return call.result()
 
         def work() -> Kept:
-            states = fold(moves, turn.said_at, threads)
+            states = with_titles(fold(moves, turn.said_at, threads), moves)
             older = find_older(turn, [s for s in states.values() if s.standing in ("resting", "settled")], {i: t.gist for i, t in tellings.items()}, self.embed)
             return keep_turn(turn, recent, states, older, ask, attempt=(before.attempts if before else 0) + 1, read_no=due.read_no,
                              her_half_was_read=due.her_half_was_read, seen_through_seq=store.newest_seq(moves),

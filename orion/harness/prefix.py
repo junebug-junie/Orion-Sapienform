@@ -43,6 +43,12 @@ PRIME_BLOCK_BRIEF = (
     "are holding, last thought or asked for, keep the line's [prime_concern:...] / [thought:...] ref. "
     "If it says absent or not ticked, say you cannot see it; do not guess."
 )
+THREADS_BLOCK_BRIEF = (
+    "THREADS WITH JUNIPER block: subjects still open between you, kept by a small local model that can tie things together wrongly. "
+    "Pick one up when it fits; nothing says you must. If one is wrong, or Juniper doubts it, look and put it right: "
+    "`python -P -m orion.dig recollect open <id in brackets>`, then `recollect fix`. Keeping it as it is, is a fair answer too. "
+    "If the block says it is behind or could not be read, you do not know what is open. Do not say that nothing is."
+)
 HARNESS_TURN_RULES_HEADER = (
     "TURN RULES AND TOOLS (binding for the task above; each tool note says when it applies):"
 )
@@ -434,6 +440,7 @@ def compile_harness_prefix(
     working_notes_block: str | None = None,
     now: datetime | None = None,
     prime_block: str | None = None,
+    chat_threads_block: str | None = None,
     first_reply: str | None = None,
 ) -> str:
     """Orion capability: motor-context assembly for the unified turn.
@@ -511,6 +518,10 @@ def compile_harness_prefix(
         # HUB_PRIME_BLOCK_ENABLED kill switch, or an older Hub), so the prompt is then unchanged.
         parts.append(prime_block)
 
+    if chat_threads_block:
+        # Rendered by orion-hub too (orion/hub/chat_threads.py), verbatim: the runner looks for exactly this text afterwards.
+        parts.append(chat_threads_block)
+
     stance_lines: list[str] = [
         f"Imperative: {thought.imperative}",
         f"Tone: {thought.tone}",
@@ -581,6 +592,8 @@ def compile_harness_prefix(
     )
     if prime_block:
         trailing.append(PRIME_BLOCK_BRIEF)
+    if chat_threads_block:
+        trailing.append(THREADS_BLOCK_BRIEF)
     append_dig_harness_brief(trailing, reading_only=reading_only)
 
     if trailing and user_message.strip():

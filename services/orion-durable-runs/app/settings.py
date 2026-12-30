@@ -456,6 +456,10 @@ class Settings(BaseSettings):
     # memories it used. false + restart: no more readings; the stored rows stay. Lookback: how old a reply may be to be read.
     living_memory_readings_enabled: bool = Field(True, alias="LIVING_MEMORY_READINGS_ENABLED")
     living_memory_lookback_days: float = Field(28.0, gt=0.0, le=60.0, alias="LIVING_MEMORY_LOOKBACK_DAYS")
+    # Conversation threads (app/chat_threads_watch.py): which parts are watched. Off until the part itself is on, in the same step: KEEP with
+    # orion-memory-consolidation (or the check reports an outage), BLOCK with the Hub. The check itself always runs.
+    chat_threads_keep_enabled: bool = Field(False, alias="CHAT_THREADS_KEEP_ENABLED")
+    chat_threads_block_enabled: bool = Field(False, alias="CHAT_THREADS_BLOCK_ENABLED")
     # Step 9b (orion/understanding/self_context.py): the picture's model is also shown Orion's own words about who they are, what
     # they want and who Juniper is to them. Context only: nothing can cite them, and a claim that copies them is refused. Off until
     # Juniper and Orion have accepted the first "Who am I now?" story, because the older answers are audits. false + restart undoes it.
@@ -555,6 +559,13 @@ class Settings(BaseSettings):
         start = info.data.get("dream_day_start_hour_local", 1)
         if v <= start:
             raise ValueError("DREAM_DAY_END_HOUR_LOCAL must be after DREAM_DAY_START_HOUR_LOCAL (same Denver night)")
+        return v
+
+    @field_validator("chat_threads_night_end_hour_local")
+    @classmethod
+    def _threads_night_has_room(cls, v: int, info):
+        if v <= info.data.get("chat_threads_night_start_hour_local", 1):
+            raise ValueError("CHAT_THREADS_NIGHT_END_HOUR_LOCAL must be after CHAT_THREADS_NIGHT_START_HOUR_LOCAL (same Denver night)")
         return v
 
     @field_validator("core_page_fold_end_hour_local")
@@ -702,6 +713,19 @@ class Settings(BaseSettings):
     # written; unsupported and unjudged (failed call, unparseable verdict) are counted and kept in the dream_day
     # row's grounding column, never written. false -> the ref check alone decides (rollback: false, restart).
     dream_day_grounding_gate_enabled: bool = Field(True, alias="DREAM_DAY_GROUNDING_GATE_ENABLED")
+    # Conversation threads, the night telling (docs/superpowers/specs/2026-12-24-conversation-threads-design.md, section 5): between
+    # these Denver hours, one memory.thread_night run rereads the day before and tells the threads it touched again, from the original
+    # messages. A run that made no call by the end hour writes a ``not_run`` row for its day. Needs admission and the chat_thread tables.
+    # false -> no clock: no night starts by itself. POST /thread-night/run still starts one by hand.
+    # Off until Juniper has read the three real days, the keeper and the leak guard are live, and the first night was run by hand.
+    chat_threads_night_enabled: bool = Field(False, alias="CHAT_THREADS_NIGHT_ENABLED")
+    chat_threads_night_start_hour_local: int = Field(1, ge=0, le=22, alias="CHAT_THREADS_NIGHT_START_HOUR_LOCAL")
+    chat_threads_night_end_hour_local: int = Field(5, ge=1, le=23, alias="CHAT_THREADS_NIGHT_END_HOUR_LOCAL")
+    # The pool route. memory_distill reaches only the agent seat (Qwen3.8-Flash-Next), the model that passed the trial. Route `agent`
+    # may land on another model.
+    chat_threads_night_route: str = Field("memory_distill", min_length=1, alias="CHAT_THREADS_NIGHT_ROUTE")
+    # From its first call, a night does no more than this. What is left waits for the next night. A cap, not a cost.
+    chat_threads_night_work_sec: float = Field(1800.0, ge=60.0, le=7200.0, alias="CHAT_THREADS_NIGHT_WORK_SEC")
     # The weekly integration measure (issue #3296, patch 3; app/integration_measure_clock.py): from START_HOUR_UTC on
     # Monday, ask cortex for skills.integration.measure.v1 over the 27 days that ended at that Monday's 00:00 UTC. CPU
     # only, in one low-priority process group (os.nice 19) of WORKERS one-thread workers: about 1 CPU-hour. It is

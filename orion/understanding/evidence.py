@@ -114,6 +114,7 @@ EXCLUDED_KINDS: frozenset[str] = frozenset({
     "name_told", "name_correction",
     "understanding_version",  # an earlier picture is never evidence for a later one (design rule 5)
     "wonder_sitting",  # a sitting is not evidence for a later picture of what is going on
+    "thread_night",  # a count of what was told again. What was said is in the chat events themselves
     "reverie_chain", "expectation_verdict",  # retired
 })
 

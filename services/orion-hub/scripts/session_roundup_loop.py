@@ -948,12 +948,12 @@ class GitHubCommenter:
         chat, is left out and the rest is posted: Orion's
         questions still reach the pull request, and the session reads them whole on the thread, which is not
         public (a review of PR #5747 named two children; the names were on the list, nothing here read it)."""
-        from orion.memory.mesh_edge import MeshEdgeUnavailable, load_guard
+        from orion.memory.mesh_edge import THREADS_UNREAD, MeshEdgeUnavailable, load_guard
 
         try:
             guard = await asyncio.to_thread(self._guard_loader or load_guard)
-        except MeshEdgeUnavailable:
-            return [], "mesh_edge_unavailable"
+        except MeshEdgeUnavailable as exc:
+            return [], THREADS_UNREAD if THREADS_UNREAD in str(exc) else "mesh_edge_unavailable"
         try:
             hashes = self._hashes_loader()
         except (OSError, ValueError) as exc:
@@ -965,8 +965,8 @@ class GitHubCommenter:
             safe = [guard.redact_public(t, marker=LEFT_OUT) for t in texts]
             if any(guard.public_hits(t) for t, _ in safe):   # a match across a word boundary can stay (``redact``)
                 return [], "chat_words_not_removed"
-        except MeshEdgeUnavailable:
-            return [], "chat_words_unavailable"
+        except MeshEdgeUnavailable as exc:
+            return [], THREADS_UNREAD if THREADS_UNREAD in str(exc) else "chat_words_unavailable"
         copies = [leave_names_out(t, hashes, guard.names) for t, _ in safe]
         held, chat = sum(n for _, n in copies), sum(len(h) for _, h in safe)
         if held or chat:

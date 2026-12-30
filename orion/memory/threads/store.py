@@ -34,6 +34,10 @@ SELECT move_id, seq, thread_id, kind, turn_id, side, quote, owed_by, closes, res
        made_by, by_model, made_in_turn, fix_id, right_place, prompted_by, read_turns, said_at, created_at
 FROM chat_thread_move ORDER BY seq
 """
+SELECT_TELLINGS_SQL = """
+SELECT thread_id, version, title, gist, story, why_now, model, prompt_version, run_id, created_at
+FROM chat_thread_telling ORDER BY thread_id, version
+"""
 NEWEST_TELLINGS_SQL = """
 SELECT DISTINCT ON (thread_id) thread_id, version, title, gist, story, why_now, model, prompt_version, run_id, created_at
 FROM chat_thread_telling ORDER BY thread_id, version DESC

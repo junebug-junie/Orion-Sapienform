@@ -101,6 +101,11 @@ DECLARED_WRITERS: dict[str, tuple[Optional[str], str]] = {
         "orion-durable-runs' body lens ticker reads it (orion/body_atlas/cache.py), and Hub builds the same model from "
         "the ids in the cache file, never from the ledger",
     ),
+    "orion.schemas.chat_thread:ThreadOutageV1": (
+        "orion-durable-runs",
+        "app/chat_threads_watch.py writes chat_thread_outage with SQL, reads its own rows back, and answers them on GET /chat-threads/outage; "
+        "orion-mind reads that answer (orion/prime/organ_outage.py)",
+    ),
     "orion.schemas.dream_day:DreamDayReadV1": (
         "orion-harness-governor",
         "Orion's dream.day turn writes $ORION_DIG_HOME/self/dream_day/<day>.json with `dig dream-day <day>` "

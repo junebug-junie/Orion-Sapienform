@@ -7,7 +7,7 @@ every such writer calls before it sends.
 
 GitHub writes are also checked for Juniper's chat (``public_hits``): a sentence or a run of words copied from one of her
 messages, and any topic of three words or more that was read out of one. A shorter topic, and her news told in other
-words, pass.
+words, pass. The words a conversation thread keeps of a chat (its title, its quotes, and what the keeper answered) count there too.
 
 What is guarded (loaded from Postgres, read-only):
 
@@ -16,6 +16,8 @@ What is guarded (loaded from Postgres, read-only):
 - every sentence of every lived memory recall can inject into the chat prompt, and of the ones it
   no longer may (superseded, rejected, expired, removed): episode_memory, stance crystallizations,
   person facts. Retired text is still private.
+- every version of every telling of a conversation thread, and Orion's reason for each correction of one
+  (``chat_thread_telling``, ``chat_thread_move``).
 - every scratch-wiki page and every saved version under ``$ORION_DIG_HOME/wiki/``, metadata line
   stripped. Source ids are ``wiki:<slug>`` and ``wiki:<slug>:vN``.
 
@@ -41,6 +43,7 @@ Failure mode is closed: a writer that cannot load the guarded text must refuse, 
 from __future__ import annotations
 
 import html
+import json
 import logging
 import os
 import re
@@ -82,6 +85,22 @@ GUARD_MEMORY_SQL = (
     "replace(f.category, '_', ' ') || ': ' || f.value_text "
     "FROM person_fact f LEFT JOIN person p ON p.person_id = f.person_id"
 )
+# The tables of the conversation threads come from one migration. While none of them exists there are no thread words, so nothing can leak
+# and nothing is refused. Asked of the catalog, in every schema: it lists a table also for a role that may not read it, or may not use its
+# schema. ``to_regclass`` would call that last one missing. One that is there and can not be read refuses, and so does a set with a hole in it.
+#
+# Who is held: **each writer, exactly when something it must not say can not be read.** Tellings and reasons are memories (THREAD_MEMORY_SQL),
+# which nobody outside may be told, so without them the email and the consult are held as well as GitHub. Titles, quotes and raw answers are
+# chat words (THREAD_WORDS_SQL). An email may say what she asked for, and only GitHub is checked for them, so without them only GitHub is held.
+THREAD_TABLES = ("chat_thread", "chat_thread_move", "chat_thread_telling", "chat_thread_keep", "chat_thread_night")
+THREAD_TABLES_SQL = ("SELECT DISTINCT relname::text AS text FROM pg_catalog.pg_class WHERE relkind IN ('r', 'p', 'v', 'm', 'f') AND relname IN ("
+                     + ", ".join(f"'{t}'" for t in THREAD_TABLES) + ")")
+THREAD_MEMORY_SQL = (
+    # A telling is a memory like the ones above. A cut or let-go thread keeps its rows, so it stays guarded.
+    "SELECT 'thread_telling:' || t.thread_id::text || ':v' || t.version::text AS source, t.title || E'\\n' || t.gist || E'\\n' || "
+    "coalesce((SELECT string_agg(s->>'text', E'\\n') FROM jsonb_array_elements(t.story) s), '') AS text FROM chat_thread_telling t "
+    "UNION ALL SELECT 'thread_fix:' || move_id::text, because FROM chat_thread_move WHERE because IS NOT NULL"
+)
 
 # Everyone Orion knows, except pets and cards Juniper marked "not a person". Juniper's and Orion's own rows are read too:
 # ``PUBLIC_NAMES`` (orion/privacy/public_text.py) is the one place that says which names are public, so a second row with
@@ -105,13 +124,25 @@ _CHAT_TOPIC = ("SELECT t.description AS text FROM attention_salience_trace t JOI
 CHAT_TOPICS_SQL = (_CHAT_TOPIC.format(key="correlation_id") + _CHAT_TOPIC.format(key="reply_turn_id")
                    + "SELECT t.description FROM attention_salience_trace t WHERE t.scope = 'chat' AND " + _TYPED
                    + " AND t.created_at > now() - interval '6 hours'")
+# What a conversation thread keeps of a chat, both halves: read by the GitHub writers only, like the chat it came from. An email
+# or the consult may say what was asked for. ``raw_answer``, ``dropped`` and ``refused`` are JSON: ``spoken_parts`` takes the words out.
+THREAD_WORDS_SQL = (
+    "SELECT title AS text FROM chat_thread "
+    "UNION SELECT quote FROM chat_thread_move WHERE quote IS NOT NULL "
+    "UNION SELECT raw_answer FROM chat_thread_keep WHERE raw_answer IS NOT NULL "
+    "UNION SELECT dropped::text FROM chat_thread_keep WHERE dropped IS NOT NULL "
+    # The reasons on a night that did not run are the clock's own words, not a chat's.
+    "UNION SELECT refused::text FROM chat_thread_night WHERE refused IS NOT NULL AND outcome <> 'not_run' "
+    # The words a cause rests on, copied out of a message into the telling.
+    "UNION SELECT s->'cause'->>'quote' FROM chat_thread_telling t, jsonb_array_elements(t.story) s WHERE s->'cause'->>'quote' IS NOT NULL"
+)
 # A topic counts whole, from three words up. On 1,293 real comments by Orion's two GitHub accounts (2026-12-24), three words
 # up held none; two words held dozens ("curiosity run", "the ledger"), nearly all about the code.
 TOPIC_WORDS = 3
 # A message this long is mostly a pasted document. It is guarded like the rest; a refusal says so, since the words may not be hers.
 PASTE_CHARS = 3000
 CHAT_SOURCES = {"chat_message": "one of Juniper's chat messages", "chat_paste": "a long text pasted into chat",
-                "chat_topic": "a topic read out of Juniper's chat"}
+                "chat_topic": "a topic read out of Juniper's chat", "chat_thread": "the words of a conversation thread from Juniper's chat"}
 WRITES_FILE = "public_writes.jsonl"
 
 # DSN env keys tried in order. All already exist in the services that write at the mesh edge
@@ -140,6 +171,18 @@ class MeshEdgeLeak(RuntimeError):
 
 class MeshEdgeUnavailable(RuntimeError):
     """The guarded text could not be loaded; an edge writer must refuse rather than send."""
+
+
+# In the text of a refusal when the thread tables are there and can not be read, so tables without their grants are not one more "unchecked".
+THREADS_UNREAD = "threads_unread"
+
+
+class ThreadsUnread(MeshEdgeUnavailable):
+    """The tables of the conversation threads are there, and this login can not read them all. Mostly: the grants have not landed."""
+
+    def __init__(self, exc: BaseException) -> None:
+        super().__init__(f"{THREADS_UNREAD}: the tables of the conversation threads are there and could not be read, {type(exc).__name__}. "
+                         "When the grants are missing: scripts/threads_open_reads.py")
 
 
 _UNICODE_ESCAPE = re.compile(r"\\u([0-9a-fA-F]{4})")
@@ -401,18 +444,57 @@ def guard_texts_from_rows(page_rows: Iterable[Any], lived_records: Iterable[Any]
     return items
 
 
-def chat_guard(messages: Iterable[str], topics: Iterable[str]) -> MeshEdgeGuard:
-    """Juniper's messages by whole sentence or run of words, like a memory, and each topic whole."""
+_JSON_STRING = re.compile(r'"((?:[^"\\]|\\.)*)(?:"|$)', re.S)
+
+
+# Fields of a saved model answer that hold a name made by code. "models/some-model-9b.gguf" folds to six words, and Orion writes such names on
+# GitHub: 19 of 3,843 of their comments were refused for that alone (orion/memory/evals/thread_words_refusal_eval.py).
+# ``reason``: why code refused something ("a_cause_in_the_gist_after_a_cut"). It is the field that is left out, never a word for its looks: a
+# handle or a message of one word looks the same.
+_CODE_FIELD = re.compile(r"^(?:(?:\w+_)?model|route|prompt_version|reason|(?:\w+_)?ids?)$")
+
+
+def spoken_parts(text: str) -> List[str]:
+    """The pieces of a saved model answer that can hold chat words, each on its own. Compared as one string, the field names
+    between them would break up a short quote. An answer that is not whole JSON gives its quoted strings and itself. A name made by code
+    is left out: a field of ``_CODE_FIELD`` whose text has no space. Any other text counts, also a link that she pasted."""
+    out: List[str] = []
+
+    def walk(value: Any, field: str = "") -> None:
+        if isinstance(value, str):
+            if len(value.split()) > 1 or not _CODE_FIELD.match(field):
+                out.append(value)
+        elif isinstance(value, tuple):      # an object as pairs, so that a field given twice is read twice, and its name is read too
+            for k, v in value:
+                walk(k)
+                walk(v, k)
+        elif isinstance(value, list):
+            for v in value:
+                walk(v, field)
+
+    try:
+        walk(json.loads(text, object_pairs_hook=tuple))
+    except ValueError:
+        out = [*_JSON_STRING.findall(text), text]
+    return out
+
+
+def chat_guard(messages: Iterable[str], topics: Iterable[str], threads: Iterable[str] = ()) -> MeshEdgeGuard:
+    """Juniper's messages by whole sentence or run of words, like a memory, and each topic whole. What a thread kept of a chat
+    counts from ``MIN_WORDS`` words: a quote is one clause, picked out because it matters."""
     guard = MeshEdgeGuard.from_texts((("chat_paste" if len(m) > PASTE_CHARS else "chat_message", m) for m in messages),
                                      min_words=SHINGLE_WORDS)
     for topic in topics:
         words = fold_words(normalize(topic))
         if len(words) >= TOPIC_WORDS:
             guard.phrases.setdefault(" ".join(words), "chat_topic")
+    kept = MeshEdgeGuard.from_texts(("chat_thread", part) for text in threads for part in spoken_parts(text))
+    guard.phrases = {**kept.phrases, **guard.phrases}
+    guard.shingles = {**kept.shingles, **guard.shingles}
     return guard
 
 
-def _load_chat(cur: Any) -> MeshEdgeGuard:
+def _load_chat(cur: Any, *, threads: bool) -> MeshEdgeGuard:
     # The email and the consult wait for this too, and do not need it: a locked table must not stop them.
     cur.execute("SET lock_timeout = '2s'")
     cur.execute("SET statement_timeout = '8s'")
@@ -423,7 +505,15 @@ def _load_chat(cur: Any) -> MeshEdgeGuard:
     cur.execute(REVIEW_ASKS_SQL)
     messages += [str(r["text"] or "") for r in cur.fetchall()]
     cur.execute(CHAT_TOPICS_SQL)
-    return chat_guard(messages, [str(r["text"] or "") for r in cur.fetchall()])
+    topics = [str(r["text"] or "") for r in cur.fetchall()]
+    kept: List[str] = []
+    if threads:
+        try:
+            cur.execute(THREAD_WORDS_SQL)     # no rows is a fair answer: no thread was kept yet
+        except Exception as exc:  # noqa: BLE001 -- named, and held by the caller
+            raise ThreadsUnread(exc) from exc
+        kept = [str(r["text"] or "") for r in cur.fetchall()]
+    return chat_guard(messages, topics, kept)
 
 
 def _load_sync(dsn: str) -> MeshEdgeGuard:
@@ -440,11 +530,21 @@ def _load_sync(dsn: str) -> MeshEdgeGuard:
             items = [(str(r["concept_id"]), str(r["content"] or "")) for r in cur.fetchall()]
             cur.execute(GUARD_MEMORY_SQL)
             items.extend((str(r["source"]), str(r["text"] or "")) for r in cur.fetchall())
+            cur.execute(THREAD_TABLES_SQL)
+            threads = bool(cur.fetchall())
+            if threads:
+                try:
+                    cur.execute(THREAD_MEMORY_SQL)
+                except Exception as exc:  # noqa: BLE001 -- named, and every writer is held
+                    raise ThreadsUnread(exc) from exc
+                items.extend((str(r["source"]), str(r["text"] or "")) for r in cur.fetchall())
+            else:
+                logger.info("mesh_edge_threads tables=0: no conversation thread exists here yet")
             cur.execute(PERSON_NAMES_SQL)
             labels = [str(r["text"] or "") for r in cur.fetchall()]
             chat, chat_unread = None, ""
             try:
-                chat = _load_chat(cur)
+                chat = _load_chat(cur, threads=threads)
             except Exception as exc:  # noqa: BLE001 -- email and the consult do not need it; GitHub writes are held
                 chat_unread = str(exc) if isinstance(exc, MeshEdgeUnavailable) else f"chat words not read: {type(exc).__name__}"
                 logger.warning("mesh_edge_chat_unread why=%s", chat_unread)
@@ -659,7 +759,7 @@ def chat_sources(hits: Iterable[LeakHit]) -> str:
 def note_public_write(surface: str, held: str = "", *, root: Any = None) -> None:
     """One line per GitHub write or push Orion made in a turn, passed or held, so a check that starts to hold everything
     can be counted. Holds no words of the write. ``held`` is why it did not go: "chat", "unchecked" (the check could not
-    run) or "other"; empty for a pass. Never raises."""
+    run), "threads_unread" (it could not read the conversation threads) or "other"; empty for a pass. Never raises."""
     import json
     from datetime import datetime, timezone
 

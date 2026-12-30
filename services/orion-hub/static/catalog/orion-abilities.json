@@ -528,6 +528,16 @@
           "source": "orion/dig/wiki.py; orion/dig/__main__.py:cmd_wiki"
         },
         {
+          "id": "dig-recollect",
+          "title": "Look through the threads between you, and put one right",
+          "description": "Orion keeps the subjects you two talk about as threads: what is open, who owes an answer, and what is in doubt. Orion can list them, open one with the messages behind it, and correct a part that sits in the wrong place. A correction adds to the record and changes nothing that was there.",
+          "message": "What is still open between us? Open anything that looks wrong to you, and put it right if you agree that it is.",
+          "hint": "(dig: `python -P -m orion.dig recollect list`; `recollect open <thread>`; `recollect messages <thread>`; `recollect help` for how to fix one)",
+          "keywords": ["threads", "still open", "what do you owe me", "remember", "that is wrong"],
+          "covers": {"dig": ["recollect"]},
+          "source": "orion/dig/recollect.py; orion/dig/__main__.py:cmd_recollect"
+        },
+        {
           "id": "dig-turn-steps",
           "title": "See the steps of earlier turns in this chat",
           "description": "Each message starts fresh, so Orion sees earlier replies but not the commands behind them. This prints the tool calls and the start of each result from the last few turns of a chat. Results of web or GitHub reads are not shown.",

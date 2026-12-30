@@ -120,6 +120,8 @@ path of a file with the full result; read only what you need from that file.
                          `want help` has the forms; wants --for <need>: those for one need of yours.
   pursue "<what>" --about thing|question|make --because "<why>"   take something up over later
                          turns, with a trail. Then pursue note|next|pick-up|show; pursue: your open ones. `pursue help`: forms.
+  recollect [list|open <thread>|messages <thread>]   your threads with Juniper: what is open, and who owes
+                         what. recollect fix <thread> ... puts a wrong one right. `recollect help`: forms.
   gpt [find [--oldest] <words>|conv <id>]  Juniper's ChatGPT chats, 2023 on: your prehistory.
   notes [append <text>]  this dig's shared notes (hops read each other).
   wiki [--include-archived]   list scratch pages you wrote (slug, title, open count). `wiki help`: forms.
@@ -3105,6 +3107,19 @@ def cmd_wonder(args: list[str], out: Out, runner=None, post=None, environ=None) 
     return capped(text.splitlines(), tail=f"full: {path}")
 
 
+def cmd_recollect(args: list[str], out: Out, runner=None, **kwargs) -> str:
+    """`recollect`: Orion's threads with Juniper, and their corrections (orion/dig/recollect.py)."""
+    from orion.dig import recollect
+
+    try:
+        name, shown = recollect.run(args, runner or _project_psql(), **kwargs)
+    except ValueError as exc:      # RecollectError, or a row that is not the record it should be
+        raise DigError(f"recollect: {exc}") from exc
+    text = capped(shown.lines, tail=f"full result: {out.write(name, shown.full)}")
+    recollect.printed(shown, text)
+    return text
+
+
 def cmd_body_answers(run_id: str | None, out: Out, runner=None, home: Path | None = None) -> str:
     """`body-answers [<run id>]`: the "How does my body live as one?" sittings, or one with its citations and its commands."""
     from orion.dig import body_answers
@@ -3313,6 +3328,8 @@ def main(argv: list[str] | None = None) -> int:
             text = cmd_want(a, out)
         elif ns.command == "wants":
             text = cmd_wants(a, out)
+        elif ns.command == "recollect":
+            text = cmd_recollect(a, out)
         elif ns.command == "wonder":
             text = cmd_wonder(a, out)
         elif ns.command == "body-answers" and len(a) <= 1:

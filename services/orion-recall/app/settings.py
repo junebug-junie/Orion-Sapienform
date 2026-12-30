@@ -352,6 +352,12 @@ class Settings(BaseSettings):
     RECALL_LIVED_MEMORY_MARKS_STEER: bool = Field(
         default=False, validation_alias=AliasChoices("RECALL_LIVED_MEMORY_MARKS_STEER")
     )
+    # Recall by thread (app/lived_threads.py): after the memories, at most 2 subjects Orion followed before, in at most 900 characters,
+    # with their dates, what is owed and any doubt. Off with RECALL_LIVED_MEMORY_ENABLED=false too.
+    # Off until Juniper has read the three real days, the keeper and the leak guard are live, and the first night was run by hand.
+    RECALL_CHAT_THREADS_ENABLED: bool = Field(default=False, validation_alias=AliasChoices("RECALL_CHAT_THREADS_ENABLED"))
+    # The reranker's bar for a thread. It starts at the bar of the memories, and no replay has tuned it for threads yet.
+    RECALL_CHAT_THREADS_MIN_FIT: float = Field(default=0.004, validation_alias=AliasChoices("RECALL_CHAT_THREADS_MIN_FIT"))
     # The LLM gateway's bus intake (the rewrite's RPC). Must match orion-llm-gateway's own.
     CHANNEL_LLM_INTAKE: str = Field(
         default="orion:exec:request:LLMGatewayService", validation_alias=AliasChoices("CHANNEL_LLM_INTAKE")

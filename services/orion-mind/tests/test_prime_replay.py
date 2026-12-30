@@ -107,7 +107,10 @@ def test_recorded_tick_sequences_replay_identically():
     0 after mapping: regulate_and_settle.llm_calls).
     Re-recorded 2026-12-23 (Prime has 7 slots): with "at most 7 concerns" mapped back to 3 and the close notes'
     "held=<n> waiting=<m>" part removed, every part of every scenario equals the previous golden (checked by script;
-    40 parts changed, 0 after mapping)."""
+    40 parts changed, 0 after mapping).
+    Re-recorded 2026-12-29 (Prime hears that an organ stopped): with the new log line "prime_organ_outage_unread err=HTTPError: HTTP Error 404"
+    removed (the fake has no /chat-threads/outage), every part of every scenario equals the previous golden (checked by script; 21 log lists
+    changed, 0 after mapping). Acts, bids, model calls and saved states are unchanged."""
     proc = subprocess.run([sys.executable, "-W", "ignore", str(HERE / "prime_replay_scenarios.py")],
                           capture_output=True, text=True, timeout=120, check=False)
     assert proc.returncode == 0, proc.stderr[-2000:]

@@ -236,8 +236,9 @@ def main(argv: Optional[Sequence[str]] = None, stdin: Optional[TextIO] = None, *
             raise Unreadable(guard.chat_unread)
         found = names_in_push(remote, refs, hashes=hashes, allow=allow, people=guard.names, url=url, chat=guard.chat)
     except Exception as exc:  # noqa: BLE001 -- a check that breaks must not let the push through
-        why = str(exc) if isinstance(exc, Unreadable) else type(exc).__name__
-        _note("unchecked")
+        unread = "threads_unread" in str(exc)      # THREADS_UNREAD (orion/memory/mesh_edge.py), whose import may be what failed
+        why = str(exc) if unread or isinstance(exc, Unreadable) else type(exc).__name__
+        _note("threads_unread" if unread else "unchecked")
         sys.stderr.write(f"{MARKER} Push refused: it could not be checked for private words ({why}), and GitHub is "
                          "public. Say that it was held and why.\n")
         return 1

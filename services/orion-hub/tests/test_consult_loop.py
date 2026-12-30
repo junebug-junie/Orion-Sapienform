@@ -594,6 +594,21 @@ async def test_guard_unavailable_holds_the_send_then_retries_next_tick(world):
 
 
 @pytest.mark.asyncio
+async def test_a_hold_for_unread_threads_says_so_and_still_holds(world):
+    from orion.memory.mesh_edge import ThreadsUnread
+
+    def down():
+        raise ThreadsUnread(PermissionError("a row could be quoted here"))
+
+    world.guard_box["load"] = down
+    cid = await world.loop.offer(source_kind="curiosity_run", source_ref="curiosity_run:m3b", question="Journal broke?")
+    await world.loop.tick()
+    row = world.store.rows[cid]
+    assert world.relay.invites == [] and row["status"] == "open" and row["status_reason"] == f"{cl.MESH_EDGE_HOLD}threads_unread"
+    assert "threads_unread" in json.dumps(world.pushed) and "a row could" not in json.dumps(world.pushed)
+
+
+@pytest.mark.asyncio
 async def test_a_match_that_survives_redaction_fails_the_consult_unsent(world, monkeypatch):
     class Stubborn:
         def redact(self, text):

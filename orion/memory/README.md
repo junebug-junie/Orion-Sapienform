@@ -28,8 +28,10 @@ A thread is one subject, followed through every message that touched it. One mes
 moves (opens, adds, asks, answers, decides and so on). Moves are only ever added, and what a thread is now is worked out from
 them each time. The design is `docs/superpowers/specs/2026-12-24-conversation-threads-design.md`.
 
-The keeper runs in `orion-memory-consolidation` (`app/chat_threads.py`, see its README). Nobody reads the threads yet: showing them to
-Orion comes later, and so does the night pass. `chat_thread_telling`, `chat_thread_night` and `chat_thread_outage` stay empty until then.
+The keeper runs in `orion-memory-consolidation` (`app/chat_threads.py`, see its README). The Hub shows the open ones to Orion (below),
+and `orion-durable-runs` keeps `chat_thread_outage`. The night runs in `orion-durable-runs` too, and writes `chat_thread_telling` and `chat_thread_night`.
+`orion-recall` finds a whole thread again (`shown.py`). A title is never edited, so whoever shows one asks `retell.title_of`: it gives none
+that says a cause Orion has cut.
 
 | Part | What it does | Test |
 |---|---|---|
@@ -38,8 +40,30 @@ Orion comes later, and so does the night pass. `chat_thread_telling`, `chat_thre
 | `checks.py` | Drops every quote, answer, name, pronoun and cause the messages do not support, and says why | `test_checks.py` |
 | `source.py` | Reads old chats, read only, and says which saved rows are Juniper's | `test_source.py` |
 | `keeper.py`, `night.py` | One small question to a local model after each turn; a second look and a telling at night | `test_keeper_and_night.py` |
+| `retell.py` | Which threads are due to be told, which telling still holds, how long one stays vivid | `test_retell.py` |
+| `fixes.py` | The three fixes about a telling: cut a cause, tell it again, say what changed. The dig calls them | `test_fixes.py` |
+| `shown.py` | One thread as recall gives it, with any doubt | `test_shown.py` |
 | `embed.py` | The embedding server that finds older threads by meaning. When it is away the search goes by words | `test_review_findings.py` |
 | `replay.py`, `score.py`, `page.py`, `private.py` | Runs old days in memory, scores the invented day, builds the private page | `test_replay_score_page.py` |
+
+### What Orion sees of them
+
+With each of Juniper's turns the Hub reads the threads (`orion/hub/chat_threads.py`) and `threads/block.py` makes a block of at most
+6 threads and 1,200 characters: what is in doubt first, then what Orion owes, then what is owed to them, then the newest. Its first line
+says how well the memory itself works. "Not read yet", "waiting for a cool machine", "could not be read" and "no open threads" are four
+different things, and none of them looks like another.
+
+- **Who gets one:** a turn typed or spoken by Juniper on a page of the Hub. A guest, the car, a room, a consult and Orion's own turns get none.
+- **The receipt:** the record of the turn holds `chat_thread_ids`, `chat_threads_sha256` and `chat_threads_health`, made from the finished
+  prompt, and what the Hub did (`chat_threads_hub`). No receipt means Orion was not shown the threads. A resumed session claims none.
+- **The last check** of a reply reads the block as notes of its own. They can back a sentence. They never count against one, in the
+  prompt and again in code (`without_thread_objections` in `orion/harness/finalize.py`). No rule in code puts back a true
+  sentence that the judge struck: `orion/harness/thread_claims.py` counts them and says why. What code changed is on the turn's record (`judge_verdict`).
+- **What may leave the house:** the leak guard (`mesh_edge.py`) reads tellings, Orion's reasons, titles, quotes and what the keeper was not
+  allowed to keep. While no thread table exists it has nothing to read and refuses nothing. A table that is there and can not be read stops
+  every post that leaves the house. How often it stops an innocent one: `orion/memory/evals/thread_words_refusal_eval.py`.
+  The words never expire, so after the switch-on it measures again by itself when they doubled or after 30 days (`scripts/install_thread_words_rate_cron.sh`).
+- **The switch:** `CHAT_THREADS_BLOCK_ENABLED` on the Hub, off until Juniper says yes. Off gives back the prompt without threads.
 
 How the live keeper does: `scripts/chat_threads_report.py` (`page`, `figures`), see `scripts/README.md`.
 

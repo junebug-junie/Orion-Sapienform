@@ -75,9 +75,10 @@ async def make_world(pool) -> None:
 
 
 async def pass_time(pool, delta: timedelta) -> None:
-    for table, columns in STORED_TIMES.items():
-        await rows(pool, f"WITH moved AS (UPDATE {table} SET {', '.join(f'{c} = {c} - %s' for c in columns)} RETURNING 1) SELECT count(*) FROM moved",
-                   (delta,) * len(columns))
+    """In one transaction: orion-prediction's settler runs meanwhile, and must not see a guess moved back and her messages not yet."""
+    async with pool.connection() as conn, conn.transaction():
+        for table, columns in STORED_TIMES.items():
+            await conn.execute(f"UPDATE {table} SET {', '.join(f'{c} = {c} - %s' for c in columns)}", (delta,) * len(columns))
 
 
 async def juniper_wrote(pool, name, at, message=None) -> None:

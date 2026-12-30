@@ -9,6 +9,8 @@ The state of a thread is worked out from its moves, every time, by ``fold``. The
 - A fix is said when it is made (``said_at``), so her doubt and Orion's fix of it are in the right order also when the
   keeper saves her doubt after the fix.
 - Being doubted, and Orion standing by it, are counted, and never count as the thread coming back.
+- When Orion stood by a memory after Juniper doubted it, they owe her that. The debt has her doubt as its words, so the keeper lists it under
+  WAITING like a question, and it is paid by an ``answers`` that points at the ``stands``. Orion can place one too, and ``settle`` clears it.
 - A note about a telling (``source_ref`` starts with ``telling:``) is owed, but it does not touch or reopen a thread.
 """
 
@@ -77,7 +79,7 @@ class _Building:
     last_touched: datetime
     owed: dict[UUID, Owed] = field(default_factory=dict)
     doubts: dict[UUID, Optional[UUID]] = field(default_factory=dict)    # the doubt -> the move it is about
-    her_doubts: set[UUID] = field(default_factory=set)
+    her_doubts: dict[UUID, Optional[str]] = field(default_factory=dict)
     closed_in: Optional[str] = None      # the turn that closed it. Later parts of that message do not reopen it
     closed: bool = False
     not_kept: bool = False
@@ -222,6 +224,9 @@ def _state(thread_id: UUID, title: str, moves: list[ThreadMoveV1], now: datetime
         if m.made_by == "orion" and m.kind not in FIX_KINDS and m.fix_id not in came_with_a_cut:
             b.doubts.clear()      # Orion added what was missing: that is a fix
     answered_here = {m.responds_to for m in moves if m.kind in ("answers", "decides")}
+    for m in moves:      # told in the same turn: the words are timed at the start of the turn, before the ``stands`` they are about
+        if m.kind == "stands" and m.move_id in paid:
+            b.owed.pop(m.move_id, None)
     for i in (paid & here) - answered_here:      # paid by an answer that was put in another thread
         b.owed.pop(i, None)
     standing: Standing = ("not_kept" if b.not_kept else "settled" if b.settled()
@@ -257,14 +262,14 @@ def _apply(b: _Building, m: ThreadMoveV1) -> None:
         b.doubts[m.move_id] = m.responds_to
         b.doubted += 1
         if m.side == "juniper" and m.responds_to is None:      # she said it. With a target, it is the night doubting where a move belongs
-            b.her_doubts.add(m.move_id)
+            b.her_doubts[m.move_id] = m.quote
     elif m.kind == "stands":
         b.stood += 1
         answered = [d for d, about in b.doubts.items() if m.responds_to is None or about == m.responds_to]
         for d in answered:
             del b.doubts[d]
-        if b.her_doubts & set(answered):
-            b.owed[m.move_id] = Owed(m.move_id, "stands", "orion", None, m.said_at)
+        if hers := [d for d in answered if d in b.her_doubts]:
+            b.owed[m.move_id] = Owed(m.move_id, "stands", "orion", b.her_doubts[hers[-1]], m.said_at)
     elif m.kind == "cut_cause":
         b.cut_causes.append(frozenset((m.responds_to, m.other_move)))
     elif m.kind == "settle":

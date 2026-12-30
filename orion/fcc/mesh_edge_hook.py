@@ -22,7 +22,8 @@ the only check a push gets before it is public. So a push typed to skip that hoo
 one that skips it from inside a script is not seen. CI reads the pushed files against the hashed list, once they are public.
 
 A helper agent can read one of Orion's pursuits and cannot write to one (``helper_pursuit_write``): a helper has its parent's
-turn id, so nothing after this hook can tell them apart. Claude Code marks a helper's call with ``agent_id``.
+turn id, so nothing after this hook can tell them apart. Claude Code marks a helper's call with ``agent_id``. The same holds for
+Orion's threads: a helper can read them and cannot correct one (``helper_thread_fix``).
 
 With ``--gh-read-only`` (session round-up turns, issue #4141) every GitHub write is blocked outright:
 durable-runs may re-send a round-up turn, so a write there could land twice, and Hub posts the
@@ -1523,8 +1524,12 @@ def decide(payload: Dict[str, Any], *, guard_loader: Optional[Callable[[], Any]]
 
 def _why_held(refusal: Optional[str]) -> str:
     """The kind of refusal, for the count (``note_public_write``). Read from its fixed start: the end can quote chat."""
+    from orion.memory.mesh_edge import THREADS_UNREAD
+
     start = (refusal or "")[:len(BLOCK_MARKER) + 60]
-    return "" if not refusal else "chat" if "repeats words from" in start else "unchecked" if "could not be checked" in start else "other"
+    if "could not be checked" in start:      # this one quotes nobody, so all of it may be read
+        return THREADS_UNREAD if THREADS_UNREAD in str(refusal) else "unchecked"
+    return "" if not refusal else "chat" if "repeats words from" in start else "other"
 
 
 def _judge_write(commands: List[str], cwd: Optional[str], guard_loader: Optional[Callable[[], Any]]) -> Optional[str]:
@@ -1709,7 +1714,7 @@ _ANY_GITHUB = re.compile(r"\bgh(?:\.real)?\b|github\.com|\bgit\b[^\n]*\bpush\b",
 # id, so Hub cannot refuse it. Here it can be seen: Claude Code sends agent_id with a helper's call (proven on 2.1.358, 2026-12-26).
 # Writes fail closed: a command that names the dig kit and `pursue`, and is not plainly one of the reads, is refused. Not seen: a write inside
 # a script file, one whose words are put together from pieces, and a new `claude` started from Bash, which is no helper to this hook.
-_DIG_WORD = r"(?:orion[./]dig(?:/__main__\.py)?|(?<![\w.-])dig)"
+_DIG_WORD = r"(?:orion[./]dig(?:/__main__\.py)?|(?<![\w.-])dig(?:/__main__\.py)?)"
 _DIG_NAMED = re.compile(_DIG_WORD + r"(?![\w-]|/\w)")        # the command, not a file under orion/dig
 _PURSUE_WORD = re.compile(r"(?<![\w-])pursue(?![\w-])")
 # The whole of a read: `pursue`, `pursue help`, `pursue show <id> [--all]`, and then the command ends. More words can be an open.
@@ -1718,6 +1723,13 @@ _PURSUIT_READ = re.compile(_DIG_WORD + r"[ \t]+(?:--dig(?:[ \t]+|=)[\w.-]+[ \t]+
 # Every form that writes needs --because. Under xargs the words come from somewhere else.
 _PURSUIT_WRITES = re.compile(r"--because(?![\w-])|(?<![\w-])(?:xargs|parallel)(?![\w-])")
 _DIG_OTHER = re.compile(r"orion[./]dig(?:/__main__\.py)?[ \t]+(?:--dig(?:[ \t]+|=)[\w.-]+[ \t]+)?(?!pursue(?![\w-]))[a-z][a-z-]*[^\n;&|()<>$`]*")
+# The same for Orion's threads: `recollect fix` puts a thread right in Orion's name. list, open and messages only read.
+_RECOLLECT_WORD = re.compile(r"(?<![\w-])recollect(?![\w-])")
+_RECOLLECT_READ = re.compile(_DIG_WORD + r"[ \t]+(?:--dig(?:[ \t]+|=)[\w.-]+[ \t]+)?(recollect)(?:[ \t]+(?:help|list|open[ \t]+\[?[0-9a-f-]{8,36}\]?|"
+                             r"messages[ \t]+\[?[0-9a-f-]{8,36}\]?(?:[ \t]+\[?[\w:.-]{1,128}\]?)?))?(?=[ \t]*(?:$|[;&|)\n]|\d?>)|[ \t]+#)")
+_DIG_NOT_RECOLLECT = re.compile(_DIG_OTHER.pattern.replace("pursue", "recollect"))
+_RECOLLECT_CODE = re.compile(r"orion\.dig(?:\.|[ \t]+import[ \t]+[\w, \t]*?)recollect\b")
+_RECOLLECT_CHANNEL = re.compile(r"orion:dig:recollect\b")
 _DIG_BUILT = re.compile(r"orion[./]dig(?:/__main__\.py)?[ \t]+(?:--dig(?:[ \t]+|=)[^ \t\n;&|]+[ \t]+)?[$`]")     # python -m orion.dig $what
 _PURSUIT_CODE = re.compile(r"orion\.dig(?:\.|[ \t]+import[ \t]+[\w, \t]*?)pursuit\b")
 _PURSUIT_HTTP = re.compile(r"/pursuits/(?:acts|steps|turns)\b|/api/orion/pursuits\b|/pursuits/[^\s/]+/(?:stop|read)\b|skills\.pursuit\b")
@@ -1725,6 +1737,11 @@ _CALLS_OUT = re.compile(r"\b(?:curl|wget|https?|httpx|requests|urllib|urlopen|fe
 PURSUIT_MESSAGE = (f"{BLOCK_MARKER} Blocked: a helper cannot open a pursuit, add to its trail or choose what is next. Those are Orion's own choices. "
                    "Read one with `pursue` or `pursue show <id>`, and put what you found in your answer. If this command only writes the words "
                    "down, use the Write tool.")
+
+
+RECOLLECT_MESSAGE = (f"{BLOCK_MARKER} Blocked: a helper cannot correct Orion's threads. What Orion remembers is Orion's own to put right. Read with `recollect list`, "
+                     "`recollect open <id>` or `recollect messages <id>`, and put what you found in your answer. If this command only writes the words down, "
+                     "use the Write tool.")
 
 
 def _shell_texts(payload: Dict[str, Any]) -> List[str]:
@@ -1736,23 +1753,40 @@ def _shell_texts(payload: Dict[str, Any]) -> List[str]:
     return [str(t) for t in [given.get("command"), given.get("code"), *(c.get("command") if isinstance(c, dict) else c for c in listed)] if t]
 
 
-def _may_write_pursuit(text: str) -> bool:
+def _scanned(text: str) -> str:
     scan = _unfold(text)
     for s, e in reversed(_literal_regions(scan)):       # words that echo or grep only prints or looks for
         scan = scan[:s] + " " * (e - s) + scan[e:]
-    scan = re.sub(r"[\"'\\]", "", scan)                 # "pursue", pur\sue and pur""sue are one word to bash
+    return re.sub(r"[\"'\\]", "", scan)                 # "pursue", pur\sue and pur""sue are one word to bash
+
+
+def _names_a_write(scan: str, word: re.Pattern, read: re.Pattern, other: re.Pattern) -> bool:
+    if not _DIG_NAMED.search(scan):
+        return False
+    others = [m.span() for m in other.finditer(scan)]      # the word is an argument of another command: dig know pursue
+    named = [m.start() for m in word.finditer(scan) if not any(s < m.start() < e for s, e in others)]
+    if not named:
+        return False
+    reads = {m.start(1) for m in read.finditer(scan)}
+    return bool(_PURSUIT_WRITES.search(scan)) or any(at not in reads for at in named)
+
+
+def _may_write_pursuit(text: str) -> bool:
+    scan = _scanned(text)
     if _PURSUIT_HTTP.search(scan) and _CALLS_OUT.search(scan):
         return True
     if _PURSUIT_CODE.search(scan) or _DIG_BUILT.search(scan):
         return True
-    if not _DIG_NAMED.search(scan):
-        return False
-    others = [m.span() for m in _DIG_OTHER.finditer(scan)]      # the word is an argument of another command: dig know pursue
-    named = [m.start() for m in _PURSUE_WORD.finditer(scan) if not any(s < m.start() < e for s, e in others)]
-    if not named:
-        return False
-    reads = {m.start(1) for m in _PURSUIT_READ.finditer(scan)}
-    return bool(_PURSUIT_WRITES.search(scan)) or any(at not in reads for at in named)
+    return _names_a_write(scan, _PURSUE_WORD, _PURSUIT_READ, _DIG_OTHER)
+
+
+def _may_fix_a_thread(text: str) -> bool:
+    scan = _scanned(text)
+    if _RECOLLECT_CHANNEL.search(scan) and _CALLS_OUT.search(scan):
+        return True
+    if _RECOLLECT_CODE.search(scan) or _DIG_BUILT.search(scan):
+        return True
+    return _names_a_write(scan, _RECOLLECT_WORD, _RECOLLECT_READ, _DIG_NOT_RECOLLECT)
 
 
 def helper_pursuit_write(payload: Dict[str, Any]) -> Optional[str]:
@@ -1763,6 +1797,16 @@ def helper_pursuit_write(payload: Dict[str, Any]) -> Optional[str]:
         return PURSUIT_MESSAGE if any(map(_may_write_pursuit, _shell_texts(payload))) else None
     except Exception:  # noqa: BLE001 -- this check failed: hold what names a pursuit, let the rest go
         return PURSUIT_MESSAGE if re.search(r"pursu", str(payload.get("tool_input"))) else None
+
+
+def helper_thread_fix(payload: Dict[str, Any]) -> Optional[str]:
+    """The refusal for a helper's call that may correct one of Orion's threads, else None. As ``helper_pursuit_write``, for `dig recollect fix`."""
+    if not payload.get("agent_id") or not re.match(_SHELL_TOOLS, str(payload.get("tool_name") or "")):
+        return None
+    try:
+        return RECOLLECT_MESSAGE if any(map(_may_fix_a_thread, _shell_texts(payload))) else None
+    except Exception:  # noqa: BLE001 -- this check failed: hold what names the command, let the rest go
+        return RECOLLECT_MESSAGE if re.search(r"recollect", str(payload.get("tool_input"))) else None
 
 
 def main(argv: Optional[List[str]] = None) -> int:
@@ -1777,7 +1821,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     if not isinstance(payload, dict):
         return 0
     try:
-        message = helper_pursuit_write(payload) or decide(payload, gh_read_only=gh_read_only)
+        message = helper_pursuit_write(payload) or helper_thread_fix(payload) or decide(payload, gh_read_only=gh_read_only)
     except Exception as exc:  # noqa: BLE001
         message = _error_path_message(payload, exc, gh_read_only=gh_read_only)
         if message and not gh_read_only:

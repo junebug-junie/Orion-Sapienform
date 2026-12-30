@@ -171,6 +171,8 @@ class HarnessMotorResult:
     # fast-fail before any assistant turn).
     fcc_served_model: str | None = None
     lived_block: dict[str, Any] | None = None
+    # The receipt that the threads block is in the prompt that was built (``threads_receipt``). None: no block was found there.
+    threads_receipt: dict[str, Any] | None = None
     reading_receipts: list[ReadingRecommendationOutcomeV1] = field(default_factory=list)
     # Fetch tool calls that returned usable source content (tool-trace evidence,
     # see SourceFetchEvidenceV1). Empty on every path that never ran the motor.
@@ -192,6 +194,21 @@ class HarnessMotorResult:
     session_continuation: dict[str, Any] | None = None
     # The cap one reply ran under on a turn with its own output cap (the day letter). None on every other turn.
     reply_cap: dict[str, Any] | None = None
+
+
+def threads_receipt(request: Any, prompt: str) -> dict[str, Any] | None:
+    """Proof, from the finished prompt, that Orion was shown the conversation threads. A block that is missing or was changed on the
+    way leaves no receipt: a hash of what was asked for would only prove that it was asked for. What the Hub said it did is kept beside it."""
+    block, hub = getattr(request, "chat_threads_block", None), getattr(request, "chat_threads_hub", None)
+    said = {"chat_threads_hub": hub} if hub else None
+    if not block:
+        return said
+    if block not in prompt:
+        logger.error("chat_threads_not_in_prompt corr=%s chars=%d", request.correlation_id, len(block))
+        return said
+    return {**(said or {}), "chat_thread_ids": list(getattr(request, "chat_thread_ids", None) or []),
+            "chat_threads_sha256": hashlib.sha256(block.encode("utf-8")).hexdigest(),
+            "chat_threads_health": getattr(request, "chat_threads_health", None)}
 
 
 def _default_harness_node_name() -> str:
@@ -652,8 +669,10 @@ class HarnessRunner:
             wonder_binding=wonder_binding,
             working_notes_block=None if wonder_binding is not None else working_notes_block,
             prime_block=None if wonder_binding is not None else getattr(request, "prime_block", None),
+            chat_threads_block=None if wonder_binding is not None else getattr(request, "chat_threads_block", None),
             first_reply=None if wonder_binding is not None else getattr(request, "first_reply", None),
         )
+        threads_seen = threads_receipt(request, prompt)
 
         lived_block: dict[str, Any] | None = None
         try:
@@ -1151,7 +1170,7 @@ class HarnessRunner:
                 context_gathering_step_count=context_gathering_step_count,
                 execution_step_count=execution_step_count,
                 fcc_served_model=fcc_served_model,
-                lived_block=lived_block,
+                lived_block=lived_block, threads_receipt=threads_seen,
                 serving_role=serving_role,
                 fcc_route=fcc_route,
                 fcc_backend=fcc_backend,
@@ -1228,7 +1247,7 @@ class HarnessRunner:
             context_gathering_step_count=context_gathering_step_count,
             execution_step_count=execution_step_count,
             fcc_served_model=fcc_served_model,
-            lived_block=lived_block,
+            lived_block=lived_block, threads_receipt=threads_seen,
             serving_role=serving_role,
             fcc_route=fcc_route,
             fcc_backend=fcc_backend,

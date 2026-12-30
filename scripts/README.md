@@ -420,4 +420,5 @@ PYTHONPATH=. python scripts/chat_threads_report.py figures --since 2027-01-04T18
 made again from what was saved, and the median time to a reply for 7 days before and after `--since`. `since_the_start` counts how many
 of the keeper's moves Orion took out or stood by. A mistake nobody noticed is not in there, so few corrections is not the same as right. **The stop rule:** 7 days
 after the keeper is live, if `slower_by_percent` is over 5, switch it off (`CHAT_THREADS_KEEP_ENABLED=false`) and tell Juniper.
-Both read the database read only and ask no model. `chat_threads_replay.py` is the trial on old chats, from before the keeper.
+`chat_threads_night_check.py 2027-01-05` checks one night: the row, wall clock and calls, and whether a cause Orion cut is still said in a telling, a title or a recall block. Counts and ids. Exit 1 when it is.
+All three read the database read only and ask no model. `chat_threads_replay.py` is the trial on old chats, from before the keeper.

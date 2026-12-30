@@ -1250,6 +1250,10 @@ class Settings(BaseSettings):
             channels.append("orion:dig:want")
         if "orion:dig:want:touch" not in channels:
             channels.append("orion:dig:want:touch")
+        # Same guarantee: without it Orion's corrections of threads are sent and never saved. .env_example does not list it yet: the live list
+        # is changed at the deploy, not by an unmerged branch.
+        if "orion:dig:recollect" not in channels:
+            channels.append("orion:dig:recollect")
         # Same guarantee, same reason (llm.call.usage.v1 is a code-default route; without the
         # channel llm_call_usage stays empty while the gateway publishes).
         if "orion:llm:call:usage" not in channels:

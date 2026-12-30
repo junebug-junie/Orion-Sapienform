@@ -2788,6 +2788,34 @@ turns (`services/orion-mind/app/prime_loop.py`).
   `PRIME_PERSONALITY_LINE_ENABLED=false`. Ships false for now (2026-11-13): the live choice-built labels still
   read as noise; it turns on once a label fix lands. The Prime choice producer stays on.
 
+### Conversation threads in every turn of Juniper's
+
+With each of Juniper's own turns, typed or spoken, Orion sees a short block of the subjects that are still open between them: what
+is owed and by whom, and what is in doubt. A guest, a relayed room, the car, a consult and Orion's own turns get none.
+
+- **How:** `orion/hub/chat_threads.py` reads the thread tables and the saved chat, `orion/memory/threads/block.py` renders at most 6
+  threads and 1,200 characters. No model writes it. What does not fit is counted on the last line.
+- **Broken does not look quiet:** the first line always says how far the messages were read. A read that fails, or takes over one
+  second, gives a block that says the threads could not be read. The log line is `chat_threads_unread`.
+- **What is read:** the 120 threads spoken of last in the last 90 days, and, whatever their age, up to 30 with a doubt and 10 with a question
+  about a telling that nothing has answered, with every thread joined to them. The others are counted on the last line ("512 older"). With a
+  year of invented moves this took 0.08 to 0.15 s at today's rate and 0.3 to 0.4 s at ten times that. It needs the indexes of
+  `manual_migration_chat_threads_v2.sql`: without them, three times today's rate took 1.0 to 1.1 s, and the limit is 1 s. Over 6,000 moves in one
+  read gives the block that says "could not be read", never a state worked out from half a thread.
+- **Receipt:** the governor looks for the block in the finished prompt and stores the thread ids, a hash and the health word in
+  `harness_turn_trace.run_artifact` (`chat_thread_ids`, `chat_threads_sha256`, `chat_threads_health`). Beside it stands what the Hub did,
+  `chat_threads_hub`: `sent`, `not_hers` or `off`. orion-durable-runs watches those.
+- **The last check** reads the block as notes of its own that can back a sentence and never count against one. What code did to the judge's
+  verdict is in `run_artifact.reflection`: `judge_verdict`, `thread_notes_dropped`, `thread_sentences_lost`, `thread_sentences_lost_text`. Whoever counts how often the
+  judge agrees must read `judge_verdict` first. orion-durable-runs reads `thread_sentences_lost` and tells Juniper at 3 of her newest 60 replies.
+- **Who gets a place in the block:** first the newest question that Juniper owes an answer to, then the thread that needs Orion most, then the one touched
+  last. Those three always fit. So old doubts can not push out what she talks about now. On the page a doubt still stands first.
+- **Switch:** `CHAT_THREADS_BLOCK_ENABLED`, **off** until Juniper says yes, here and on orion-durable-runs together. What comes before that
+  yes is in `.env_example`. Off gives back the prompt without threads.
+- **Deploy order:** the migration and the grants, orion-sql-writer, orion-cortex-exec (the prompts of the last check), the governor, Hub, then
+  orion-mind and orion-durable-runs. An older governor drops the block without an error. No wrong order raises an alarm:
+  a run counts only when the Hub said in it that it knows of the threads.
+
 ## Draft-first chat replies (spec L8)
 
 `HUB_UNIFIED_DRAFT_FIRST_ENABLED=true` (default): on Unified Chat turns the

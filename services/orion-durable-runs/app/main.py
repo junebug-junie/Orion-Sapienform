@@ -68,12 +68,16 @@ body_lens_cache: Any = None  # app.body_voyage.BodyLensCacheTicker while BODY_LE
 _body_lens_cache_task: asyncio.Task | None = None
 dream_day: Any = None       # app.dream_day_poll.DreamDayTicker while DREAM_DAY_ENABLED (day dream Patch 2)
 _dream_day_task: asyncio.Task | None = None
+thread_night: Any = None    # app.thread_night_poll.ThreadNightTicker while admission is on
+_thread_night_task: asyncio.Task | None = None
 integration_clock: Any = None   # app.integration_measure_clock.IntegrationMeasureClock while INTEGRATION_MEASURE_ENABLED
 _integration_clock_task: asyncio.Task | None = None
 emergence_projector: Any = None  # app.emergence_projector_loop.EmergenceProjectorLoop while ORION_EMERGENCE_PROJECTOR_ENABLED
 _emergence_projector_task: asyncio.Task | None = None
 living_memory: Any = None
 _living_memory_task: asyncio.Task | None = None
+chat_threads_watch: Any = None  # app.chat_threads_watch.ChatThreadsWatch: are conversation threads still kept and shown
+_chat_threads_watch_task: asyncio.Task | None = None
 understanding: Any = None   # app.understanding_shadow.UnderstandingShadow while UNDERSTANDING_SHADOW_ENABLED (issue #5159)
 experience_graph: Any = None  # app.experience_graph.ExperienceGraphLoop while the service is enabled
 _experience_graph_task: asyncio.Task | None = None
@@ -915,10 +919,10 @@ def _build_personality():
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     global runner, rpc_bus, hunter, heartbeat, _sweep_task, _resume_boot_task, admission, _admission_task, _reconcile_task
-    global field_notes, _field_notes_task, reminiscence, _reminiscence_task, body_lens_cache, _body_lens_cache_task, dream_day, _dream_day_task, understanding
+    global field_notes, _field_notes_task, reminiscence, _reminiscence_task, body_lens_cache, _body_lens_cache_task, dream_day, _dream_day_task, thread_night, _thread_night_task, understanding
     global integration_clock, _integration_clock_task
     global emergence_projector, _emergence_projector_task
-    global living_memory, _living_memory_task
+    global living_memory, _living_memory_task, chat_threads_watch, _chat_threads_watch_task
     global rpc_health_publisher, situation, temporal_self, personality, market, cooling_act, _cooling_act_task
     global attention_wins, _attention_wins_task
     global want_life, _want_life_task
@@ -1194,6 +1198,11 @@ async def lifespan(app: FastAPI):
 
                 dream_day = DreamDayTicker(settings=_settings, pool=admission.pool, submit=admission.submit)
                 _dream_day_task = asyncio.create_task(dream_day.run_forever(_stop))
+            # Conversation threads: one memory.thread_night run a Denver night, for the day before. CHAT_THREADS_NIGHT_ENABLED is only its
+            # clock: with it off, POST /thread-night/run still starts one by hand.
+            from app.thread_night_poll import start as start_thread_night
+
+            thread_night, _thread_night_task = start_thread_night(settings=_settings, pool=admission.pool, submit=admission.submit, stop=_stop)
             if _settings.integration_measure_enabled:
                 # The weekly integration measure (issue #3296): asked for through cortex, run here.
                 from app.integration_measure_clock import IntegrationMeasureClock
@@ -1210,6 +1219,13 @@ async def lifespan(app: FastAPI):
                 living_memory = LivingMemoryReader(pool=admission.pool, ask=runner.verb_payload, publish=publisher(runner._publish),
                                                    lookback_days=_settings.living_memory_lookback_days)
                 _living_memory_task = asyncio.create_task(living_memory.run_forever(_stop), name="living-memory")
+            # Conversation threads: it always runs. A part that is switched off is no outage, and only a look can close one that was open.
+            from app.chat_threads_watch import ChatThreadsWatch, notify_sender
+
+            chat_threads_watch = ChatThreadsWatch(
+                pool=admission.pool, redis_getter=lambda: rpc_bus.redis, send=notify_sender(_settings), source=_settings.service_name,
+                keep_on=_settings.chat_threads_keep_enabled, block_on=_settings.chat_threads_block_enabled)
+            _chat_threads_watch_task = asyncio.create_task(chat_threads_watch.run_forever(_stop), name="chat-threads-watch")
             if _settings.understanding_shadow_enabled:
                 from app.understanding_shadow import UnderstandingShadow, hub_notifier
 
@@ -1408,6 +1424,8 @@ async def lifespan(app: FastAPI):
             _body_lens_cache_task.cancel()
         if _dream_day_task is not None:
             _dream_day_task.cancel()
+        if _thread_night_task is not None:
+            _thread_night_task.cancel()
         if _integration_clock_task is not None:
             _integration_clock_task.cancel()
         if _emergence_projector_task is not None:
@@ -1415,6 +1433,9 @@ async def lifespan(app: FastAPI):
             await asyncio.gather(_emergence_projector_task, return_exceptions=True)
         if _living_memory_task is not None:
             _living_memory_task.cancel()
+        if _chat_threads_watch_task is not None:
+            _chat_threads_watch_task.cancel()
+            await asyncio.gather(_chat_threads_watch_task, return_exceptions=True)
         if understanding is not None:
             await understanding.close()
             understanding = None
@@ -1504,6 +1525,8 @@ from app.project_session_loop import build_project_session_router
 app.include_router(build_project_session_router(lambda: project_sessions))
 from app.pursuit_routes import build_pursuit_router
 app.include_router(build_pursuit_router(lambda: pursuits))
+from app.chat_threads_watch import build_chat_threads_router
+app.include_router(build_chat_threads_router(lambda: chat_threads_watch))
 from app.understanding_shadow import build_understanding_router
 app.include_router(build_understanding_router(lambda: understanding))
 from app.expecting_threads import build_expecting_router
@@ -1546,6 +1569,7 @@ async def health() -> dict[str, Any]:
         "reminiscence_tick": reminiscence.health() if reminiscence is not None else None,
         # The day dream Patch 2: the last night tick's decision (day, run submitted or why not).
         "dream_day_tick": dream_day.health() if dream_day is not None else None,
+        "thread_night_tick": thread_night.health() if thread_night is not None else None,
         # The weekly integration measure: the last tick's decision (window asked for, already asked, or waiting).
         "integration_measure_tick": integration_clock.health() if integration_clock is not None else None,
         # Emergence graph backbone Swing 1: last periodic projection run (Postgres receipts).
@@ -1553,6 +1577,8 @@ async def health() -> dict[str, Any]:
         # Understanding Step 1a (shadow): are its loops alive. The figures are at GET /understanding/health.
         "understanding": understanding.loops() if understanding is not None else None,
         "living_memory": living_memory.health() if living_memory is not None else None,
+        # Conversation threads: when they were last checked, and whether that look failed. The outage is at GET /chat-threads/outage.
+        "chat_threads_watch": chat_threads_watch.health() if chat_threads_watch is not None else None,
         # Layer A1: last daily clock measure (windows written, clocks skipped, agent-card load).
         "experience_graph": experience_graph.health() if experience_graph is not None else None,
         "act_links_sync": act_links_sync.health() if act_links_sync is not None else None,
@@ -1703,6 +1729,40 @@ async def dream_day_run(day: str) -> dict[str, Any]:
     except ValueError as exc:
         raise HTTPException(400, f"day is not a date: {day!r}") from exc
     result = await dream_day.submit_for(target)
+    if result.decision != "submitted":
+        raise HTTPException(409, result.as_dict())
+    return result.as_dict()
+
+
+def _thread_night_day(day: str):
+    from datetime import date as _date
+
+    if thread_night is None:
+        raise HTTPException(503, "no night can be started: durable admission is off")
+    try:
+        return _date.fromisoformat(day)
+    except ValueError as exc:
+        raise HTTPException(400, f"day is not a date: {day!r}") from exc
+
+
+@app.get("/thread-night/plan")
+async def thread_night_plan(day: str | None = None) -> dict[str, Any]:
+    """Read only: what the clock would do now, or what a start by hand for ``day`` would do. It holds no words of a chat."""
+    if day:
+        target = _thread_night_day(day)
+        return (await thread_night.submit_for(target, dry_run=True)).as_dict()
+    if thread_night is None:
+        raise HTTPException(503, "no night can be started: durable admission is off")
+    if not thread_night.settings.chat_threads_night_enabled:
+        return thread_night.health()
+    return (await thread_night.tick_once(dry_run=True)).as_dict()
+
+
+@app.post("/thread-night/run")
+async def thread_night_run(day: str) -> dict[str, Any]:
+    """By hand: look back over one day of the last week that has no finished night, at any hour. It writes real memories."""
+    target = _thread_night_day(day)
+    result = await thread_night.submit_for(target)
     if result.decision != "submitted":
         raise HTTPException(409, result.as_dict())
     return result.as_dict()

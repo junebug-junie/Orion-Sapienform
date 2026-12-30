@@ -626,6 +626,36 @@ run), `app/dream_day_store.py` (reads + the one write), `orion/memory/dream_day.
   `dream_day_persist_wiring_broken`, the service starts, and a new `dream.day` run is refused at submit. A run
   already queued before the restart still runs and fails at its persist step.
 
+### Conversation threads: the night telling, `memory.thread_night` (2026-12-29)
+
+Each night Orion looks back over one day of chat with Juniper, and tells the threads it touched again. Spec:
+`docs/superpowers/specs/2026-12-24-conversation-threads-design.md`, sections 5 and 6. The rules are pure code in
+`orion/memory/threads/` (`night.py`, `retell.py`, `checks.py`). Here: `app/thread_night_poll.py` (the clock),
+`app/thread_night_graph.py` (the run), `app/thread_night_store.py` (what it reads, and its one write).
+
+- **When.** Every 600 s from 01:00 to 05:00 in Denver (`CHAT_THREADS_NIGHT_*_HOUR_LOCAL`), for the day before. Any day waits until the
+  keeper is through with it, and until this night's day dream is written or its hours are over: both want the same seat. A night started by hand does not wait for the dream. A day of the last week with no finished
+  night comes first. One run at a time, two a night for one day.
+- **What.** `look`: one model call for each piece of the day (what the keeper missed, does this belong here, are these two one).
+  `choose`: which threads are due. `tell`: one call for each thread, from its original messages, at most 12. `save`: one
+  transaction. Older tellings are kept. It never writes what changed: that is a note Orion pays with `recollect fix ... changed`.
+- **A night that did not run shows.** `chat_thread_night` has one row for each day: `done`, `partly_read`, `failed` or `not_run`, and
+  `refused` says why. `GET /health` -> `thread_night_tick`, with `owed_days`.
+- **Model.** Route `memory_distill`, the agent seat only (Qwen3.8-Flash-Next). One GPU hold for the whole run.
+- **Juniper's chat goes first.** Her replies run on another card. What a turn does ask of this seat (its judge) goes between two calls of the
+  night, because the hold is a `background` one. While a turn of hers is open the night also makes no new call: it gives the seat back, looks
+  again each minute, and does not count the time until it has the seat again as its own. A call that has begun is finished (135 s at most).
+  A turn that Hub answers live from the start, with no durable run, is not seen.
+- **Checked with one command.** `PYTHONPATH=. venv/bin/python scripts/chat_threads_night_check.py YYYY-MM-DD` in the primary checkout: the row, wall clock and
+  calls, and every cut cause looked for in what the night wrote, in the tellings and titles that are shown, and in what recall gave back since.
+  Counts and ids, no words. Exit 1 when something is wrong, 3 when a person has to look.
+- **What Orion remembers of it.** One experience of kind `thread_night`, only for a `done` or `partly_read` night that read a message.
+- **By hand.** `GET /thread-night/plan[?day=...]` is a dry run. `POST /thread-night/run?day=YYYY-MM-DD` reads one closed day of the
+  last week at any hour. It writes real memories. It also works with the clock off.
+- **The switch.** `CHAT_THREADS_NIGHT_ENABLED` is off by default. While it is off no night starts by itself, and `/health` says `clock_off`.
+  Turn it on only when Juniper has read the three real days and said yes, the keeper and the leak guard are live, and one night was
+  started by hand and read. Turning it off again: set it to false, restart.
+
 ### How linked Orion's organs are: weekly clock + `integration.measure` (2026-12-23, issue #3296 patch 3)
 
 Once a week this service measures how much Orion's four organ groups (Prime, inquiry, imagining, seeing) help predict each
@@ -2728,6 +2758,26 @@ Each rest and wake is copied into `temporal_self_event` as `rest_transition`. A 
 `app/living_memory_loop.py`, every 5 minutes: takes up to 4 of Juniper's answered chats that are at least 10 minutes old and unread, and asks a local model (verb `memory_use_reading_v1`, route `memory_distill`, gpu1) which of the memories that turn was offered the reply used. Up to 4 decoys (memories this talk never showed) are mixed in, so false claims are counted on every reading. The reading goes out on `orion:memory:use_reading`; orion-sql-writer checks it against the stored list and reply, then writes `memory_use_reading` and `memory_mark`. At most 60 model calls in 24 hours, whatever they end in. It asks nothing while a turn runs. A failed call (no seat, heat, a timeout) ends the look; that reply is asked about again later, with longer waits. An answer of the wrong shape three times is stored as `unreadable`. A reading that is not in the table an hour later is sent again without a new call. After 12 tries of any kind a reply is given up until the next restart and named in `/health` as `given_up`.
 
 After a first deploy it works through the last `LIVING_MEMORY_LOOKBACK_DAYS` (28) of chats, oldest first. State: `/health` → `living_memory`. Figures: `python -m orion.living_memory.report`. Off: `LIVING_MEMORY_READINGS_ENABLED=false` and restart.
+
+## When conversation threads stop working
+
+`app/chat_threads_watch.py`, at start and then every 15 minutes. orion-memory-consolidation sorts Juniper's chats into threads, and the Hub puts the open ones in Orion's prompt. This service does neither, so it can say when one of them stopped. The messages come from `chat_history_log` and `chat_turn_path`, so a keeper that was never woken is found too. Rules (`orion/memory/threads/outage.py`), the first that is true:
+
+| Reason | When |
+|---|---|
+| `no_receipt` | None of Juniper's last 6 answered messages has `chat_threads_sha256` in its stored run, and the Hub said in each that it sent the block (`chat_threads_hub`: `sent`). A run that says `off` or nothing breaks the six, one that says `not_hers` is passed over |
+| `block_unread` | The same 6 have it, and each says `chat_threads_health = unread` |
+| `not_kept` | A message of the last 72 hours has gone 2 hours without a finished `chat_thread_keep` row, and the GPU pool refused none in the last 30 minutes |
+| `too_hot` | The pool is refusing, and a message has waited 12 hours |
+
+- **One row at a time** in `chat_thread_outage`, in all processes. It closes after two looks in a row that find nothing, or that find the same other reason. `detail.ended` says how: `works_again` (something went right), `switched_off`, `became_other` (the other reason has a new row and a new notice), or `not_seen` (nothing is wrong now, and nothing went right yet).
+- **Sentences that a repair took out** (`thread_sentences_lost` on the reflection): when 3 of Juniper's newest 60 answered messages lost one, she gets one notice, at most once a week and only for new ones (Redis `orion:chat_threads:sentences_lost_told_at`), with the advice to switch the block off. The number is a floor, and the notice says "at least": a sentence in other words than the thread is not found. The sentences are in `thread_sentences_lost_text` beside it. It is no outage and has no row, and nothing switches off by itself. `/health` → `chat_threads_watch.sentences` has the count and how many replies were made with the block.
+- **What counts:** only messages said after the first look with that part switched on (Redis `orion:chat_threads:watched_from`). So the first deploy raises no alarm about older chats. If the key is lost, the count starts again.
+- **Juniper** gets one notice in the app and by email, sent again on later looks until orion-notify takes it, and one line in the app when it is over. A crash between orion-notify's yes and the commit can send the same notice twice.
+- **Orion** gets one Prime concern: orion-mind reads `GET /chat-threads/outage` (`open`, and `recently_closed` for 48 hours). When the last look failed or is over 35 minutes old, the answer is 503, never "no outage".
+- **Not seen here:** a turn that failed three times counts as finished, so a model that answers badly for days shows only in the block's first line. When this service is down, nobody checks.
+
+**Both switches are off until Juniper says yes to that part,** and then go on in the same step as the part itself: `CHAT_THREADS_KEEP_ENABLED` with orion-memory-consolidation, `CHAT_THREADS_BLOCK_ENABLED` with the Hub. KEEP on here while the keeper is off there tells Juniper and Prime, two hours after her next message, that the sorting stopped. The block needs no such care: runs from a Hub or a governor that predates the threads, was rolled back, or has them off raise no outage, and end an open one as "not offered". `/health` → `chat_threads_watch.hub_offers` is then `false`, `hub_said` counts what the Hub said of her last 20 answered messages, and nobody is told. A `missed` row (72 hours, never read) is a loss: it proves nothing good, and the notice at the end of the outage says how many there were. Needs `manual_migration_chat_threads_v1.sql`. State: `/health` → `chat_threads_watch`.
 
 ## Understanding shadow (Step 1a)
 

@@ -1,0 +1,139 @@
+# Workflow: the conversation threads Orion sees with each of Juniper's turns: the read, the block, the receipt and the last check.
+# The Hub full suite has no database, so the two Postgres tests skip there; here they must not skip.
+
+name: chat-threads-block-tests
+
+on:
+  pull_request:
+    paths:
+      - "orion/memory/threads/**"
+      - "orion/hub/chat_threads.py"
+      - "orion/hub/turn_orchestrator.py"
+      - "orion/hub/durable_chat_reply.py"
+      - "orion/hub/tests/test_chat_threads.py"
+      - "orion/schemas/chat_thread.py"
+      - "orion/schemas/harness_finalize.py"
+      - "orion/harness/finalize.py"
+      - "orion/harness/prefix.py"
+      - "orion/harness/prompt_build.py"
+      - "orion/harness/runner.py"
+      - "orion/harness/thread_claims.py"
+      - "orion/harness/tests/test_chat_threads_block.py"
+      - "orion/harness/tests/test_thread_claims.py"
+      - "orion/memory/evals/*thread_words_refusal_eval.py"
+      - "orion/harness/evals/*thread_notes_eval.py"
+      - "orion/cognition/prompts/chat_thread_keep.j2"
+      - "orion/cognition/prompts/harness_finalize_reflect.j2"
+      - "orion/cognition/prompts/orion_response_repair.j2"
+      - "orion/memory/mesh_edge.py"
+      - "orion/privacy/**"
+      - "services/orion-harness-governor/app/bus_listener.py"
+      - "services/orion-harness-governor/tests/test_chat_threads_receipt.py"
+      - "services/orion-hub/scripts/curiosity_investigation.py"
+      - "services/orion-hub/tests/test_chat_threads_turn.py"
+      - "services/orion-sql-db/manual_migration_chat_threads_*.sql"
+      - ".github/workflows/chat-threads-block-tests.yml"
+  push:
+    branches: [main]
+    paths:
+      - "orion/memory/threads/**"
+      - "orion/hub/chat_threads.py"
+      - "orion/hub/turn_orchestrator.py"
+      - "orion/hub/durable_chat_reply.py"
+      - "orion/hub/tests/test_chat_threads.py"
+      - "orion/schemas/chat_thread.py"
+      - "orion/schemas/harness_finalize.py"
+      - "orion/harness/finalize.py"
+      - "orion/harness/prefix.py"
+      - "orion/harness/prompt_build.py"
+      - "orion/harness/runner.py"
+      - "orion/harness/thread_claims.py"
+      - "orion/harness/tests/test_chat_threads_block.py"
+      - "orion/harness/tests/test_thread_claims.py"
+      - "orion/memory/evals/*thread_words_refusal_eval.py"
+      - "orion/harness/evals/*thread_notes_eval.py"
+      - "orion/cognition/prompts/chat_thread_keep.j2"
+      - "orion/cognition/prompts/harness_finalize_reflect.j2"
+      - "orion/cognition/prompts/orion_response_repair.j2"
+      - "orion/memory/mesh_edge.py"
+      - "orion/privacy/**"
+      - "services/orion-harness-governor/app/bus_listener.py"
+      - "services/orion-harness-governor/tests/test_chat_threads_receipt.py"
+      - "services/orion-hub/scripts/curiosity_investigation.py"
+      - "services/orion-hub/tests/test_chat_threads_turn.py"
+      - "services/orion-sql-db/manual_migration_chat_threads_*.sql"
+      - ".github/workflows/chat-threads-block-tests.yml"
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  chat-threads:
+    name: Threads block — Postgres (must not skip)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    # packages: read lets GITHUB_TOKEN pull the private GHCR postgres copy.
+    permissions:
+      contents: read
+      packages: read
+    services:
+      postgres:
+        image: ghcr.io/junebug-junie/postgres:16  # private GHCR copy of postgres:16 (Docker Hub rate-limits shared runners)
+        credentials:
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: conjourney
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup-orion-python
+        with:
+          python-version: "3.12"
+          cache: "off"
+      - name: Install
+        # Same install as orion-hub-full-suite (faster-whisper has no build for this runner).
+        run: |
+          python -m pip install --upgrade pip
+          grep -v '^faster-whisper' services/orion-hub/requirements.txt > /tmp/hub-requirements.txt
+          python -m pip install -r /tmp/hub-requirements.txt -r requirements-dev.txt \
+            "fakeredis[lua]>=2.23,<3" "mcp>=1,<2" "pytest-timeout>=2.3,<3"
+      - name: Block, receipt, last check and leak guard
+        env:
+          ORION_TEST_PG_URI: postgresql://postgres:postgres@localhost:5432/conjourney
+          PYTHONPATH: ${{ github.workspace }}
+        run: |
+          set -o pipefail
+          python -m pytest -q -rs -p no:cacheprovider --timeout=180 \
+            orion/memory/threads/tests/test_block.py \
+            orion/memory/threads/tests/test_reads_pg.py \
+            orion/hub/tests/test_chat_threads.py \
+            orion/harness/tests/test_chat_threads_block.py \
+            orion/harness/tests/test_thread_claims.py \
+            orion/memory/evals/test_thread_words_refusal_eval.py \
+            orion/harness/evals/test_thread_notes_eval.py \
+            orion/privacy/tests/test_thread_words.py | tee /tmp/threads.out
+          if grep -qi "skipped" /tmp/threads.out; then echo "a threads test skipped" >&2; exit 1; fi
+      - name: One invented day through the Hub (must not skip)
+        working-directory: services/orion-hub
+        env:
+          ORION_TEST_PG_URI: postgresql://postgres:postgres@localhost:5432/conjourney
+          PYTHONPATH: ${{ github.workspace }}:${{ github.workspace }}/services/orion-hub
+        run: |
+          set -o pipefail
+          python -m pytest -q -rs -p no:cacheprovider --timeout=180 tests/test_chat_threads_turn.py | tee /tmp/threads_hub.out
+          if grep -qi "skipped" /tmp/threads_hub.out; then echo "a threads test skipped" >&2; exit 1; fi
+      - name: The receipt on the governor's record
+        working-directory: services/orion-harness-governor
+        env:
+          PYTHONPATH: ${{ github.workspace }}:${{ github.workspace }}/services/orion-harness-governor
+        run: python -m pytest -q -p no:cacheprovider --timeout=180 tests/test_chat_threads_receipt.py

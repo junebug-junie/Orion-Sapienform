@@ -31,6 +31,7 @@ SPECIAL_KINDS = {
     "memory.use_reading.v1",  # app/living_memory_persist.py: checked against the stored rows first
     "memory.hold.v1",
     "memory.mark_void.v1",
+    "chat.thread.fix.v1",  # app/chat_thread_fix.py: every row of one fix, or none
     "grammar.event.v1",  # dedicated grammar ledger path
 }
 

@@ -1982,10 +1982,14 @@ services:
     reads:
     - public.aitown_chat_history_log
     - public.chat_history_log
+    - public.chat_thread
+    - public.chat_thread_move
+    - public.chat_thread_telling
     - public.collapse_enrichment
     - public.collapse_mirror
     - public.compression_artifacts
     - public.episode_memory
+    - public.episode_memory_evidence
     - public.episode_memory_referent
     - public.memory_card_edges
     - public.memory_cards

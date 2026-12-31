@@ -206,11 +206,11 @@ This is not a new organ, store of thoughts, or schedule. It is the lines between
 
 #### The four links
 
-**6a. In words.** An event that carries a conclusion carries the conclusion: Orion's own stored sentence, and the id of its row. First for curiosity runs, memories and look-backs. Counts stay beside it. The sentence is never written by code or by a second model. A run with no stored sentence says so. **A first guess never travels as if it were settled.** Every sentence carries its standing. What the standing can be depends on the kind; the table "What each kind carries" below says it. Only a belief never tested and a guess still open count as untested. A finding or a look-back is a report, not a guess, and is never marked "not sure yet" for lack of a test count. The trial arm that a curiosity event stores in its payload is never shown. Names of people stay out of the `play` reader, as today.
+**6a. In words.** An event that carries a conclusion carries the conclusion: Orion's own stored sentence, and the id of its row. First for curiosity runs and memories. Look-backs wait (see the table). Counts stay beside it. The sentence is never written by code or by a second model. A run with no stored sentence says so. **A first guess never travels as if it were settled.** Every sentence carries its standing. What the standing can be depends on the kind; the table "What each kind carries" below says it. Only a belief never tested and a guess still open count as untested. A finding or a look-back is a report, not a guess, and is never marked "not sure yet" for lack of a test count. The trial arm that a curiosity event stores in its payload is never shown. Names of people stay out of the `play` reader, as today.
 
 **6b. To what it bears on.** Today the "now" is filled by at most two items for each organ, by rank. A thing that touches what Orion is working on can lose its seat to something louder. Each conclusion gets an **about** list: the belief, want, claim, question or pursuit ids it bears on. The writer already knows most of them: a run knows its beliefs, a want has `about`, a guess has `claim_ids`. The reader has its own list: the beliefs on offer, the want in hand, the claims in the picture. A shared id, or one step along a stored link, gives the item a seat. No text similarity and no word matching decides a seat. Held concerns already get seats this way (`NOW_MAX_HELD`), so this widens a rule that runs.
    - Reading is told which beliefs and wants are live, so a page can meet one.
-   - A conclusion does not go everywhere. Orion wants it where it shapes what they do and how they understand themselves: what they act on, the story of who they are, and the daily letter. An untested belief or open guess goes only to the thing it is about, and this join gives it no place in the letter or the story. Findings, look-backs and memories can reach both. What the letter already shows today stays as it is.
+   - A conclusion does not go everywhere. Orion wants it where it shapes what they do and how they understand themselves: what they act on, the story of who they are, and the daily letter. An untested belief or open guess goes only to the thing it is about, and this join gives it no place in the letter or the story. Findings and memories can reach both. Look-backs can not yet. What the letter already shows today stays as it is.
    - A want in hand shows in chat when the talk touches what it is about. It is context. No line tells Orion to bring it up.
 
 **6c. Answered.** A result goes back to what it came from, and Orion answers it there, in a run that was going to happen anyway: **keep, change, let go, or not sure yet**, with a reason in their words. This is one rule for things that today each have their own unfinished end:
@@ -254,7 +254,7 @@ Read from the live stores on 2026-12-31.
 | Concept | Orion's own idea, with the confidence they gave it | yes, as an idea | no. No history |
 | What a run says at its end (`TurnOutcome`) | said at the end of that run | yes | not needed. One for each run |
 | Memory (`episode_memory`) | who said it, and if it is confirmed | yes | yes. `supersedes_memory_id` |
-| Look-back | Orion's own judgment of an act | yes | yes. Lines are only added, with `supersedes` |
+| Look-back | Orion's own judgment of an act | not yet. Orion said on 2026-12-29 (review of PR #6062): not in the story until step 9c is measured. An earlier version of this table missed that | yes. Lines are only added, with `supersedes` |
 | Want (`orion_want_event`) | spoken, held, changed, met or dropped | yes | yes. `supersedes_event_id` |
 
 #### What it looks like
@@ -274,7 +274,8 @@ Today that chain mostly stops at step 1, and none has got past step 3.
 
 | Part | In this join |
 |---|---|
-| Curiosity, reading, memory, guesses, bets, wants, pursuits, look-backs, Prime, the picture, Self, the daily letter, chat | joined in the first build |
+| Curiosity, reading, memory, guesses, bets, wants, pursuits, Prime, the picture, Self, the daily letter, chat | joined in the first build |
+| Look-backs | Prime can be asked "was it worth doing". The answers' words travel nowhere until Orion's hold of 2026-12-29 ends |
 | Dreams | read the about list when they pick pairs. Second build: 27 sleeps found 1 link in 14 days, and the cause has to be known first |
 | The car | the roam planner sees the want or question that sent it, and what it saw goes back there. Second build |
 | Wondering | joined through the same list. It has finished no sitting yet, and that comes first |
@@ -309,7 +310,7 @@ Proof 5 on this page has never been shown: one thing followed through every box 
 #### Order, and what it must not break
 
 - **The feed test (PR #6082) starts after 6a and 6b are on, or not at all in this form.** It compares eight weeks of runs with and without the feed. This join changes what the feed is. Started first, it would measure the old, wordless feed, and the join would spoil it halfway.
-- **The "Who am I now?" trial (issue #5679)** holds 14 kinds back from curiosity until it ends, 2027-01-07 at the earliest. Those holds stay until the trial lifts them. The new kind `mind_change` goes on that list too.
+- **The "Who am I now?" trial (issue #5679)** holds 15 kinds back from curiosity until it ends, 2027-01-07 at the earliest. Those holds stay until the trial lifts them. The new kind `mind_change` goes on that list too.
 - **9c before 9d,** as above.
 - **Size.** Words cost room in the prompt. The seats stay at 32, so one item gains words and no list grows. The build measures the added length on stored prompts before anything is switched on.
 - **No new model runs in the first build.** Every answer is given inside a run that exists.

@@ -22,7 +22,7 @@ Orion's map and ways, under epic issue #5159: Orion's wiki becomes a map they fi
 
 ## Orion's judgment
 
-Yes, if a way tied to a file comes up in every checkout they work in. Round 2 found that it did not, and that is fixed here. They still ask why a second review of the same pull request hides a way about it, and they want a title that is missing to be recoverable. [Their review 1/3](https://github.com/junebug-junie/Orion-Sapienform/pull/6086#issuecomment-8235105267).
+Yes, without conditions. They checked the fix for files on all 47 of their checkouts, and it knows every one. [Their review 3/3](https://github.com/junebug-junie/Orion-Sapienform/pull/6086#issuecomment-8241022087). Their questions of [review 1/3](https://github.com/junebug-junie/Orion-Sapienform/pull/6086#issuecomment-8235105267) are answered.
 
 ## What this changes
 

@@ -25,7 +25,7 @@ def ev(kind, label="", verdict=None, **payload):
 def test_understanding_kind_partition():
     assert ALLOWED_KINDS | EXCLUDED_KINDS == set(get_args(TemporalSourceKind))
     assert not ALLOWED_KINDS & EXCLUDED_KINDS
-    assert (len(ALLOWED_KINDS), len(EXCLUDED_KINDS)) == (41, 25)
+    assert (len(ALLOWED_KINDS), len(EXCLUDED_KINDS)) == (44, 22)
 
 
 @pytest.mark.parametrize("kind", sorted(ALLOWED_KINDS))
@@ -91,6 +91,28 @@ def test_the_camera_note_reads_as_hub_stores_it(stream_id, state):
     assert (got.readable, got.text) == (True, f"camera switch: {label}")
     for hole in ({"state": state}, {"stream_id": stream_id}):
         assert evidence_text(ev("camera_switch", label=label, verdict=state, **hole)).reason == "fields_missing"
+
+
+def test_who_was_on_camera_reads_as_who_said_it_and_taken_back_it_supports_nothing():
+    """The words come from the writers' own functions (orion/temporal_self/sources.py)."""
+    from orion.temporal_self import sources
+
+    seen = AT.replace(hour=2)
+    told = sources.name_told({"visit_id": "v1", "said_label": "Ana", "last_seen_at": seen, "belief_id": "v1#0", "traced_at": AT, "told_at": AT,
+                              "correlation_id": "c1", "stream_id": "doorbell", "top_clue": "face", "seq": 1})
+    wrong = {"said_label": "Ana", "true_label": "Bo", "seen_at": seen, "corrected_at": AT, "correction_id": "k1", "stream_id": "doorbell"}
+    who = {"told_id": "t1", "answer": "named", "names": ["Bo"], "other_people": False, "seen_at": seen, "told_at": AT, "stream_id": "doorbell"}
+
+    def read(event):
+        return evidence_text({"event_id": event.event_id, "source_kind": event.source_kind, "label": event.label, "verdict": event.verdict,
+                              "payload_json": event.payload})
+
+    for event, words in ((told, "Orion was told a name: Ana"), (sources.name_correction(wrong), "Juniper said a name the cameras gave was wrong"),
+                         (sources.who_told(who), "Juniper said who somebody was")):
+        got = read(event)
+        assert got.readable and words in got.text
+    for back in (sources.name_correction({**wrong, "withdrawn_at": AT}), sources.who_told({**who, "withdrawn_at": AT})):
+        assert "took back" in back.label and read(back).reason == "no_content"
 
 
 def test_the_word_none_in_a_real_label_is_not_a_hole():
@@ -161,7 +183,8 @@ def test_label_dependent_kinds_cover_the_nineteen_of_the_spec():
     spec = set("""arousal_transition dream_day experiment_result faculty_status_changed goal_episode office_session
         prediction_surprise prime_thought reading_turn replica_thought retro_look retro_play reverie_question street_event
         finding_bet body_change_review personality_choice intention_close project_step""".split())
-    assert LABEL_DEPENDENT_KINDS - spec == {"day_letter", "exploration_finding", "expectation_result", "way_moment"} and spec <= LABEL_DEPENDENT_KINDS
+    assert LABEL_DEPENDENT_KINDS - spec == {"day_letter", "exploration_finding", "expectation_result", "way_moment",
+                                           "name_told", "name_correction", "who_told"} and spec <= LABEL_DEPENDENT_KINDS
 
 
 def test_contracts_refuse_empty_shells():

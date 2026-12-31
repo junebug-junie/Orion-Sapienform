@@ -408,6 +408,11 @@ this?" card (`vision_who_card`) is not decided again. Both tables come from
 `manual_migration_sitting_pictures_v1.sql`; without them, or without
 the right to read them, the sitting reads as before (`sitting_tables_not_read`, logged once).
 
+**One or two small faces never give a name** (`face-belief-v2`, 2026-12-30). With fewer than 3 faces, all under 60 px, the visit is
+`unclear`, however alike, and can become a "Who is this?" card. Both names Juniper had called wrong came from one face of 25 and 27 px.
+Whoever changes the rule changes `FACE_RULE` (`orion/vision/belief_gate.py`), which the Hub's sitting reads too: the gate then counts from zero, and visits of the last 14 days that no sitting has
+used are decided again. Checked visits keep their old row. Replay: `evals/face_model_trial/few_small_faces.py`.
+
 Observations no more than
 `VISION_INDIVIDUALS_MERGE_GAP_SEC` apart form one `vision_individual_sighting`
 (zone = most observations, tracked in `zone_counts`; dwell = ended - started).

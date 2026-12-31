@@ -177,7 +177,7 @@ async def _crop(pool, *, at, stream="walkway", face=True, picture=True, individu
 
 
 async def _belief(pool, person, *, at=T0, stream="walkway", kind="known", shadow=True, revoked=None, crops=None, clue="face",
-                  model="m1", decided=None, clues=None) -> str:
+                  model="face-belief-v2", decided=None, clues=None) -> str:
     crops = crops if crops is not None else [await _crop(pool, at=at, stream=stream)]
     bid = f"v{next(_N)}#0"
     await pool.execute(
@@ -226,12 +226,14 @@ def test_only_named_unchecked_visits_with_a_picture_are_picked() -> None:
         await _belief(pool, "Ana", crops=["deleted"])
         state = (await client.get("/api/sitting")).json()
         assert state.pop("last_looked") == sr._when(await pool.fetchval("SELECT max(decided_at) FROM vision_visit_belief"))
-        assert state == {"ok": True, "open": None, "ready": 1, "named_visits": 1, "goal": 60, "last_sitting": None, "who": 0, "gate": None}
+        assert state == {"ok": True, "open": None, "ready": 1, "named_visits": 1, "goal": 60, "last_sitting": None, "who": 0,
+                         "gate": {"clue": "Face", "checked": 0, "needed": 60, "wrong": 0, "allowed": 1, "passed": False,
+                                  "could": 1, "could_people": 1, "people_needed": 8}}
         assert await pool.fetchval("SELECT count(*) FROM vision_belief_check") == 0       # looking writes nothing
         got = await _start(client)
         row = dict(await pool.fetchrow("SELECT * FROM vision_belief_check"))
         assert (row["belief_id"], row["source"], row["clue"], row["said_label"], row["was_told"], row["model_version"], row["seen_at"],
-                row["verdict"]) == (good, "belief", "face", "Ana", False, "m1", T0, None)
+                row["verdict"]) == (good, "belief", "face", "Ana", False, "face-belief-v2", T0, None)
         assert row["crop_ids"] == await pool.fetchval("SELECT crop_ids FROM vision_visit_belief WHERE belief_id = $1", good)
         # Checked once is checked for good.
         await client.post(f"/api/sitting/checks/{got['cards'][0]['check_id']}/answer", json={"verdict": "right"})
@@ -290,7 +292,7 @@ def test_two_names_she_merged_are_one_person_to_the_picker_and_the_result() -> N
         for i in range(60):
             await pool.execute(
                 "INSERT INTO vision_belief_check (check_id, sitting_id, source, stream_id, clue, said_label, was_told, model_version, "
-                "seen_at, picked_at, verdict, answered_at) VALUES ($1, 'old', 'belief', 'walkway', 'face', $2, false, 'm1', $3, $3, 'right', $3)",
+                "seen_at, picked_at, verdict, answered_at) VALUES ($1, 'old', 'belief', 'walkway', 'face', $2, false, 'face-belief-v2', $3, $3, 'right', $3)",
                 f"old{i}", ("Ana", "Annie", *(f"P{n}" for n in range(6)))[i % 8], T0)
         for name in ("Ana", "Annie", "Bo"):
             for i in range(3):
@@ -598,7 +600,7 @@ def test_the_result_counts_this_sitting_and_asks_the_real_gate_about_all_of_them
         for i in range(40):
             await pool.execute(
                 "INSERT INTO vision_belief_check (check_id, sitting_id, source, stream_id, clue, said_label, was_told, model_version, "
-                "seen_at, picked_at, verdict, answered_at) VALUES ($1, 'old', 'belief', $2, 'face', $3, false, 'm1', $4, $4, 'right', $4)",
+                "seen_at, picked_at, verdict, answered_at) VALUES ($1, 'old', 'belief', $2, 'face', $3, false, 'face-belief-v2', $4, $4, 'right', $4)",
                 f"old{i}", ("walkway", "doorbell")[i % 2], f"P{i % 8}", T0)
             if i < 25:
                 await pool.execute(
@@ -1090,7 +1092,7 @@ def test_a_yes_after_the_end_cannot_push_a_camera_over_the_gate() -> None:
         for i in range(59):                                                  # 40 at another camera, 19 here, eight people
             await pool.execute(
                 "INSERT INTO vision_belief_check (check_id, sitting_id, source, stream_id, clue, said_label, was_told, model_version, "
-                "seen_at, picked_at, verdict, answered_at) VALUES ($1, 'old', 'belief', $2, 'face', $3, false, 'm1', $4, $4, 'right', $4)",
+                "seen_at, picked_at, verdict, answered_at) VALUES ($1, 'old', 'belief', $2, 'face', $3, false, 'face-belief-v2', $4, $4, 'right', $4)",
                 f"old{i}", "walkway" if i < 19 else "doorbell", f"P{i % 8}", T0)
         await _belief(pool, "Ana")
         got = await _start(client)
@@ -1174,16 +1176,34 @@ def test_another_answer_to_an_answered_card_is_refused_and_changes_nothing(caplo
 
 
 @needs_pg
+def test_a_visit_an_ended_rule_named_is_not_offered() -> None:
+    """The writer may not have run since the rule changed: her answer on such a card would count for nothing, and the visit would be used up."""
+    async def body(pool, client):
+        await _belief(pool, "Ana")
+        await _belief(pool, "Bo", kind="unclear", clue=None)
+        await pool.execute("UPDATE vision_visit_belief SET model_version = 'face-belief-v1'")
+        assert (await client.get("/api/sitting")).json()["ready"] == 0
+        r = await client.post("/api/sitting/start")
+        assert (r.status_code, r.json()["detail"]) == (409, "nothing_to_check")
+        assert await pool.fetchval("SELECT count(*) FROM vision_belief_check") == 0
+
+    _run(body)
+
+
+@needs_pg
 def test_the_state_says_how_far_the_gate_is_and_gives_up_as_a_whole(monkeypatch) -> None:
     async def body(pool, client):
         for i in range(14):                                                  # 12 of one person (10 count), two wrong
             await pool.execute(
                 "INSERT INTO vision_belief_check (check_id, sitting_id, source, stream_id, clue, said_label, was_told, model_version, "
-                "seen_at, picked_at, verdict, answered_at) VALUES ($1, 'old', 'belief', 'walkway', 'face', $2, false, 'm1', $3, $3, $4, $3)",
+                "seen_at, picked_at, verdict, answered_at) VALUES ($1, 'old', 'belief', 'walkway', 'face', $2, false, 'face-belief-v2', $3, $3, $4, $3)",
                 f"old{i}", "P" if i < 12 else f"Q{i}", T0, "right" if i < 12 else "wrong")
         await _belief(pool, "Ana")
         far = {"clue": "Face", "checked": 12, "needed": 60, "wrong": 2, "allowed": 1, "passed": False}
-        assert (await client.get("/api/sitting")).json()["gate"] == far
+        # One more of somebody new, and one of the person who is full already.
+        await _belief(pool, "P", at=T0 + timedelta(days=2))
+        assert (await client.get("/api/sitting")).json()["gate"] == {**far, "could": 13, "could_people": 4, "people_needed": 8}
+        await pool.execute("DELETE FROM vision_visit_belief WHERE person_label = 'P'")
         cid = (await _start(client))["cards"][0]["check_id"]
         state = (await client.get("/api/sitting")).json()
         assert state["open"] and state["gate"] == far                        # also while a sitting is open

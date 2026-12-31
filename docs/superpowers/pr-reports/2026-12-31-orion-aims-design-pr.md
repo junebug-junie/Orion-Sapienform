@@ -94,6 +94,7 @@ No restart required.
 ## Risks / concerns
 
 - Severity: low. Concern: the sitting's wait for a seat is measured on similar jobs (506 of them, about 7 days), not on the sitting itself. Mitigation: check 13 watches it from the first day.
+- Severity: low. Concern: the queue replay's forecast is not proven. Its match with the past is exact because it is fed the real moments seats came free. Mitigation: the document says so, and PR #6101 has a check to run after its deploy.
 - Severity: low. Concern: the replay covers seven pursuit turns. Mitigation: the document says so and does not treat the size as stable.
 
 ## PR link

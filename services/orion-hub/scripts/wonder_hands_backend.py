@@ -205,6 +205,16 @@ async def _reserve_hand_slot(
     return True, None
 
 
+async def _count_refused(pool: Any, sitting_id: str) -> None:
+    """How many reaches were refused, on the row Orion can read: a page written with no reach left says so."""
+    try:
+        await pool.execute(
+            "UPDATE wonder_sitting SET unreadable = unreadable || jsonb_build_object('hands_refused', "
+            "coalesce((unreadable->>'hands_refused')::int, 0) + 1) WHERE sitting_id = $1", sitting_id)
+    except Exception as exc:  # noqa: BLE001 -- the count never stops a turn
+        logger.warning("wonder_refusal_uncounted sitting=%s err=%s", sitting_id, type(exc).__name__)
+
+
 async def execute_wonder_hand(
     req: WonderHandRequestV1,
     *,
@@ -229,6 +239,7 @@ async def execute_wonder_hand(
         pool, req.sitting_id, req.hand, {"hand": req.hand, "day": today, "source": "pending"}
     )
     if not ok:
+        await _count_refused(pool, req.sitting_id)
         return WonderHandResponseV1(words=cap_msg or "Hand cap reached.", day=today, source="", refused=True)
 
     words = "Nothing came back."

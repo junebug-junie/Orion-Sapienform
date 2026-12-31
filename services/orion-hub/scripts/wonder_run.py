@@ -25,6 +25,7 @@ from orion.curiosity import wonder_anchors as wa
 from orion.curiosity import wonder_tension as wt
 from orion.curiosity.wonder_sitting import PAGE_STEP, PostgresWonderStore, WonderSittings, offers_already_shown
 from orion.durable_runs.turn_identity import wonder_turn_correlation_id
+from orion.gpu_pool.client import durable_run_holder
 from orion.dig.day_letter import MARKED_SQL, mark_of_row, under_mark
 from orion.llm.routes import WONDER_ROUTE, WONDER_ROUTE_FCC_MODEL_LABEL
 from orion.reverie.seed_selection import LivedDoc, REHEARSE_LAST_TURN_SQL
@@ -597,9 +598,22 @@ async def execute_wonder_sitting_run(
 SEAT_LAST_SQL = """
 SELECT event FROM gpu_pool_events WHERE lease_id = $1 AND event IN ('granted', 'recalled') ORDER BY generated_at DESC LIMIT 1
 """
+SEAT_CAME_SQL = """
+SELECT EXISTS (SELECT 1 FROM gpu_pool_events WHERE work_class = 'wonder' AND generated_at > now() - interval '1 day'
+               AND holder = $1 AND event = 'granted')
+"""
 SEAT_MODEL_SQL = """
 SELECT detail->'grant'->>'model_file' FROM gpu_pool_events WHERE lease_id = $1 AND event = 'granted' ORDER BY generated_at DESC LIMIT 1
 """
+
+
+async def seat_came(pool: Any, run_id: str) -> str:
+    """`came`, `never` or `unknown`: did the pool give this sitting's run a seat? Read from the pool's own events."""
+    try:
+        return "came" if await pool.fetchval(SEAT_CAME_SQL, durable_run_holder(run_id), timeout=5) else "never"
+    except Exception as exc:  # noqa: BLE001 -- not knowing is its own answer
+        logger.warning("wonder_seat_state_unread err=%s", type(exc).__name__)
+        return "unknown"
 
 
 async def seat_recalled(pool: Any, gpu_lease: Optional[GpuLeaseRefV1]) -> bool:
@@ -823,7 +837,7 @@ async def _run_sitting(
                     "outcome": "gave_up_waiting",
                     "outcome_reason": why,
                     # The seat did come. `gave_up_waiting` alone reads as if it had not.
-                    "unreadable": {"offers": tensions_unread, "pairing": tries, "seat": "came"},
+                    "unreadable": {"offers": tensions_unread, "pairing": tries, "seat": await seat_came(pool, run_id)},
                 }
             )
             await store.set_line_state(why, now)

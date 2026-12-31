@@ -325,7 +325,15 @@ def select_offers(
     candidates.sort(key=lambda pair: (pair[0], pair[1]["thread_id"]))
     chosen: list[dict[str, str]] = [forced_first] if forced_first else []
     remaining_slots = max(0, max_offers - len(chosen))
-    ordered = [item for _, item in candidates]
+    # One moment can touch several questions. Different moments go first, and the same one again only fills a place left over.
+    seen: set[str] = set()
+    fresh: list[dict[str, str]] = []
+    again: list[dict[str, str]] = []
+    for _, item in candidates:
+        ref = item.get("tension_ref") or item["thread_id"]
+        (again if ref in seen else fresh).append(item)
+        seen.add(ref)
+    ordered = fresh + again
 
     # Guarantee at least one thought experiment when one has a tension.
     has_exp = any(c.get("kind") == "experiment" for c in chosen)

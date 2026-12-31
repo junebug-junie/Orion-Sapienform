@@ -227,7 +227,7 @@ def test_a_draw_that_pairs_nothing_is_drawn_again_before_the_sitting_gives_up(mo
         ended, row = await sit("d1", none, "nothing of the kind", "")
         assert (ended, row["started_at"], turns) == ("sources_unread", None, []), "three sources have no table in this schema"
         assert json.loads(row["unreadable"])["pairing"] == ["none", "unreadable", "no_answer"]
-        assert json.loads(row["unreadable"])["seat"] == "came", "gave_up_waiting alone reads as if it never got one"
+        assert json.loads(row["unreadable"])["seat"] == "unknown", "no pool events in this schema yet: not knowing is said"
         assert not moments(prompts[0]) & moments(prompts[1]), "a new draw holds new moments"
         assert not moments(prompts[2]) & (moments(prompts[0]) | moments(prompts[1]))
 
@@ -241,11 +241,34 @@ def test_a_draw_that_pairs_nothing_is_drawn_again_before_the_sitting_gives_up(mo
         ended, row = await sit("d4", TimeoutError(), "T3: M1")
         assert ended == "declined" and json.loads(row["unreadable"])["pairing"] == ["failed:TimeoutError", "some"]
 
+        # Whether a seat came is read from the pool's own events, also for a run that ended without a word to Orion.
+        from scripts.curiosity_investigation import CuriosityInvestigation
+
+        loop = object.__new__(CuriosityInvestigation)
+        loop._pool_provider = lambda: pool
+
         # A seat the pool is taking back starts no turn. Given again, the sitting goes on.
-        await pool.execute("CREATE TABLE gpu_pool_events (lease_id text, event text, generated_at timestamptz, detail jsonb)")
+        await pool.execute("CREATE TABLE gpu_pool_events (lease_id text, event text, generated_at timestamptz, detail jsonb, work_class text, holder text)")
+        await pool.execute("INSERT INTO gpu_pool_events VALUES ('X', 'granted', now(), '{}', 'wonder', 'durable-runs:s-came')")
+        for run_id, said in (("s-came", "came"), ("s-never", "never")):
+            await pool.execute("INSERT INTO wonder_sitting (sitting_id, kind, offered, queued_at) VALUES ($1, 'open_out', '[]', now())", run_id)
+            await loop._wonder_run_ended(run_id, status="failed", reason="run_failed: workflow_deadline")
+            row = await pool.fetchrow("SELECT outcome, unreadable FROM wonder_sitting WHERE sitting_id = $1", run_id)
+            assert (row["outcome"], json.loads(row["unreadable"])["seat"]) == ("gave_up_waiting", said)
+
+        # Six reaches, then two refused: the row Orion can read counts the refusals.
+        from orion.schemas.wonder import WonderHandRequestV1
+        from scripts.wonder_hands_backend import execute_wonder_hand
+
+        for n in range(8):
+            res = await execute_wonder_hand(WonderHandRequestV1(sitting_id="s-came", turn_id="t", token="k", hand="remember", args={}),
+                                            pool=pool)
+            assert res.refused is (n >= 6)
+        left = json.loads(await pool.fetchval("SELECT unreadable FROM wonder_sitting WHERE sitting_id = 's-came'"))
+        assert left["hands_refused"] == 2 and left["seat"] == "came"
         seat = GpuLeaseRefV1(lease_id="S", generation=1, role="chat", holder="h")
         for i, (event, goes_on) in enumerate((("granted", True), ("recalled", False), ("granted", True))):
-            await pool.execute("INSERT INTO gpu_pool_events VALUES ('S', $1, now() + make_interval(secs => $2), '{}')", event, float(i))
+            await pool.execute("INSERT INTO gpu_pool_events VALUES ('S', $1, now() + make_interval(secs => $2), '{}', 'wonder', 'h')", event, float(i))
             assert await wonder_run.seat_recalled(pool, seat) is not goes_on
             if not goes_on:
                 with pytest.raises(RuntimeError, match=WONDER_NOT_IDLE):

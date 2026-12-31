@@ -75,6 +75,15 @@ def test_rule1_thread_with_no_tension_is_never_offered_and_experiment_included()
     assert "infinity" in ids
     assert len(offered) == 3
 
+    # Live 2026-12-29 and 12-30: one moment stood beside all three questions. Different moments go first.
+    more = [*threads[:3], {"thread_id": "a-body", "kind": "question", "words": "Body?", "status": "open"}]
+    same = {"a-body": tensions[0], "becoming": tensions[0], "being-alive": tensions[1], "infinity": tensions[2]}
+    offered, _ = wt.select_offers(more, same, now=T0)
+    assert [o["tension_ref"] for o in offered] == ["want:w1", "chat:c1", "memory:m1"]
+    # With only one moment, it may stand beside each: a repeat is better than an empty place.
+    offered, _ = wt.select_offers(more, dict.fromkeys(("a-body", "becoming", "infinity"), tensions[0]), now=T0)
+    assert len(offered) == 3
+
     # No tensions at all -> nothing offered.
     empty_offered, _ = wt.select_offers(threads, {}, now=T0)
     assert empty_offered == []

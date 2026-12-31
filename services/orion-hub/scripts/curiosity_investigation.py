@@ -5493,6 +5493,11 @@ class CuriosityInvestigation:
                 return
             never_started = row["started_at"] is None
             outcome = "gave_up_waiting" if never_started else "failed"
+            if never_started:
+                from scripts.wonder_run import seat_came
+
+                await pool.execute("UPDATE wonder_sitting SET unreadable = unreadable || jsonb_build_object('seat', $2::text) "
+                                   "WHERE sitting_id = $1", run_id, await seat_came(pool, run_id))
             await pool.execute(
                 # What Orion finished stands, even when the run then failed: a position or page of theirs is not a failure.
                 # The reason carries what last stopped it, so a hand that failed never reads as "nothing to think about".

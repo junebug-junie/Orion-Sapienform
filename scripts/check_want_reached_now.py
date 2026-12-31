@@ -46,6 +46,7 @@ def reads_sql(days: int) -> str:
   SELECT 'shown' AS row, e.event_id, s.reader_organ AS organ, s.shown_at AS at, s.reader_run_ref AS ref
     FROM temporal_self_event e JOIN experience_shown s ON e.event_id = ANY (s.event_ids)
    WHERE e.source_kind = 'orion_want' AND e.occurred_at > now() - interval '{int(days)} days'
+     AND s.reader_organ <> 'wonder'  -- a sitting leaves wants out of what it takes from the now
   UNION ALL
   SELECT 'cited', e.event_id, u.citing_organ, u.cited_at, u.citing_ref
     FROM temporal_self_event e JOIN experience_use u ON u.event_id = e.event_id

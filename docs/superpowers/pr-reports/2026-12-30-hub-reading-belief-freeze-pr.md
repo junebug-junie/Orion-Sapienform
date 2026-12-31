@@ -109,6 +109,14 @@ Hub must be rebuilt and restarted. The post-pull deploy does that. Expect Hub to
 - Concern: the long freezes may continue after this.
 - Mitigation: after the deploy, sample Hub again. A long freeze with no `hub_gc_pause` line near it rules garbage collection out for that freeze.
 
+- Severity: low
+- Concern: the cost still grows with reads times belief moves. Reads are limited to 7 days and 500. Moves are limited to the same days, with no limit on their number.
+- Mitigation: made-up data at 1,000 reads and 138 moves took 0.13 s, and at 1,000 reads and 600 moves 0.55 s. The live size was 236 and 138.
+
+- Severity: low
+- Concern: nothing alerts on `hub_gc_pause`. It goes to Hub's log in the system journal, which held about 15 hours when checked.
+- Mitigation: read it within a few hours of a long freeze. The check after the deploy does that.
+
 ## PR link
 
 https://github.com/junebug-junie/Orion-Sapienform/pull/6095

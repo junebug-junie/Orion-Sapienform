@@ -117,6 +117,33 @@ def test_cmd_days_prints_each_day_cites_ids_and_writes_the_full_file(tmp_path: P
     assert len(runner.seen) == 4 and saved["memories"] == 0  # three record reads and the memory count
 
 
+def test_a_strangers_words_are_not_shown_as_said_in_hub_by_juniper():
+    rows = [{**CHATS[0], "somebody_else": "callsyne:u-7"}, {**CHATS[0], "somebody_else": "unknown"}, {**CHATS[0], "somebody_else": ""}]
+    shown = [line for line in days.render(days.DaysRead(start="2026-07-23", end="2026-07-24", chats=rows)) if line.startswith("  chat:")]
+    assert ": (callsyne:u-7, not Juniper) hi, Orion ->" in shown[0] and ": (not known to be Juniper) hi, Orion ->" in shown[1]
+    assert ": hi, Orion ->" in shown[2]
+    assert "ELSE coalesce(speaker, 'unknown') END AS somebody_else" in days.chats_sql("2026-07-23", "2026-07-24")
+
+
+@pytest.mark.parametrize("answer, shown", [
+    (None, "(never posted: x) Hi, Juniper."), ("ERROR: permission denied for table external_room_messages",
+                                              "(whether the room got this reply could not be read) Hi, Juniper.")])
+def test_a_reply_the_room_never_got_says_so_and_an_unread_answer_keeps_the_days(answer, shown, tmp_path: Path, monkeypatch):
+    monkeypatch.setenv("ORION_DIG_HOME", str(tmp_path))
+
+    class Rooms(Runner):
+        def run(self, sql, flags):
+            if "external_room_messages" in sql:
+                assert C1 in sql and CHATS[1]["id"] not in sql       # only the turn from a room is asked about
+                return (answer, 1) if answer else (_csv([{"id": C1, "note": " (never posted: x)"}]), 0)
+            if "FROM chat_history_log" in sql and "count(*)" not in sql:
+                return _csv([{**CHATS[0], "somebody_else": "callsyne:u-7"}, {**CHATS[1], "somebody_else": ""}]), 0
+            return super().run(sql, flags)
+
+    text = dig.cmd_days(date(2026, 7, 23), date(2026, 7, 24), dig.Out("t"), runner=Rooms(), get_json=lambda url: {})
+    assert f"-> {shown}" in text and "(you reached out first) -> Curiosity generates" in text
+
+
 def test_claudes_reply_is_not_shown_as_something_orion_sent():
     rows = [{**CHATS[1], "written_by": "Claude"}, {**CHATS[0], "written_by": "Claude"}, {**CHATS[1], "written_by": ""},
             {**CHATS[1], "unsolicited": "", "own_run": "orion_paint"}, {**CHATS[1], "unsolicited": ""}]

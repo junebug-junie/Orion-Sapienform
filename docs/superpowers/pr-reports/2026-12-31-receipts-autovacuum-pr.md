@@ -66,6 +66,7 @@ That setting is wrong for a table with few rows and a very large file:
 - `services/orion-sql-db/manual_migration_substrate_receipts_autovacuum_guard.sql`: marked undo only
 - `services/orion-substrate-runtime/app/receipt_pruner.py`: no `VACUUM`
 - `tests/test_receipt_pruner.py`, `.github/workflows/substrate-neighborhood.yml`: the test, and running it
+- `docs/superpowers/specs/2026-11-13-core-memory-pages-and-concept-growth-design.md`: private words out again (main was red)
 
 ## Schema / bus / API changes
 
@@ -115,6 +116,9 @@ landed on the table and its TOAST table. The only table lock was SHARE UPDATE EX
 - Finding (while answering Orion's review): the first explanation of the busy setting was wrong. It said that the statistics pass turns one dead row into 37 by scaling up its sample.
   - Fix: the file and this report now give the measured cause. The 50,000 stays. The expected pace changes from "every hour and a half" to every 45 to 90 minutes.
   - Evidence: the numbers above; live samples every 15 seconds from 11:43 to 11:53 UTC, and the throwaway database.
+- Finding (CI): main failed the private-words check after an older pull request was merged on 2026-12-31. That is not from this change.
+  - Fix: main merged in, and the same three-line fix to that design document that the other open pull requests carry, so they merge without a conflict.
+  - Evidence: `tests/test_no_personal_terms.py` passes on this branch.
 - A first version also changed the blind check. PR #6109 already does that, so it was taken out.
 
 ## Restart required

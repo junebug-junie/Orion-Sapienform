@@ -87,8 +87,8 @@ orion-hub, orion-durable-runs, orion-mind, orion-sql-writer, the dig kit, and sh
 ## Tests run
 
 ```text
-orion-durable-runs, whole suite, with Postgres     2,847 passed, 3 skipped, 2 failed (both also fail on plain main:
-                                                   test_integration_measure "real command", test_need_refusal_postgres)
+orion-durable-runs, whole suite, with Postgres     2,847 passed, 3 skipped, 2 failed. One was main's own and is fixed here. The other,
+                                                   test_integration_measure "real command", fails on this host on main too and passes in CI
 orion-hub, the parts this touches                  1,849 passed, 213 skipped
 orion-hub, new tables and page, with Postgres      15 passed
 dig, way_round, curiosity, role files              2,155 passed, 42 skipped
@@ -133,6 +133,14 @@ Two independent reviews by agents that did not write the code.
 - Finding: the integration number could win a seat, and nothing that steers attention may read that number.
   - Fix: it is off the list of news.
   - Evidence: `test_nothing_else_reads_the_number`
+- Finding (CI): the question to Prime opened the files that hold Orion's look-back answers, which nothing outside the look-back may do.
+  - Fix: the look-back's own store hands over act ids and an act's facts. No answer leaves it.
+  - Evidence: `test_nothing_uses_the_look_back_answers`, unchanged
+- Finding (CI): `dig belief change` asked the graph for the plain reply format, which can crash the server when a list is in the reply. This reply holds one count, so it could not have.
+  - Fix: it asks for the safe format.
+  - Evidence: `test_the_write_asks_the_graph_for_the_safe_reply_format`
+- Finding (CI): the new table, schema, commands and message routes were missing from four lists that must name them.
+  - Fix: added. `test_need_refusal_postgres` lacked a newer migration and was red on main too; it has it now.
 - Also fixed: the order of two grants in a role file, a wrong prefix on want refs, and a help line that did not say the command may be off.
 - Finding: the page said "Nowhere yet: it had no seat" of rows that had sat in a now in the ordinary way.
   - Fix: it says only what is stored: not asked about, and no stored link gave it a seat.

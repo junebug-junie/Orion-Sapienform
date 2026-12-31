@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import logging
 from datetime import datetime, timedelta, timezone
-from pathlib import Path
 from typing import Any, Awaitable, Callable, Mapping, Optional, Sequence
 from uuid import uuid4
 
@@ -141,24 +140,22 @@ class PictureAnswers:
 async def past_act(pool: Any, self_dir: Any, now: datetime) -> WorthDoingReadV1:
     """The one act a thought of Prime's is asked about now, with its facts, or why there is none. No mark of code's and no earlier answer is in it."""
     from app.look_back_poll import reader
-    from orion.look_back import core
-    from orion.look_back.gather import NoFacts, build_sheet
+    from app.look_back_store import DRAWS_UP_TO_DAYS, LookBackStore, act_facts  # ids and facts. The look-back's answers stay there.
 
-    if not Path(self_dir).is_dir():
+    try:
+        drawn = LookBackStore(self_dir).asked_about()
+    except FileNotFoundError:
         # An unmounted directory must never read as "the look-back asked nothing".
         return WorthDoingReadV1(reason="look_back_unread")
     fetch = reader(pool)
     if await fetch(ASKED_TODAY_SQL, {"since": now - timedelta(hours=24)}):
         return WorthDoingReadV1(reason="asked_today")
-    drawn = core.picked_before(core.load_days(self_dir)) | {c.act_id for c in core.load_choices(self_dir)}
-    acts = await fetch(PAST_ACT_SQL, {"newest": now - timedelta(days=core.MAX_AGE_DAYS + 1), "oldest": now - timedelta(days=OLDEST_DAYS), "done": sorted(drawn)})
+    acts = await fetch(PAST_ACT_SQL, {"newest": now - timedelta(days=DRAWS_UP_TO_DAYS + 1), "oldest": now - timedelta(days=OLDEST_DAYS), "done": sorted(drawn)})
     for act in acts:
-        try:
-            sheet = await build_sheet(fetch, act, now=now)
-        except NoFacts:
+        if (facts := await act_facts(fetch, act, now=now)) is None:
             continue
-        came = " ".join([sheet.came, *(r.text for r in sheet.after[:2])])
-        return WorthDoingReadV1(act=PastActV1(source_ref=f"act:{act['act_id']}", when=sheet.when, about=one_line(sheet.meant, ABOUT_MAX), came=one_line(came, CAME_MAX)))
+        when, meant, came = facts
+        return WorthDoingReadV1(act=PastActV1(source_ref=f"act:{act['act_id']}", when=when, about=one_line(meant, ABOUT_MAX), came=one_line(came, CAME_MAX)))
     return WorthDoingReadV1(reason="nothing_to_ask")
 
 

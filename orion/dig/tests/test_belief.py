@@ -77,3 +77,24 @@ def test_the_list_says_who_when_and_why_and_puts_a_later_reason_with_its_change(
     text = "\n".join(lines)
     assert "by an unknown hand  (mc_1)" in text and "I saw it" in text and "by run aaaaaa" in text and "no reason given" in text
     assert B.list_lines([]) == ["No change of mind is kept yet."]
+
+
+def test_the_write_asks_the_graph_for_the_safe_reply_format(monkeypatch):
+    """A plain reply can crash the live server when a list is in it (issue #5896)."""
+    import redis
+
+    from orion.graph.compact_reply import compact_reply
+
+    asked = []
+
+    class Graph:
+        def __init__(self, **_): ...
+        def close(self): ...
+        def execute_command(self, *args):
+            asked.append(args)
+            return compact_reply(["changed"], [[2]])
+
+    monkeypatch.setattr(redis, "Redis", Graph)
+    login = {f"ORION_CURIOSITY_GRAPH_{k}": v for k, v in dict(HOST="h", PORT="1", USER="u", PASSWORD="made-up", OWN="g").items()}
+    assert B._own_graph(login)("MATCH (n) RETURN count(n) AS changed") == 2
+    assert asked == [("GRAPH.QUERY", "g", "MATCH (n) RETURN count(n) AS changed", "--compact")]

@@ -43,7 +43,7 @@ async def tick(w, at):
 
 async def a_week(w):
     """Every rule refuses something in it, and offers are made between. What the market was asked and what was stored."""
-    await w.files("manual_migration_orion_pursuit_v1.sql")
+    await w.files("manual_migration_orion_pursuit_v1.sql", "manual_migration_orion_pursuit_second_hand_v1.sql")
     await w.named()
     await w.held(WALL, words="paint the wall")
     w.surprise("a", "b")

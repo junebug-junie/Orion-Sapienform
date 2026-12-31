@@ -91,13 +91,15 @@ def _own_graph(env: Mapping[str, str]) -> Callable[[str], int]:
     def run(cypher: str) -> int:
         import redis
 
+        from orion.graph.compact_reply import rows_from_reply
+
         client = redis.Redis(host=keys["HOST"], port=int(keys["PORT"]), username=keys["USER"], password=keys["PASSWORD"], decode_responses=True,
                              socket_timeout=15.0, socket_connect_timeout=5.0)
         try:
-            reply = client.execute_command("GRAPH.QUERY", keys["OWN"], cypher)
+            reply = client.execute_command("GRAPH.QUERY", keys["OWN"], cypher, "--compact")
         finally:
             client.close()
-        return int(reply[1][0][0])
+        return int(rows_from_reply(reply)[0]["changed"])
 
     return run
 

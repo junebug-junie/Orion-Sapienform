@@ -285,6 +285,20 @@ def test_silence_is_stored_without_words_and_an_ending_ends_it(w):
         w.dig("still", pid, "--because", "x")
 
 
+def test_a_name_orion_was_told_is_kept_out_of_public_text_and_no_reader_of_the_cameras_sees_it(w):
+    from orion.memory.mesh_edge import PERSON_NAMES_SQL
+    from orion.privacy.public_text import holds_name, name_hashes
+    from orion.vision.belief_gate import PEOPLE_SQL
+
+    w.chat(1, "reddit:mossy", "call me Tamsin Quill")
+    pid = w.opened(1, "reddit:mossy", "--name", "Tamsin Quill")
+    names = name_hashes(r["text"] for r in w.sql(PERSON_NAMES_SQL) if r["text"])
+    assert holds_name("Tamsin wrote back", set(), names) and holds_name("Wren wrote back", set(), names)
+    assert pid not in {r["person_id"] for r in w.sql(PEOPLE_SQL)}
+    w.sql("DROP TABLE orion_someone_event; ALTER TABLE person DROP COLUMN said_name")  # a database from before the migration
+    assert holds_name("Wren wrote back", set(), name_hashes(r["text"] for r in w.sql(PERSON_NAMES_SQL) if r["text"]))
+
+
 def test_orions_own_login_can_read_all_of_it_with_the_grant_and_says_so_without(w):
     """The real grant file, for a role that owns nothing. The rooms' tables are the ones of the file too, made by the real models."""
     from app.models.external_room_message import ExternalRoomMessageSQL

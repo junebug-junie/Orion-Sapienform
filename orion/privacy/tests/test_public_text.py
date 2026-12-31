@@ -99,15 +99,17 @@ def test_only_pets_and_cards_marked_not_a_person_are_left_unprotected():
     does a second row with Juniper's role: only PUBLIC_NAMES says who may be named."""
     import sqlite3
 
-    from orion.memory.mesh_edge import PERSON_NAMES_SQL
+    from orion.memory.mesh_edge import CARD_NAMES_SQL, PERSON_NAMES_SQL
 
+    # The other half, the names Orion was told, needs Postgres: services/orion-sql-writer/tests/test_orion_someone_pg.py.
+    assert PERSON_NAMES_SQL.startswith(CARD_NAMES_SQL + " UNION ALL ")
     db = sqlite3.connect(":memory:")
     db.execute("CREATE TABLE person (display_name, role, status)")
     db.executemany("INSERT INTO person VALUES (?, ?, ?)", [
         ("Juniper", "interlocutor", "active"), ("Orion", "self", "active"), ("Rex", "animal", "active"),
         ("Scarecrow", "other", "not_a_person"), ("Quillon", "interlocutor", "active"), ("Vantreese", "Animal", "active"),
         ("Zorblax", "visitor", "active"), ("Tamsin", None, None), ("Bexley", "other", "Not_A_Person")])
-    names = pub.name_hashes(r[0] for r in db.execute(PERSON_NAMES_SQL))
+    names = pub.name_hashes(r[0] for r in db.execute(CARD_NAMES_SQL))
     assert names == {_h(n) for n in ("quillon", "vantreese", "zorblax", "tamsin", "bexley")}
     assert not pub.holds_name("Juniper asked Orion", set(), names)
 

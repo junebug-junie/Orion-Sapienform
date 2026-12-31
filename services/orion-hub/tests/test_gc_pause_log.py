@@ -135,18 +135,22 @@ def test_ordinary_garbage_is_not_counted_as_stranded(log):
 
     t = [datetime(2026, 12, 31, 9, 0, tzinfo=timezone.utc)]
     watch = gc_pause_log.GcWatch(now=lambda: t[0])
+    gc.callbacks.clear()  # another test may have started Hub, whose watch sets things aside too
     gc.disable()
     try:
-        gc.collect()
+        gc.unfreeze()
+        while gc.collect():  # one collection can leave garbage that its finalizers made
+            pass
         cycles(1000)
         gc.freeze()  # these 1,000 are stranded
-        cycles(5000)  # these are ordinary
+        cycles(50_000)  # these are ordinary
         t[0] += timedelta(hours=3)
         watch.tick()
     finally:
         gc.enable()
     freed, ordinary = (int(log()[-1].split(f" {k}=")[1].split()[0]) for k in ("freed", "ordinary"))
-    assert 1000 <= freed < 4000 and ordinary >= 5000
+    # Wide on purpose: in a full test run a few thousand objects of other tests die in between.
+    assert 1000 <= freed < 25_000 and ordinary >= 50_000
 
 
 def test_a_stranded_cycle_is_freed_by_the_nightly_let_go():

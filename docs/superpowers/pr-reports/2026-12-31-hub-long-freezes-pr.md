@@ -87,7 +87,7 @@ None.
 ```text
 services/orion-hub: pytest tests      7,797 passed, 1,048 skipped, 2 failed
 check_async_routes_not_blocking.py    clean
-After Orion's second review: 236 passed, in the touched files and every atlas test. The full suite above is from before the first review.
+After Orion's second review: 236 passed, in the touched files and every atlas test. The full suite above is from before the first review. CI ran it again on the new code: 7,818 passed, 1,050 skipped, 1 failed. The failure was a new test that counted objects left by other tests; the test is fixed.
 ```
 
 The two failures: `test_the_real_repo_is_clean` uses paths from the repo root and passes when run from there. `test_pdf_fills_fields_and_saves_nothing` also fails in the worktree of PR #6095, without this change.

@@ -115,7 +115,7 @@ USAGE = (
     '       wiki way use <slug> --expect "<what will happen>" | wiki way skip <slug> --because "<why not here>"\n'
     "            your answer to an offered way. Only these two count, not what you write in a reply\n"
     "       wiki way went <slug> worked|did-not|cannot-tell | wiki way rest|unrest <slug>\n"
-    "       wiki about <slug> <ref>... | wiki map [<slug>|quiet|speak|sitting] | wiki wrong <slug> --found <ref>\n"
+    "       wiki about <slug> <ref>... | wiki map [<slug>|quiet|speak|sitting [decline|stop|ask]] | wiki wrong <slug> --found <ref>\n"
     "       wiki help"
 )
 
@@ -2404,7 +2404,7 @@ def _run_about(args: list[str], environ: dict | None = None) -> tuple[str, list[
 
 
 def _run_map(args: list[str], environ: dict | None = None, marks: Optional[Marks] = None) -> tuple[str, list[str], dict]:
-    from orion.ways.record import active_about_ties, clears_status, is_map_quiet, set_map_quiet
+    from orion.ways.record import active_about_ties, clears_seen, clears_status, is_map_quiet, set_map_quiet
 
     tid = _require_ready(environ)
     root = wiki_root(environ)
@@ -2418,28 +2418,31 @@ def _run_map(args: list[str], environ: dict | None = None, marks: Optional[Marks
         return "wiki-map-speak", ["map reminders are back on"], {"quiet": False}
     if args and args[0] == "sitting":
         from orion.ways.record import ways_enabled
-        from orion.ways.sitting import ask_sitting, build_weekly_sitting, decline_sitting
+        from orion.ways.sitting import ask_sitting, build_weekly_sitting, decline_sitting, stop_sitting
         _refuse_if_helper(environ)
         if not ways_enabled(environ):
             raise WikiError("ways are turned off (ORION_WAYS_ENABLED=0)")
         if args == ["sitting", "decline"]:
-            st = decline_sitting(root)
+            st = decline_sitting(root, turn_id=tid)
             msg = (
                 "weekly map sitting declined (paused after 2 declines in a row; run `wiki map sitting ask` to resume)"
                 if st["paused_until_asked"]
                 else "weekly map sitting declined"
             )
             return "wiki-map-sitting-decline", [msg], {"sitting": st}
+        if args == ["sitting", "stop"]:
+            st = stop_sitting(root, turn_id=tid)
+            return "wiki-map-sitting-stop", ["nobody asks about your map until you run `wiki map sitting ask`; reminders go on"], {"sitting": st}
         if args == ["sitting", "ask"]:
-            st = ask_sitting(root)
+            st = ask_sitting(root, turn_id=tid)
             pages, clean = load_map_index(root, current_turn_id=tid, environ=environ, marks=marks)
-            res = build_weekly_sitting(root, pages_by_slug=pages, clean_slugs=clean, environ=environ)
+            res = build_weekly_sitting(root, pages_by_slug=pages, clean_slugs=clean, turn_id=tid, environ=environ)
             return "wiki-map-sitting", res["lines"], {**res, "sitting": st}
         if args == ["sitting"]:
             pages, clean = load_map_index(root, current_turn_id=tid, environ=environ, marks=marks)
-            res = build_weekly_sitting(root, pages_by_slug=pages, clean_slugs=clean, environ=environ)
+            res = build_weekly_sitting(root, pages_by_slug=pages, clean_slugs=clean, turn_id=tid, environ=environ)
             return "wiki-map-sitting", res["lines"], res
-        raise WikiError("usage: wiki map sitting [decline | ask]")
+        raise WikiError("usage: wiki map sitting [decline | stop | ask]")
 
     pages, clean = load_map_index(root, current_turn_id=tid, environ=environ, marks=marks)
     ties = active_about_ties(root)
@@ -2482,6 +2485,9 @@ def _run_map(args: list[str], environ: dict | None = None, marks: Optional[Marks
     lines = [f"Orion's map ({len(pages)} pages, reminders {'quiet' if is_map_quiet(root) else 'on'}):"]
     if c_status == "unreadable":
         lines.append(f"  clears: not readable ({c_path} not mounted or unreadable)")
+    elif c_status == "ok":
+        seen = clears_seen(root, environ)
+        lines.append(f"  cleared by Juniper: {seen['versions']} version(s), " + (f"read from {c_path}" if seen["file"] else f"no file at {c_path} yet"))
     lines.append("  most linked: " + (", ".join(f"[[{s}]] ({len(pages[s]['links']) + in_deg[s]})" for s in hubs) or "none"))
     lines.append("  loose ends: " + (", ".join(f"[[{s}]]" for s in loose) or "none"))
     lines.append("  blank spots: " + (", ".join(f"[[{b}]]" for b in sorted(blank_spots)) or "none"))

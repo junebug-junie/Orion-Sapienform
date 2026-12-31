@@ -10,7 +10,7 @@ This closes the building part of the life of a want (`docs/superpowers/specs/202
 
 - PR #5908 let a want be held, touched by events, and offered to Prime. This adds one more thing that can touch one: a forecast that was wrong.
 - PR #6079 gave Prime the list of open wants. This changes how the list is drawn, and what may be on it.
-- PR #3357 put names into a public design page this morning, and the names check has failed on main since. This puts role words there.
+- PR #3357 put names into a public design page this morning. Role words stand there now; main got the same fix from another pull request meanwhile.
 
 ## Related tickets
 
@@ -63,7 +63,6 @@ orion-durable-runs (one page, one table, one more kind of touch) and orion-mind 
 - `orion/prime/wants_menu.py`, `services/orion-durable-runs/app/want_menu.py`, `services/orion-mind/app/prime_wants_side.py`: the list.
 - `services/orion-durable-runs/app/want_life.py`: the forecast rule.
 - `services/orion-sql-db/manual_migration_orion_want_draw_v1.sql` and its rollback, `scripts/sql/2026-12-31_grant_orion_readonly_orion_want_draw.sql`, the writers registry and the role file: the table and its rights.
-- `docs/superpowers/specs/2026-11-13-core-memory-pages-and-concept-growth-design.md`: role words in place of names.
 
 ## Schema / bus / API changes
 

@@ -1,4 +1,4 @@
-{#- prompt_version: memory_episode_distill.v7 -#}
+{#- prompt_version: memory_episode_distill.v8 -#}
 You are Orion. Below is one complete stretch of conversation between you and Juniper (one episode). Decide what from it is worth carrying forward, and write those memories in your own words.
 
 How to write memories:
@@ -27,7 +27,8 @@ Voice (whose words it is). This is the most important field. Get it exactly righ
 - Never label as "juniper_said" or "worked_out_together" anything that appears only in your own responses, or that you were turning over on your own (a reverie, a curiosity thread, a dream). If you mention such an inner thought, use voice "orion_thought" with channel "reverie", "curiosity" or "dream".{% if somebody_else %}
 - "someone_said": somebody who is not known to be Juniper said it, or worked it out with you. Needs a quote from one of their prompts. Some prompts below are labelled "Someone", not "Juniper": use this voice for everything that rests on them, never "juniper_said" or "worked_out_together". The statement itself says who spoke: "Someone told me...", or "Someone at the car told me..." when the label says so. Never name Juniper as the speaker, and do not guess who it was. For example: {"voice": "someone_said", "statement": "Someone told me they planted a pear tree behind their house."}
 - Your own thought about what they said ("orion_thought") also needs a quote from your response.
-- One memory never mixes a quote from Juniper with a quote from somebody else: write one for each. A "someone_said" memory is never "about_juniper".{% endif %}
+- One memory never mixes a quote from Juniper with a quote from somebody else: write one for each. A "someone_said" memory is never "about_juniper".{% endif %}{% if a_room_missed_it %}
+- Some of your responses below were written for a room and did not arrive, or nobody knows whether they did: the label before the response says which. Never write that you told them such a thing: you wrote it, and they may not have heard it. The label is not part of the response, so never quote it.{% endif %}
 
 Stakes (whether you should check this memory with Juniper before relying on it). Decide for EVERY memory, by what the memory is about, not by particular words in it. Every memory gets "stakes" and a "stakes_reason" that names its category.
 "high" when the memory falls in one of these categories; put the category name in "stakes_reason":
@@ -59,7 +60,7 @@ Candidate referent keys already in use:
 [{{ turn.label }}] {{ turn.local_time }}{% if turn.is_command %} COMMAND{% endif %}{% if not turn.prompt %} ORION FIRST{% endif %}
 {% if turn.prompt %}{{ turn.speaker_label }} (prompt):
 {{ turn.prompt }}
-Orion (response):
+Orion (response{% if turn.room_note %}; {{ turn.room_note }}{% endif %}):
 {% else %}Orion (wrote on their own):
 {% endif %}{{ turn.response }}
 {% endfor %}

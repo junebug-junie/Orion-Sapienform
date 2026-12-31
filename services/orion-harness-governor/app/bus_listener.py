@@ -12,6 +12,7 @@ from uuid import UUID, uuid4
 
 from orion.core.bus.async_service import OrionBusAsync
 from orion.core.bus.bus_schemas import BaseEnvelope, ServiceRef
+from orion.core.bus.not_kept import handling
 from orion.common_ground.fence import FENCED_RUN_REQUEST_CHANNEL, fence_run_request, fenced_cortex_client, is_fenced
 from orion.common_ground.keep_nothing import quiet, quiet_cortex_client
 from orion.common_ground.prompt import door_lines
@@ -633,10 +634,12 @@ async def handle_harness_run_request(
     request, digest_name_hits = rewrite_request(request, name_aliases)
     # Turn-end review (issue #4769): the Stop hook's per-turn record, written before the motor starts.
     # Skipped for wonder sittings (section 9: no prompt or reply words leave wonder_turn).
-    if getattr(request, "wonder_binding", None) is None and not fenced:
+    # A turn that is not kept leaves none of these behind either: each is a file with its words.
+    leaves_records = not fenced and not request.keep_nothing
+    if getattr(request, "wonder_binding", None) is None and leaves_records:
         await _write_turn_end_record(request)
     await _open_mailbox(request)
-    if not fenced:
+    if leaves_records:
         await feeling_offers.register(request)
     logger.info(
         "harness_motor_span corr=%s otel_trace_id=%s otel_span_id=%s",
@@ -1063,6 +1066,8 @@ def _reads_interjections(request: Any) -> bool:
 
     if is_fenced(getattr(request, "listener", None)):
         return False    # a message of Juniper's is not read into a turn somebody else hears
+    if getattr(request, "keep_nothing", False) is True:
+        return False    # the mailbox is a file, and her messages stand in it
     return (getattr(request, "workflow", None) in REVIEWED_KINDS and getattr(request, "wonder_binding", None) is None
             and bool(_chat_id(request)) and bool(getattr(request, "correlation_id", None)))
 
@@ -1506,8 +1511,9 @@ async def _reply_cut_turn(bus: OrionBusAsync, raw_msg: dict[str, Any]) -> bool:
         session_continuation=cut_record,
     )
     logger.warning("governor_cut_turn_replied corr=%s resumable=%s", corr, bool(request.resume_key))
-    await _reply_and_artifact(bus, run, reply_to=reply_channel, corr=corr,
-                              causality=list(env.causality_chain or []), workflow=request.workflow, request=request)
+    with handling(env):
+        await _reply_and_artifact(bus, run, reply_to=reply_channel, corr=corr,
+                                  causality=list(env.causality_chain or []), workflow=request.workflow, request=request)
     return True
 
 
@@ -1517,8 +1523,11 @@ async def _handle_bus_message(bus: OrionBusAsync, raw_msg: dict[str, Any], *,
     if not decoded.ok:
         logger.warning("decode failed: %s", decoded.error)
         return
+    with handling(decoded.envelope):
+        await _handle_envelope(bus, decoded.envelope, received_monotonic=received_monotonic)
 
-    env = decoded.envelope
+
+async def _handle_envelope(bus: OrionBusAsync, env: BaseEnvelope, *, received_monotonic: float | None = None) -> None:
     reply_channel = env.reply_to or (env.payload or {}).get("reply_channel")
     if not reply_channel:
         logger.warning("missing reply_to corr=%s", env.correlation_id)

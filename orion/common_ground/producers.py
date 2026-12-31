@@ -136,7 +136,7 @@ MECHANICS: frozenset[str] = frozenset({
     *(f"prompt:{n}" for n in ("thought", "user_message", "answer_contract", "listener")),
     *(f"motor:{n}" for n in (
         "prompt", "correlation_id", "fcc_model_label", "timeout_sec", "gpu_lease", "pool_state", "turn_workflow", "gh_read_only",
-        "gh_no_merge", "max_output_tokens", "reply_cap", "no_tools", "_")),
+        "gh_no_merge", "max_output_tokens", "reply_cap", "no_tools", "no_transcript", "_")),
     # Receipts are of this turn's own steps, and such a turn runs no tool.
     *(f"finalize:{n}" for n in (
         "draft_text", "thought_event", "grammar_receipts", "tool_execution", "finalize_overlay", "user_message", "emergence_permitted",

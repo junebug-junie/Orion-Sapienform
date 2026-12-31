@@ -16,6 +16,7 @@ from orion.core.bus.async_service import OrionBusAsync, PubSubSilentError, PubSu
 
 from .rpc_health import fold_bus
 from orion.core.bus.bus_schemas import BaseEnvelope, ServiceRef
+from orion.core.bus.not_kept import handling
 from orion.llm.resource_lease import GPU_LEASE_ROUTE
 from orion.schemas.reverie_visual_run import (
     REVERIE_VISUAL_STEP_CHANNEL,
@@ -972,8 +973,11 @@ async def _handle_bus_message(bus: OrionBusAsync, raw_msg: dict[str, Any]) -> No
     if not decoded.ok:
         logger.warning("decode failed: %s", decoded.error)
         return
+    with handling(decoded.envelope):
+        await _handle_envelope(bus, raw_msg, decoded.envelope)
 
-    env = decoded.envelope
+
+async def _handle_envelope(bus: OrionBusAsync, raw_msg: dict[str, Any], env: BaseEnvelope) -> None:
     reply_channel = env.reply_to or (env.payload or {}).get("reply_channel")
     if not reply_channel:
         logger.warning("missing reply_to corr=%s", env.correlation_id)

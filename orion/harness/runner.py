@@ -263,9 +263,9 @@ def is_chat_reply_request(request: Any) -> bool:
     older Hub build) reads as not-a-chat-reply, which is the pre-L7 behavior.
 
     Never a turn somebody else hears, though Juniper typed it: what a chat reply gets (the session's notes, the refs of its last
-    turn, the warm process) is Juniper's.
+    turn, the warm process) is Juniper's. And never a turn that is not kept: each of those writes its words down.
     """
-    if is_fenced(getattr(request, "listener", None)):
+    if is_fenced(getattr(request, "listener", None)) or getattr(request, "keep_nothing", False) is True:
         return False
     return str(getattr(request, "utterance_origin", None) or "").strip().lower() == "juniper"
 
@@ -402,6 +402,7 @@ async def default_fcc_runner(
     reply_cap: dict[str, Any] | None = None,
     workspace: str | None = None,
     no_tools: bool = False,
+    no_transcript: bool = False,
     **_: Any,
 ) -> AsyncIterator[dict[str, Any]]:
     env_path = expand_env_path(os.environ.get("HARNESS_FCC_ENV_PATH", "~/.fcc/.env"))
@@ -426,6 +427,7 @@ async def default_fcc_runner(
         reading_only=reading_only,
         wonder_binding=wonder_binding,
         no_tools=no_tools,
+        no_transcript=no_transcript,
         prompt=prompt,
         correlation_id=correlation_id,
         fcc_model_label=fcc_model_label,
@@ -559,6 +561,7 @@ class HarnessRunner:
         # it in exactly the direction that hides a budget problem.
         fcc_started = time.monotonic()
         fenced = is_fenced(getattr(request, "listener", None))
+        keep_nothing = getattr(request, "keep_nothing", False) is True
         if fenced:
             request = fence_run_request(request, request.listener, gate="motor")
         thought = request.thought_event
@@ -659,7 +662,7 @@ class HarnessRunner:
             if isinstance(wonder_binding, dict)
             else None
         )
-        if wonder_pointer is None and getattr(request, "keep_nothing", False) is True:
+        if wonder_pointer is None and keep_nothing:
             # The Talk panel's "Don't keep what is said": the step records name the turn and hold none of its words.
             wonder_pointer = f"not_kept:{request.correlation_id}"
         map_reminder_block: str | None = None
@@ -846,6 +849,7 @@ class HarnessRunner:
                 **({"pool_state": turn_pool_state} if isinstance(turn_pool_state, dict) else {}),
                 **({"resume_key": request.resume_key} if getattr(request, "resume_key", None) else {}),
                 **({"no_tools": True} if fenced else {}),
+                **({"no_transcript": True} if keep_nothing else {}),
                 **({"task_anchor": anchor} if (wonder_binding is None and not fenced and (anchor := compose_task_anchor(
                     build_task_anchor(
                         request.user_message, reading_only=bool(getattr(request, "reading_only", False)),

@@ -19,6 +19,7 @@ from pydantic import Field, ValidationError
 # IMPORTS UPDATED: Added Envelope for generic typing
 from orion.core.bus.bus_schemas import BaseEnvelope, Envelope, ServiceRef, CausalityLink
 from orion.core.bus.bus_service_chassis import ChassisConfig, Rabbit, Hunter
+from orion.core.bus.not_kept import nothing_is_kept
 from orion.core.bus.rpc_degraded import (
     begin_collecting,
     current_degraded_reason,
@@ -687,7 +688,7 @@ async def handle(env: BaseEnvelope) -> BaseEnvelope:
                 reasoning_content = res_payload.get("reasoning_content") if isinstance(res_payload, dict) else None
                 reasoning_trace = res_payload.get("reasoning_trace") if isinstance(res_payload, dict) else None
                 trace_content = reasoning_trace.get("content") if isinstance(reasoning_trace, dict) else None
-                preview_text = repr(str((reasoning_content if isinstance(reasoning_content, str) else None) or trace_content or "")[:220])
+                preview_text = "" if nothing_is_kept() else repr(str((reasoning_content if isinstance(reasoning_content, str) else None) or trace_content or "")[:220])
                 print(
                     "===THINK_HOP=== hop=exec_out "
                     f"corr={corr_id} "

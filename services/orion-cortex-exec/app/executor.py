@@ -1922,6 +1922,14 @@ _CALLER_GATEWAY_OPTION_KEYS = (
 )
 
 
+def _no_copy_of_the_words(ctx: Any) -> Dict[str, bool]:
+    """orion-llm-gateway sends the prompt and the answer of a call on once more, for the spark reader and for the vector store. Not for a
+    turn that is not kept, nor for one that somebody other than Juniper hears: either copy would come back in her own turns."""
+    if ctx.get("keep_nothing") is True or ctx.get("listener_applied"):
+        return {"skip_spark_candidate_publish": True, "skip_embedding_publish": True}
+    return {}
+
+
 def town_speech_surface(ctx: Any) -> bool:
     """True when this turn is Orion speaking inside AI Town.
 
@@ -4805,6 +4813,7 @@ async def call_step_services(
                     elif _fwd_key in ctx and ctx.get(_fwd_key) is not None:
                         gateway_options[_fwd_key] = ctx[_fwd_key]
 
+                gateway_options.update(_no_copy_of_the_words(ctx))
                 if GPU_LEASE_OPTION in gateway_options:
                     normalized_lease = normalize_gpu_lease_ref(gateway_options[GPU_LEASE_OPTION])
                     if normalized_lease is not None:

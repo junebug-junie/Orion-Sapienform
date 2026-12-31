@@ -20,7 +20,7 @@ class _Stop(Exception):
     pass
 
 
-async def run(monkeypatch, listener):
+async def run(monkeypatch, listener, **more):
     from app import bus_listener as bl
 
     seen = {"beside": []}
@@ -44,7 +44,7 @@ async def run(monkeypatch, listener):
     monkeypatch.setattr(bl, "run_harness_finalize_chain", finalize)
     request = HarnessRunRequestV1(
         correlation_id="c-1", thought_event=thought, user_message="hello", permissions=ContextExecPermissionV1(), answer_contract=AnswerContract(),
-        utterance_origin="juniper", workflow="chat", prime_block="MARK-prime", listener=listener)
+        utterance_origin="juniper", workflow="chat", prime_block="MARK-prime", listener=listener, chat_correlation_id="c-1", **more)
     try:
         await bl.handle_harness_run_request(AsyncMock(), request, reply_to="orion:harness:run:result:c-1")
     except _Stop:
@@ -60,6 +60,39 @@ async def test_for_juniper_everything_opens(monkeypatch, listener):
     assert set(seen["beside"]) == {"turn_end_review", "feeling_offer", "interjections"}
     assert "MARK-capsule" in str(seen["motor"]) and "MARK-prime" in str(seen["motor"])
     assert seen["finalize"]["allow_tools"] is True and seen["finalize"]["embodiment_relational"] is True
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("listener", [None, juniper_alone()])
+async def test_a_turn_that_is_not_kept_leaves_no_file_beside_the_motor(monkeypatch, listener):
+    """"Just me" with "Don't keep": the turn-end record, the mailbox and the offer each hold its words. The rest of it is still hers."""
+    seen = await run(monkeypatch, listener, keep_nothing=True)
+    assert seen["beside"] == []
+    assert "MARK-prime" in str(seen["motor"]) and seen["finalize"]["allow_tools"] is True
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("not_kept", [False, True])
+async def test_everything_it_sends_for_a_marked_request_is_marked(monkeypatch, not_kept):
+    from app import bus_listener as bl
+    from orion.core.bus.bus_schemas import BaseEnvelope, ServiceRef
+    from orion.core.bus.codec import OrionCodec
+    from orion.core.bus.not_kept import is_marked, keeping_nothing, marked
+
+    sent = []
+
+    async def work(bus, request, *, reply_to, **_k):
+        sent.append(marked(BaseEnvelope(kind="x", source=ServiceRef(name="g"))))
+
+    monkeypatch.setattr(bl, "handle_harness_run_request", work)
+    request = HarnessRunRequestV1(correlation_id="c-1", thought_event=make_thought(), user_message="hello",
+                                  permissions=ContextExecPermissionV1(), answer_contract=AnswerContract())
+    with keeping_nothing(not_kept):
+        came = marked(BaseEnvelope(kind="harness.run.request.v1", source=ServiceRef(name="hub"), reply_to="back",
+                                   payload=request.model_dump(mode="json")))
+    bus = AsyncMock(codec=OrionCodec())
+    await bl._handle_bus_message(bus, {"data": OrionCodec().encode(came)})
+    assert [is_marked(e.trace) for e in sent] == [not_kept]
 
 
 @pytest.mark.asyncio

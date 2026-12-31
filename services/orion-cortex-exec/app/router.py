@@ -10,6 +10,7 @@ from orion.cognition.recall_query import RECALL_QUERY_MODE_KEY
 from orion.common_ground.fence import fence_exec_ctx
 from orion.core.bus.async_service import OrionBusAsync
 from orion.core.bus.bus_schemas import ServiceRef
+from orion.core.bus.not_kept import nothing_is_kept
 
 from .executor import (
     _forward_llm_uncertainty_metadata,
@@ -68,7 +69,7 @@ def _debug_snippet(value: Any, max_len: int = 200) -> str:
 
 
 def _preview_text(value: str | None, limit: int = 220) -> str:
-    if not value:
+    if not value or nothing_is_kept():
         return ""
     return repr(value[:limit])
 

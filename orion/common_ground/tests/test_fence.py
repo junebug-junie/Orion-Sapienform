@@ -121,6 +121,7 @@ async def test_a_fenced_turn_starts_its_own_process_without_servers_credentials_
         def __init__(self, argv, **kwargs):
             self.argv = argv
             started["env"], started["cwd"] = kwargs["env"], kwargs["cwd"]
+            started["empty"] = not list(Path(kwargs["cwd"]).iterdir())
 
     def never(*a, **k):
         raise AssertionError("not for a fenced turn")
@@ -146,21 +147,66 @@ async def test_a_fenced_turn_starts_its_own_process_without_servers_credentials_
     assert started["argv"][started["argv"].index("--tools") + 1] == "" and "ANCHOR" not in started["argv"] and "--session-id" not in started["argv"]
     assert "secret" not in str(started["env"])
     cwd = Path(started["cwd"]).resolve()
-    assert REPO not in (cwd, *cwd.parents) and not list(cwd.iterdir())
+    assert REPO not in (cwd, *cwd.parents) and started["empty"] and not cwd.exists(), "a new one, gone after the turn"
     assert not any((p / ".git").exists() for p in (cwd, *cwd.parents)), "the CLI writes the branch, its commits and its author into the prompt"
 
 
-def test_a_folder_that_is_not_empty_starts_no_turn(monkeypatch, tmp_path):
-    monkeypatch.setattr(fcc_motor.tempfile, "gettempdir", lambda: str(tmp_path))
-    folder = Path(fcc_motor.empty_folder())
-    assert folder.is_dir() and fcc_motor.empty_folder() == folder
-    (folder / "CLAUDE.md").write_text("read this")
-    with pytest.raises(RuntimeError):
-        fcc_motor.empty_folder()
+def test_every_turn_gets_its_own_empty_folder(monkeypatch, tmp_path):
+    monkeypatch.setattr(fcc_motor.tempfile, "tempdir", str(tmp_path))
+    with fcc_motor.empty_folder() as one:
+        (one / "CLAUDE.md").write_text("read this")
+        with fcc_motor.empty_folder() as other:
+            assert other != one and not list(other.iterdir()), "what one turn left stands in the way of no other"
+    assert not list(tmp_path.iterdir())
     (tmp_path / ".git").mkdir()
-    (folder / "CLAUDE.md").unlink()
     with pytest.raises(RuntimeError):
-        fcc_motor.empty_folder()
+        with fcc_motor.empty_folder():
+            pass
+    assert [p.name for p in tmp_path.iterdir()] == [".git"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("not_kept", [False, True])
+async def test_a_turn_that_is_not_kept_leaves_no_transcript(monkeypatch, tmp_path, not_kept):
+    """"Just me" with "Don't keep": her tools, and a process of its own that writes nothing down."""
+    warm, started = [], {}
+
+    async def acquire(*a, **k):
+        warm.append(1)
+        return None, "none here"
+
+    class IO:
+        def __init__(self, argv, *, cwd, env, limit, claude_bin):
+            started.update(argv=argv, cwd=cwd, env=env)
+
+    async def drive(*, io, **kwargs):
+        yield {"type": "final", "llm_response": "<tool_call>\n<function=Bash>\n</function>\n</tool_call>", "metadata": {"claude_session_id": "s"}}
+
+    async def resume(held, **kwargs):
+        started["resumed"] = True
+        yield held
+
+    monkeypatch.setenv("HARNESS_FCC_CONTEXT_MODE_HOOKS_ENABLED", "true")
+    monkeypatch.setenv("HARNESS_FCC_SETTING_SOURCES", "user")
+    monkeypatch.setattr(fcc_motor, "load_fcc_env", lambda path: {"MODEL_SONNET": "llamacpp/chat"})
+    monkeypatch.setattr(fcc_motor, "label_to_claude_model_id", lambda label, env: "m")
+    monkeypatch.setattr(fcc_motor, "probe_route_runtime", _none_pair)
+    monkeypatch.setattr(fcc_motor, "_preflight_fcc_server", lambda url: None)
+    monkeypatch.setattr(fcc_motor, "_acquire_warm_turn", acquire)
+    monkeypatch.setattr("orion.harness.fcc_warm_pool.get_warm_pool", lambda: object())
+    monkeypatch.setattr(fcc_motor, "_maybe_render_mcp_config", lambda **k: None)
+    monkeypatch.setattr(fcc_motor, "_resume_held_final", resume)
+    monkeypatch.setattr(fcc_motor, "_SpawnTurnIO", IO)
+    monkeypatch.setattr(fcc_motor, "_drive_fcc_turn", drive)
+    async for _ in fcc_motor.run_fcc_turn(
+            prompt="p", correlation_id="c-1", workspace=str(tmp_path), fcc_server_url="http://x", auth_token="t", claude_bin="claude",
+            timeout_sec=60.0, chat_reply=True, no_transcript=not_kept):
+        pass
+    argv, env = started["argv"], started["env"]
+    assert started["cwd"] == str(tmp_path) and "--tools" not in argv, "it is still her turn"
+    assert ("--no-session-persistence" in argv, not warm, "resumed" not in started, "CONTEXT_MODE_DIR" not in env,
+            argv[argv.index("--setting-sources") + 1] == "") == (not_kept,) * 5
+    assert not not_kept or env["CLAUDE_CODE_DISABLE_AUTO_MEMORY"] == "1"
 
 
 async def _none_pair(*a, **k):

@@ -15,6 +15,7 @@ from pydantic import ValidationError
 
 # [FIX] Added ServiceRef to imports
 from orion.core.bus.bus_schemas import BaseEnvelope, ChatRequestPayload, ChatResultPayload, Envelope, ServiceRef
+from orion.core.bus.not_kept import nothing_is_kept
 from orion.core.bus.bus_service_chassis import ChassisConfig, Rabbit
 from orion.core.bus.rpc_degraded import note_degraded
 from orion.bus.consumer_readiness import bus_consumer_readiness_v1, check_bus_consumer_readiness
@@ -70,7 +71,7 @@ def _debug_snippet(value: Any, max_len: int = 200) -> str:
 
 
 def _preview_text(value: str | None, limit: int = 220) -> str:
-    if not value:
+    if not value or nothing_is_kept():
         return ""
     return repr(value[:limit])
 

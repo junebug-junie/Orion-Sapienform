@@ -104,3 +104,20 @@ def test_what_is_kept_of_a_plan(monkeypatch, ctx, channels):
     monkeypatch.setattr(main, "is_autopilot_verb", lambda verb: False)
     asyncio.run(main._publish_cognition_trace_for_plan_result(corr_id="00000000-0000-4000-8000-000000000001", env=env, res=result, ctx=ctx))
     assert len(sent) == channels
+
+
+@pytest.mark.parametrize("ctx, copied", [
+    ({}, True), ({"listener": {"kind": "juniper", "people": ["juniper"]}}, True), ({"listener_applied": "unknown"}, False), ({"keep_nothing": True}, False)])
+def test_the_gateway_is_told_to_send_no_copy_on(monkeypatch, ctx, copied):
+    """orion-llm-gateway publishes the prompt and the answer again, for the spark reader and for the vector store."""
+    from app import executor
+    from orion.core.bus.bus_schemas import ChatResultPayload
+
+    asked = AsyncMock(return_value=ChatResultPayload(content="final"))
+    monkeypatch.setattr(executor.LLMGatewayClient, "chat", asked)
+    step = ExecutionStep(verb_name="stance_react", step_name="llm_stance_react", description="", order=0, services=["LLMGatewayService"],
+                         prompt_template="hello")
+    asyncio.run(executor.call_step_services(AsyncMock(), source=ServiceRef(name="x", version="0", node="n"), step=step,
+                                            ctx={"raw_user_text": "hi", "messages": [{"role": "user", "content": "hi"}], **ctx}, correlation_id="c-1"))
+    options = asked.await_args.kwargs["req"].options
+    assert [options.get(k) is True for k in ("skip_spark_candidate_publish", "skip_embedding_publish")] == [not copied] * 2

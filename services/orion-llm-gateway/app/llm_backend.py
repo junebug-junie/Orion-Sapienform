@@ -16,6 +16,7 @@ from app.vision import (
     resolve_vision_capability,
 )
 from orion.core.bus.async_service import OrionBusAsync
+from orion.core.bus.not_kept import nothing_is_kept
 
 from . import lane_door, lane_senders, pool_placement, upstream_cancel
 from .ctx_overflow import CONTEXT_OVERFLOW_ERROR, is_context_overflow
@@ -50,7 +51,7 @@ def _debug_snippet(value: Any, max_len: int = 200) -> str:
 
 
 def _preview_text(value: str | None, limit: int = 220) -> str:
-    if not value:
+    if not value or nothing_is_kept():
         return ""
     return repr(value[:limit])
 

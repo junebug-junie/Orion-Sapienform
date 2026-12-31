@@ -345,7 +345,10 @@ def reflex(state: Reflex, seen: Seen, paces: Paces) -> tuple[Reflex, Drive]:
         on_open_floor = state.phase == "cruising" and ahead >= FULL_LINE and seen.last_left > 0 and seen.last_right > 0
         pace = "slow" if turning_in_place else pace_now
         limit = paces.learn_limit(pace)
-        if still_for >= LEARN_AFTER_S and (turning_in_place or on_open_floor) and told < limit:
+        if (still_for >= LEARN_AFTER_S and (turning_in_place or on_open_floor)
+                and told < limit and paces.speed(pace) < limit):
+            # The pace itself must be under the limit, not only what this tick told the motors. On 2026-12-27 a car held
+            # by a thing was told 149 of 150 for one tick; that "raise" of 1 stored 150 as the slow pace too.
             # This speed does not move the car. Raise the pace it belongs to and start the clock again.
             # Past the limit (two steps in one roam, or the ceiling) stillness is stuck, not too slow.
             learned = (pace, min(limit, told + LEARN_STEP))

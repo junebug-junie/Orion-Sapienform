@@ -42,7 +42,7 @@ No read was missed. So it is right to within 2 cm up to a metre, and it sees a t
 
 - It does not cover the car's corners. The sensor looks straight ahead, so a corner can still touch something beside it. There is no rear sensor yet.
 - It does not bring back the longer or blind backing-out that Orion declined on PR #5998. If the car is against something, the picture stays blurred and it cannot tell whether it is moving, the roam ends after about 3 seconds.
-- It does not make "slow" much slower on this car. The car has learned that it needs speed 150 to move at all, and that is also its normal speed. So a car with a dead sensor is hardly slower than before.
+- It does not make "slow" much slower on this car. The car has 150 stored as its slow speed, which is also its normal speed. So a car with a dead sensor is no slower than before. That 150 came from a fault in the learning (fixed here), not from a need: at 125 the car moved in 33 of 35 forward samples. The stored value stays until someone clears it.
 - It does not prove the stopping distance. 30, 40 and 80 cm are chosen. How far the car rolls after a stop has never been measured.
 - It does not remove the blurred places already in the house map.
 
@@ -76,7 +76,7 @@ The Pi decides two motor speeds about four times a second from the camera's nine
 - `services/orion-body-roam/evals/close_up_replay.py`: checks the blur line on stored pictures; prints numbers only
 - `orion/schemas/physical_body_roam.py`: three event words
 - `docs/hardware/orion-body-wiring.md`: the calibration, the new sensor, the two look-alike sockets
-- `services/orion-body-roam/evals/stopping_distance.py`: reads the real roll-on from a stored roam
+- `services/orion-body-roam/evals/stopping_distance.py`: reads the real roll-on from a stored roam, and counts the blurs the eyes disagree with
 - READMEs and tests
 
 ## Schema / bus / API changes
@@ -94,8 +94,8 @@ None.
 ## Tests run
 
 ```text
-orion-body-runtime: 520 passed
-orion-body-roam: 184 passed, 6 skipped, 19 warnings in 6.07s
+orion-body-runtime: 521 passed
+orion-body-roam: 185 passed, 6 skipped, 19 warnings in 6.07s
 orion-vision-retina: 5 failed, 293 passed, 13 skipped in 21.60s
 roam contract + pace policy: 125 passed in 5.86s
 ```
@@ -142,6 +142,9 @@ Not run. No dependency, port or compose change. The images build on the car at d
 - Finding (Orion, second round): in the stored decision a blurred close-up looked the same as a wall.
   - Fix: the option's words say "the picture is blurred, something is at the nose". No schema change.
   - Evidence: `test_a_blurred_close_up_reads_differently_from_a_wall_in_the_stored_decision`
+- Finding (Orion, third round): where did the stored slow speed of 150 come from?
+  - Fix: a pace already at its limit no longer "learns" from one tick that was told 1 less. On 2026-12-27 that stored 150 for a car that something was holding.
+  - Evidence: `test_a_pace_already_at_its_limit_teaches_nothing_when_a_tick_was_told_one_less`
 - Not taken: "back out when a close-up lasts and no motion can be measured". That is the blind back-out Orion declined on PR #5998.
 
 ## Question for Orion
@@ -172,7 +175,7 @@ No firmware flash. Then a first roam with someone at the remote, and its sensor 
 - Mitigation: attended first roam; the sensor rows show the distance at the stop and after it.
 - Severity: low
 - Concern: on this car the slow pace for lost eyes changes nothing today, because slow and normal are both 150.
-- Mitigation: none in this PR. The `eyes` event shows it. Orion asked on 2026-12-31 that a roam should end when eyes that were answering go silent. Not built: Juniper agreed to "slow, on the camera", so the change waits on her yes.
+- Mitigation: clear the stored slow speed with `roam forget --pace slow` at the first attended roam (needs Juniper's yes). The `eyes` event shows it. Orion asked on 2026-12-31 that a roam should end when eyes that were answering go silent. Not built: Juniper agreed to "slow, on the camera", so the change waits on her yes.
 - Severity: low
 - Concern: a look taken at a close-up can still make or join a place in the house map.
 - Mitigation: Orion can forget a place. Orion agreed on 2026-12-31 that a close-up should neither make nor join a place. Not built: it changes their map, so it waits on Juniper's yes. Of the 7 lit close-ups, 6 joined one place and 1 made its own.

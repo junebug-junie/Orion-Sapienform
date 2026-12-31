@@ -28,3 +28,10 @@ def test_the_roll_on_is_the_room_lost_after_forward_motion_ended():
 def test_a_roam_without_sensor_rows_says_so():
     out = run({"roam_id": "r0", "escapes": 0, "ended": "camera_blind", "events": [], "trace": [], "sense_trace": []})
     assert "with sensor rows 0" in out and "stops by the eyes 0" in out
+
+
+def test_a_blur_the_eyes_do_not_agree_with_is_counted_apart():
+    seg = {"roam_id": "r2", "escapes": 0, "ended": None, "trace": [],
+           "events": [[1000, "close_up", None], [3000, "close_up", None], [5000, "close_up", None], [7000, "close_up", None]],
+           "sense_trace": [[900, -1], [950, 120], [2900, -1], [2950, 12], [4900, 55], [6900, None]]}
+    assert "close-ups by what the eyes read {'far': 1, 'near': 1, 'between': 1, 'no reading': 1}" in run(seg)

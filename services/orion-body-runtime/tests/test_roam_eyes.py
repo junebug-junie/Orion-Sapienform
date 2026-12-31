@@ -198,6 +198,14 @@ def test_a_raise_made_against_a_thing_is_never_stored(rig, cm, stored):
     assert rig.rt.store.roam_floors() == stored
 
 
+def test_a_pace_already_at_its_limit_teaches_nothing_when_a_tick_was_told_one_less():
+    """The roam of 2026-12-27 07:07Z: cruise 150 under a ceiling of 150, view still, one tick told 149."""
+    paces = paces_from({"slow": 125}, 150)
+    held = Reflex(phase="cruising", hold_why=None, still_since=0.0)
+    _, d = reflex(held, Seen(now=1.2, free=OPEN, shift_px=0.0, last_left=113, last_right=149), paces)
+    assert d.learned is None and not [e for e in d.events if e[0] == "learned"]
+
+
 def test_slowing_down_and_turning_in_place_go_to_the_same_side():
     _, near_wall = tick(range_cm=60)
     _, at_wall = tick(range_cm=20)

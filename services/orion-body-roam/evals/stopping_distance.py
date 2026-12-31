@@ -45,12 +45,27 @@ def stops(seg: dict[str, Any]) -> list[dict[str, int]]:
     return out
 
 
+def close_ups(seg: dict[str, Any]) -> Counter:
+    """What the eyes read when each blurred close-up began. "far" (over 80 cm): blur and eyes disagree, so perhaps a
+    rug and not a thing at the nose. Only the start of a close-up is stored, so this counts starts and not ticks."""
+    out: Counter = Counter()
+    for ev in seg.get("events") or []:
+        if ev[1] != "close_up":
+            continue
+        got = [r[1] for r in seg.get("sense_trace") or [] if ev[0] - 500 <= r[0] <= ev[0] and r[1] is not None]
+        seen = [cm for cm in got if cm >= 0]
+        out["no reading" if not got else "far" if not seen or min(seen) > 80 else
+            "near" if min(seen) < STOP_CM else "between"] += 1
+    return out
+
+
 def report(segments: Iterable[dict[str, Any]]) -> str:
     segs = list(segments)
     rows = [(s.get("roam_id"), x) for s in segs for x in stops(s)]
     lines = [f"segments {len(segs)}, with sensor rows {sum(bool(s.get('sense_trace')) for s in segs)}, "
              f"escapes {sum(int(s.get('escapes') or 0) for s in segs)}, "
              f"ended {dict(Counter(s['ended'] for s in segs if s.get('ended')))}",
+             f"close-ups by what the eyes read {dict(sum((close_ups(s) for s in segs), Counter()))}",
              f"stops by the eyes {len(rows)}"]
     lines += [f"{roam} {x}" for roam, x in rows]
     return "\n".join(lines)

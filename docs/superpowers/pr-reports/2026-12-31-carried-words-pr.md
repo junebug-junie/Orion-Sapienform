@@ -180,8 +180,9 @@ After the fifth round, without Postgres on this host (CI runs those):
 orion/memory, carried and recent-turns schemas, appraisal, task anchor   4187 passed, 88 skipped
 Hub: carried words (last run)                                            28 passed
 governor: health and interject 18 passed; durable-runs distill graph 29 passed; distill eval scoring 2 passed
-tests/scripts with orion/memory/episode    2454 passed, 68 skipped, 15 failed: the ones I could read are session-thread hooks and
-                                           deploy catch-up, which this branch does not touch. Cause not looked for; see CI
+tests/scripts with orion/memory/episode    2454 passed, 68 skipped, 15 failed, in two files this branch does not touch: the session-thread
+                                           hooks read a variable of the unattended run and pass without it; the deploy
+                                           catch-up tests stop on a stray log file on this host
 ```
 
 ## Evals run

@@ -119,3 +119,7 @@ The car does not have PR #6098 yet either, so one deploy there brings both.
 - Severity: low
 - Concern: a clear look wrongly called a close-up is left out of the map, and its picture cannot be checked later.
 - Mitigation: `evals/stopping_distance.py` counts called close-ups against what the distance sensor read.
+
+## PR link
+
+https://github.com/junebug-junie/Orion-Sapienform/pull/6107

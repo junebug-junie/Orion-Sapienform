@@ -7,7 +7,7 @@ directory: the drawn days and the answers. The two rules below were fixed before
 * 60 random acts with a grade are needed before anything is read. An act Orion declined, or one lost to a failed or late turn, has no
   grade: each is counted apart, by family, and never toward the 60 or the 80%. CAN'T TELL is a grade. If 80% or more of the 60 have one same grade, the question tells acts apart too little: it stops
   by itself (services/orion-durable-runs/app/look_back_poll.py).
-* Every count but the pairs below starts with page version 2. The answers of 2026-12-29 were given on pages that left out what a concern's run had done
+* Every count but the pairs below starts with page version 2. The answers of 2026-12-29 and 2026-12-30 were given on pages that left out what a concern's run had done
   (orion/look_back/core.py COUNTED_FROM_PAGE). They are shown on a line of their own.
 * A family with 10 or more graded acts, 80% or more of them with one same grade, may not be used by any chooser, whatever the total says.
 * Asked again after 14 days: at least 10 pairs are needed in which the second turn did not show the first answer. A pair in which it did is

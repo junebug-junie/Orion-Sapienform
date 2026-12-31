@@ -296,13 +296,14 @@ def test_the_second_prompt_names_every_limit_and_an_answer_at_the_limits_is_save
     item = d.items[0].model_copy(update={"first": core.FirstAnswerV1(text="x", model="m", at="t")})
     prompt = core.answer_prompt(item)
     most = {k: int(re.search(rf"{k}(?: takes at most)? (\d+)", prompt).group(1)) for k in ("WHY", "CHANGED", "DIFFERENTLY")}
-    assert "RESTS ON takes only numbers of the records above, or: nothing" in prompt
+    assert "RESTS ON takes numbers of the records above, or: nothing, or: RATHER NOT SAY." in prompt
     full = {k.lower(): "x" * n for k, n in most.items()}
     for k in full:                                                # one more than the prompt says is refused
         with pytest.raises(core.LookBackError, match=f"at most {most[k.upper()]}"):
             answered(tmp_path, **{**full, k: full[k] + "x"})
     rec, saved = answered(tmp_path, **full)
     assert saved and (rec.why, rec.changed, rec.differently) == (full["why"], full["changed"], full["differently"])
+    assert answered(tmp_path, **full, rests="RATHER NOT SAY")[0].rests_on is None and answered(tmp_path, **full, rests="nothing")[0].rests_on == []
 
 
 def test_no_answer_before_the_first_one_or_without_a_day(tmp_path):

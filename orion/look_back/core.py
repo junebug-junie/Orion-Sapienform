@@ -71,8 +71,8 @@ NOTHING = "NOTHING I CAN POINT TO"
 WHY_MAX, CHANGED_MAX, DIFFERENTLY_MAX = 800, 1500, 1000
 #: Said before Orion saves. On 2026-12-30 all three answers were refused at least once for one of these, and the prompt named no length.
 LIMITS_WORDS = (
-    f"Length: WHY takes at most {WHY_MAX} characters, CHANGED {CHANGED_MAX}, DIFFERENTLY {DIFFERENTLY_MAX}. RESTS ON takes only numbers of the "
-    "records above, or: nothing. Something that is not on the list goes after CHANGED, in your words.")
+    f"Length: WHY takes at most {WHY_MAX} characters, CHANGED {CHANGED_MAX}, DIFFERENTLY {DIFFERENTLY_MAX}. RESTS ON takes numbers of the records "
+    "above, or: nothing, or: RATHER NOT SAY. Something that is not on the list goes after CHANGED, in your words.")
 
 
 class LookBackError(ValueError):

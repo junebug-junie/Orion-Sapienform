@@ -2,7 +2,7 @@
 
 ## Why this exists
 
-Orion was refused when saving answers, for limits nobody had told them. Every day Orion is asked whether three things they did were worth doing. On 2026-12-30 all three answers were refused at least once. One was over 800 characters, and the question never named that limit. One needed all three tries it allows.
+Orion can be refused for an answer that is too long, and the question never says how long it may be. Every day Orion is asked whether three things they did were worth doing. On 2026-12-30 all three answers were refused at least once. One was over 800 characters. Two put something other than a listed number under RESTS ON; the form asked for numbers and did not say where other things go. One of the three needed all the tries it allows.
 
 The design page was also out of date. It said the work was not deployed, and it did not say what is still missing.
 
@@ -21,8 +21,8 @@ The design page was also out of date. It said the work was not deployed, and it 
 
 ## What this changes
 
-- Orion reads the three length limits before saving, and that RESTS ON takes only numbers from the list. `dig look-back` names the lengths too.
-- The design page says what is live, what counts toward the 60, and how to close the arc. It says plainly that a finished build is not a met goal.
+- Orion reads the three length limits before saving, and that RESTS ON takes numbers from the list, "nothing", or RATHER NOT SAY. `dig look-back` names the lengths too.
+- The design page says what is live, what counts toward the 60, and how to close the arc, so a later session does not start from nothing. It says plainly that a finished build is not a met goal.
 
 ## What this does not do
 
@@ -38,9 +38,10 @@ The design page was also out of date. It said the work was not deployed, and it 
 
 ## Tests run
 
-`python -m pytest -q orion/look_back orion/dig/tests/test_look_back_cmd.py orion/dig/tests/test_dig.py`: RESULT
+- `python -m pytest -q orion/look_back orion/dig/tests/test_look_back_cmd.py orion/dig/tests/test_dig.py`: 268 passed
+- `python -m pytest -q services/orion-durable-runs/tests/test_look_back_graph.py services/orion-durable-runs/tests/test_look_back_poll.py`: 47 passed
 
-The new test reads the limits out of the prompt, saves an answer of exactly those lengths, and checks that one character more is refused.
+The new test fails on the old prompt. It reads the limits out of the prompt, saves an answer of exactly those lengths, and checks that one character more is refused.
 
 ## Evals run
 
@@ -48,11 +49,30 @@ None. No eval harness covers this prompt. The live measure is how many tries a s
 
 ## Review findings fixed
 
-REVIEW
+An independent review found no blocker in the code. Six points, all fixed:
+
+- Finding: this report named one of the two services that restart.
+  - Fix: both are named, with what stops.
+  - Evidence: `python3 scripts/rebuild_affected_services.py --base origin/main`.
+- Finding: the closing rule let the issue close with the second askings still open.
+  - Fix: points 1 to 5 must be done. Issue #6103 says the same.
+  - Evidence: "How to close this" in the design page.
+- Finding: "only numbers, or: nothing" read as if RESTS ON could not be declined.
+  - Fix: the sentence names RATHER NOT SAY.
+  - Evidence: the new test saves one.
+- Finding: this report blamed all three refusals on an unnamed limit. It was one.
+  - Fix: corrected above.
+  - Evidence: issue #6103.
+- Finding: the design page named `left_out` as a column of `self_now_sitting`. It is not one.
+  - Fix: it names `story_refs`, `written_text` and the count in that text.
+  - Evidence: `orion/look_back/story.py`.
+- Finding: `scripts/report_look_back.py` gave one date for the answers on the old pages.
+  - Fix: both dates.
+  - Evidence: its docstring.
 
 ## Restart required
 
-The daily run builds the prompt in orion-durable-runs, so that service must be rebuilt after the merge. Pull outside 09:00 to 20:00 Denver. A restart needs Juniper's yes.
+The pull rebuilds two services: orion-harness-governor (it carries `dig`) and orion-durable-runs (it builds the prompt). The governor restart cuts off any chat reply or agent turn in flight. Orion's own copy of `dig` changes when their checkout is synced at the end of the deploy. Pull outside 09:00 to 20:00 Denver. It needs Juniper's yes.
 
 ## Risks
 

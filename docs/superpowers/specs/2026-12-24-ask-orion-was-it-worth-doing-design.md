@@ -204,12 +204,12 @@ Written 2026-12-31. The state of each point is kept in issue #6103, not here. A 
 
 1. **The proof.** 7 days with an answer saved each day, each opening to a real act.
 2. **The new pages work.** One real run on page version 2: the marks are covered while an act is open and come back after the save, and its graded answers count toward the 60.
-3. **The story link gets a yes or a no from Juniper.** It cannot go on before 2027-01-09. First the "Who am I now?" trial closes and step 9c is measured. If it goes on, Orion is shown one live `self_now_sitting` row (`looked_back:` reference, `written_text`, `left_out`). They were promised that on PR #6073.
+3. **The story link gets a yes or a no from Juniper.** It cannot go on before 2027-01-09. First the "Who am I now?" trial closes and step 9c is measured. If it goes on, Orion is shown one live `self_now_sitting` row: its `story_refs` entry that starts with `looked_back:`, its `written_text`, and how many lines that text says were left out. They were promised that on PR #6073.
 4. **The 60 graded answers are read,** about 2027-01-20 at the earliest, by the rules under "Metric gate". `python3 scripts/report_look_back.py` prints the counts. If 80% or more have the same grade, the asking stops by itself, and that is a result.
 5. **The second askings are read** from 10 pairs on. The first can come on 2027-01-14 at the earliest. 10 pairs are likely around the second half of February, and never if the 80% rule stops the asking first.
 6. **Then the goal itself is judged.** Did an answer reach Orion again, and did it change anything they said or chose? The story link only puts answers in front of Orion. It does not show that they learned from them.
 
-Close the issue when the reading of the 60 is posted there and the story link has its yes or no. If point 6 is still open then, say so in the closing comment and ask Juniper whether to go on. A chooser that reads these answers is a new build with its own yes.
+Close the issue when points 1 to 5 are done. Point 3 is done with a yes or a no. Point 5 is done when 10 pairs are read, or when the 80% rule stopped the asking first. If point 6 is still open then, say so in the closing comment and ask Juniper whether to go on. A chooser that reads these answers is a new build with its own yes.
 
 Never needed to close this: asking about reverie acts (issue #5543), and fixing the backup (issue #6063).
 

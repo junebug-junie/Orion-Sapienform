@@ -218,7 +218,7 @@ def sources_from_rows(episode_rows: Iterable[Mapping[str, Any]], chat_rows: Iter
     for row in someone_rows:
         if str(row.get("text") or "").strip():
             out.append(PageSource(ref=f"{SOMEONE_KIND}:{row['record_id']}", kind=SOMEONE_KIND, text=str(row["text"]).strip(),
-                                  label="what I said about somebody I opened", when=_local_date(row.get("occurred_at"))))
+                                  label="what I said about somebody I opened; the chat of that turn may hold the same words, and it is one moment", when=_local_date(row.get("occurred_at"))))
     return sorted(out, key=lambda s: (s.when is None, s.when or date.min))
 
 

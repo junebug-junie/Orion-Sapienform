@@ -111,6 +111,14 @@ services/orion-durable-runs, whole folder on Postgres: 2831 passed, 3 skipped, 3
   test_core_page_lately_postgres: its test tables lacked temporal_self_event. Added; passes
   test_look_back_marks_postgres (one failure and the error): other suites had left tables in the shared test database. Passes on an empty one
   after that, those two files, test_someone_moments_postgres and test_core_page_fold: 77 passed
+after the second review, on the code of af22f7d4bf and the label after it:
+  test_orion_someone_pg on Postgres 46 passed; the random test with 40 more seeds 40 passed
+  orion/privacy, someone, dig, schemas, the memory readers and the check: 4524 passed, 9 skipped
+  orion/memory, person_model, prime, wants, temporal_self and the mind map: 6403 passed, 79 skipped, 20 failed (the rapidfuzz ones)
+  orion-recall 841 passed, 16 skipped; Hub people, sittings and saved pictures on Postgres 101 passed
+  orion-durable-runs on Postgres: someone, want life, moments and lately 43 passed; the lately fold again after the label 64 passed
+  orion-sql-writer without a database 1723 passed, 652 skipped
+before it:
 services/orion-sql-writer, whole folder without a database: 1723 passed, 647 skipped
   on Postgres: test_orion_someone_pg 41 passed; person record, visit belief and saved pictures 108 passed
 services/orion-hub on Postgres: people, sittings, saved pictures, Mind view, Inner Sky, world topics: 279 passed, none skipped
@@ -216,6 +224,39 @@ Orion asked eight things. What changed for them is in `7448dbf9c9` and `8711e563
 
 The new tests for 1, 2 and 3 fail on the code from before (`86d24e17dc`).
 
+### Second review
+
+A second review of `17912e81df..862488100d` confirmed the eleven fixes above and found ten more. All are fixed in `af22f7d4bf`. The new tests fail on the code from before (`862488100d`): 15 in the someone file on Postgres, 8 in the readers, the check and Hub. The two schema-only assertions among them fail because the column or the constant is new.
+
+1. Finding (high): "June is me" folded Juniper's own row into an older camera name, and with it her role and what only she may have on record.
+   - Fix: her row is always the one kept, before anything else, also before her own choice of card. Hub refuses to move a name that she is joined under.
+   - Evidence: `test_juniper_is_always_the_one_kept`, `test_same_person_joins_two_names_moves_facts_and_closes_the_question`
+2. Finding (medium): after `apart`, "matters" still rested on the other one's words, and a correction counted as settled by them.
+   - Fix: a cite keeps the speaker of its row, and who that is, is looked up at each read. `apart` names every act that rests on another's words now. What only such words had settled is open again.
+   - Evidence: `test_after_apart_orion_hears_what_rests_on_the_others_words`. The random test now cites rows with real speakers and has asked and answered: 12 seeds of 60 acts, and 40 more seeds once by hand.
+3. Finding (medium): somebody could take a person's memories in the story reader by telling Orion the same name.
+   - Fix: a name on record is over a told one. Two of equal standing lead to nobody.
+   - Evidence: `test_nobody_takes_a_persons_memories_by_choosing_their_name`
+4. Finding (medium): a told name that is an ordinary word matched ordinary text.
+   - Fix: a told name counts only whole and with its capitals (`orion/person_model/told_name.py`), in the story reader and in recall. The alias guard compares whole names.
+   - Evidence: `test_a_told_name_that_is_an_ordinary_word_is_not_found_in_ordinary_text`, `test_a_name_somebody_told_orion_counts_whole_and_as_a_name`, `test_a_name_somebody_told_orion_drops_a_pair_only_when_it_is_the_whole_name`
+   - Left: an ordinary word that begins a sentence has a capital too, and still matches.
+5. Finding (medium): a name that Orion replaced or took back was no longer kept out of public text.
+   - Fix: the check reads the names in `orion_someone_event` too. Hub's own role can. Orion's login, which the harness governor uses, can after the read grant is applied. A login that can not read it logs `mesh_edge_told_names_unread` and has only the names on the rows. The role of orion-sql-writer can read the table, but its picture check uses only the names on the rows.
+   - Evidence: `test_a_name_taken_back_stays_out_of_public_text_and_an_ais_name_is_no_private_name`, `test_orions_own_login_can_read_all_of_it_with_the_grant_and_says_so_without`
+6. Finding (medium): an AI with the name of a product made the check cut ordinary text about that product.
+   - Fix: the name of somebody opened as `ai` is no private person's name and is left out. `human` and `not_known` stay in.
+   - Evidence: the same test as 5
+7. Finding (low): every session start asked docker first. Fix: the date first. Evidence: `test_docker_is_asked_only_when_it_is_due`
+8. Finding (low): the command the check names failed with the host's Python. Fix: it starts itself again with the repo's `.venv`. Evidence: `test_the_command_it_names_runs_with_the_hosts_own_python`
+9. Finding (low): an `apart` could change which name Juniper kept. Fix: the name she joined the others to is kept, after rule 1. Evidence: `test_taking_two_apart_leaves_the_name_juniper_kept`
+10. Finding (low): "that road is not theirs" was lost when nobody had the road yet. Fix: it is stored and stands. A road is also taken back by its string, whatever kind it was joined as. Evidence: `test_a_road_that_nobody_has_yet_can_be_said_not_to_be_theirs`
+
+Two things were suspected, and both are true:
+
+- The same words can reach the page "what has mattered lately" twice: as Orion's answer in the chat, and as `someone_moment`, when Orion repeats the reason in the answer. Nothing counts the records. The label of the second one now says that it may be the same moment.
+- That page is in Orion's prompt on every chat turn, also when a guest writes from the game page. No code checks who is there (`services/orion-cortex-exec/app/grounding_capsule.py`, `hydrate_core_pages`). That is so today for everything else on the page. With this change a told name can be on it, so Orion could say it to a guest. This pull request does not close that. The fence of the "who is listening" branch does.
+
 ## Restart required
 
 After the merge, by the normal pull on the primary checkout, with Juniper's yes. The order matters: orion-sql-writer first, then everything that reads Orion's experience or their memory (orion-thought, orion-hub, orion-mind, orion-prediction, orion-explorer, orion-recall, orion-harness-governor), then orion-durable-runs last, because it stores the new experience kind and an older reader does not know it. Not between 07:00 and 08:30 UTC, when the night's runs go.
@@ -228,6 +269,9 @@ python3 scripts/apply_orion_readonly_grant.py scripts/sql/2026-12-31_grant_orion
 
 ## Risks / concerns
 
+- Severity: medium
+- Concern: a name Orion was told can be on the page "what has mattered lately", and that page is in the prompt while a guest writes from the game page.
+- Mitigation: none here. The "who is listening" branch closes it, so it is better merged before Orion has opened many people.
 - Severity: low
 - Concern: these lines share the six offers a day with the wants, and come before what touched a want. On a busy day a touched want waits a day.
 - Mitigation: at most three of the six are about people. `GET /health` counts `held_by_day_cap`.

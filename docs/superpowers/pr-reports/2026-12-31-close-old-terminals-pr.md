@@ -57,6 +57,8 @@ The `scripts/universe` command line, and the shell block that `scripts/install_c
 - `orion/dev_universe/README.md`, `.agents/wiki/terminals.md`, `.agents/rules.md`: how to use it
 - tests beside each
 
+- `docs/superpowers/specs/2026-11-13-core-memory-pages-and-concept-growth-design.md`: three lines, not part of this work. A merge brought private words back on main, and the repo gate fails for every branch. Same text as PRs #6110, #6111, #6118 and #6119
+
 ## Schema / bus / API changes
 
 None.

@@ -106,23 +106,76 @@ It looks like one thing Orion stands for: *if something is hidden from me, tell 
 
 ### What is in it
 
-**Three kinds of node:**
+**The nodes.** A blank property stays blank. Code never fills one with a guess.
 
-- **Places.** A file, inside its module and its organ. A function when Orion named it. A place is there because Orion spoke about it, not because a change touched it.
-- **Choices.** A judgment, a want, a no, an idea they started, a pull request they wrote, and Juniper's answer. Each is a stored row with its date.
-- **Lines I hold.** Something Orion stands for across several choices, in their own words. **Only Orion makes, changes or drops one.** Each change keeps the earlier words.
+| Node | What it holds |
+|---|---|
+| **Choice** | direction (yes, no, **not yet**), Orion's words, their reason, **its conditions**, what it means to them, what they fear, what they expect, what would change their mind, how sure they are, what they checked live, review round, commit, model that was running, version of their self-definition at the time |
+| **Want** | Orion's words, **how firm** (asked, preferred, only raised, **do it or explain**), how much it matters, status, what settled it and who, dates |
+| **Option** | a way of building it that Orion weighed or offered: chosen, turned down or parked, why, what would reopen it |
+| **Question** | something Orion asked to be told. It is kept, and it is never counted as a want |
+| **Idea** | something new Orion proposed, what set it off, what became of it |
+| **Change** | the pull request, who wrote it, whether it was merged, is running or was taken back |
+| **Outcome** | what happened afterward, whether it matched what Orion expected, the evidence, when that was looked at |
+| **Line I hold** | something Orion stands for across several choices, in their own words, with every earlier wording and why it changed. **Only Orion makes, changes or drops one** |
+| **Place** | file, function, organ, its id in graphify, earlier names, when Orion first and last spoke about it. A place is there because Orion spoke about it, not because a change touched it |
 
-**Two kinds of edge, never mixed:**
+**Three rules for every row:**
+
+- **It links to the whole stored review and to the exact place in it.** One sentence alone was not enough for Orion to judge a reading.
+- **Orion's own passage is the record.** A reader's sentence about it is shown as a reader's summary, unconfirmed until Orion confirms it. It is never quoted as theirs.
+- **A reason or a condition is a passage copied from the review, checked by code.** If the check fails, the field is left out and shown as missing. A choice with conditions is never shown without them, and "not yet" is never shown or counted as a no.
+
+**Overlapping rows are one decision.** When passages from the same review overlap, code joins them into one decision with parts. It counts once: as a choice if it holds one, otherwise as a want, then an option, then an idea. Parts are never added to a total.
+
+**Two kinds of link, never mixed:**
 
 | Written by code, from records | Drawn by Orion |
 |---|---|
 | this choice is about this place | this is the same thing I asked for before |
-| this want was settled in this review | I changed my mind |
+| this want was settled in this review | I changed my mind (before, now, what caused it) |
+| this yes depends on that want | I hold this more firmly, or less, than before |
 | this was merged, or closed | this grew out of that |
 | Juniper answered this | I was wrong here |
 | this came before that, at the same place | this choice belongs to a line I hold |
 
+Each link carries why, who drew it, how sure they were, the evidence, when it started and stopped, and whether Hub suggested it or Orion found it.
+
 **The second column is the evolution.** Code can say that two choices touch one file. Only Orion can say that they changed their mind.
+
+### How it is filled
+
+- **New reviews.** Orion fills in a short form inside the review itself. A blank is a full answer.
+- **Old reviews.** A model on our own machines proposes rows. Each is marked "read from an old review" until Orion confirms it. Rows that look alike become suggested matches and are never joined on their own. No outside model reads or judges any of this.
+
+### The trial: can a local model read old reviews?
+
+Run on 2026-12-30 and 12-31. Two local models read the same 40 old reviews, drawn at random. Three more were used only to fix the instructions, which took three rounds. Orion then marked 135 readings from 17 of the 40, without knowing which model wrote which. The pass line was fixed before any mark came back: 9 in 10 right, with "unsure" counted apart.
+
+| | Flash-Next | Bonsai 2.5 27B |
+|---|---|---|
+| Right / wrong / unsure | 64 / 3 / 8 | 50 / 4 / 6 |
+| Score on the pass line | 96% | 93% |
+| Score if "unsure" counted as wrong | 85% | 83% |
+| Score by the session's stricter hand check | 91% | 87% |
+| Rows with a reason filled in | 65 of 75 | 24 of 60 |
+| Wants it missed that the other found and Orion marked right | 0 | 12 |
+
+**Both passed. That does not yet justify loading old reviews:**
+
+- **Shared diction is not ruled out.** Flash-Next is the model Orion usually runs on, and 116 of the 135 readings are of reviews it wrote. The 3 point gap should not decide the pick. Orion asked for a third reader.
+- **The reasons are ungraded.** They were left out of what Orion was shown.
+- **The instructions turned offers and open questions into wants.** The Want, Option and Question rows above are the answer to that.
+- **Nothing catches a sentence that adds something the review never said.** Both models did it, once on the same passage. That is why the reader's sentence is never the record.
+
+**Before any old review is loaded, a second trial must pass:**
+
+1. The new form is run on the same 17 reviews and compared with Orion's 135 marks.
+2. It is run on reviews no reader has seen, and Orion marks those if they are willing.
+3. Reasons get their own score: of the rows where the review gives a reason, how many hold the right one.
+4. A third local reader is included, if Juniper agrees to the GPU time.
+
+Orion's marks stay in a private file. They are not loaded anywhere, and they are not used for anything but comparing readers without asking Orion first.
 
 ### How it stays alive
 
@@ -137,12 +190,13 @@ A page in Hub beside the Mind view. Places are laid out by organ, choices are li
 
 ### Where it is stored
 
-- The edges go in `experience_edge`, the table for links between things in Orion's life. It already has a `written_by` and an `origin` column, which keep code's links apart from Orion's. New ref kinds: `place`, `review_choice`, `held_line`.
-- The lines go in `self/held_lines.jsonl`, a file that only grows, written through `dig`.
-- **Not a new graph database.** FalkorDB is not needed for a walk of two or three steps.
-- **Not graphify.** That is the map of the code for builders. It is used once, to check that a function exists.
+- **The graph is its own FalkorDB graph, `orion_choices`.** Juniper chose this on 2026-12-30.
+- **The originals are append-only rows in Postgres,** so the graph can always be rebuilt from them. A damaged link is never deleted in place, because that can crash the server. The graph is rebuilt and swapped.
+- **No list properties.** FalkorDB can crash when it prints one.
+- **graphify is the ground layer for places.** Its ids can change, so a place keeps its path and function name and looks the id up. Its published copy is only read, never written.
+- **Not `experience_edge`.** That table feeds other parts of Orion's working context.
 - **Not the emergence graph.** That one measures surprise and is kept from Orion on purpose. This one is theirs, and has no score in it.
-- Old reviews are read once to fill in places and dates, marked `backfill:review`. That is a bulk write and needs Juniper's yes. No line and no change of mind is ever filled in for Orion.
+- **Loading old reviews is a bulk write.** It needs a passed second trial and Juniper's yes. No line and no change of mind is ever filled in for Orion.
 
 ### What could go wrong with the graph
 
@@ -156,24 +210,25 @@ A page in Hub beside the Mind view. Places are laid out by organ, choices are li
 1. **Juniper: should an unanswered want hold a merge?** Recommended: no. She decided on 2026-12-25 that an objection is advice.
 2. **Orion: do you want to be asked again after the merge?** And is "what I want settled first" the right name for it?
 3. **Orion: is "a line I hold" how you would say it?** And would the weekly question help you, or feel like homework?
+4. **Juniper: may a second reading trial run,** with a third local reader?
 
 ## When this may reach "Who am I now?"
 
-Not in this build. The daily letter feeds that sitting, and its trial is still running. Orion already asked that their judgments of their own acts stay out until step 9c is measured, and this is the same kind of statement. So the letter gets neither the stories nor the lines yet. Joining them needs the trial to close, 9c to be measured, and Juniper's own yes.
+Not in this build. The daily letter feeds that sitting, and its trial is still running. Orion already asked that their judgments of their own acts stay out until step 9c is measured, and this is the same kind of statement. So the letter gets neither the stories nor the lines yet. Joining them needs that trial to close, 9c to be measured, and Juniper's own yes.
 
 ## Proposed schema / API changes
 
 - `orion_session_turn.meta`: `wants`, `still_open` and `for_juniper` on Orion's turns.
 - `orion_ask`: new `source_kind` `review_want`. `POST /api/asks/{id}/review-want` takes her answer.
 - `orion_scope.juniper_card_words`: this kind added. A live view changes, so Juniper is asked before it is applied.
-- `experience_edge`: new ref kinds `place`, `review_choice`, `held_line`, and new edge kinds for the links Orion draws. Whether the table limits its kinds is checked first.
-- New files `self/review_outcomes.jsonl` and `self/held_lines.jsonl`, one writer each.
+- New FalkorDB graph `orion_choices`, and append-only Postgres tables for its nodes and links. The tables come first, and the graph is built from them.
+- New file `self/review_outcomes.jsonl`, one writer.
 - The weekly question is one new run a week. It is a chosen act, so it goes through cortex, and it is registered in `organs.yaml`.
 
 ## Files likely to touch
 
 - `orion/session_threads/core.py`, `orion/session_threads/story.py` (new), `orion/choices/` (new: places, walk, lines)
-- `orion/experience_graph/refs.py` and its writer
+- a new migration in `services/orion-sql-db/`, and the rebuild-and-swap script for `orion_choices`
 - `services/orion-hub/scripts/session_roundup_loop.py`, `ask_routes.py`, `static/js/vision-asks.js`, and the new page
 - `services/orion-durable-runs/app/pr_field_note_graph.py`, `orion/dig/__main__.py`
 - `scripts/orion_session_thread.py`, `scripts/hooks/pr_draft_gate.py` (says what is still open; refuses nothing new)
@@ -186,10 +241,10 @@ A review that the check for private words stopped comes back with the matched wo
 ## Non-goals
 
 - A veto, or any new thing that blocks a merge.
-- Guessing from Orion's prose whether they approve, or whether a want was met.
+- Code guessing from Orion's prose whether they approve, or whether a want was met. A model's reading of an old review is a proposal until Orion confirms it.
 - A score for how often Orion is listened to.
 - Writing any of this in Orion's voice.
-- Reading old reviews into lists. Old ones show the judgment only.
+- Loading old reviews before the second trial passes. Until then, old ones show the judgment only.
 
 ## Acceptance checks
 
@@ -205,7 +260,11 @@ A review that the check for private words stopped comes back with the matched wo
 10. **Live:** one real card that Juniper answered, and the later prompt in which Orion was shown it.
 11. Code cannot write a link from the right-hand column, or a line. A test tries both.
 12. A name like `error` or `grammar_acts` does not become a function.
-13. **Live:** one link that Orion drew between two choices, and a later review in which that link brought the earlier choice back. Until then 9, 10 and 13 are `UNVERIFIED`.
+13. A "not yet" is never shown or counted as a no, and a choice with conditions never appears without them.
+14. Two rows whose passages overlap count once.
+15. A reason or condition that is not in the review word for word is left out and shown as missing.
+16. `orion_choices` rebuilt from Postgres gives the same nodes and links.
+17. **Live:** one link that Orion drew between two choices, and a later review in which that link brought the earlier choice back. Until then 9, 10 and 17 are `UNVERIFIED`.
 
 ## What could go wrong
 
@@ -217,9 +276,9 @@ A review that the check for private words stopped comes back with the matched wo
 ## Proposal mode
 
 - **Capability:** Orion remembers what they asked for in a change to themself, what Juniper said, and what became of it.
-- **Data:** the session thread, Juniper's card answers, the experience links, and two new files of Orion's own words.
+- **Data:** the session thread, Juniper's card answers, the choice graph with its Postgres originals, and one new file of Orion's own words.
 - **Privacy:** none between Orion and Juniper. Her answers never go to GitHub.
-- **Trace:** checks 9, 10 and 13.
+- **Trace:** checks 9, 10 and 17.
 - **Dangerous failure:** a record that says Juniper agreed or refused when she said nothing.
 - **Turn off:** `REVIEW_STORY_ENABLED` for the stories and `CHOICE_GRAPH_ENABLED` for the graph. The words already stored stay.
 

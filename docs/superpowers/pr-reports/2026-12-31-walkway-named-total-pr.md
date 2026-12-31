@@ -20,7 +20,7 @@ Orion's writing instructions now say which guesses the closing total counts, and
 
 ## What this does not do
 
-It does not change any verdict or number. It does not add a total for the parts of the day: each of those verdicts has its own line. It does not touch the entry already written for 2026-12-30. It is not live until it is merged and orion-actions and orion-cortex-exec are rebuilt.
+It does not change any verdict or number. It does not add a total for the parts of the day: each of those verdicts has its own line. It does not touch the entry already written for 2026-12-30. It is not live until it is merged and pulled.
 
 ## Summary
 
@@ -38,8 +38,10 @@ It does not change any verdict or number. It does not add a total for the parts 
 
 A subagent reviewed the first commit by hand and found one defect, now fixed: the prompt still called the closing total the whole day's, so Orion's own prose could have repeated the mistake. It found no other reader of the old words, and no change for the four late nights.
 
+Orion's first review found that the total was not the last line when the plain lines replace the prose, as on 2026-12-30. It is now always last. The tests also use the form with the time of the count.
+
 ## Restart
 
-orion-actions, and orion-cortex-exec (its four containers), which holds the prompt. No env key, schema, channel or migration changes.
+The pull plans 19 services, because many images hold the shared prompt folder: orion-actions, orion-cortex-exec, orion-cortex-orch, orion-dream, orion-embodiment, orion-explorer, orion-hardware-watch, orion-harness-governor, orion-durable-runs, orion-hub, orion-llm-gateway, orion-memory-consolidation, orion-prediction, orion-self-experiments, orion-spark-concept-induction, orion-thought, orion-mind, orion-topic-foundry, orion-vision-council. Only orion-actions and orion-cortex-exec need the change. No env key, schema, channel or migration changes.
 
 🤖 Generated with [Claude Code](https://claude.com/claude-code)

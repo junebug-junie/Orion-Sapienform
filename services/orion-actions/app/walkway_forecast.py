@@ -556,7 +556,7 @@ def build_grade_seed(
         counted = f", as counted on {as_of.astimezone(tz):%Y-%m-%d at %H:%M}" if as_of else ""
         # These totals never count the parts of the day, whose verdicts have their own lines. "In all" beside them made
         # the night of 2026-12-30 read as 2 disconfirmed when two evening guesses had come true.
-        whose = "The ones I know by name" if head_lines else "In all"
+        whose = "The ones I know by name" if bands or bands_unread else "In all"
         totals_line = f"{whose}{counted}: " + ", ".join(
             [f"{n} {w}" for w, n in totals.items()] + ([f"{len(pending)} not scored yet"] if pending else [])) + "."
         head_lines.append(totals_line)
@@ -759,7 +759,7 @@ def guard_walkway_draft(draft: Any, trigger: JournalTriggerV1) -> tuple[Any, lis
     """Phrase, never invent. For walkway kinds: if the composed title/body states a number the
     seed does not hold, the body becomes the seed's template ``lines`` (and an offending title the
     trigger summary). A grade also opens with the seed's ``say_first`` (written late, a correction) under the seed's ``title``, and ends with its
-    ``say_last`` (the totals and when they were counted), so neither depends on the model repeating them.
+    ``say_last`` (the totals and when they were counted), always last, so neither depends on the model repeating them.
     Returns (draft, unsupported numbers found)."""
     if trigger.trigger_kind not in WALKWAY_GUARDED_KINDS or not trigger.prompt_seed:
         return draft, []
@@ -787,6 +787,8 @@ def guard_walkway_draft(draft: Any, trigger: JournalTriggerV1) -> tuple[Any, lis
                        ",".join(sorted(update)) or "none", ",".join((body_bad + title_bad)[:10]))
     body = update.get("body", str(draft.body or ""))
     first, last = (str(seed.get(k) or "") for k in ("say_first", "say_last"))
+    if last:  # the seed's lines hold the totals before the names, so the plain fallback had them in the middle
+        body = "\n\n".join(p for p in body.split("\n\n") if p.strip() != last)
     whole = "\n\n".join([*([first] if first and first not in body else []), body,
                          *([last] if last and last not in body else [])])
     if body.strip() and whole != body:  # an empty draft stays empty: main.py refuses it as a failed compose

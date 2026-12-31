@@ -13,6 +13,7 @@ import pytest
 
 import app.walkway_bands as wb
 import app.walkway_forecast as wf
+from orion.journaler.schemas import JournalEntryDraftV1
 from orion.prediction import street_bands as sb
 from orion.vision.walkway_rollup import bare_living_counts, unsupported_numbers
 
@@ -136,7 +137,17 @@ def test_the_total_says_in_all_only_when_it_counts_the_whole_night(bands, unread
     seed = wf.build_grade_seed(named, [], day=TODAY, tz=TZ, bands=part, bands_unread=unread)
     assert seed["say_last"] == opening + "2 disconfirmed."
     assert seed["say_last"] in seed["lines"]
-    assert unsupported_numbers(seed["say_last"], seed) == [] and wf.wrong_verdict_counts(seed["say_last"], seed) == []
+    # As it ships: with the time of the count, and last in the entry, whether the prose passed or the plain lines replaced it.
+    counted = datetime(2026, 12, 31, 5, 31, tzinfo=timezone.utc)
+    seed = wf.build_grade_seed(named, [], day=TODAY, tz=TZ, bands=part, bands_unread=unread, as_of=counted)
+    last = opening[:-2] + ", as counted on 2026-12-30 at 22:31: 2 disconfirmed."
+    assert seed["say_last"] == last
+    assert unsupported_numbers(last, seed) == [] and wf.wrong_verdict_counts(last, seed) == []
+    trigger = wf.build_walkway_trigger("walkway_grade", seed, stream_id="walkway")
+    for prose, refused in (("A quiet night.", False), (f"A quiet night.\n\n{last}\n\nThat is it.", False), ("I saw 977 dogs.", True)):
+        draft, bad = wf.guard_walkway_draft(JournalEntryDraftV1(mode="digest", title="Grade", body=prose), trigger)
+        assert bool(bad) is refused
+        assert draft.body.endswith("\n\n" + last) and draft.body.count(last) == 1
 
 
 def _collect(monkeypatch, tables, **kw):

@@ -238,7 +238,7 @@ def _database(monkeypatch, rows):
                 raise self.rows
 
         def fetchall(self):
-            return [{"text": t} for t in self.rows]
+            return [{"text": t, "hers": True} for t in self.rows]
 
     conn = types.SimpleNamespace(set_session=lambda **kw: None, cursor=lambda **kw: Cur(), close=lambda: None)
     extras = types.SimpleNamespace(RealDictCursor=object)
@@ -281,3 +281,18 @@ def test_hub_may_read_the_topics_it_must_check():
     root = pre_push.Path(__file__).resolve().parents[3]
     registry = yaml.safe_load((root / "config/integration/postgres_table_writers.yaml").read_text())
     assert "public.attention_salience_trace" in registry["services"]["orion-hub"]["reads"]
+
+
+def test_somebody_elses_messages_are_guarded_too_under_their_own_label():
+    theirs = "my neighbour keeps nine bees in a tall green tower"
+    guard = MeshEdgeGuard(chat=chat_guard([MESSAGE], [], [theirs]))
+    [hit] = guard.public_hits(f"Note: {theirs}.")
+    assert hit.source == "chat_someone" and mesh_edge.chat_sources([hit]) == "a chat message that is not Juniper's"
+    assert {h.source for h in guard.public_hits(MESSAGE)} == {"chat_message"}
+
+
+def test_the_loader_reads_whose_message_each_row_is(monkeypatch):
+    monkeypatch.setattr(mesh_edge, "chat_guard", lambda *a: a)
+    replies = {mesh_edge.CHAT_MESSAGES_SQL: [{"text": "hers", "hers": True}, {"text": "theirs", "hers": False}]}
+    cur = types.SimpleNamespace(execute=lambda sql: setattr(cur, "rows", replies.get(sql, [])), fetchall=lambda: cur.rows)
+    assert mesh_edge._load_chat(cur) == (["hers"], [], ["theirs"])

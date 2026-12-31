@@ -317,7 +317,7 @@ JOIN LATERAL (
     LIMIT 1
 ) r ON true
 WHERE m.stakes = 'high' AND m.confirmation_state = 'pending_confirmation' AND m.status = 'active'
-  AND m.confirmation_loop_id IS NULL AND m.voice <> 'orion_thought'
+  AND m.confirmation_loop_id IS NULL AND m.voice NOT IN ('orion_thought', 'someone_said')
 """
 
 
@@ -362,8 +362,9 @@ async def open_cards(
             FROM episode_memory
             WHERE stakes = 'high' AND confirmation_state = 'pending_confirmation' AND status = 'active'
               AND confirmation_loop_id IS NULL AND NOT (memory_id = ANY($2::uuid[]))
-              -- Backstop (issue #3840): Orion's own thought is never asked, whatever its state.
-              AND voice <> 'orion_thought'
+              -- Backstop (issue #3840): Orion's own thought is never asked, whatever its state. Nor are
+              -- somebody else's words: she cannot confirm what she did not say.
+              AND voice NOT IN ('orion_thought', 'someone_said')
             ORDER BY created_at, memory_id
             LIMIT $1
             """,

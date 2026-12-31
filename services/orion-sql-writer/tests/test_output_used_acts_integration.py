@@ -63,7 +63,8 @@ CREATE TABLE experience_use (
     shown_id TEXT NOT NULL, cited_at TIMESTAMPTZ NOT NULL DEFAULT now());
 CREATE TABLE chat_history_log (
     id VARCHAR PRIMARY KEY, correlation_id VARCHAR, source VARCHAR, prompt TEXT, response TEXT,
-    client_meta JSONB, created_at TIMESTAMP WITHOUT TIME ZONE DEFAULT now());
+    client_meta JSONB, created_at TIMESTAMP WITHOUT TIME ZONE DEFAULT now(),
+    speaker TEXT, speaker_basis TEXT, door TEXT);
 """
 
 

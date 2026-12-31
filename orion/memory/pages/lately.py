@@ -12,11 +12,12 @@ Sources, both read-only:
    reaches the fold: only ``status = 'active'``, never rejected or expired, and no active correction
    points at it. On top of that a row with ``invalid_at`` set
    is dropped (issue #3463 comment; the spec's read-filter table).
-2. Hub chat the episode distiller has not distilled yet: turns where Juniper spoke, inside an episode
+2. Hub chat the episode distiller has not distilled yet: turns where someone spoke, inside an episode
    (``memory_episode_shadow``) that has no ``episode_distill_run`` row, from the same window, command
    turns left out. That is mostly today's talk, before the overnight distill catches up. A closed
    episode the distiller never ran on also reads as "not yet distilled" until it leaves the window.
-   Her words are kept verbatim (the spec's flattening guard rests on quotes).
+   Her words are kept verbatim (the spec's flattening guard rests on quotes). A turn that is not hers says
+   that somebody else said it, and none of it may be quoted as hers.
 
 There is no ``matters`` grade yet (#3590). Until it exists, the rows the prompt keeps when there are
 too many are picked by ``select_episodes``: every ``follow_up``, every ``about_juniper`` row, every
@@ -34,11 +35,13 @@ from typing import Any, Iterable, Mapping, Sequence
 from zoneinfo import ZoneInfo
 
 from orion.memory import lived_memory
+from orion.memory.episode.validate import SOMEONE_VOICE
 from orion.memory.pages import fold as _fold
 from orion.memory.pages.fold import (
     CHAT_KIND, CORRECTION_RE, EPISODE_MEMORY_KIND, MAX_WIKI_LINKS, CurrentPage, FoldSpec, PageCheck, PageSource,
     _as_date, check_page, juniper_words, length_rule, render_text, source_lines, wiki_link_rule,
 )
+from orion.schemas.said import SPEAKER_ORION, words_are_junipers
 
 PAGE_LATELY = "page:lately"
 # The felt-state lane key cortex-exec hydrates (orion/substrate/felt_state_reader.py).
@@ -72,10 +75,11 @@ WHERE e.invalid_at IS NULL
        OR (l.purpose = 'follow_up' AND l.occurred_at > now() - interval '{FOLLOW_UP_DAYS} days'))
 ORDER BY l.occurred_at, l.record_id
 """
-# Hub chat where Juniper spoke (not a command turn) that the distiller has not read yet.
+# Hub chat where someone spoke (not a command turn) that the distiller has not read yet.
 # chat_history_log.created_at is naive UTC.
 CHAT_SQL = f"""
-SELECT h.id::text AS record_id, h.prompt AS prompt, h.response AS response, h.created_at AS created_at
+SELECT h.id::text AS record_id, h.prompt AS prompt, h.response AS response, h.created_at AS created_at,
+       h.speaker AS speaker, h.speaker_basis AS speaker_basis, h.door AS door
 FROM chat_history_log h
 WHERE h.created_at > (now() AT TIME ZONE 'UTC') - interval '{WINDOW_DAYS} days'
   AND length(trim(coalesce(h.prompt, ''))) > 0
@@ -174,6 +178,8 @@ def sources_from_rows(episode_rows: Iterable[Mapping[str, Any]], chat_rows: Iter
             bits.append("Juniper confirmed it")
         if row.get("confirmation_state") == "own_thought":
             bits.append("my own thought, not checked with Juniper")  # issue #3840
+        if row.get("voice") == SOMEONE_VOICE:
+            bits.append(lived_memory.SOMEONE_SAID_LABEL)
         if _is_correction(row):
             bits.append("a correction")
         out.append(PageSource(
@@ -185,11 +191,18 @@ def sources_from_rows(episode_rows: Iterable[Mapping[str, Any]], chat_rows: Iter
         if not said:
             continue
         answer = _clip(row.get("response") or "", CHAT_RESPONSE_CHARS)
-        text = f"Juniper said: {said}" + (f" I answered: {answer}" if answer else "")
+        hers = words_are_junipers(speaker=row.get("speaker"), speaker_basis=row.get("speaker_basis"), door=row.get("door"))
+        if row.get("speaker") == SPEAKER_ORION:   # a timer woke me: its text is nobody's words
+            if not answer:
+                continue
+            text = f"I spoke first: {answer}"
+        else:
+            who = "Juniper said" if hers else "Someone said, and I do not know that it was Juniper"
+            text = f"{who}: {said}" + (f" I answered: {answer}" if answer else "")
         out.append(PageSource(
             ref=f"{CHAT_KIND}:{row['record_id']}", kind=CHAT_KIND, text=text,
             label="Hub chat, not yet distilled into a memory", when=_local_date(row.get("created_at")),
-            juniper_words=juniper_words(CHAT_KIND, said)))   # her prompt only, never my answer
+            juniper_words=juniper_words(CHAT_KIND, said) if hers else ()))   # her prompt only, never my answer
     return sorted(out, key=lambda s: (s.when is None, s.when or date.min))
 
 

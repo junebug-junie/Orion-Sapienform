@@ -2295,15 +2295,17 @@ def _check_no_personal_terms(text: str, environ: dict | None, label: str) -> Non
 
 
 def _default_juniper_turn_check(turn_id_to_check: str) -> bool:
-    """Verify turn_id_to_check was a real chat turn from Juniper (fails closed if DB unreadable)."""
+    """Were the words of this chat turn Juniper's? Says no when the database cannot be read."""
     if not TURN_ID_RE.fullmatch(turn_id_to_check):
         return False
     from orion.evals.model_replay.sandbox import ReadOnlyPsql
+    from orion.regulation.juniper_turns import JUNIPER_TURN_PREDICATE
+    from orion.schemas.said import words_are_junipers_sql
 
     out, _err, code = ReadOnlyPsql(timeout_sec=10.0).run_csv(
         "SELECT 1 FROM chat_history_log "
         f"WHERE (correlation_id = '{turn_id_to_check}' OR id = '{turn_id_to_check}') "
-        "AND role = 'user' AND coalesce(session_id, '') NOT LIKE 'orion\\_%%' LIMIT 1",
+        f"AND {JUNIPER_TURN_PREDICATE} AND {words_are_junipers_sql()} LIMIT 1",
         ["-At"],
     )
     return code == 0 and out.strip() == "1"

@@ -41,6 +41,7 @@ from orion.feeling.noticed import LOOKBACK, StoredChange
 from orion.regulation.arousal_read import read_arousal_async
 from orion.regulation.arousal_view import DEFAULT_MAX_AGE_SEC, ArousalView
 from orion.schemas.feeling import EVIDENCE_FAMILIES, FeelingFrameV1, FeelingTransitionV1
+from orion.schemas.said import speaker_is_juniper_sql
 from orion.schemas.temporal_self import LABEL_MAX, NOW_RELATED_REFS_CAP
 
 logger = logging.getLogger("orion-durable-runs.feeling_store")
@@ -82,14 +83,14 @@ WHERE closed_at >= %(since)s AND closed_at <= %(now)s
 ORDER BY closed_at ASC
 """
 
-TURNS_SQL = """
+TURNS_SQL = f"""
 SELECT coalesce(correlation_id::text, id::text) AS correlation_id,
        created_at AT TIME ZONE 'UTC' AS created_at,
        spark_meta->'turn_change_appraisal' AS appraisal
 FROM chat_history_log
 WHERE created_at >= (%(since)s::timestamptz AT TIME ZONE 'UTC')
   AND created_at <= (%(now)s::timestamptz AT TIME ZONE 'UTC')
-  AND spark_meta->'turn_change_appraisal' IS NOT NULL
+  AND spark_meta->'turn_change_appraisal' IS NOT NULL AND {speaker_is_juniper_sql()}
 ORDER BY created_at ASC
 """
 

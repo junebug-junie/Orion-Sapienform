@@ -386,6 +386,11 @@ async def handle_memory_turn_persisted(
         # Orion's own messages are remembered together with the replies they got.
         await observe_shadow_episode(bus, episode_store, turn=turn, scores={}, legacy_close_reason=None)
         return
+    if turn.initiated_by == "someone_else":
+        # The legacy windows and their scores describe Juniper's conversation. This turn is not hers.
+        logger.info("memory_turn_someone_else corr=%s episode_tracker_only", turn.correlation_id)
+        await observe_shadow_episode(bus, episode_store, turn=turn, scores={}, legacy_close_reason=None)
+        return
     # Boundary Fix 2: classify each turn once. sql-writer publishes this event
     # twice per turn; the second copy used to be re-classified against a
     # window that already held the turn, so it compared the turn with itself

@@ -37,6 +37,7 @@ from orion.curiosity.run_story import (
     summaries,
 )
 from orion.curiosity.worldview import WorldviewReader, WorldviewUnavailable
+from orion.schemas.said import words_are_junipers_sql
 
 logger = logging.getLogger("orion-hub.curiosity_run_store")
 
@@ -98,7 +99,8 @@ CHAT_SQL = (
     "SELECT correlation_id, session_id, prompt, response, "
     "client_meta::text AS client_meta, created_at FROM chat_history_log "
     "WHERE correlation_id = ANY($1::text[]) "
-    "OR client_meta->>'in_reply_to' = ANY($1::text[])"
+    # Shown as Juniper's reply.
+    f"OR (client_meta->>'in_reply_to' = ANY($1::text[]) AND {words_are_junipers_sql()})"
 )
 READINGS_SQL = (
     "SELECT hop_run_id, hop_n, hop_written_at, about_prior_id, kind, "

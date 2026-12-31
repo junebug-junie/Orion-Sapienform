@@ -295,6 +295,10 @@ The bus does not resend. A chat turn published while this service is down or res
 
 Orion's own messages are included. It uses no model, so it also runs while circe rests. Each find logs a `memory_turns_missed_live` warning with the turn ids. Switch: `MEMORY_EPISODE_SHADOW_ENABLED`. The legacy consolidation windows do not get these turns. Older turns: `scripts/restore_missed_turns.py`.
 
+## Turns that are not Juniper's
+
+A turn another person opened arrives as `initiated_by = someone_else`. It goes to the episode tracker only: it is not scored, and it is not put in the legacy windows. Its episode is distilled, but the turn is not in `juniper_turn_count`. The classify retry reads `chat_history_log.speaker` and leaves these turns alone.
+
 ## Rest mode
 
 While circe rests, both retry loops wait and spend no attempt. The rest record is the Redis key `orion:mesh:rest_mode`; an unreadable one reads as awake. Design: `docs/superpowers/specs/2026-12-15-orion-rest-mode-design.md`.

@@ -45,6 +45,7 @@ from typing import Any, Iterable, Optional
 from orion.gpu_pool.priority_ceiling import not_a_hold_child_sql, not_a_shadow_run_sql
 from orion.prime.hunger import SURPRISE_BAR_FLOOR
 from orion.schemas.integration_measure import IntegrationMeasureV1
+from orion.schemas.said import speaker_is_juniper_sql, words_are_junipers_sql
 from orion.schemas.temporal_self import TemporalSelfEventV1
 from orion.temporal_self.arcs import event_available_at
 from orion.temporal_self.broadcast import BroadcastTickView, tick_from_log_row
@@ -175,7 +176,7 @@ def complete_census_rows(rows: list[dict], need: int, warned: set) -> list[dict]
 QUERIES: tuple[SourceQuery, ...] = (
     SourceQuery("chat_turn", """
 SELECT id, correlation_id, session_id, source, created_at,
-  btrim(coalesce(prompt, '')) <> '' AS has_prompt,
+  btrim(coalesce(prompt, '')) <> '' AS has_prompt, speaker,
   coalesce((client_meta->>'unsolicited')::boolean, false) AS unsolicited,
   client_meta->'attach' AS attach,
   client_meta->'attachments' AS attachments
@@ -263,11 +264,12 @@ FROM memory_consolidation_windows WHERE closed_at >= %(lo)s AND closed_at < %(hi
 SELECT entry_id, generated_at, process, correlation_id, attention_reason
 FROM substrate_attention_schema WHERE generated_at >= %(lo)s AND generated_at < %(hi)s
 """),
-    SourceQuery("attention_loop_raised", """
+    SourceQuery("attention_loop_raised", f"""
 SELECT trace_id, loop_id, scope, correlation_id, created_at, description, target_type,
-  EXISTS (SELECT 1 FROM chat_history_log c WHERE (c.correlation_id = t.correlation_id OR c.reply_turn_id = t.correlation_id)) AS chat_turn,
   EXISTS (SELECT 1 FROM chat_history_log c WHERE (c.correlation_id = t.correlation_id OR c.reply_turn_id = t.correlation_id)
-          AND position(lower(t.description) in lower(c.prompt)) > 0) AS words_in_prompt
+          AND (btrim(coalesce(c.prompt, '')) = '' OR {speaker_is_juniper_sql("c")})) AS chat_turn,
+  EXISTS (SELECT 1 FROM chat_history_log c WHERE (c.correlation_id = t.correlation_id OR c.reply_turn_id = t.correlation_id)
+          AND position(lower(t.description) in lower(c.prompt)) > 0 AND {words_are_junipers_sql("c")}) AS words_in_prompt
 FROM attention_salience_trace t
 WHERE scope = 'chat' AND created_at >= %(lo)s AND created_at < %(hi)s
 """),

@@ -32,7 +32,7 @@ OLD = NOW - timedelta(days=5)
 # Columns the lived-memory serving SQL reads (orion/memory/lived_memory.py), nothing more.
 DDL = """
 CREATE TABLE episode_memory (memory_id uuid PRIMARY KEY, purpose text NOT NULL, statement text NOT NULL,
-  occurred_at timestamptz, confirmation_state text NOT NULL, status text NOT NULL DEFAULT 'active',
+  voice text NOT NULL DEFAULT 'juniper_said', occurred_at timestamptz, confirmation_state text NOT NULL, status text NOT NULL DEFAULT 'active',
   strength numeric NOT NULL DEFAULT 0.5, supersedes_memory_id uuid, expires_at timestamptz,
   created_at timestamptz NOT NULL DEFAULT now(), updated_at timestamptz NOT NULL DEFAULT now());
 CREATE TABLE memory_crystallizations (crystallization_id uuid PRIMARY KEY, kind text NOT NULL,

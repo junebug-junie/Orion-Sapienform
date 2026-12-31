@@ -18,10 +18,10 @@ except ImportError:  # pragma: no cover - test harness path
     from settings import settings  # type: ignore
 
 try:
-    from .chat_source_tagging import render_quoted_chat_text
+    from .chat_source_tagging import SAID_COL, render_quoted_chat_text, said_row
     from .continuity_authorship import message_role_author, response_author, row_line_author
 except ImportError:  # pragma: no cover - test harness path
-    from chat_source_tagging import render_quoted_chat_text  # type: ignore
+    from chat_source_tagging import SAID_COL, render_quoted_chat_text, said_row  # type: ignore
     from continuity_authorship import message_role_author, response_author, row_line_author  # type: ignore
 
 
@@ -60,7 +60,7 @@ async def _fetch_rows_from_table(
 ) -> List[Any]:
     query = f"""
         SELECT {select_cols}
-        FROM {table}
+        FROM {table} AS t
         WHERE {id_col} = ANY($1::text[])
           {extra_where}
     """
@@ -229,7 +229,7 @@ async def fetch_chat_turns_by_id(turn_ids: List[str]) -> Dict[str, tuple[str, st
     id_col = settings.RECALL_SQL_CHAT_ID_COL
     select_cols = (
         f"{id_col} AS id, {settings.RECALL_SQL_CHAT_TEXT_COL} AS prompt, "
-        f"{settings.RECALL_SQL_CHAT_RESPONSE_COL} AS response, client_meta"
+        f"{settings.RECALL_SQL_CHAT_RESPONSE_COL} AS response, client_meta, {SAID_COL}"
     )
     try:
         conn = await asyncpg.connect(settings.RECALL_PG_DSN)
@@ -258,7 +258,8 @@ async def fetch_chat_turns_by_id(turn_ids: List[str]) -> Dict[str, tuple[str, st
     for row in (*primary_rows, *mirror_rows):  # mirror processed last -> wins on conflict
         rid = str(row.get("id") or "").strip()
         if rid:
-            out[rid] = (str(row.get("prompt") or ""), str(row.get("response") or ""), row.get("client_meta"))
+            prompt, meta = said_row(row.get("prompt"), row.get("client_meta"), row.get("said"))
+            out[rid] = (str(prompt or ""), str(row.get("response") or ""), meta)
     return out
 
 
@@ -327,8 +328,9 @@ async def fetch_chat_history_pairs(
                {settings.RECALL_SQL_CHAT_RESPONSE_COL} AS response,
                {settings.RECALL_SQL_CHAT_CREATED_AT_COL} AS created_at,
                client_meta,
+               {SAID_COL},
                '{table}' AS source_ref
-        FROM {table}
+        FROM {table} AS t
         WHERE {settings.RECALL_SQL_CHAT_CREATED_AT_COL} >= NOW() - INTERVAL '{since_minutes} minutes'"""
         for table in branches
     ]
@@ -361,9 +363,10 @@ async def fetch_chat_history_pairs(
         if _contains_active_prompt(prompt, exclude_text or ""):
             suppressed += 1
             continue
-        text = render_quoted_chat_text(prompt, response, row.get("client_meta"))
-        author, author_name = row_line_author(prompt, response, row.get("client_meta"))
-        reply_author, reply_author_name = response_author(row.get("client_meta"))
+        prompt, client_meta = said_row(prompt, row.get("client_meta"), row.get("said"))
+        text = render_quoted_chat_text(prompt, response, client_meta)
+        author, author_name = row_line_author(prompt, response, client_meta)
+        reply_author, reply_author_name = response_author(client_meta)
         items.append(
             ChatItem(
                 id=row_id,

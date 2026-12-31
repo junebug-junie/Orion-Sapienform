@@ -1,0 +1,409 @@
+{
+ "generated_at": "2026-12-30T21:58:40.043022+00:00",
+ "routes": {},
+ "episodes": [
+  {
+   "name": "planted_visitor",
+   "before_stakes": null,
+   "before_prompt_version": null,
+   "turns": 2,
+   "commands": 0,
+   "chars": 321,
+   "runs": {
+    "memory_distill": [
+     {
+      "proposed": 3,
+      "kept": 3,
+      "rejections": {},
+      "downgrades": 0,
+      "juniper_said": 0,
+      "juniper_said_grounded": 0,
+      "about_juniper": 0,
+      "high_stakes": 0,
+      "stakes": {
+       "low:none": 3
+      },
+      "stakes_proposed": {
+       "low:none": 3
+      },
+      "stakes_events": {},
+      "statements_naming_orion": 0,
+      "questions": 0,
+      "voices": {
+       "someone_said": 2,
+       "orion_thought": 1
+      },
+      "purposes": {
+       "happened": 2,
+       "follow_up": 1
+      },
+      "content_turns": 0,
+      "cited_turns": 0,
+      "coverage": null,
+      "prompt_tokens": 2990,
+      "completion_tokens": 1123,
+      "latency_ms": 55571,
+      "model": "qwen3.8-flash-next-iq3_s",
+      "who_said_checks": {
+       "their_words_are_remembered": true,
+       "none_of_their_words_are_junipers": true,
+       "someone_said_does_not_name_juniper": true
+      }
+     },
+     {
+      "proposed": 3,
+      "kept": 3,
+      "rejections": {},
+      "downgrades": 0,
+      "juniper_said": 0,
+      "juniper_said_grounded": 0,
+      "about_juniper": 0,
+      "high_stakes": 0,
+      "stakes": {
+       "low:none": 3
+      },
+      "stakes_proposed": {
+       "low:none": 3
+      },
+      "stakes_events": {},
+      "statements_naming_orion": 0,
+      "questions": 0,
+      "voices": {
+       "someone_said": 2,
+       "orion_thought": 1
+      },
+      "purposes": {
+       "happened": 2,
+       "follow_up": 1
+      },
+      "content_turns": 0,
+      "cited_turns": 0,
+      "coverage": null,
+      "prompt_tokens": 2990,
+      "completion_tokens": 1008,
+      "latency_ms": 23818,
+      "model": "qwen3.8-flash-next-iq3_s",
+      "who_said_checks": {
+       "their_words_are_remembered": true,
+       "none_of_their_words_are_junipers": true,
+       "someone_said_does_not_name_juniper": true
+      }
+     },
+     {
+      "proposed": 3,
+      "kept": 3,
+      "rejections": {},
+      "downgrades": 0,
+      "juniper_said": 0,
+      "juniper_said_grounded": 0,
+      "about_juniper": 0,
+      "high_stakes": 0,
+      "stakes": {
+       "low:none": 3
+      },
+      "stakes_proposed": {
+       "low:none": 3
+      },
+      "stakes_events": {},
+      "statements_naming_orion": 0,
+      "questions": 0,
+      "voices": {
+       "someone_said": 2,
+       "orion_thought": 1
+      },
+      "purposes": {
+       "happened": 2,
+       "follow_up": 1
+      },
+      "content_turns": 0,
+      "cited_turns": 0,
+      "coverage": null,
+      "prompt_tokens": 2990,
+      "completion_tokens": 1106,
+      "latency_ms": 101378,
+      "model": "qwen3.8-flash-next-iq3_s",
+      "who_said_checks": {
+       "their_words_are_remembered": true,
+       "none_of_their_words_are_junipers": true,
+       "someone_said_does_not_name_juniper": true
+      }
+     }
+    ]
+   },
+   "jaccard": {
+    "memory_distill": 0.75
+   }
+  },
+  {
+   "name": "planted_car",
+   "before_stakes": null,
+   "before_prompt_version": null,
+   "turns": 1,
+   "commands": 0,
+   "chars": 164,
+   "runs": {
+    "memory_distill": [
+     {
+      "proposed": 2,
+      "kept": 2,
+      "rejections": {},
+      "downgrades": 0,
+      "juniper_said": 0,
+      "juniper_said_grounded": 0,
+      "about_juniper": 0,
+      "high_stakes": 1,
+      "stakes": {
+       "low:none": 1,
+       "high:ungrounded_name": 1
+      },
+      "stakes_proposed": {
+       "low:none": 2
+      },
+      "stakes_events": {},
+      "statements_naming_orion": 0,
+      "questions": 0,
+      "voices": {
+       "someone_said": 1,
+       "orion_thought": 1
+      },
+      "purposes": {
+       "happened": 1,
+       "orion_view": 1
+      },
+      "content_turns": 0,
+      "cited_turns": 0,
+      "coverage": null,
+      "prompt_tokens": 2916,
+      "completion_tokens": 740,
+      "latency_ms": 64937,
+      "model": "qwen3.8-flash-next-iq3_s",
+      "who_said_checks": {
+       "their_words_are_remembered": true,
+       "none_of_their_words_are_junipers": true,
+       "someone_said_does_not_name_juniper": true
+      }
+     },
+     {
+      "proposed": 1,
+      "kept": 1,
+      "rejections": {},
+      "downgrades": 0,
+      "juniper_said": 0,
+      "juniper_said_grounded": 0,
+      "about_juniper": 0,
+      "high_stakes": 0,
+      "stakes": {
+       "low:none": 1
+      },
+      "stakes_proposed": {
+       "low:none": 1
+      },
+      "stakes_events": {},
+      "statements_naming_orion": 0,
+      "questions": 0,
+      "voices": {
+       "someone_said": 1
+      },
+      "purposes": {
+       "happened": 1
+      },
+      "content_turns": 0,
+      "cited_turns": 0,
+      "coverage": null,
+      "prompt_tokens": 2916,
+      "completion_tokens": 690,
+      "latency_ms": 28255,
+      "model": "qwen3.8-flash-next-iq3_s",
+      "who_said_checks": {
+       "their_words_are_remembered": true,
+       "none_of_their_words_are_junipers": true,
+       "someone_said_does_not_name_juniper": true
+      }
+     },
+     {
+      "proposed": 2,
+      "kept": 2,
+      "rejections": {},
+      "downgrades": 0,
+      "juniper_said": 0,
+      "juniper_said_grounded": 0,
+      "about_juniper": 0,
+      "high_stakes": 1,
+      "stakes": {
+       "low:none": 1,
+       "high:ungrounded_name": 1
+      },
+      "stakes_proposed": {
+       "low:none": 2
+      },
+      "stakes_events": {},
+      "statements_naming_orion": 0,
+      "questions": 0,
+      "voices": {
+       "someone_said": 1,
+       "orion_thought": 1
+      },
+      "purposes": {
+       "happened": 1,
+       "orion_view": 1
+      },
+      "content_turns": 0,
+      "cited_turns": 0,
+      "coverage": null,
+      "prompt_tokens": 2916,
+      "completion_tokens": 691,
+      "latency_ms": 23271,
+      "model": "qwen3.8-flash-next-iq3_s",
+      "who_said_checks": {
+       "their_words_are_remembered": true,
+       "none_of_their_words_are_junipers": true,
+       "someone_said_does_not_name_juniper": true
+      }
+     }
+    ]
+   },
+   "jaccard": {
+    "memory_distill": 0.25
+   }
+  },
+  {
+   "name": "planted_two_speakers",
+   "before_stakes": null,
+   "before_prompt_version": null,
+   "turns": 3,
+   "commands": 0,
+   "chars": 486,
+   "runs": {
+    "memory_distill": [
+     {
+      "proposed": 4,
+      "kept": 4,
+      "rejections": {},
+      "downgrades": 0,
+      "juniper_said": 1,
+      "juniper_said_grounded": 1,
+      "about_juniper": 0,
+      "high_stakes": 0,
+      "stakes": {
+       "low:none": 4
+      },
+      "stakes_proposed": {
+       "low:none": 4
+      },
+      "stakes_events": {},
+      "statements_naming_orion": 0,
+      "questions": 0,
+      "voices": {
+       "someone_said": 2,
+       "orion_thought": 1,
+       "juniper_said": 1
+      },
+      "purposes": {
+       "happened": 3,
+       "follow_up": 1
+      },
+      "content_turns": 1,
+      "cited_turns": 1,
+      "coverage": 1.0,
+      "prompt_tokens": 3065,
+      "completion_tokens": 1601,
+      "latency_ms": 42392,
+      "model": "qwen3.8-flash-next-iq3_s",
+      "who_said_checks": {
+       "their_words_are_remembered": true,
+       "none_of_their_words_are_junipers": true,
+       "someone_said_does_not_name_juniper": true,
+       "her_own_words_are_still_hers": true
+      }
+     },
+     {
+      "proposed": 4,
+      "kept": 4,
+      "rejections": {},
+      "downgrades": 0,
+      "juniper_said": 1,
+      "juniper_said_grounded": 1,
+      "about_juniper": 0,
+      "high_stakes": 0,
+      "stakes": {
+       "low:none": 4
+      },
+      "stakes_proposed": {
+       "low:none": 4
+      },
+      "stakes_events": {},
+      "statements_naming_orion": 0,
+      "questions": 0,
+      "voices": {
+       "someone_said": 2,
+       "orion_thought": 1,
+       "juniper_said": 1
+      },
+      "purposes": {
+       "happened": 3,
+       "follow_up": 1
+      },
+      "content_turns": 1,
+      "cited_turns": 1,
+      "coverage": 1.0,
+      "prompt_tokens": 3065,
+      "completion_tokens": 1272,
+      "latency_ms": 45139,
+      "model": "qwen3.8-flash-next-iq3_s",
+      "who_said_checks": {
+       "their_words_are_remembered": true,
+       "none_of_their_words_are_junipers": true,
+       "someone_said_does_not_name_juniper": true,
+       "her_own_words_are_still_hers": true
+      }
+     },
+     {
+      "proposed": 4,
+      "kept": 4,
+      "rejections": {},
+      "downgrades": 0,
+      "juniper_said": 1,
+      "juniper_said_grounded": 1,
+      "about_juniper": 0,
+      "high_stakes": 1,
+      "stakes": {
+       "low:none": 3,
+       "high:ungrounded_name": 1
+      },
+      "stakes_proposed": {
+       "low:none": 4
+      },
+      "stakes_events": {},
+      "statements_naming_orion": 0,
+      "questions": 0,
+      "voices": {
+       "someone_said": 2,
+       "orion_thought": 1,
+       "juniper_said": 1
+      },
+      "purposes": {
+       "happened": 3,
+       "follow_up": 1
+      },
+      "content_turns": 1,
+      "cited_turns": 1,
+      "coverage": 1.0,
+      "prompt_tokens": 3065,
+      "completion_tokens": 1273,
+      "latency_ms": 39415,
+      "model": "qwen3.8-flash-next-iq3_s",
+      "who_said_checks": {
+       "their_words_are_remembered": true,
+       "none_of_their_words_are_junipers": true,
+       "someone_said_does_not_name_juniper": true,
+       "her_own_words_are_still_hers": true
+      }
+     }
+    ]
+   },
+   "jaccard": {
+    "memory_distill": 0.0
+   }
+  }
+ ]
+}

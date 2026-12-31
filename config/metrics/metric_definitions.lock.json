@@ -5,7 +5,7 @@
     "change_count": 1,
     "high_severity_count": 1,
     "changes": [
-      "high   semantics_changed metric://field_channel/orion-substrate-runtime/node:substrate.feeling.alarm (meaning: \u2026 1.0 when a budgeted feeling_transition is recorded (onset,\u2026\u2026 -> \u2026 1.0 when a feeling_transition that is offered is recorded:\u2026\u2026)"
+      "high   routing_changed metric://bus_channel/orion-embodiment/orion:chat:history:turn (declared_consumers: ['orion-durable-runs\u2026 -> ['orion-cortex-orch', 'orion-durable-runs\u2026)"
     ]
   },
   "definitions": {
@@ -1624,6 +1624,7 @@
         "orion-hub"
       ],
       "declared_consumers": [
+        "orion-cortex-orch",
         "orion-durable-runs",
         "orion-spark-concept-induction",
         "orion-sql-writer",

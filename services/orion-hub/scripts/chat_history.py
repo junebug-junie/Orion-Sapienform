@@ -17,6 +17,7 @@ from orion.schemas.chat_response_feedback import (
     ChatResponseFeedbackEnvelope,
     ChatResponseFeedbackV1,
 )
+from orion.schemas.said import said_at_door
 from orion.schemas.social_chat import SocialRoomTurnV1
 from orion.schemas.metacognitive_trace import MetacognitiveTraceV1
 
@@ -239,12 +240,15 @@ def build_chat_history_envelope(
     reply_attempt: Optional[int] = None,
     timestamp: Optional[str] = None,
     reply_turn_id: Optional[str] = None,
+    turn_origin: Optional[str] = None,
+    source_label: Optional[str] = None,
 ) -> ChatHistoryMessageEnvelope:
     """
     Construct a versioned chat history envelope with Orion's canonical bus schema.
 
     ``timestamp``: when the message was sent (ISO, UTC). None stamps it now, which is right for a reply that
     has just ended and wrong for the message that asked for it (issue #5797).
+    ``turn_origin`` and ``source_label``: as in ``build_chat_turn_envelope``; they tell the car and the game page from Hub.
     """
     normalized_reasoning_trace = _normalize_reasoning_trace(
         trace=reasoning_trace,
@@ -271,6 +275,9 @@ def build_chat_history_envelope(
         "reply_attempt": reply_attempt,
         "reply_turn_id": reply_turn_id,
     }
+    if role == "user":
+        payload_kwargs["said"] = said_at_door(source=source_label, prompt=content, turn_origin=turn_origin,
+                                              client_meta=client_meta)
     if message_id:
         payload_kwargs["message_id"] = message_id
     if timestamp:
@@ -387,6 +394,7 @@ def build_chat_turn_envelope(
         f"preview={_preview_text(normalized_preview)}",
         flush=True,
     )
+    said = said_at_door(source=source_label, prompt=prompt, turn_origin=turn_origin, client_meta=client_meta)
     payload = ChatHistoryTurnV1(
         id=turn_id,
         correlation_id=str(correlation_id) if correlation_id is not None else None,
@@ -406,6 +414,9 @@ def build_chat_turn_envelope(
         client_meta=client_meta,
         reasoning_trace=normalized_reasoning_trace,
         turn_origin=turn_origin,
+        speaker=said.speaker,
+        speaker_basis=said.speaker_basis,
+        door=said.door,
         reply_run_id=reply_run_id,
         reply_attempt=reply_attempt,
         reply_turn_id=reply_turn_id,

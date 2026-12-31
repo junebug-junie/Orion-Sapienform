@@ -11,6 +11,12 @@ on:
       - "services/orion-hub/scripts/endogenous_outreach.py"
       - "services/orion-hub/scripts/endogenous_outreach_decisions.py"
       - "services/orion-hub/tests/test_prime_gate_*.py"
+      - "orion/schemas/said.py"   # test_who_spoke_outreach_pg.py: whose words outreach and the paint notice quote
+      - "services/orion-hub/scripts/outreach_world_topics.py"
+      - "services/orion-hub/scripts/curiosity_run_store.py"
+      - "services/orion-hub/scripts/paint_routes.py"
+      - "services/orion-hub/scripts/paint_notice.py"
+      - "services/orion-hub/tests/test_who_spoke_outreach_pg.py"
       - "orion/prime/gate.py"
       - "orion/prime/run_now.py"
       - "orion/curiosity/focus.py"
@@ -35,6 +41,12 @@ on:
       - "services/orion-hub/scripts/endogenous_outreach.py"
       - "services/orion-hub/scripts/endogenous_outreach_decisions.py"
       - "services/orion-hub/tests/test_prime_gate_*.py"
+      - "orion/schemas/said.py"   # test_who_spoke_outreach_pg.py: whose words outreach and the paint notice quote
+      - "services/orion-hub/scripts/outreach_world_topics.py"
+      - "services/orion-hub/scripts/curiosity_run_store.py"
+      - "services/orion-hub/scripts/paint_routes.py"
+      - "services/orion-hub/scripts/paint_notice.py"
+      - "services/orion-hub/tests/test_who_spoke_outreach_pg.py"
       - "orion/prime/gate.py"
       - "orion/prime/run_now.py"
       - "orion/curiosity/focus.py"
@@ -107,3 +119,12 @@ jobs:
           set -o pipefail
           python -m pytest -q -rs -p no:cacheprovider --timeout=180 tests/test_prime_gate_pg.py tests/test_prime_gate_run_now_pg.py tests/test_prime_gate_pursuits_pg.py | tee /tmp/prime_gate_pg.out
           if grep -q "SKIPPED" /tmp/prime_gate_pg.out; then echo "the gate's Postgres tests skipped" >&2; exit 1; fi
+      - name: Outreach and the paint notice know whose words they quote (must not skip)
+        working-directory: services/orion-hub
+        env:
+          ORION_TEST_PG_URI: postgresql://postgres:postgres@localhost:5432/conjourney
+          PYTHONPATH: ${{ github.workspace }}:${{ github.workspace }}/services/orion-hub
+        run: |
+          set -o pipefail
+          python -m pytest -q -rs -p no:cacheprovider --timeout=180 tests/test_who_spoke_outreach_pg.py | tee /tmp/who_spoke_pg.out
+          if grep -q "SKIPPED" /tmp/who_spoke_pg.out; then echo "the who-spoke Postgres tests skipped" >&2; exit 1; fi

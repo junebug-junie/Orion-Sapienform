@@ -25,6 +25,7 @@ from fastapi import APIRouter, Request
 from fastapi.responses import Response
 from pydantic import BaseModel, ConfigDict, Field
 
+from orion.regulation.chat_asker import chat_asker
 from orion.schemas.durable_run import DurableRunRequestV1
 from orion.schemas.resource_admission import ResourceRequirementV1
 from orion.schemas.reverie_visual import VisualRunRequestV1
@@ -373,11 +374,11 @@ class PostgresPaintStore:
         async with self.pool.acquire() as conn:
             row = await conn.fetchrow(
                 """
-                SELECT c.session_id, c.prompt, c.response, c.found AS has_chat_row,
+                SELECT c.session_id, c.prompt, c.response, c.speaker, c.speaker_basis, c.door, c.found AS has_chat_row,
                        h.workflow, (h.run_artifact IS NOT NULL) AS run_artifact_stored
                   FROM (SELECT $1::text AS turn_id) t
                   LEFT JOIN LATERAL (
-                        SELECT session_id, prompt, response, true AS found
+                        SELECT session_id, prompt, response, speaker, speaker_basis, door, true AS found
                           FROM chat_history_log
                          WHERE correlation_id = coalesce(
                                    (SELECT chat_correlation_id FROM harness_turn_trace WHERE correlation_id = t.turn_id),
@@ -399,6 +400,7 @@ class PostgresPaintStore:
         return {
             "has_chat_row": bool(row["has_chat_row"]),
             "prompt": row["prompt"],
+            "asker": chat_asker(row),
             "response": row["response"],
             "run_artifact_stored": bool(row["run_artifact_stored"]),
             "workflow": row["workflow"],

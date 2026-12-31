@@ -25,6 +25,7 @@ from orion.curiosity.wonder_mine import MEETINGS_SQL, STANDS_SQL, Mine, mine_fro
 from orion.dig.day_letter import MARKED_SQL, mark_of_row, under_mark
 from orion.orion_day.budget import _water_fill_cap
 from orion.orion_day.juniper_chat import JUNIPER_CHAT_SOURCES, JUNIPER_CHAT_SQL
+from orion.regulation.chat_asker import JUNIPER, ORION, chat_asker
 from orion.prime.found import NO_LINE, split_found
 from orion.prime.state import CONCERN_OUTCOME_DROPPED_PREFIX, INTENTION_OUTCOME_LET_GO_PREFIX
 from orion.self_state.withdrawn import NOT_WITHDRAWN
@@ -322,12 +323,13 @@ def _painting(row: Mapping[str, Any]) -> Optional[Told]:
 
 
 def _chat(row: Mapping[str, Any]) -> Optional[Told]:
-    hers, yours = clean(row["prompt"]), clean(row["response"])
+    asked, yours = clean(row["prompt"]), clean(row["response"])
+    asker = chat_asker(row)
     parts = []
-    if hers and not row["unsolicited"]:
-        parts.append(("Juniper said", hers))
+    if asked and not row["unsolicited"] and asker != ORION:
+        parts.append((f"{asker} said", asked))
     if yours:
-        parts.append(("You wrote to Juniper first" if row["unsolicited"] else "You answered", yours))
+        parts.append(("You wrote to Juniper first" if row["unsolicited"] else "You spoke first" if asker == ORION else "You answered", yours))
     if not parts:
         return None
     return Told(_when(row["created_at"]), f"chat_history_log:{row['id']}", f"chat: {parts[0][0]}: {parts[0][1]}", "", tuple(parts))
@@ -550,6 +552,7 @@ async def gather_self_now(
 
     chat_rows = await read("chats", JUNIPER_CHAT_SQL, since, now, JUNIPER_CHAT_SOURCES)
     chats = build("chats", chat_rows, _chat)
+    with_her = any(r["unsolicited"] or chat_asker(r) == JUNIPER for r in chat_rows)
     wants = build("wants", await read("wants", WANTS_SQL, since, now), _want)
     took_rows = await read("took_on", TOOK_ON_SQL, since, now)
     let_rows = await read("let_go", LET_GO_SQL, since, now)
@@ -591,7 +594,7 @@ async def gather_self_now(
     def render() -> StoryWriter:
         return _render(room=room, left_out=left_out, pages=pages, letters=letters, holes=holes, events=events, held=held, first_day=first_day, today=today,
                        first_story=first_story, titles=titles, sha=sha, unreadable=unreadable,
-                       letters_read="letters" not in unreadable, wants=bool(wants), chats=bool(chats), unnamed=unnamed, quoting=quoting)
+                       letters_read="letters" not in unreadable, wants=bool(wants), chats=bool(chats) and with_her, unnamed=unnamed, quoting=quoting)
 
     # Too long: a day's letter already tells that day, so its small events give way first and the letter last.
     story = render()

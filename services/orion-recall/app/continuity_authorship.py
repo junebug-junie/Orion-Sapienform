@@ -18,11 +18,12 @@ from the label a renderer put in front of the text, and never from where the tex
    - `orion_unprompted` when client_meta.unsolicited is true (outreach, retro commentary,
      consult briefs, intention carries -- every door that writes an unprompted row);
    - `orion_reply` otherwise.
-3. AI Town rows (client_meta.external_room.platform == "aitown") are `npc`.
+3. AI Town rows (client_meta.external_room.platform == "aitown") are `npc`. A row whose prompt is not known to be
+   Juniper's (chat_source_tagging.said_row) is `someone`.
 4. Hub backfill / rehydrated rows follow the same rule: the stored columns decide, so a row
    Hub rehydrated or backfilled counts exactly like the live row it copies.
 
-The share. orion_share = orion chars / (orion chars + user chars). Quoted, peer, npc and
+The share. orion_share = orion chars / (orion chars + user chars). Quoted, peer, npc, someone and
 unknown chars are reported but sit outside both numerator and denominator, so pasted or
 third-party text can neither dilute the share toward "calm" nor inflate it. With no user and
 no Orion chars the share is None (no thread), never 0.0: an empty thread is not a calm one.
@@ -37,7 +38,6 @@ oldest first.
 
 from __future__ import annotations
 
-import json
 import re
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -45,9 +45,9 @@ from orion.core.contracts.recall import MemoryItemV1
 from orion.text_fit import fit_to_budget
 
 try:
-    from .chat_source_tagging import AITOWN_TAG, chat_source_platform
+    from .chat_source_tagging import AITOWN_TAG, _meta_dict, chat_source_platform, is_someones
 except ImportError:  # pragma: no cover
-    from chat_source_tagging import AITOWN_TAG, chat_source_platform  # type: ignore
+    from chat_source_tagging import AITOWN_TAG, _meta_dict, chat_source_platform, is_someones  # type: ignore
 
 SCHEMA = "continuity_authorship.v1"
 
@@ -56,6 +56,7 @@ ORION_REPLY = "orion_reply"
 ORION_UNPROMPTED = "orion_unprompted"
 PEER = "peer"
 NPC = "npc"
+SOMEONE = "someone"
 UNKNOWN = "unknown"
 ORION_AUTHORS = (ORION_REPLY, ORION_UNPROMPTED)
 
@@ -87,15 +88,6 @@ def clamp_share(value: Any) -> float:
     return max(0.0, min(0.95, share))
 
 
-def _meta_dict(client_meta: Any) -> Dict[str, Any]:
-    if isinstance(client_meta, str):
-        try:
-            client_meta = json.loads(client_meta)
-        except Exception:
-            return {}
-    return client_meta if isinstance(client_meta, dict) else {}
-
-
 def _truthy(value: Any) -> bool:
     return value is True or str(value).strip().lower() == "true"
 
@@ -106,7 +98,7 @@ def row_line_author(prompt: Any, response: Any, client_meta: Any) -> Tuple[str, 
     if platform == AITOWN_TAG:
         return NPC, None
     if str(prompt or "").strip():
-        return USER, None
+        return (SOMEONE if is_someones(client_meta) else USER), None
     return response_author(client_meta)
 
 
@@ -240,7 +232,7 @@ def _split_user_line(snippet: str) -> Tuple[int, int, int]:
 
 
 def measure(items: List[MemoryItemV1]) -> Dict[str, Any]:
-    counts = {USER: 0, "quoted": 0, ORION_REPLY: 0, ORION_UNPROMPTED: 0, PEER: 0, NPC: 0, UNKNOWN: 0}
+    counts = {USER: 0, "quoted": 0, ORION_REPLY: 0, ORION_UNPROMPTED: 0, PEER: 0, NPC: 0, SOMEONE: 0, UNKNOWN: 0}
     for item in items:
         author, _ = item_author(item)
         snippet = str(item.snippet or "")
@@ -262,6 +254,7 @@ def measure(items: List[MemoryItemV1]) -> Dict[str, Any]:
         "orion_unprompted_chars": counts[ORION_UNPROMPTED],
         "peer_chars": counts[PEER],
         "npc_chars": counts[NPC],
+        "someone_chars": counts[SOMEONE],
         "unknown_chars": counts[UNKNOWN],
         # Undefined (None) when Juniper has no words in the thread: an outreach-only thread
         # reads 1.0 by arithmetic, not by echo (Orion r3 q3). outreach_only flags that case.
@@ -319,7 +312,7 @@ def author_census(call_ids: List[List[str]], rows_by_id: Dict[str, Dict[str, Any
     rest on that default. Used by evals/run_belief_self_echo_live_replay.py."""
     classes = (ORION_REPLY, ORION_UNPROMPTED, PEER, NPC, UNKNOWN)
     reply = {k: 0 for k in classes}
-    line = {k: 0 for k in (USER, *classes)}
+    line = {k: 0 for k in (USER, SOMEONE, *classes)}
     seen: set = set()
     non_chat: set = set()
     for ids in call_ids:
@@ -383,7 +376,7 @@ def stamp_block_holds(
         holds.append(HOLDS_NOT_MEASURED)
     chat_chars = sum(int(stamp.get(k) or 0) for k in (
         "user_chars", "quoted_chars", "orion_reply_chars", "orion_unprompted_chars", "peer_chars", "npc_chars",
-        "unknown_chars"))
+        "someone_chars", "unknown_chars"))
     if chat_chars > 0:
         holds.append(HOLDS_CHAT_THREAD)
     elif int(stamp.get("rendered_lines") or 0) > 0:

@@ -143,6 +143,17 @@ def test_a_guests_turn_is_never_juniper_and_opens_no_conversation() -> None:
     assert S._speaker({"source": "hub_orion", "prompt": "hi"}) == "juniper"
 
 
+def test_a_turn_somebody_else_spoke_neither_opens_nor_extends_her_conversation() -> None:
+    def said(i: int, minute: int, speaker: str | None):
+        return {**chat_row(i, "hub_orion", minute=minute), "speaker": speaker}
+
+    assert [S.chat_turn(said(1, 0, who)).payload["speaker"] for who in (None, "juniper", "unknown", "orion")] == [
+        "juniper", "juniper", "guest", "orion"]
+    events = S.adapt("chat_turn", [said(1, 0, "unknown"), said(2, 5, None), said(3, 8, "juniper"), said(4, 12, "unknown")])
+    (conv,) = [a for a in _fold(events, at(15)).arcs.values() if a.kind == "conversation"]
+    assert conv.began_at == at(5) and conv.evidence_refs == ["chat_history_log:turn-2", "chat_history_log:turn-3"]
+
+
 def test_a_flip_mid_sitting_keeps_each_rows_own_source() -> None:
     # A guest typed for 20 minutes, then tapped "Juniper": the later rows are hers, nothing is rewritten.
     rows = [chat_row(i, "retro_guest", minute=i) for i in range(3)] + \

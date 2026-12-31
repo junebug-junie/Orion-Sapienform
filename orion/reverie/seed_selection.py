@@ -15,6 +15,7 @@ from datetime import datetime, timezone
 from typing import Any, Collection, Iterable, Mapping, Sequence
 
 from orion.regulation.juniper_turns import JUNIPER_TURN_PREDICATE
+from orion.schemas.said import words_are_junipers_sql
 
 LOST_BET_MIN_N = 20
 LOST_BET_MIN_GAP = 0.15
@@ -34,7 +35,7 @@ GROUP BY 1, 2
 REHEARSE_LAST_TURN_SQL = f"""
 SELECT correlation_id, created_at, left(btrim(prompt), 500) AS prompt
 FROM chat_history_log
-WHERE {JUNIPER_TURN_PREDICATE}
+WHERE {JUNIPER_TURN_PREDICATE} AND {words_are_junipers_sql()}
 ORDER BY created_at DESC
 LIMIT 1
 """

@@ -12,7 +12,8 @@ Runs only when ``ORION_TEST_PG_URI`` points at a throwaway database with a
       client_meta jsonb, llm_uncertainty_source varchar, llm_mean_logprob float8,
       llm_min_logprob float8, llm_mean_top1_margin float8, llm_low_margin_token_count int,
       llm_low_logprob_token_count int, llm_unstable_span_count int, llm_uncertainty_available bool,
-      created_at timestamp, response_identity text);
+      created_at timestamp, response_identity text, turn_origin text,
+      speaker text, speaker_basis text, door text);
     SQL
     ORION_TEST_PG_URI=postgresql://postgres:t@127.0.0.1:55499/postgres \\
       pytest services/orion-hub/tests/test_chat_history_other_chats_pg.py
@@ -46,7 +47,8 @@ CREATE TABLE IF NOT EXISTS chat_history_log (
   llm_min_logprob double precision, llm_mean_top1_margin double precision,
   llm_low_margin_token_count integer, llm_low_logprob_token_count integer,
   llm_unstable_span_count integer, llm_uncertainty_available boolean,
-  created_at timestamp without time zone, response_identity text
+  created_at timestamp without time zone, response_identity text, turn_origin text,
+  speaker text, speaker_basis text, door text
 )
 """
 
@@ -162,3 +164,50 @@ def test_other_chat_read_statement_timeout_cancels(monkeypatch) -> None:
 
     with pytest.raises(Exception):
         reh.fetch_other_chat_rows(LAPTOP, row_limit=24, max_age_hours=48.0, statement_timeout_ms=1)
+
+
+GUEST = "retro-guest-sitting-1"
+
+
+def _spoken(monkeypatch, session_id) -> None:
+    """One row per speaker in one session: not recorded, Juniper, Orion (a car clock line), somebody else."""
+    import scripts.pg_engine as pge
+
+    engine = _engine()
+    with engine.begin() as conn:
+        conn.exec_driver_sql("DROP TABLE IF EXISTS chat_history_log")
+        conn.exec_driver_sql(DDL)
+        for minutes, (speaker, line) in enumerate([
+            ("unknown", "a guest line"), ("orion", "a clock line"), ("juniper", "her line"), (None, "an old line")]):
+            conn.exec_driver_sql(
+                "INSERT INTO chat_history_log (session_id, prompt, response, speaker, created_at)"
+                " VALUES (%s, %s, 'reply', %s, now() - make_interval(mins => %s))",
+                (session_id, line, speaker, 10 + minutes))
+    monkeypatch.setenv("POSTGRES_URI", PG)
+    pge.module_engine.cache_clear()
+
+
+@needs_pg
+def test_restoring_her_thread_leaves_out_somebody_elses_rows(monkeypatch) -> None:
+    from scripts import chat_history_rehydrate as reh
+
+    _spoken(monkeypatch, LAPTOP)
+    rows = reh.fetch_recent_rows(LAPTOP, max_turns=10, max_age_hours=48.0)
+    assert [r["prompt"] for r in rows] == ["an old line", "her line", "a clock line"]
+
+
+@needs_pg
+def test_a_guests_own_thread_is_still_restored(monkeypatch) -> None:
+    from scripts import chat_history_rehydrate as reh
+
+    _spoken(monkeypatch, GUEST)
+    assert "a guest line" in [r["prompt"] for r in reh.fetch_recent_rows(GUEST, max_turns=10, max_age_hours=48.0)]
+
+
+@needs_pg
+def test_the_blend_from_her_other_browsers_leaves_out_somebody_elses_rows(monkeypatch) -> None:
+    from scripts import chat_history_rehydrate as reh
+
+    _spoken(monkeypatch, PHONE)
+    rows = reh.fetch_other_chat_rows(LAPTOP, row_limit=24, max_age_hours=48.0)
+    assert [r["prompt"] for r in rows] == ["an old line", "her line", "a clock line"]

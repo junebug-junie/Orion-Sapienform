@@ -1,4 +1,5 @@
 from sqlalchemy import Boolean, Column, Float, Integer, String, Text, DateTime
+from sqlalchemy.orm import deferred
 from sqlalchemy.sql import func
 from sqlalchemy.dialects.postgresql import JSONB
 from app.db import Base
@@ -39,6 +40,12 @@ class ChatHistoryLogSQL(Base):
     # NULL for lanes that do not stamp and for every row written before this
     # column existed. Added by manual_migration_explore_talk_v1.sql.
     turn_origin = Column(String, nullable=True)
+    # Who spoke `prompt`, how we know, through which door (orion/schemas/said.py). NULL: not recorded.
+    # manual_migration_chat_history_speaker_v1.sql. The AI Town mirror has none of the three.
+    # Deferred: a read of the whole row must not fail before that file is applied (worker.py::_row_speaker).
+    speaker = deferred(Column(String, nullable=True))
+    speaker_basis = deferred(Column(String, nullable=True))
+    door = deferred(Column(String, nullable=True))
     # Which durable run wrote `response`, and on which attempt. NULL: live chat, or a row older than these
     # columns (manual_migration_chat_turn_path_v1.sql). worker.py::_reply_verdict reads them (issue #5683).
     reply_run_id = Column(String, nullable=True)

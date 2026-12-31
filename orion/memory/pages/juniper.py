@@ -58,8 +58,10 @@ PERSON_FACT_SQL = (
     "ORDER BY (p.display_name <> 'Juniper'), p.display_name, f.created_at"
 )
 # The episode rows the page may read: about_juniper, plus happened rows that name her. ONE
-# predicate, shared by the read and the change signal below, so they can never disagree.
-EPISODE_SCOPE_SQL = "(purpose = 'about_juniper' OR (purpose = 'happened' AND statement ILIKE '%%juniper%%'))"
+# predicate, shared by the read and the change signal below, so they can never disagree. What somebody else
+# said is never a source for who she is.
+EPISODE_SCOPE_SQL = ("(voice <> 'someone_said' AND (purpose = 'about_juniper' "
+                     "OR (purpose = 'happened' AND statement ILIKE '%%juniper%%')))")
 # Orion's distilled memories about her. Rejected and superseded rows never reach the page.
 EPISODE_MEMORY_SQL = (
     "SELECT memory_id::text AS memory_id, purpose, statement, confirmation_state, "

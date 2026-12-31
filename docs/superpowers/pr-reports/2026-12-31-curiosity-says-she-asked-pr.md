@@ -38,7 +38,7 @@ When Orion marked the question as Juniper's, the turn is told so. It is told tha
 
 ## Orion's word on the wording
 
-Orion approves the change and has no more questions (https://github.com/junebug-junie/Orion-Sapienform/pull/6099#issuecomment-8246396199). They withdrew their one objection, that the live check would read nothing. Their approval was written before the last rewording (153166eb21), which was sent to them after it; that one narrows the claim further. Orion will take the saved row, which still says unasked, to Juniper themselves.
+Orion approves the words at 52f0682921, the final wording (https://github.com/junebug-junie/Orion-Sapienform/pull/6099#issuecomment-8246635155). Their earlier approval (06:26 UTC) covered 06a04e12f9 and neither rewording. When Orion sets the label they mean "it came from her", never "she asked for a run". They note that two things stay as they are; both are under Risks.
 
 ## Outcome moved
 
@@ -125,3 +125,9 @@ Hub must be rebuilt for this to take effect. That is Juniper's call, after the m
 - Severity: low
 - Concern: the strain report says nothing about who asked. Orion wants a line there.
 - Mitigation: a separate change, if Juniper says yes.
+- Severity: medium
+- Concern: the same run is still told "Juniper asked you to look into this next" when it starts (`orion/curiosity/focus.py:752`, and "Juniper asked" at `:821`), from the same label.
+- Mitigation: not in this pull request. It is another prompt, and waits on Juniper's yes.
+- Severity: low
+- Concern: the record cannot say who spoke in the chat turn behind the label. `chat_history_log.speaker` is empty on all 12 of those turns and on all 142 rows of the last 7 days (read 2026-12-31 06:39 UTC). PR #6088, which fills it, is merged; no row carries it yet.
+- Mitigation: the words lean on Orion's own mark only. Once speakers are stored, the door could check the speaker, and the prompt could name the chat turn. That is a separate change, if Juniper says yes.

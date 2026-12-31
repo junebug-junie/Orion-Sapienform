@@ -185,7 +185,8 @@ async def _main() -> int:
     if a.show_prompts:
         prompts = asked_prompts(inventory)
         for run_id, prompt in prompts:
-            print(f"===== run {run_id}\n{prompt}\n")
+            print(f"===== RENDER, not a run: built now from the stored question of run {run_id}. The finding and the "
+                  f"reason are stand-ins, and nothing was sent or thought from this.\n{prompt}\n===== end of render\n")
         print(f"{len(prompts)} prompt(s), last {a.inventory_days} days")
         return 0
     out = {

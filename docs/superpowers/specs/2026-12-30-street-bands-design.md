@@ -66,6 +66,11 @@ had, and `vision.street_bands` starts. Its record is a different mix before and 
 not Orion getting better or worse. The seam is 2026-12-30 23:55:07 UTC (read on
 2026-12-31, after the deploy). That day has only its evening part; 2026-12-31 is the first whole day.
 
+**The odd totals right after the seam.** From the entry for 2026-12-30 until PR #6105 is live, a night's grade entry can
+carry "In all" over a total that counts only the ones Orion knows by name, beside verdicts for the parts of the day that
+it leaves out. Read those totals as "the ones I know by name". The entries stay as written: Orion asked on 2026-12-31
+that nobody adds a note beside the first one. The four late nights before the seam have no parts of the day, so their "In all" is right.
+
 ## Not in it
 
 No weekday or weekend split (the hourly test showed no clear gain), no weather, no night, no doorbell camera, no change

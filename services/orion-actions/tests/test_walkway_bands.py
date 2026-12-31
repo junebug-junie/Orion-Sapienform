@@ -145,13 +145,19 @@ def test_the_total_says_in_all_only_when_it_counts_the_whole_night(bands, unread
     assert unsupported_numbers(last, seed) == [] and wf.wrong_verdict_counts(last, seed) == []
     trigger = wf.build_walkway_trigger("walkway_grade", seed, stream_id="walkway")
     for prose, refused in (("A quiet night.", False), (f"A quiet night.\n\n{last}\n\nThat is it.", False),
-                           (f"A quiet night. {last} That is it.", False), (f"A quiet night.\n{last}\nThat is it.", False),
+                           (f"A quiet night.\n{last}\nThat is it.", False),
                            ("I saw 977 dogs.", True)):
         draft, bad = wf.guard_walkway_draft(JournalEntryDraftV1(mode="digest", title="Grade", body=prose), trigger)
         assert bool(bad) is refused
         assert draft.body.endswith("\n\n" + last) and draft.body.count(last) == 1
         # A night whose parts could not be read says so first, also when the prose passed without a word about it.
         assert draft.body.startswith(wb.UNREAD_LINE) is unread and draft.body.count(wb.UNREAD_LINE) == int(unread)
+    # Quoted inside a sentence, the total and the spacing of the prose stay as Orion wrote them; the line still comes last.
+    said = f"A quiet night.  My line reads: {last} That is it.\n\n\nGood night."
+    body = wf.guard_walkway_draft(JournalEntryDraftV1(mode="digest", title="Grade", body=said), trigger)[0].body
+    assert said in body and body.endswith("Good night.\n\n" + last)
+    ends = f"A quiet night. {last}"
+    assert wf.guard_walkway_draft(JournalEntryDraftV1(mode="digest", title="Grade", body=ends), trigger)[0].body.endswith(ends)
 
 
 def _collect(monkeypatch, tables, **kw):

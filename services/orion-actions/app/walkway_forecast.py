@@ -789,10 +789,11 @@ def guard_walkway_draft(draft: Any, trigger: JournalTriggerV1) -> tuple[Any, lis
     first, last = (str(seed.get(k) or "") for k in ("say_first", "say_last"))
     if not first and walkway_bands.UNREAD_LINE in lines:  # prose that passed may not have said the parts are missing
         first = walkway_bands.UNREAD_LINE
-    if last and last in body:  # moved to the end from wherever it stands, inside a paragraph too
-        body = re.sub(r"\n{3,}", "\n\n", re.sub(r"[ \t]{2,}", " ", body.replace(last, ""))).strip() or last
+    if last:  # a line that is only the total moves to the end. Quoted inside a sentence it stays: those are Orion's words
+        moved = re.sub(rf"\n*^[ \t]*{re.escape(last)}[ \t]*$\n*", "\n\n", body, flags=re.M)
+        body = body if moved == body else moved.strip() or last
     whole = "\n\n".join([*([first] if first and first not in body else []), body,
-                         *([last] if last and last not in body else [])])
+                         *([last] if last and not body.rstrip().endswith(last) else [])])
     if body.strip() and whole != body:  # an empty draft stays empty: main.py refuses it as a failed compose
         update["body"] = whole
     return (draft.model_copy(update=update) if update else draft), body_bad + title_bad

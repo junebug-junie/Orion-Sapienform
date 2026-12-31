@@ -40,12 +40,15 @@ A subagent reviewed the first commit by hand and found one defect, now fixed: th
 
 Orion's first review found that the total was not the last line when the plain lines replace the prose, as on 2026-12-30. It is now always last. The tests also use the form with the time of the count.
 
-The second review found two gaps, both fixed. When the parts could not be read and the prose passed the number check, nothing in the entry said so: that sentence now always opens the entry, in the grade and in the forecast. And the total was missed when it stood inside a paragraph: it is now moved from anywhere.
+The second review found two gaps, both fixed. When the parts could not be read and the prose passed the number check, nothing in the entry said so: that sentence now always opens the entry, in the grade and in the forecast. And the total was missed when a single line break set it off: it is now moved then too.
+
+The third review found that this move could cut a sentence of Orion's in two and change spacing elsewhere. Now only a line that is nothing but the total moves. Quoted inside a sentence it stays, and the exact line still comes last. The design now says which nights carry the old label.
 
 ## Risks
 
 - Until this is deployed, each night's grade entry can still end with the old label. The first is 2026-12-30. Entries already written stay as they are.
-- No line gives one checked total for the whole night, both kinds together. Orion asked for that as its own change. It waits on Juniper.
+- No line gives one checked total for the whole night, both kinds together. Orion asked for that as its own change: issue #6121. It waits on Juniper.
+- Issues opened: issue #6121. Closed: none.
 
 ## Restart
 

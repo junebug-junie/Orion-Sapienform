@@ -287,7 +287,8 @@ def test_the_real_choice_holds_a_short_gap_sleep_under_primes_slow_charge_and_a_
     fams, _ = load_families(REPO / "config/physiology/families.yaml")
     now = datetime(2026, 10, 30, 12, tzinfo=timezone.utc)
     acts, t = [], now - timedelta(hours=8)
-    for i, g in enumerate([9, 14, 7, 20, 11, 6, 16, 8, 13, 10]):
+    # 12 acts give 11 gaps: over ACT_HISTORY_MIN, like the live family (81 acts in 30 days on 2026-12-31), so it ranks by percentile.
+    for i, g in enumerate([9, 14, 7, 20, 11, 6, 16, 8, 13, 10, 12, 9]):
         acts.append(ActRecord(act_id=f"d{i}", family=FAMILY, opened_at=t - timedelta(seconds=10), closed_at=t,
                               outcome_value=1.0, outcome_source="producer",
                               cost={"seconds": 10.0, "gpu_slot_s_by_lane": {"fast": 10.0}}))

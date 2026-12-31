@@ -58,6 +58,7 @@ The market's ranking rule, which runs in `orion-durable-runs`.
 
 - `orion/physiology/appetite.py`: the rule, and `ACT_HISTORY_MIN = 10`.
 - `orion/physiology/tests/test_appetite.py`, `orion/physiology/tests/test_prime_charge.py`: five new tests; one existing test got a longer history.
+- `services/orion-dream/tests/test_physiology_bind.py`: its made-up dream history had 9 usable gaps and now has 11, like a real family. The live dream family has 81 acts in 30 days, so the rule does not touch it.
 - `services/orion-durable-runs/evals/short_history_rank_replay.py`: the replay.
 - `orion/schemas/physiology_want.py`, `orion/inner_state_registry.py`, `services/orion-durable-runs/README.md`: the words that describe the rank.
 
@@ -106,6 +107,10 @@ Not built. No dependency or image change.
   - Fix: the comment, and a test.
 - Finding: Prime's credit can now reach these wants.
   - Fix: a test. A want at rank 0 still gets none.
+
+- Finding (CI, not the reviewer): a dream test failed, because its made-up history was under the new minimum.
+  - Fix: a longer history in the test.
+  - Evidence: the dream, consent and market replay tests pass.
 
 ## Restart required
 

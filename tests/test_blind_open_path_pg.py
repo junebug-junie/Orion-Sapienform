@@ -121,13 +121,15 @@ def test_a_table_whose_time_column_has_an_unknown_name_is_still_read_by_its_newe
                      "CREATE INDEX ON public.partial (recorded_at) WHERE recorded_at IS NOT NULL;"
                      "CREATE TABLE public.no_index (j jsonb, recorded_at timestamptz);"
                      "GRANT SELECT ON ALL TABLES IN SCHEMA public TO orion_readonly;"
+                     "INSERT INTO public.steps (step, recorded_at) SELECT '{}', now() - interval '1 hour' - n * interval '1 s' "
+                     "FROM generate_series(1, 20000) n;"
                      """INSERT INTO public.steps (step) VALUES ('{"arm": "treated"}')""")
         g = _gate()
         cols = {r[0]: r for r in _exec(admin, g.JSON_COLS_SQL)}
         assert {t: r[2] for t, r in cols.items()} == {"public.steps": "recorded_at", "public.known": "created_at",
                                                       "public.partial": "", "public.no_index": ""}
-        # One row: a 1% page sample may miss it, so it is found through the last day.
-        rows = dict(_exec(admin, g.section_sql(cols["public.steps"])))
-        assert rows["arm"] >= 1
+        # The newest of 20,001 rows of one day: past the limit when the oldest are read first, and a 1% page sample mostly misses it.
+        for _ in range(3):
+            assert dict(_exec(admin, g.section_sql(cols["public.steps"]))).get("arm", 0) >= 1
     finally:
         _exec(server, f"DROP DATABASE {admin['dbname']} WITH (FORCE)")

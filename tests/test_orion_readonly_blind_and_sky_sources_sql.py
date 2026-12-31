@@ -154,25 +154,33 @@ def test_an_unswept_column_is_tried_once_more_and_a_second_miss_stays_unswept():
     assert retried == 1
 
 
-def test_the_second_try_gets_a_longer_limit_until_the_time_for_second_tries_is_used(monkeypatch):
-    """2026-12-31: orion_turn_step needed 13 to 30 s of disk reads against a limit of 20, twice in a row, and grants were refused."""
+def test_the_second_try_gets_a_longer_limit_while_it_fits_and_the_run_ends_in_time(monkeypatch):
+    """2026-12-31: orion_turn_step needed 13 to 30 s of disk reads against a limit of 20, twice in a row, and grants were refused.
+    Every column here uses its whole limit. The run still ends under the cron's cap, and keeps what the first pass found."""
     g = _gate()
-    short, long = f"'{g.SECTION_TIMEOUT_S - 5}s'", f"'{g.HEAVY_TIMEOUT_S - 5}s'"
+    short, long = g.SECTION_TIMEOUT_S - 5, g.HEAVY_TIMEOUT_S - 5
     clock = [0.0]
     monkeypatch.setattr(g.time, "monotonic", lambda: clock[0])
-    limits: dict[str, list[str]] = {}
+    limits: dict[str, list[int]] = {}
 
     def slow(sql, full=False):
-        rel = re.search(r"FROM (public\.\w+) ", sql)[1]
-        limits.setdefault(rel, []).append(re.search(r"statement_timeout = ('\d+s')", sql)[1])
-        if len(limits[rel]) == 1:
-            return False, []
-        clock[0] += g.PATIENT_RETRIES_S / 2 + 1
-        return True, ["#rows|1"]
+        rel = re.search(r"FROM public\.(\w+) ", sql)[1]
+        limit = int(re.search(r"statement_timeout = '(\d+)s'", sql)[1])
+        limits.setdefault(rel, []).append(limit)
+        if rel == "leak":
+            return True, ["#rows|1", "arm|1"]
+        clock[0] += limit
+        return False, []
 
-    cols = [(f"public.{t}", "j", "", "table") for t in "abc"]
-    assert g.sweep(cols, slow, workers=1) == ([], [], 3, 3)
-    assert limits == {"public.a": [short, long], "public.b": [short, long], "public.c": [short, short]}
+    cols = [("public.leak", "j", "", "table")] + [(f"public.t{i}", "j", "", "table") for i in range(8)]
+    cols.append(("public.big", "j", "", "table", "heavy"))
+    found, unswept, _rows, retried = g.sweep(cols, slow, workers=1)
+    assert found == ["public.leak.j key arm (1 matches)"] and len(unswept) == retried == 9
+    assert limits["t0"] == [short, long] and [short, short] in limits.values()
+    assert limits["big"] == [long]                                     # no room left for its second try
+    runner = (ROOT / "scripts/run_orion_readonly_blind_between_deploys.py").read_text()
+    cap = int(re.search(r"^SWEEP_TIMEOUT_S = (\d+)$", runner, re.M)[1])
+    assert clock[0] <= g.SWEEP_BUDGET_S <= cap - 100                   # the other reads of the check need time too
 
 
 def test_the_sample_reads_the_column_only_for_the_rows_it_keeps():

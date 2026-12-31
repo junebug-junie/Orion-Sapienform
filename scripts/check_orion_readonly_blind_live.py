@@ -754,9 +754,9 @@ SECTION_TIMEOUT_S = 25
 HEAVY_TIMEOUT_S = 75
 FULL_SECTION_TIMEOUT_S = 7200
 # A second try gets the heavy limit: on a busy disk the same reads took 13 to 30 s, against a limit of 20 (2026-12-31).
-# Only until this much time has gone into second tries. After that they get the normal limit, so the whole run stays under
-# the 600 s cap in run_orion_readonly_blind_between_deploys.py.
-PATIENT_RETRIES_S = 200
+# Counted from the start of the sweep: a second try gets that limit only while it fits, then the normal one, and what no longer
+# fits stays unswept. So the run ends, with what it found, under the 600 s cap in run_orion_readonly_blind_between_deploys.py.
+SWEEP_BUDGET_S = 480
 
 
 def _body(sql: str) -> str:
@@ -864,7 +864,7 @@ def swept_text(rel: str, column: str) -> str:
 
 def section_sql(col: tuple[str, ...], *, full: bool = False, patient: bool = False) -> str:
     """One column's sweep: a "#rows|N" line (how many rows were read), then "key|count" per arm-shaped key.
-    Rows read: the last day plus 2000 random rows from a 1% page sample of the whole table (a view: 2000 arbitrary
+    Rows read: the last day (its newest 5000) plus 2000 random rows from a 1% page sample of the whole table (a view: 2000 arbitrary
     rows), or every row with full=True. A table over 1 GB ("heavy": Orion's turn records, several GB of large JSON)
     gets its newest 300 rows by the time column plus 300 sampled rows, and a longer timeout: a time filter there is a
     full scan. "#rows" counts row reads: a row in both the recent and the sampled set counts twice.
@@ -887,7 +887,8 @@ def section_sql(col: tuple[str, ...], *, full: bool = False, patient: bool = Fal
             sample = f"(SELECT {text} AS t FROM {rel} LIMIT 300)"
         src = f"{recent} UNION ALL {sample}"
     else:
-        recent = (f"(SELECT {text} AS t FROM {rel} WHERE {tcol} >= now() - interval '1 day' LIMIT 5000)"
+        recent = (f"(SELECT {text} AS t FROM (SELECT {name} FROM {rel} WHERE {tcol} >= now() - interval '1 day' "
+                  f"ORDER BY {tcol} DESC LIMIT 5000) r)"
                   if tcol else "(SELECT NULL::text AS t WHERE false)")
         whole = (f"(SELECT {text} AS t FROM (SELECT {name} FROM {rel} TABLESAMPLE SYSTEM (1) ORDER BY random() LIMIT 2000) x)"
                  if kind == "table" else f"(SELECT {text} AS t FROM {rel} LIMIT 2000)")
@@ -1011,12 +1012,13 @@ def sweep(cols: list[tuple[str, ...]], run_section: Callable[..., tuple[bool, li
           *, full: bool = False, workers: int = 6, detail: list[str] | None = None) -> tuple[list[str], list[str], int, int]:
     """(findings, unswept, rows read, columns retried). One psql call per column, a few at a time,
     so one slow column costs only itself: what the others found is kept. detail collects one line per column.
-    A column that does not finish is tried once more, by itself and with a longer limit (PATIENT_RETRIES_S), before it
+    A column that does not finish is tried once more, by itself and with a longer limit (SWEEP_BUDGET_S), before it
     counts as unswept. --full does not retry: that pass already has hours. The retry count stays on the line either way, so a pass after a miss
     is not silent."""
     detail = [] if detail is None else detail
     found: list[str] = []
     rows_read = 0
+    began = time.monotonic()
 
     def record(col, ok: bool, lines: list[str]) -> bool:
         nonlocal rows_read
@@ -1038,14 +1040,16 @@ def sweep(cols: list[tuple[str, ...]], run_section: Callable[..., tuple[bool, li
         detail.append(f"{name} rule={rule_for(name)[0]} rows={rows} keys={','.join(keys) or 'none'}{left_out}")
         return True
 
-    def run_pass(batch: list[tuple[str, ...]], pass_workers: int, patient_s: float = 0) -> list[tuple[str, ...]]:
+    def run_pass(batch: list[tuple[str, ...]], pass_workers: int, again: bool = False) -> list[tuple[str, ...]]:
         if not batch:
             return []
         failed: list[tuple[str, ...]] = []
-        began = time.monotonic()
 
         def one(col):
-            patient = time.monotonic() - began < patient_s
+            left = SWEEP_BUDGET_S - (time.monotonic() - began)
+            patient = again and left >= HEAVY_TIMEOUT_S
+            if again and left < (HEAVY_TIMEOUT_S if col[4:] == ("heavy",) else SECTION_TIMEOUT_S):
+                return col, (False, [])
             return col, run_section(section_sql(col, full=full, patient=patient), full=full)
 
         with ThreadPoolExecutor(max_workers=max(1, pass_workers)) as pool:
@@ -1058,7 +1062,7 @@ def sweep(cols: list[tuple[str, ...]], run_section: Callable[..., tuple[bool, li
     retried = 0
     if failed and not full:
         retried = len(failed)
-        failed = run_pass(failed, 1, PATIENT_RETRIES_S)
+        failed = run_pass(failed, 1, again=True)
     unswept = [f"{col[0]}.{col[1]}" for col in failed]
     for name in unswept:
         detail.append(f"{name} rule={rule_for(name)[0]} rows=unknown unswept")

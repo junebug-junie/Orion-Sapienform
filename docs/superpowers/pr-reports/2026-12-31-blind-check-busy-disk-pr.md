@@ -1,0 +1,119 @@
+## Why this exists
+
+New read permissions for Orion were refused for hours on 2026-12-31, because the safety check that comes first ran out of time twice in a row. That check (`scripts/check_orion_readonly_blind_live.py`) proves that Orion cannot see which side of a hidden experiment they are on. It got stuck on `orion_turn_step`, the record of Orion's turn steps.
+
+## The broader arc
+
+No broader arc found. I searched the issue list for the check's name and for "unswept". It is upkeep of the check itself, which began with PR #4238.
+
+## What came before
+
+- PR #4238 made the check and closed the experiment tables to Orion. This keeps its rules and changes only how it reads.
+- PR #5479 made the check name the columns that a view leaves out. This does not touch that part.
+
+## Related tickets
+
+- The check failed on one slow table and passed a few minutes later, so a second try was added: issue #4356 (closed). This is the same trouble again: the second try had the same short limit as the first.
+- The check should look inside stored records for a hidden label, not only at column names: issue #4279 (closed). This closes a gap in that search.
+
+## What this changes
+
+- A busy disk no longer blocks new read permissions for Orion so easily. A record that is slow to read gets a longer second try.
+- The check now looks at the newest records of 16 more tables on purpose. Before, it met them only by chance, because it did not know the name of their time column.
+- Orion sees no difference. No running service changes.
+
+## What this does not do
+
+- It does not make the disk faster.
+- It does not look at every record. It is still a sample.
+- Small tables without an indexed time column are still sampled by 1% of their pages, so a run may read none of their rows. This is not new.
+- A whole run of the new version has not been tried on the live database. The first timed run after the pull will show it.
+
+## Summary
+
+- The sample picks its rows first and reads the large column after, only for the rows it keeps.
+- A second try gets 70 s instead of 20 while that fits in 480 s for the whole sweep. After that it gets the normal limit, and then none, so the run ends with what it found.
+- When a table has no time column with a known name, the first one that leads a plain index is used.
+- The last-day read takes the newest 5,000 rows. It took the oldest 5,000 of that day before.
+
+## Outcome moved
+
+`public.orion_turn_step.step`, on the live database, read only: 2,000 rows in 13 to 17 s before; 7,000 rows in 15 s after. The limit of a second try goes from 20 s to 70 s.
+
+## Current architecture
+
+One `psql` call per JSON column, six at a time, 20 s each (70 s for a table over 1 GB), then one more try with the same limit. Cron runs it every 2 hours with a cap of 600 s; a deploy runs it too.
+
+The cause was measured with `EXPLAIN (ANALYZE, BUFFERS)`: 10.2 s of 10.5 s was disk wait, over 1,418 reads.
+
+## Architecture touched
+
+The check script only. No service, contract or setting.
+
+## Files changed
+
+- `scripts/check_orion_readonly_blind_live.py`: the four changes above
+- `tests/test_orion_readonly_blind_and_sky_sources_sql.py`: the second try's limit, the end of the run in time, the sample's order
+- `tests/test_blind_open_path_pg.py`: a real Postgres finds a label in the newest of 20,001 rows
+- `.agents/wiki/access.md`: what `retried` means now
+
+## Schema / bus / API changes
+
+- Added: none
+- Removed: none
+- Renamed: none
+- Behavior changed: the check's reads and time limits
+- Compatibility notes: the output line keeps its shape
+
+## Env/config changes
+
+None.
+
+## Tests run
+
+```text
+pytest: the seven test files of this check, its grant script and the blind registry
+138 passed, 8 skipped in 72.65s (0:01:12)
+The new tests fail on main's version of the script. The Postgres test also fails when the newest-first order is taken out.
+```
+
+## Evals run
+
+```text
+No eval harness covers this check. Instead the 30 columns that changed were read live, read only:
+all finished, slowest 14.9 s, no hidden label found.
+```
+
+## Docker/build/smoke checks
+
+```text
+None needed: no image holds this script.
+```
+
+## Review findings fixed
+
+- Finding: the last-day read took the oldest 5,000 rows of the day, so a new label could stay unseen for about 18 hours.
+  - Fix: newest first.
+  - Evidence: the Postgres test, which fails without the order.
+- Finding: a slow first pass plus long second tries could pass the 600 s cap, and the run would lose what it had found.
+  - Fix: one time budget, counted from the start of the sweep.
+  - Evidence: a test in which every column uses its whole limit.
+- Finding: two of the new tests could not catch these.
+  - Fix: both rewritten.
+  - Evidence: as above.
+
+## Restart required
+
+```text
+No restart required.
+```
+
+## Risks / concerns
+
+- Severity: low
+- Concern: the check now reads rows it did not read before, so it may find a label it used to miss and turn red.
+- Mitigation: that would be a true finding. None was found in the 30 changed columns on 2026-12-31.
+
+## PR link
+
+Added when opened.

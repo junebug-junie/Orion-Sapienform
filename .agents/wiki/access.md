@@ -77,7 +77,7 @@ The standing yes covers nothing else: no other database write, migration, merge 
 
 - `columns`: JSON columns Orion can read, searched for arm keys. `rows_read`: rows searched, a sample and not the whole table.
 - `hidden`: columns of closed tables that no read view shows. `uncovered`: closed tables a view uses only as a filter. Both are known gaps in what Orion sees, not leaks, and neither fails the check.
-- `retried`: columns that needed a second try. The second try gets 70 seconds instead of 20, until second tries have used 200 seconds in all; a busy disk can make the first one too slow. `assessed`: view definitions it could read.
+- `retried`: columns that needed a second try. The second try gets 70 seconds instead of 20, because a busy disk can make the first one too slow. After 480 seconds in all no second try starts, so the run ends in time. `assessed`: view definitions it could read.
 
 `failed` stops the standing yes. The apply script refuses while the newest line says a label may be readable, or that the check could not tell (`unswept`, `db_unreadable`), and while that line is over 2.5 hours old. Other kinds, such as `grant_missing`, do not stop it, because a grant may be the fix. The next run is at most 2 hours away.
 

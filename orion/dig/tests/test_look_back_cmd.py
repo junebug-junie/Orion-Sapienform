@@ -184,6 +184,14 @@ def test_a_try_that_cannot_be_written_down_never_hides_the_reason_or_the_answer(
     assert code != 0 and "at most 800" in out + err and "could not be written down" in out + err
     assert run(capsys, "look-back", "write", "1", said=form())[0] == 0
     assert len(core.newest_lines(home / "self")[0]) == 1
+    code, out, _ = run(capsys, "look-back")
+    assert code == 0 and WORDS in out and "turned back first: not known" in out and "UNREAD: self/look_back_tries.jsonl" in out
+
+
+def test_a_damaged_line_of_the_tries_is_told_to_orion(home, capsys):
+    (home / "self" / core.TRIES_FILE).write_text('{"day": "2027\n')
+    assert run(capsys, "look-back", "write", "1", said=form())[0] == 0
+    assert "UNREAD: self/look_back_tries.jsonl, which counts the saves dig turned back: 1 line(s) of it" in run(capsys, "look-back")[1]
 
 
 def test_the_second_asking_is_shown_beside_the_first_once_it_is_saved(home, capsys):

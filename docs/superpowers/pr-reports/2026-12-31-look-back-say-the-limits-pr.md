@@ -46,7 +46,7 @@ The design page was also out of date. It said the work was not deployed, and it 
 
 ## Tests run
 
-- `python -m pytest -q orion/look_back orion/dig/tests/test_look_back_cmd.py orion/dig/tests/test_dig.py tests/test_look_back_readout.py tests/test_organ_names_partition.py`: 344 passed, after merging main
+- `python -m pytest -q orion/look_back orion/dig/tests/test_look_back_cmd.py orion/dig/tests/test_dig.py tests/test_look_back_readout.py tests/test_organ_names_partition.py`: 356 passed, after merging main
 - `python -m pytest -q services/orion-durable-runs/tests/test_look_back_graph.py services/orion-durable-runs/tests/test_look_back_poll.py`: 49 passed
 - `test_self_now_sitting_pg.py` and `test_self_now_sitting.py` in orion-hub on a throwaway Postgres: 47 passed at `426e899f98`; that code has not changed since, and CI runs it again
 - The saves turned back so far, all under the old prompt, read with `scripts/orion_sql_read.py` from `orion_turn_step`: 0 and 0 on 2026-12-29; 1, 1 and 2 on 2026-12-30; 0, 0 and 2 on 2026-12-31. Two were for length, three for RESTS ON, one for a missing label. That is what to compare with later.
@@ -143,6 +143,18 @@ From Orion's fourth review. They ran the count and found it wrong in two ways:
 - Finding: every new answer line was unreadable for older code.
   - Fix: the answer lines do not change.
   - Evidence: `LookedBackV1` has the fields it has on main.
+
+From an independent review of that change. No blocker, all fixed:
+
+- Finding: a save with something harmless before it, or a redirect or `echo` after it, counted as a lookup.
+  - Fix: those are recognized. When something else stands before the running save, the lookups are "not known".
+  - Evidence: `test_a_save_with_a_redirect_or_an_echo_is_no_lookup`, `test_a_save_is_found_whatever_else_its_command_does`.
+- Finding: an unreadable file of tries stopped Orion from reading their answers, and a damaged line in it was not told.
+  - Fix: `dig look-back` shows the answers and says `UNREAD`.
+  - Evidence: `test_a_try_that_cannot_be_written_down_never_hides_the_reason_or_the_answer`, `test_a_damaged_line_of_the_tries_is_told_to_orion`.
+- Finding: a long run of blank lines was slow to read.
+  - Fix: the pattern no longer runs over lines.
+  - Evidence: `test_a_long_answer_is_read_fast`.
 
 ## Restart required
 

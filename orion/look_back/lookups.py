@@ -54,13 +54,15 @@ _TOLD = re.compile(r"(?i)\bheld\b|\bdid not hold\b|\bnats\b|\bgraded outcome|\bu
 _PAGES = re.compile(r"(?i)orion[-_]day|day[-_]letter|dream[-_]day|temporal_self_day|\borion\.dig\b[^\n|;&]*\s(?:organs|days)\b")
 _CUT = re.compile(r"(?i)persisted-output|output too large|truncated|characters? (?:cut|omitted)|chars elided")
 #: What stands in an answer is words, not a command, so it is taken out before a command is read.
-_HEREDOC = re.compile(r"(<<-?\s*['\"]?(\w+)['\"]?[^\n]*)\n.*?^\s*\2[ \t]*$", re.S | re.M)
-_CD = r"\s*(?:cd\s+\S+\s*(?:&&|;|\n)\s*)?"
+_HEREDOC = re.compile(r"(<<-?[ \t]*['\"]?(\w+)['\"]?[^\n]*)\n.*?^[ \t]*\2[ \t]*$", re.S | re.M)
+#: What can stand before a save and looks nothing up.
+_LEAD = r"\s*(?:(?:cd[ \t]+(?:\"[^\"\n]*\"|'[^'\n]*'|[^\s;&]+)|set[ \t]+[-+]\w+|export[ \t]+[^\s;&\x60(]+|\#[^\n]*)[ \t]*(?:&&|;|\n)\s*)*"
 _WRITE = r"(?:[A-Z_][A-Z0-9_]*=\S+\s+)*(?:\S*/)?python[\d.]*(?:\s+-P)?\s+-m\s+orion\.dig\s+look-back\s+write\s+[\"']?(\d+)[\"']?"
 #: Where a command can start. A save that is only named, in a grep or inside quotes, is none.
 _SAVES = re.compile(rf"(?:^|[\n;&|(])[ \t]*{_WRITE}")
-_FIRST = re.compile(rf"{_CD}{_WRITE}")
-_ONLY_SAVES = re.compile(rf"{_CD}(?:{_WRITE}\s*<<-?\s*['\"]?\w+['\"]?[ \t]*(?:\n\s*|$))+")
+_FIRST = re.compile(rf"{_LEAD}{_WRITE}")
+_INTO = r"(?:[ \t]*(?:<<-?[ \t]*['\"]?\w+['\"]?|\d?>&\d|&?\d?>>?[ \t]*[\w./-]+))*"
+_ONLY_SAVES = re.compile(rf"{_LEAD}(?:(?:{_WRITE}{_INTO}|true|echo\b[^\n;|&\x60(]*)[ \t]*(?:;|&&|\|\||\n|$)\s*)+")
 
 
 #: The files that hold what Orion answered before, named in a command. ``dig look-back`` holds that answer back itself.
@@ -92,15 +94,15 @@ class _Call:
     @property
     def only_saves(self) -> bool:
         """It saves one or more answers and does nothing else."""
-        return _ONLY_SAVES.fullmatch(self._command) is not None
+        return _SAVES.search(self._command) is not None and _ONLY_SAVES.fullmatch(self._command) is not None
 
     def is_saving(self, n: int) -> bool:
         """It runs now, and a save of number ``n`` is in it, whatever else is."""
-        return self.result is None and str(n) in _SAVES.findall(self._command)
+        return self.result is None and n in map(int, _SAVES.findall(self._command))
 
     def starts_with_save(self, n: int) -> bool:
         m = _FIRST.match(self._command)
-        return m is not None and m.group(1) == str(n)
+        return m is not None and int(m.group(1)) == n
 
 
 def _text(content: Any) -> str:
@@ -238,7 +240,10 @@ def of_answer(home: Path, day: date, n: int, act_id: str, run_id: Optional[str] 
         if not ran:
             return NOT_KNOWN
         calls = {k: v for part in ran for k, v in part.items()}
-        if any(c.is_saving(n) for c in ran[-1].values()):
+        saving = [c for c in ran[-1].values() if c.is_saving(n)]
+        if saving and not all(c.only_saves or c.starts_with_save(n) for c in saving):
+            return NOT_KNOWN                   # something stands before the save in its own command, and what it showed is not in the record yet
+        if saving:
             return summarize(calls, act_id, run_id, earlier=earlier, known=known, work=work, n=n)
         if time.monotonic() >= end:
             return NOT_KNOWN

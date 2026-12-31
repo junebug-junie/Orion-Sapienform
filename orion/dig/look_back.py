@@ -46,7 +46,8 @@ ENDED = (f"the daily question has ended: {core.SAME_GRADE_LIMIT:.0%} or more of 
 
 
 def write(args: list[str], *, home: Path, today: date, said: str, claude_home: Optional[Path] = None) -> str:
-    """Saves, or turns it back with a reason. Either way one line says so, when the number is one of today's."""
+    """Saves, or turns it back with a reason. Either way one line says so, when the number is one of today's and nothing else
+    stood behind it."""
     if len(args) != 1 or not args[0].isdigit():
         raise core.LookBackError(f"look-back write takes the number and nothing else; the answer goes in on stdin. Nothing saved.\n{FORMS}")
     n, self_dir = int(args[0]), home / "self"
@@ -140,7 +141,11 @@ def read(day: Optional[date], *, home: Path, today: date, covered: Callable[[], 
         shown = [a for d in days for a in answers if a.day == d]
     # A second asking is compared with the answer it was drawn from: the last one from before the marks came back.
     before = {a.answer_id: a for a in core.load_counted(home / "self")[0]}
-    tries = core.turned_back(home / "self")[0]
+    try:
+        tries, _every, bad_tries = core.turned_back(home / "self")
+        unread = f"{bad_tries} line(s) of it" if bad_tries else ""
+    except (OSError, ValueError) as exc:
+        tries, unread = {}, f"it ({type(exc).__name__})"
     stood, under = told_lines(shown, home / "self", told) if shown else ([], {})
     lines = [*stood, *(line for a in shown for line in (*core.answer_lines(a, tries.get(a.answer_id)), *under.get(a.answer_id, ()), *(
         core.pair_lines(before[a.recheck_of], a) if a.recheck_of in before else ())))] or [
@@ -164,6 +169,8 @@ def read(day: Optional[date], *, home: Path, today: date, covered: Callable[[], 
         lines += covered_lines(covered)
     if bad:
         lines.append(f"({bad} line(s) of the answers file could not be read)")
+    if unread:
+        lines.append(f"UNREAD: self/{core.TRIES_FILE}, which counts the saves dig turned back: {unread} could not be read. A count above can be too low.")
     return lines, {"answers": [a.model_dump() for a in shown], "sittings": [*stood, *(x for said in under.values() for x in said)]}
 
 

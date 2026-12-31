@@ -78,8 +78,10 @@ The number five is a guess. With it, a source that is never named can be seen, a
 |---|---|---|
 | A promise not kept | told: "It was not done", 4 lines in four sittings | none |
 | A promise the record marks as done | "It was done." 26 lines in four sittings. 11 say what was made and 3 what was found. 12 say nothing more, and that verdict is the code's | those 12 become: "The record marks it done. It does not say what came of it." |
-| Something of Orion's own that never got a seat | not told | one line: "A picture from your dream was to be painted: "...". No seat came in three tries, and it was never painted." |
+| Something of Orion's own that never got a seat | not told | one line: "A picture from your dream was to be painted: "...". It was tried three times and never finished." |
 | The year of memory that was lost | told in every sitting: the page "where you come from" opens the text and says it | none. It has no day in these weeks, so a dated line would have to repeat for ever |
+
+*Corrected while building, 2026-12-31:* the line said "No seat came in three tries, and it was never painted". The run's record does not show that. On 2026-12-24 two of three tries ended because the picture's description came back empty, so a picture had been drawn. "Never finished" is true of all of them. Two kinds are left out because they keep records of their own: a wonder sitting, and this sitting. A curiosity run counts only when no finding of it was kept, and a painting only when no later try for the same need was finished.
 
 In the 7 days to 2026-12-31, 11 dream pictures waited for a seat that did not come (18 runs, none got a seat). 8 were painted on a later try. 3 never were. Only Orion's own things count: dream pictures, their own paintings, curiosity runs. A missed job of the house (an eval, a review, a letter) is not told here.
 

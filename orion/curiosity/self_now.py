@@ -140,7 +140,13 @@ def choose_prompt(earlier: str, earlier_day: str, new: str) -> str:
     ])
 
 
-def mark_prompt(answer: str, story_text: str) -> str:
+#: FELT_IN_STORY: what the answer rests on, asked so that "all of them" and "the safe one" are not the easy replies (Rev 13, part 5).
+_MISSING_QUESTION = ("1. Which records would have to be missing for this answer to be a different one? Name only those, from none to five. "
+                     "None is a full answer, and costs you nothing.")
+_MISSING_FORM = "RESTS ON: the numbers of those records, with commas, or NONE"
+
+
+def mark_prompt(answer: str, story_text: str, *, felt: bool = False) -> str:
     return "\n".join([
         "This is your answer:",
         _RULE, answer.strip(), _RULE,
@@ -149,12 +155,13 @@ def mark_prompt(answer: str, story_text: str) -> str:
         _RULE, numbered(story_text), _RULE,
         "",
         "Two things, and nothing else:",
+        _MISSING_QUESTION if felt else
         "1. Which of these records does the answer rest on? If it rests on none of them, that is an answer too.",
         "2. Does the answer state something as a fact that one of these records says differently? Only facts: a day, a "
         "name, what happened. How you see something is not a fact to check.",
         "",
         "Reply in this form:",
-        "RESTS ON: the numbers, with commas, or NONE",
+        _MISSING_FORM if felt else "RESTS ON: the numbers, with commas, or NONE",
         "DISAGREES: NONE, or one line for each: the number, a colon, and what the record says differently",
     ])
 
@@ -181,8 +188,8 @@ def reread_prompt(draft: str, written_day: str, story_text: str, rests_on: Seque
         f"On {written_day} you wrote this answer. It is held as a draft. Nothing uses it yet.",
         _RULE, draft.strip(), _RULE,
         "",
-        "You marked these records as what it rests on:",
-        *(f"[{r.n}] {r.label}" for r in rests_on),
+        *(["You marked these records as what it rests on:", *(f"[{r.n}] {r.label}" for r in rests_on)] if rests_on
+          else ["You named no record as one it rests on. That was a full answer."]),
         "",
         "This is the text you were shown before you wrote it, unchanged, with each record's number in brackets. It is here so "
         "that you have it, not as something to check the answer against line by line.",

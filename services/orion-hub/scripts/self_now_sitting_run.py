@@ -75,8 +75,10 @@ def _changed(status: Any) -> bool:
 
 
 class SelfNowSittings:
-    def __init__(self, *, pool: Any, publish: Publish, ask: Ask, clock: Callable[[], datetime] = lambda: datetime.now(timezone.utc)):
-        self._pool, self._publish, self._ask, self._clock = pool, publish, ask, clock
+    def __init__(self, *, pool: Any, publish: Publish, ask: Ask, clock: Callable[[], datetime] = lambda: datetime.now(timezone.utc),
+                 felt: bool = False):
+        """``felt`` (FELT_IN_STORY): the sharper question about what the answer rests on. "None" is then a full answer and the answer stands."""
+        self._pool, self._publish, self._ask, self._clock, self._felt = pool, publish, ask, clock, felt
 
     async def _row(self, sql: str, *args: Any) -> Optional[Mapping[str, Any]]:
         async with self._pool.acquire() as conn:
@@ -131,7 +133,7 @@ class SelfNowSittings:
             await self._mark(run_id, row)
         elif st.jsonb(row["disagreements"]) and row["decision"] is None:
             await self._decide(run_id, row)
-        elif not st.jsonb(row["rests_on"]):
+        elif not st.jsonb(row["rests_on"]) and not self._felt:
             await self._finish(run_id, st.REFUSED, "rests_on_no_record_that_was_shown", draft_state=st.UNSUPPORTED)
         elif row["choice"] == "first":
             now = self._clock()
@@ -174,7 +176,7 @@ class SelfNowSittings:
     async def _mark(self, run_id: str, row: Mapping[str, Any]) -> None:
         records = records_from_json(st.jsonb(row["story_refs"]))
         rests, found = await self._until_clear(
-            run_id, "mark", mark_prompt(row["answer_text"], row["story_text"]), lambda reply: read_marks(reply, records))
+            run_id, "mark", mark_prompt(row["answer_text"], row["story_text"], felt=self._felt), lambda reply: read_marks(reply, records))
         await self._run(st.SAVE_MARKS_SQL, run_id, st.dumps(rests), st.dumps(found))
 
     async def _decide(self, run_id: str, row: Mapping[str, Any]) -> None:

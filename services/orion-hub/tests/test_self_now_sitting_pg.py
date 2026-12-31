@@ -709,6 +709,91 @@ async def test_the_story_sql_reads_real_rows(tmp_path) -> None:
         assert "Two." not in story.text
 
 
+# --- what it was to me (FELT_IN_STORY) ------------------------------------------------
+
+
+@pytest.mark.parametrize("first", [True, False])
+async def test_with_the_switch_on_an_answer_that_names_no_record_stands(first) -> None:
+    async with _database() as db:
+        at = T0
+        if not first:
+            await _accepted(db)
+            at = T0 + timedelta(days=2)
+        orion = Orion(write="Words.", choose="NEW", mark="RESTS ON: NONE\nDISAGREES: NONE")
+        await _start(db, "s", at)
+        await SelfNowSittings(pool=db.pool, publish=Writer(db, at=at), ask=orion, clock=lambda: at, felt=True).sit("s")
+        row = await _row(db, "s")
+        assert "None is a full answer" in dict(orion.asked)["mark"] and json.loads(row["rests_on"]) == []
+        if first:
+            assert row["draft_state"] == "waiting"
+            again = Orion(reread="YES")
+            await _reread(db, "s", again, at=T0 + timedelta(hours=6))
+            assert "You named no record as one it rests on." in again.asked[0][1]
+        row, newest = await _row(db, "s"), (await _versions(db))[-1]
+        assert (row["outcome"], row["entry_id"]) == ("stored", "self-definition:s")
+        assert newest["content"] == "Words." and json.loads(newest["evidence_refs"]) == []
+
+
+async def test_the_sql_for_feelings_and_for_what_was_never_finished_reads_real_rows() -> None:
+    since, now = T0 - timedelta(days=1), T0
+    hour, before = T0 - timedelta(hours=1), T0 - timedelta(days=3)
+    async with _database() as db:
+        async with db.pool.acquire() as conn:
+            await conn.execute("CREATE TABLE temporal_self_event (event_id text, source_kind text, occurred_at timestamptz, ingested_at timestamptz, payload_json jsonb)")
+            await conn.execute("CREATE TABLE substrate_durable_run_state (run_id text, workflow text, status text, created_at timestamptz, detail json)")
+            await conn.execute("CREATE TABLE dreams (id int, fragments jsonb, metrics jsonb)")
+            await conn.execute("CREATE TABLE curiosity_finding_register (run_id text)")
+
+            async def feeling(name, *, words=None, ingested=hour, kind="feeling_noticed", reached=None, **more):
+                await conn.execute("INSERT INTO temporal_self_event VALUES ($1, $2, $3, $4, $5::jsonb)", f"{kind}:{name}", kind, before, ingested,
+                                   json.dumps({"words": words, "at": before.isoformat(), "reached": [{"where": "run", "at": reached.isoformat()}] if reached else [], **more}))
+
+            async def met() -> bool:
+                return (await conn.fetch(g.FELT_MET_SQL, since, now))[0]["met"]
+
+            await feeling("passed", reached=before)
+            await feeling("nobody")
+            assert await met() is False           # one that reached Orion before these days says nothing about them
+            await feeling("now", reached=hour)
+            assert await met() is True
+            await feeling("late", words="Late words.")                 # put into words after the last sitting began
+            await feeling("told", words="Told words.")
+            await feeling("draft", words="Draft words.")
+            await feeling("old", words="Old words.", ingested=before)
+            await feeling("next", words="Next words.", ingested=now)
+            await feeling("back", words="Taken words.", withdrawn_at=hour.isoformat())
+            await feeling("blank", words=" \n ")
+            await feeling("other", words="Not one.", kind="feeling_transition")
+            for run, outcome, name in (("s1", "stored", "told"), ("s2", "refused", "draft")):
+                await conn.execute("INSERT INTO self_now_sitting (run_id, started_at, unreadable, outcome, story_refs) VALUES ($1, $2, '{}', $3, $4::jsonb)",
+                                   run, since, outcome, json.dumps([{"n": 1, "ref": f"temporal_self_event:feeling_noticed:{name}", "label": "x"}]))
+            assert {r["event_id"] for r in await conn.fetch(g.FELT_SQL, since, now)} == {"feeling_noticed:late", "feeling_noticed:draft"}
+
+            async def run(run_id, workflow, status, at=hour, **detail):
+                await conn.execute("INSERT INTO substrate_durable_run_state VALUES ($1, $2, $3, $4, $5::json)", run_id, workflow, status, at, json.dumps(detail))
+
+            for n in (1, 2):  # a finish that was published twice is one dream
+                await conn.execute("INSERT INTO dreams VALUES ($1, $2::jsonb, $3::jsonb)", n, json.dumps([{"kind": "text", "index": 0, "image_prompt": "clocks"}]),
+                                   json.dumps({"_dream_audit": {"dream_id": "d1"}}))
+            await run("stopped", "dream.carry", "completed", stopped_reason="image hop 1: retry_window_expired x3", dream_id="d1")
+            await run("painted-later", "dream.carry", "completed", stopped_reason=None, dream_id="d2")
+            await run("no-words", "dream.carry", "completed", stopped_reason="text hop 2: reply_empty", dream_id="d3")
+            await run("a-try", "reverie.visual", "failed", dispatch_id="dream-carry:painted-later:1")
+            await run("own-1", "reverie.visual", "failed", at=hour - timedelta(hours=2), dispatch_id="painting_self_start:visual-need:n1:a")
+            await run("own-2", "reverie.visual", "failed", dispatch_id="painting_self_start:visual-need:n1:b")
+            await run("made-1", "reverie.visual", "failed", dispatch_id="painting_self_start:visual-need:n2:a")
+            await run("made-2", "reverie.visual", "completed", at=now + timedelta(hours=1), dispatch_id="painting_self_start:visual-need:n2:b")
+            for name in ("empty", "wonder-1", "s1", "found", "went-on"):
+                await run(name, "curiosity.investigate", "failed")
+            await run("went-on", "curiosity.investigate", "completed")
+            await conn.execute("INSERT INTO curiosity_finding_register VALUES ('found')")
+            rows = [dict(r) for r in await conn.fetch(g.UNMADE_SQL, since, now)]
+            assert {(r["run_id"], r["kind"]) for r in rows} == {("stopped", "dream"), ("own-2", "painting"), ("empty", "curiosity")} and len(rows) == 3
+            told = {r["kind"]: g._unmade(r).text for r in rows}
+        assert told["dream"] == 'A picture from your dream was to be painted: "clocks". It was tried three times and never finished.'
+        assert told["painting"] == "You began a picture nobody had asked for. It was never finished."
+
+
 # --- the trial check and the grants ----------------------------------------------------
 
 

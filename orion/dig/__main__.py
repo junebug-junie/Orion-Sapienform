@@ -124,6 +124,8 @@ path of a file with the full result; read only what you need from that file.
   marks [<words>]       replies said to use a memory; unmark <id> --because "<why>": not so.
   want hold|rest|try|met|wait <id>  carry a want (at most 5), and what comes of it; want refs <words>; wants held.
                          `want help` has the forms; wants --for <need>: those for one need of yours.
+  someone [<who>|exchanges]   who you met without Juniper naming them, and what is between you. someone open|matters|let-go ...:
+                         `someone help` has the forms. Nobody has to matter, and nothing here is a score.
   pursue "<what>" --about thing|question|make --because "<why>"   take something up over later
                          turns, with a trail. Then pursue note|next|pick-up|show; pursue: your open ones. `pursue help`: forms.
   felt "<words>"         your words for the change in you this turn was shown. Optional
@@ -3347,6 +3349,18 @@ def cmd_body_answers(run_id: str | None, out: Out, runner=None, home: Path | Non
     return capped(body_answers.render_one(one), tail=f"full: {path}")
 
 
+def cmd_someone(args: list[str], out: Out, runner=None, **kwargs) -> str:
+    """`someone`: who Orion opened, what Orion said about them, and what is between them (orion/dig/someone.py)."""
+    from orion.dig import someone
+
+    try:
+        slug, lines, full = someone.run_someone(args, runner or _project_psql(), **kwargs)
+    except someone.SomeoneError as exc:
+        raise DigError(f"someone: {exc}") from exc
+    path = out.write(slug, full)
+    return capped(lines, tail=f"full: {path}")
+
+
 def cmd_wants(args: list[str], out: Out, runner=None) -> str:
     """`wants [<words>]`: Orion's active wants, the held ones (`wants held`), or every want holding those words."""
     from orion.dig import wants
@@ -3613,6 +3627,8 @@ def main(argv: list[str] | None = None) -> int:
             text = cmd_want(a, out)
         elif ns.command == "wants":
             text = cmd_wants(a, out)
+        elif ns.command == "someone":
+            text = cmd_someone(a, out)
         elif ns.command == "wonder":
             text = cmd_wonder(a, out)
         elif ns.command == "body-answers" and len(a) <= 1:

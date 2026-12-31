@@ -155,7 +155,7 @@ class MemoryWonderStore:
         return rows
 
     async def words_of_a_failed_closing(self, thread_id: str) -> str:
-        return ""  # the failed copies (n > 100) are kept by Postgres only
+        return ""  # only the real store has failed runs to look back on
 
     async def latest_stand(
         self, thread_id: str, *, exclude_sitting_id: Optional[str] = None
@@ -419,12 +419,12 @@ class PostgresWonderStore:
             "AND outcome = 'failed'", thread_id, at) or 0)
 
     async def words_of_a_failed_closing(self, thread_id: str) -> str:
-        """What Orion wrote when they were last asked where they stand and the answer could not be read, when no closing was
-        answered since. Whole, and never read as a position."""
+        """What Orion wrote when they were last asked where they stand and the sitting failed before a position was kept, when no
+        closing was answered since. Found by what the turn asked: an unreadable reply is stored as n01 (turn 1 as 101), a read one as n. Whole, and never read as a position."""
         return str(await self.pool.fetchval(
             "SELECT u.reply FROM wonder_sitting s JOIN wonder_turn u USING (sitting_id) "
             "WHERE s.thread_id = $1 AND s.kind = 'take_a_stand' AND s.outcome = 'failed' "
-            "AND u.n > 100 AND strpos(u.shown, 'Say where you stand.') > 0 AND NOT EXISTS (SELECT 1 FROM wonder_sitting a "
+            "AND NOT EXISTS (SELECT 1 FROM wonder_stand k WHERE k.sitting_id = s.sitting_id) AND strpos(u.shown, 'Say where you stand.') > 0 AND NOT EXISTS (SELECT 1 FROM wonder_sitting a "
             "WHERE a.thread_id = s.thread_id AND a.kind = s.kind AND a.outcome IN ('stand', 'not_yet') AND a.finished_at > s.finished_at) "
             "ORDER BY u.at DESC LIMIT 1", thread_id) or "")
 

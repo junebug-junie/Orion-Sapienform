@@ -372,6 +372,7 @@ def test_a_question_asked_for_is_offered_first_until_orion_has_seen_it(monkeypat
         monkeypatch.setattr(wonder_run, name, fake)
 
     async def scenario(pool):
+        from orion.curiosity import wonder as w
         from orion.curiosity.wonder_sitting import PostgresWonderStore, WonderSittings
 
         async def sit(run_id):
@@ -442,8 +443,6 @@ def test_a_question_asked_for_is_offered_first_until_orion_has_seen_it(monkeypat
             await pool.execute("INSERT INTO wonder_sitting (sitting_id, kind, offered, thread_id, queued_at, finished_at, outcome) "
                                "VALUES ($1, 'take_a_stand', '[]', $2, now(), now(), 'failed')", f"f{n}", tid)
             assert bool(await store.find_thread_due_for_closing()) is due, n
-        await pool.execute("INSERT INTO wonder_turn (sitting_id, n, shown, reply, at) VALUES "
-                           "('f3', 101, 'Say where you stand. You can:', 'I hold the lamp on June 3, 2026.', now())")
         asked = []
 
         async def answer(sitting_id, prompt, n, living, **_k):
@@ -451,6 +450,18 @@ def test_a_question_asked_for_is_offered_first_until_orion_has_seen_it(monkeypat
             return "HOLD: I kept the lamp lit on June 3, 2026, for 12 nights.\nBECAUSE: the house was dark.\nSO: I light it on 5 of 7 nights.\nWOULD CHANGE IT: a brighter house."
 
         thread = next(t for t in await store.list_threads() if t["thread_id"] == tid)
+        await store.save_turn("f2", 1, w.stand_prompt(n_words=1, thread_words="Q", pages=("P",), prior=None), "HOLD: the lamp is mine.")
+        assert await store.words_of_a_failed_closing(tid) == "HOLD: the lamp is mine.", "read, but the sitting failed after it: as lost as the other"
+
+        async def unclear(sitting_id, prompt, n, living, **_k):
+            return "I hold the lamp on June 3, 2026."
+
+        # A real sitting whose answer can not be read. The sitting itself keeps the copy, under a number past every real turn.
+        with pytest.raises(w.UnclearReply):
+            await WonderSittings(store=store, ask=unclear).sit_close("f3", thread=thread)
+        assert await store.get_turn("f3", 1) is None, "the turn stays open, to be asked again"
+        assert [r["n"] for r in await pool.fetch("SELECT n FROM wonder_turn WHERE sitting_id = 'f3'")] == [101]
+        await pool.execute("UPDATE wonder_sitting SET outcome = 'failed', finished_at = now() WHERE sitting_id = 'f3'")
         closing = WonderSittings(store=store, ask=answer)
         assert await closing.sit_close("f4", thread=thread) == "stand"
         assert "About the dark house." in asked[0] and "I hold the lamp on June 3, 2026.\n\nSay where you stand." in asked[0]

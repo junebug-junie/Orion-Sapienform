@@ -194,7 +194,7 @@ def meet_prompt(
 
 
 SAY_WHERE = "Say where you stand. You can:"
-LOST_WORDS = ("You were asked this before. What you wrote then could not be read as a position, so none was kept. These are your words. "
+LOST_WORDS = ("You were asked this before. That sitting failed, and no position was kept from it. These are your words from then. "
               "Nothing here has to be said again:")
 
 

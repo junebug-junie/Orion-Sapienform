@@ -122,6 +122,14 @@ def test_a_quicken_credit_lifts_a_price_deferred_want_but_never_funds_one_valued
     assert sated.reason == "sated" and sated.net == 0.0 and "does not apply" in sated.why
 
 
+def test_a_quicken_credit_reaches_a_want_with_a_short_history_and_still_not_one_at_zero():
+    few, priced = [a for a in ACTS if a.act_id in ("c0", "c1", "c2")], body(lane("agent", p=1.0))
+    d = decide(cwant(intensity=0.4), priced, ctx_for(few, priced), ReservationBook(), NOW, prime=sig("quicken"))
+    assert d.value_basis == "short_history" and d.value_rank == pytest.approx(0.4) and "Prime's quicken credit 0.50" in d.why
+    zero = decide(cwant(intensity=0.0), st(), ctx_for(few, st()), ReservationBook(), NOW, prime=sig("quicken"))
+    assert zero.value_rank == 0.0 and zero.net == 0.0 and "does not apply" in zero.why
+
+
 def test_a_slow_charge_on_a_want_that_would_wait_anyway_changes_nothing():
     fresh = history(C, slot={"agent": 1800.0}, last_h=0.0)
     plain = decide(cwant(), st(), ctx_for(fresh, st()), ReservationBook(), NOW)

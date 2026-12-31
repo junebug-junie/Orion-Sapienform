@@ -144,10 +144,14 @@ def test_the_total_says_in_all_only_when_it_counts_the_whole_night(bands, unread
     assert seed["say_last"] == last
     assert unsupported_numbers(last, seed) == [] and wf.wrong_verdict_counts(last, seed) == []
     trigger = wf.build_walkway_trigger("walkway_grade", seed, stream_id="walkway")
-    for prose, refused in (("A quiet night.", False), (f"A quiet night.\n\n{last}\n\nThat is it.", False), ("I saw 977 dogs.", True)):
+    for prose, refused in (("A quiet night.", False), (f"A quiet night.\n\n{last}\n\nThat is it.", False),
+                           (f"A quiet night. {last} That is it.", False), (f"A quiet night.\n{last}\nThat is it.", False),
+                           ("I saw 977 dogs.", True)):
         draft, bad = wf.guard_walkway_draft(JournalEntryDraftV1(mode="digest", title="Grade", body=prose), trigger)
         assert bool(bad) is refused
         assert draft.body.endswith("\n\n" + last) and draft.body.count(last) == 1
+        # A night whose parts could not be read says so first, also when the prose passed without a word about it.
+        assert draft.body.startswith(wb.UNREAD_LINE) is unread and draft.body.count(wb.UNREAD_LINE) == int(unread)
 
 
 def _collect(monkeypatch, tables, **kw):
@@ -184,6 +188,8 @@ def test_unreadable_bands_hold_both_entries_until_the_last_try(monkeypatch) -> N
     for job in jobs:   # and it says first what is missing, so it cannot pass for the whole grade or forecast
         assert json.loads(job.trigger.prompt_seed)["lines"][0] == wb.UNREAD_LINE
         assert "bands" not in json.loads(job.trigger.prompt_seed)
+        draft, _ = wf.guard_walkway_draft(JournalEntryDraftV1(mode="digest", title="Street", body="A quiet street."), job.trigger)
+        assert draft.body.startswith(wb.UNREAD_LINE + "\n\nA quiet street.")
 
 
 def test_the_scheduler_passes_the_last_try_after_two_failed_reads() -> None:

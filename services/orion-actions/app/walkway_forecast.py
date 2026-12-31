@@ -758,7 +758,7 @@ def wrong_verdict_counts(prose: str, seed: dict[str, Any]) -> list[str]:
 def guard_walkway_draft(draft: Any, trigger: JournalTriggerV1) -> tuple[Any, list[str]]:
     """Phrase, never invent. For walkway kinds: if the composed title/body states a number the
     seed does not hold, the body becomes the seed's template ``lines`` (and an offending title the
-    trigger summary). A grade also opens with the seed's ``say_first`` (written late, a correction) under the seed's ``title``, and ends with its
+    trigger summary). A grade also opens with the seed's ``say_first`` (written late, a correction) or ``UNREAD_LINE`` under the seed's ``title``, and ends with its
     ``say_last`` (the totals and when they were counted), always last, so neither depends on the model repeating them.
     Returns (draft, unsupported numbers found)."""
     if trigger.trigger_kind not in WALKWAY_GUARDED_KINDS or not trigger.prompt_seed:
@@ -787,8 +787,10 @@ def guard_walkway_draft(draft: Any, trigger: JournalTriggerV1) -> tuple[Any, lis
                        ",".join(sorted(update)) or "none", ",".join((body_bad + title_bad)[:10]))
     body = update.get("body", str(draft.body or ""))
     first, last = (str(seed.get(k) or "") for k in ("say_first", "say_last"))
-    if last:  # the seed's lines hold the totals before the names, so the plain fallback had them in the middle
-        body = "\n\n".join(p for p in body.split("\n\n") if p.strip() != last)
+    if not first and walkway_bands.UNREAD_LINE in lines:  # prose that passed may not have said the parts are missing
+        first = walkway_bands.UNREAD_LINE
+    if last and last in body:  # moved to the end from wherever it stands, inside a paragraph too
+        body = re.sub(r"\n{3,}", "\n\n", re.sub(r"[ \t]{2,}", " ", body.replace(last, ""))).strip() or last
     whole = "\n\n".join([*([first] if first and first not in body else []), body,
                          *([last] if last and last not in body else [])])
     if body.strip() and whole != body:  # an empty draft stays empty: main.py refuses it as a failed compose

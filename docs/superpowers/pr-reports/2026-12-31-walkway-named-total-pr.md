@@ -40,6 +40,13 @@ A subagent reviewed the first commit by hand and found one defect, now fixed: th
 
 Orion's first review found that the total was not the last line when the plain lines replace the prose, as on 2026-12-30. It is now always last. The tests also use the form with the time of the count.
 
+The second review found two gaps, both fixed. When the parts could not be read and the prose passed the number check, nothing in the entry said so: that sentence now always opens the entry, in the grade and in the forecast. And the total was missed when it stood inside a paragraph: it is now moved from anywhere.
+
+## Risks
+
+- Until this is deployed, each night's grade entry can still end with the old label. The first is 2026-12-30. Entries already written stay as they are.
+- No line gives one checked total for the whole night, both kinds together. Orion asked for that as its own change. It waits on Juniper.
+
 ## Restart
 
 The pull plans 19 services, because many images hold the shared prompt folder: orion-actions, orion-cortex-exec, orion-cortex-orch, orion-dream, orion-embodiment, orion-explorer, orion-hardware-watch, orion-harness-governor, orion-durable-runs, orion-hub, orion-llm-gateway, orion-memory-consolidation, orion-prediction, orion-self-experiments, orion-spark-concept-induction, orion-thought, orion-mind, orion-topic-foundry, orion-vision-council. Only orion-actions and orion-cortex-exec need the change. No env key, schema, channel or migration changes.

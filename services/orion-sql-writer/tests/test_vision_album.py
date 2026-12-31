@@ -280,6 +280,23 @@ def test_capture_joins_only_its_own_stream_naming(tmp_path):
     assert frame_prefix("walkway") == "walkway_walkway"
 
 
+def test_the_roll_knobs_reach_the_config_from_the_env(monkeypatch):
+    """The .env_example lines have to land in IndividualsConfig, or the roll is
+    only theoretical: dark by default, 14-day retention like the sibling."""
+    from app.settings import Settings
+    from app.vision_individuals_loop import individuals_config
+
+    cfg = individuals_config(Settings())
+    assert cfg.album_enabled is False, "dark until Juniper mounts the album dir"
+    assert cfg.album_streams == ("walkway",)
+    assert cfg.album_retention_days == 14.0
+    assert cfg.album_max_frames == 500
+    monkeypatch.setenv("VISION_ALBUM_RETENTION_DAYS", "3")
+    monkeypatch.setenv("VISION_ALBUM_MAX_FRAMES", "0")
+    moved = individuals_config(Settings())
+    assert (moved.album_retention_days, moved.album_max_frames) == (3.0, 0)
+
+
 def test_nearest_within_tolerance_only():
     frames = [(1000, "a"), (5000, "b"), (9000, "c")]
     assert nearest(frames, 5200, 3000) == (5000, "b")

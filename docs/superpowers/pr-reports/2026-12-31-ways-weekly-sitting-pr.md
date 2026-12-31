@@ -123,7 +123,7 @@ Nothing was built or restarted. `docker compose config` for `orion-durable-runs`
 
 ## Restart required
 
-`orion-harness-governor` and `orion-durable-runs`, with Juniper's yes. A governor restart interrupts running turns; durable ones resume.
+Two services need this change: `orion-harness-governor` and `orion-durable-runs`. But a pull on the primary checkout redeploys eight, because they share the changed files: those two, `orion-hub`, `orion-cortex-exec`, `orion-cortex-orch`, `orion-sql-writer`, `orion-explorer` and `orion-docker-door`. Juniper's yes is needed. A governor restart interrupts running turns; durable ones resume. `check_ready_to_pull.py --pr 6111` says READY: a merge and a pull are all that is left.
 
 After it: `/health` of `orion-durable-runs` says `temporal_self_chronicle.ways.clears` is `ok`, and the first `ways_turn_end` line with `kind=intention_carry` says `sitting=` something other than `not_offered`.
 
@@ -132,6 +132,10 @@ After it: `/health` of `orion-durable-runs` says `temporal_self_chronicle.ways.c
 - Severity: medium. Concern: Orion may pass over the line, because the promise comes first. Mitigation: `sitting=no_answer` counts it. The design's look at two weeks, about 2027-01-13, decides.
 - Severity: low. Concern: two turns that start within the same moment could both carry the line. If both are cut off, that week is lost, not doubled. No two promise turns started within 2 seconds of each other in 14 days.
 - Severity: low. Concern: a governor that is killed outright cannot give the question back, so that week is lost. Mitigation: it is asked again a week later.
+
+## PR link
+
+https://github.com/junebug-junie/Orion-Sapienform/pull/6111
 
 ## Question for Orion
 

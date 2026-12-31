@@ -9,8 +9,7 @@ Issues #4190, #4085, #4123, #4278, #4279, #4280, #4302, #4303. Read-only. Checks
    column, or on one experiment's rows only, is looked for in the rows (row_mark, issue #4039).
 2. Arm keys in stored JSON (#4279): every json/jsonb column orion_readonly can read is swept for a key named
    `arm`, `arms` or `<anything>_arm(s)` at any depth (also inside JSON stored as a string), over the last day of
-   rows plus a 2000-row sample of the whole table (--full: every row, no time limit; BOUNDED_READS: two tables with a
-   fixed read size). The one allowed arm is a
+   rows plus a 2000-row sample of the whole table (--full: every row, no time limit). The one allowed arm is a
    self-inquiry curiosity run's ("arm": "self_inquiry"), the line's name, not a blind; ALLOWED_KEYS lists the rest
    with reasons. An open experiment's arm is left out by its one path (open_paths in the registry, issue #5249), so
    any other arm in that column still fails. In Orion's own turn records (TRANSCRIPT_COLUMNS) only a structural key counts: an escaped one is
@@ -744,16 +743,6 @@ LABEL_KINDS = frozenset({"arm_column", "arm_key", "table_reopened", "view_unstri
                          "blind_mark", "row_mark", "unswept", "new_column", "owner_rights_function"})
 SECTION_TIMEOUT_S = 25
 HEAVY_TIMEOUT_S = 75
-# Tables whose ordinary read outgrew SECTION_TIMEOUT_S on the live disk (2026-12-31): 86 of the 114 sweep statements that
-# timed out in the 20 hours before were on these two. A 1% sample grows with the table, and a "last day" filter with no
-# index on the time column reads all of it. Here the read has a fixed size, whatever the table grows to: the newest rows,
-# plus 300 random rows from about BOUNDED_PAGES random pages. The value is the indexed time column the newest rows are
-# found by; "" means there is none, and the last BOUNDED_PAGES pages stand in for "newest". Both tables only ever get
-# inserts, but a small row can still land in a gap further up, so that second form misses a few new rows (31 of 771 on
-# recall_telemetry's last day); the random part can still meet them, and --full reads them all.
-BOUNDED_READS = {"public.orion_turn_step": "recorded_at", "public.recall_telemetry": ""}
-BOUNDED_NEWEST_ROWS = 3000   # the check runs every 2 hours; orion_turn_step got 1,711 rows in the 2 hours measured
-BOUNDED_PAGES = 200
 FULL_SECTION_TIMEOUT_S = 7200
 
 
@@ -865,26 +854,12 @@ def section_sql(col: tuple[str, ...], *, full: bool = False) -> str:
     Rows read: the last day plus 2000 random rows from a 1% page sample of the whole table (a view: 2000 arbitrary
     rows), or every row with full=True. A table over 1 GB ("heavy": Orion's turn records, several GB of large JSON)
     gets its newest 300 rows by the time column plus 300 sampled rows, and a longer timeout: a time filter there is a
-    full scan. A table in BOUNDED_READS gets a read of fixed size. "#rows" counts row reads: a row in both the recent
-    and the sampled set counts twice."""
+    full scan. "#rows" counts row reads: a row in both the recent and the sampled set counts twice."""
     rel, name, tcol, kind = col[:4]
     heavy = len(col) > 4 and col[4] == "heavy"
     text = swept_text(rel, name)
     if full:
         src = f"SELECT {text} AS t FROM {rel}"
-    elif rel in BOUNDED_READS and kind == "table":
-        pages = f"(pg_relation_size('{rel}') / current_setting('block_size')::int)"
-        by = BOUNDED_READS[rel]
-        if by:
-            recent = f"(SELECT {text} AS t FROM (SELECT {name} FROM {rel} ORDER BY {by} DESC LIMIT {BOUNDED_NEWEST_ROWS}) r)"
-        else:
-            # The scalar subquery makes this a TID range scan: only the last pages are read.
-            recent = (f"(SELECT {text} AS t FROM {rel} WHERE ctid >= "
-                      f"(SELECT format('(%s,0)', greatest({pages} - {BOUNDED_PAGES}, 0))::tid))")
-        # The rows are picked before the column is read, so a large value is fetched for 300 rows, not for every row met.
-        sample = (f"(SELECT {text} AS t FROM (SELECT {name} FROM {rel} TABLESAMPLE SYSTEM "
-                  f"((SELECT least(100, 100.0 * {BOUNDED_PAGES} / greatest({pages}, 1)))) ORDER BY random() LIMIT 300) x)")
-        src = f"{recent} UNION ALL {sample}"
     elif heavy:
         # The newest 300 rows by the time column (its index, no scan) plus 300 more.
         # TABLESAMPLE works on a table only. A view (the arm-stripped turn records) uses LIMIT instead.

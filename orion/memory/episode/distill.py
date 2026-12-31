@@ -9,15 +9,16 @@ from __future__ import annotations
 
 import json
 import re
+from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Iterable, Optional
+from typing import Any, Iterable, Mapping, Optional
 from zoneinfo import ZoneInfo
 
 from orion.memory.episode.validate import DEFAULT_TZ, EpisodeTurn
 from orion.schemas.carried import carried_of, part_id, part_label, quoted_lines
 from orion.schemas.memory_episode import EpisodeDistillationV1
-from orion.schemas.said import SPEAKER_ORION, SPEAKER_UNKNOWN
+from orion.schemas.said import CALLSYNE_PLATFORM, SPEAKER_ORION, SPEAKER_UNKNOWN, room_got_it_sql
 
 PROMPT_PATH = Path(__file__).resolve().parents[2] / "cognition" / "prompts" / "memory_episode_distill.j2"
 # The template states its own version in its first line. Templates from before the marker existed
@@ -49,6 +50,20 @@ FROM chat_history_log
 WHERE correlation_id = ANY(%s)
 ORDER BY created_at ASC
 """
+
+
+# Asked by itself, and only when a turn of the episode came from a CallSyne room.
+ROOM_NOTES_SQL = (f"SELECT c.correlation_id, {room_got_it_sql('c')} AS note FROM chat_history_log c "
+                  "WHERE c.correlation_id = ANY(%s)")
+
+
+def from_a_room(turns: Iterable[EpisodeTurn]) -> list[str]:
+    return [t.correlation_id for t in turns if str(t.speaker or "").startswith(f"{CALLSYNE_PLATFORM}:")]
+
+
+def with_room_notes(turns: Iterable[EpisodeTurn], notes: Mapping[str, str]) -> list[EpisodeTurn]:
+    """A reply that never reached its room must not become a memory of having said it there."""
+    return [replace(t, room_note=(notes.get(t.correlation_id) or "").strip().removeprefix("(").removesuffix(")")) for t in turns]
 
 
 def is_workflow_command_reply(response: str | None) -> bool:
@@ -108,6 +123,7 @@ def turns_to_state(turns: list[EpisodeTurn]) -> list[dict[str, Any]]:
             "speaker_basis": t.speaker_basis,
             "door": t.door,
             **({"carried": t.carried, "carried_from": t.carried_from} if t.carried else {}),
+            **({"room_note": t.room_note} if t.room_note else {}),
         }
         for t in turns
     ]
@@ -124,6 +140,7 @@ def turns_from_state(items: list[dict[str, Any]]) -> list[EpisodeTurn]:
             is_command=bool(i.get("is_command")),
             speaker=i.get("speaker"), speaker_basis=i.get("speaker_basis"), door=i.get("door"), carried=i.get("carried"),
             carried_from=i.get("carried_from"),
+            room_note=str(i.get("room_note") or ""),
         )
         for i in items
     ]
@@ -178,9 +195,11 @@ def render_prompt(
                 "carried": bool(t.carried),
                 # A reply to such a message can repeat a part word for word, so it is marked the same way.
                 "response": quoted_lines(t.response) if t.correlation_id in brought else t.response,
+                "room_note": t.room_note,
             }
             for t in turns
         ],
+        a_room_missed_it=any(t.room_note for t in turns),
         carried_words=bool(brought),
         somebody_else=any(t.said_by not in (None, SPEAKER_ORION) for t in whole or turns),
     )

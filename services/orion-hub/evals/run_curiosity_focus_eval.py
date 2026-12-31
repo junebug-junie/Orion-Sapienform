@@ -145,7 +145,7 @@ def main(argv: list[str] | None = None) -> int:  # noqa: C901 -- one linear scen
         failures.append(f"run A did not take the planted focus: {taken}")
     prompt = build_kickoff_prompt(StudyMaterial(generated_at=datetime.now(timezone.utc)),
                                   view=WorldviewSnapshot(), run_id=RUN_A, focus=taken)
-    for needle in (cf.FOCUS_HEADER, "How much of the bus traffic is heartbeats?", "Juniper asked you",
+    for needle in (cf.FOCUS_HEADER, "How much of the bus traffic is heartbeats?", "marked it as coming from Juniper",
                    'focus_disposition: "explored"', f'run_id: "{RUN_A}"', "offer, not an order",
                    "recorded as unknown, not as explored"):
         if needle not in prompt:

@@ -554,7 +554,10 @@ def build_grade_seed(
     totals_line = ""
     if graded or pending:
         counted = f", as counted on {as_of.astimezone(tz):%Y-%m-%d at %H:%M}" if as_of else ""
-        totals_line = f"In all{counted}: " + ", ".join(
+        # These totals never count the parts of the day, whose verdicts have their own lines. "In all" beside them made
+        # the night of 2026-12-30 read as 2 disconfirmed when two evening guesses had come true.
+        whose = "The ones I know by name" if bands or bands_unread else "In all"
+        totals_line = f"{whose}{counted}: " + ", ".join(
             [f"{n} {w}" for w, n in totals.items()] + ([f"{len(pending)} not scored yet"] if pending else [])) + "."
         head_lines.append(totals_line)
     lines = head_lines + _grade_lines(graded, pending)
@@ -755,8 +758,8 @@ def wrong_verdict_counts(prose: str, seed: dict[str, Any]) -> list[str]:
 def guard_walkway_draft(draft: Any, trigger: JournalTriggerV1) -> tuple[Any, list[str]]:
     """Phrase, never invent. For walkway kinds: if the composed title/body states a number the
     seed does not hold, the body becomes the seed's template ``lines`` (and an offending title the
-    trigger summary). A grade also opens with the seed's ``say_first`` (written late, a correction) under the seed's ``title``, and ends with its
-    ``say_last`` (the totals and when they were counted), so neither depends on the model repeating them.
+    trigger summary). A grade also opens with the seed's ``say_first`` (written late, a correction) or ``UNREAD_LINE`` under the seed's ``title``, and ends with its
+    ``say_last`` (the totals and when they were counted), always last, so neither depends on the model repeating them.
     Returns (draft, unsupported numbers found)."""
     if trigger.trigger_kind not in WALKWAY_GUARDED_KINDS or not trigger.prompt_seed:
         return draft, []
@@ -784,8 +787,13 @@ def guard_walkway_draft(draft: Any, trigger: JournalTriggerV1) -> tuple[Any, lis
                        ",".join(sorted(update)) or "none", ",".join((body_bad + title_bad)[:10]))
     body = update.get("body", str(draft.body or ""))
     first, last = (str(seed.get(k) or "") for k in ("say_first", "say_last"))
+    if not first and walkway_bands.UNREAD_LINE in lines:  # prose that passed may not have said the parts are missing
+        first = walkway_bands.UNREAD_LINE
+    if last:  # a line that is only the total moves to the end. Quoted inside a sentence it stays: those are Orion's words
+        moved = re.sub(rf"\n*^[ \t]*{re.escape(last)}[ \t]*$\n*", "\n\n", body, flags=re.M)
+        body = body if moved == body else moved.strip() or last
     whole = "\n\n".join([*([first] if first and first not in body else []), body,
-                         *([last] if last and last not in body else [])])
+                         *([last] if last and not body.rstrip().endswith(last) else [])])
     if body.strip() and whole != body:  # an empty draft stays empty: main.py refuses it as a failed compose
         update["body"] = whole
     return (draft.model_copy(update=update) if update else draft), body_bad + title_bad

@@ -13,6 +13,7 @@ import pytest
 
 import app.walkway_bands as wb
 import app.walkway_forecast as wf
+from orion.journaler.schemas import JournalEntryDraftV1
 from orion.prediction import street_bands as sb
 from orion.vision.walkway_rollup import bare_living_counts, unsupported_numbers
 
@@ -127,6 +128,38 @@ def test_a_trimmed_grade_keeps_the_band_lines_and_the_note_counts_them() -> None
     assert note.endswith(f" bands=6 decided={600 + sum('came' in b for b in part['bands'])}")
 
 
+@pytest.mark.parametrize("bands, unread, opening", [(True, False, "The ones I know by name: "), (False, True, "The ones I know by name: "),
+                                                    (False, False, "In all: ")])
+def test_the_total_says_in_all_only_when_it_counts_the_whole_night(bands, unread, opening) -> None:
+    # The entry for 2026-12-30 ended "In all: 2 disconfirmed" under two confirmed evening guesses.
+    named = [{"subject_label": s, "peak_minute": 640, "status": "missed"} for s in ("Mail carrier", "the black dog")]
+    part = wb.grade_part(_day(), [], today=TODAY, tomorrow=TOMORROW) if bands else None
+    seed = wf.build_grade_seed(named, [], day=TODAY, tz=TZ, bands=part, bands_unread=unread)
+    assert seed["say_last"] == opening + "2 disconfirmed."
+    assert seed["say_last"] in seed["lines"]
+    # As it ships: with the time of the count, and last in the entry, whether the prose passed or the plain lines replaced it.
+    counted = datetime(2026, 12, 31, 5, 31, tzinfo=timezone.utc)
+    seed = wf.build_grade_seed(named, [], day=TODAY, tz=TZ, bands=part, bands_unread=unread, as_of=counted)
+    last = opening[:-2] + ", as counted on 2026-12-30 at 22:31: 2 disconfirmed."
+    assert seed["say_last"] == last
+    assert unsupported_numbers(last, seed) == [] and wf.wrong_verdict_counts(last, seed) == []
+    trigger = wf.build_walkway_trigger("walkway_grade", seed, stream_id="walkway")
+    for prose, refused in (("A quiet night.", False), (f"A quiet night.\n\n{last}\n\nThat is it.", False),
+                           (f"A quiet night.\n{last}\nThat is it.", False),
+                           ("I saw 977 dogs.", True)):
+        draft, bad = wf.guard_walkway_draft(JournalEntryDraftV1(mode="digest", title="Grade", body=prose), trigger)
+        assert bool(bad) is refused
+        assert draft.body.endswith("\n\n" + last) and draft.body.count(last) == 1
+        # A night whose parts could not be read says so first, also when the prose passed without a word about it.
+        assert draft.body.startswith(wb.UNREAD_LINE) is unread and draft.body.count(wb.UNREAD_LINE) == int(unread)
+    # Quoted inside a sentence, the total and the spacing of the prose stay as Orion wrote them; the line still comes last.
+    said = f"A quiet night.  My line reads: {last} That is it.\n\n\nGood night."
+    body = wf.guard_walkway_draft(JournalEntryDraftV1(mode="digest", title="Grade", body=said), trigger)[0].body
+    assert said in body and body.endswith("Good night.\n\n" + last)
+    ends = f"A quiet night. {last}"
+    assert wf.guard_walkway_draft(JournalEntryDraftV1(mode="digest", title="Grade", body=ends), trigger)[0].body.endswith(ends)
+
+
 def _collect(monkeypatch, tables, **kw):
     async def fetch(dsn, sql, params, *, label):
         return tables.get(label)
@@ -161,6 +194,8 @@ def test_unreadable_bands_hold_both_entries_until_the_last_try(monkeypatch) -> N
     for job in jobs:   # and it says first what is missing, so it cannot pass for the whole grade or forecast
         assert json.loads(job.trigger.prompt_seed)["lines"][0] == wb.UNREAD_LINE
         assert "bands" not in json.loads(job.trigger.prompt_seed)
+        draft, _ = wf.guard_walkway_draft(JournalEntryDraftV1(mode="digest", title="Street", body="A quiet street."), job.trigger)
+        assert draft.body.startswith(wb.UNREAD_LINE + "\n\nA quiet street.")
 
 
 def test_the_scheduler_passes_the_last_try_after_two_failed_reads() -> None:
@@ -191,6 +226,12 @@ def test_the_prompt_tells_orion_what_a_chance_is() -> None:
     for kind in ("walkway_forecast", "walkway_grade"):
         assert "A chance is not a promise" in render(kind)
     assert "A chance is not a promise" not in render("walkway_day")
+    # The prompt names both openings of the totals line (build_grade_seed), so it never calls the named ones the whole day.
+    named = [{"subject_label": "the black dog", "peak_minute": 640, "status": "missed"}]
+    part = wb.grade_part(_day(), [], today=TODAY, tomorrow=TOMORROW)
+    for bands in (part, None):
+        opening = wf.build_grade_seed(named, [], day=TODAY, tz=TZ, bands=bands)["say_last"].split(":")[0]
+        assert f'"{opening}"' in render("walkway_grade")
 
 
 DSN = os.environ.get("ORION_SCOUT_TEST_DSN", "")

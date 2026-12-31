@@ -47,6 +47,20 @@ def test_the_distiller_is_told_who_said_each_part():
     assert "brought" not in plain.lower()
 
 
+def test_a_reply_that_missed_its_room_and_a_brought_thread_each_keep_their_rules():
+    from orion.memory.episode.distill import with_room_notes
+
+    missed, brought = "Some of your responses below were written for a room", "words of other people that Juniper brought"
+    label = "Orion (response; never posted: nobody in the room got this reply):"
+    noted = turns_from_state(turns_to_state(with_room_notes(TURNS, {"c-2": " (never posted: nobody in the room got this reply)"})))
+    both = render_prompt(episode_id="e", turns=noted)
+    assert missed in both and brought in both and "BROUGHT BY JUNIPER" in both and both.count(label) == 1
+    alone = render_prompt(episode_id="e", turns=TURNS)
+    assert brought in alone and missed not in alone and label not in alone
+    room = render_prompt(episode_id="e", turns=[t for t in noted if t.correlation_id == "c-2"])
+    assert missed in room and brought not in room
+
+
 def test_a_part_is_kept_as_its_speakers_and_never_as_junipers_or_orions():
     kept = run(TURNS, mem(THEIR, voice="someone_said", statement="Juniper showed me a comment by reddit:pear_fan, who says pears rot in Marlow."),
                mem(OWN, statement="Juniper told me she planted two pear trees.", purpose="about_juniper"))

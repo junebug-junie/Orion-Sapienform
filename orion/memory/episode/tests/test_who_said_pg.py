@@ -21,7 +21,7 @@ from orion.memory.episode.tests.test_store_pg import _with_db
 from orion.memory.episode.tests.test_who_said import REPLY, SAID, mem, quote
 from orion.memory.episode.validate import coverage, quote_is_junipers_sql, validate_distillation
 from orion.schemas.memory_episode import EpisodeDistillationV1
-from scripts.check_who_said_memories import FAILED, NOTHING_YET, PASSED, check, due
+from scripts.check_who_said_memories import FAILED, NOTHING_YET, PASSED, THREADS_SQL, check, due, threads
 
 pytestmark = pytest.mark.skipif(not os.environ.get("ORION_MEMORY_EPISODE_TEST_DATABASE_URL"),
                                 reason="ORION_MEMORY_EPISODE_TEST_DATABASE_URL not set")
@@ -31,7 +31,7 @@ SPEAKER = (SQL / "manual_migration_chat_history_speaker_v1.sql").read_text()
 SINCE = datetime.now(timezone.utc) - timedelta(hours=1)
 HERS = "I am painting the garden shed this weekend."
 THEIRS = "My sister is selling her boat in Marlow."
-RUN = dict(model_route="memory_distill", model=None, prompt_version="memory_episode_distill.v8", usage={},
+RUN = dict(model_route="memory_distill", model=None, prompt_version="memory_episode_distill.v9", usage={},
            llm_latency_ms=None, hold_wait_ms=None)
 
 
@@ -347,6 +347,10 @@ def test_the_live_check_sees_a_claim_of_the_thread_that_cites_only_her_own_line(
         assert read.text.startswith("Somebody else said this, not Juniper: ")
         code, text = await _verdict(pool)
         assert code == PASSED and "with a claim made of them 0" in text and "long messages that brought nothing 0" in text
+        # The conversation by itself: what was kept, and why the rest was not.
+        [(rows,)] = await _all(pool, THREADS_SQL.format(since=SINCE.isoformat()))
+        assert threads(rows) == ("\nbrought in thread (1 messages, 1 parts): kept juniper_said 1, someone_said 1; "
+                                 "refused brought_words_labelled_as_junipers 1")
         # A quote that was not found is no proof of anything, so it fails nothing.
         await _all(pool, "INSERT INTO episode_memory_evidence SELECT memory_id, 'chat_carried', 'a#1', 'made up', 'x', false "
                          "FROM episode_memory WHERE voice = 'juniper_said' RETURNING 1")

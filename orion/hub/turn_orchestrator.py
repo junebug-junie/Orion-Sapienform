@@ -632,6 +632,7 @@ def _success_frames(
     mode_tag: str = "orion",
     retain_fetch_text: bool = False,
     prompt_felt_lane: list[str] | None = None,
+    outgoing: dict[str, str] | None = None,
 ) -> list[dict[str, Any]]:
     frames: list[dict[str, Any]] = []
     if run.substrate_appraisal is not None:
@@ -668,6 +669,8 @@ def _success_frames(
         "harness_fcc_elapsed_sec": run.fcc_elapsed_sec,
     }
     final_frame.update(reply_extras(run))
+    if outgoing is not None:
+        final_frame["outgoing"] = outgoing
     if run.self_definition_entry_id:
         final_frame["self_definition_entry_id"] = run.self_definition_entry_id
     if run.self_definition_hydrated_version is not None:
@@ -1397,6 +1400,7 @@ async def _execute_unified_turn_body(
     chat_retry_remains: bool = False,
     persist_attempt: int | None = None,
     user_sent_at: str | None = None,
+    reply_gate: Callable[[str], Awaitable[dict[str, str]]] | None = None,
 ) -> list[dict[str, Any]]:
     """Orion capability: unified Hub chat turn.
 
@@ -1440,6 +1444,10 @@ async def _execute_unified_turn_body(
     ``user_sent_at`` (ISO, UTC): when the message reached Hub. It becomes the saved
     user row's time; the reply row keeps the time the reply ended (issue #5797).
     None means the start of this call.
+
+    ``reply_gate``: for a reply that leaves the house. It gets the final text before anything is stored and answers
+    ``{verdict: post|hold|no_reply, text, reason}``, which rides on the last frame as ``outgoing``. What it let out is
+    the reply from then on. A reply it did not let out is not stored as said, and its text is in no frame.
     """
     if user_sent_at is None:
         user_sent_at = datetime.now(timezone.utc).isoformat()
@@ -2271,6 +2279,14 @@ async def _execute_unified_turn_body(
     # (consumed by orion-harness-governor's own grammar trace) all agree.
     shown_pictures = list(picture_turn.shown) if picture_turn is not None else earlier_pictures
     client_meta = _meta_with_pictures(client_meta, shown_pictures)
+    outgoing: dict[str, str] | None = None
+    if reply_gate is not None and run.final_text and (run.finalize_ran or run.finalize_degraded_reason):
+        outgoing = await reply_gate(str(run.final_text))
+        if outgoing.get("verdict") != "post":
+            _log_promise_ledger_skip(promise_view, correlation_id, "not_let_out")
+            await _finish_cockpit(run, success=True)
+            return [{"type": "final", "correlation_id": correlation_id, "mode": mode_tag, "outgoing": outgoing}]
+        run = run.model_copy(update={"final_text": outgoing["text"]})
     if run.final_text:
         _log_prime_citations(prime_block, run.final_text, correlation_id=correlation_id)
     if run.finalize_degraded_reason and run.final_text:
@@ -2310,6 +2326,7 @@ async def _execute_unified_turn_body(
                 mode_tag=mode_tag,
                 retain_fetch_text=reading_only,
                 prompt_felt_lane=prompt_felt_lane,
+                outgoing=outgoing,
             ),
         ], staged_attachments if staging_attempted else None), shown_pictures),
             run, durable=persist_correlation_id is not None, retry_remains=chat_retry_remains)
@@ -2349,6 +2366,7 @@ async def _execute_unified_turn_body(
         mode_tag=mode_tag,
         retain_fetch_text=reading_only,
         prompt_felt_lane=prompt_felt_lane,
+        outgoing=outgoing,
     ), staged_attachments if staging_attempted else None), shown_pictures),
         run, durable=persist_correlation_id is not None, retry_remains=chat_retry_remains)
 
@@ -2605,6 +2623,8 @@ async def _publish_unified_turn_chat_history(
         reasoning_trace=reasoning_trace,
         thinking_source="orion_unified_turn",
         turn_origin=turn_origin,
+        # Who spoke is read from it. Only an outside room's: Juniper's own rows get theirs from the two messages above.
+        client_meta=dict(client_meta) if client_meta.get("external_room") else None,
         **reply_writer,
     )
     # A durable turn (persist_correlation_id) can be sent again after Hub died or a publish failed. It is

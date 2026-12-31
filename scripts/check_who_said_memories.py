@@ -23,6 +23,10 @@ after --since (give the time the first pull request went live):
   refused     memories the validator refused because they gave somebody else's words to Juniper or Orion
   lost        "someone said" memories thrown away because episode_memory.said_by is missing. Must be 0
 
+Then one line for each conversation in which she brought words: the memories kept, by voice, and the ones refused, by reason. It
+is how the rule is judged on a real thread, before anybody relies on it. The refused sentences themselves:
+    SELECT reason, evidence->'candidate'->>'statement' FROM episode_memory_event WHERE op = 'rejected_invalid' AND episode_id = '...'
+
 When "no speaker" is not 0, find out which door or service sent the row. Never write juniper / assumed on it to make this
 check pass: that would be a guess, stored as if it were known.
 
@@ -147,6 +151,29 @@ FROM episode_memory m JOIN ep ON ep.episode_id = m.episode_id
 WHERE {_NOT_CONFIRMED} AND m.created_at >= '{{since}}'::timestamptz
 """
 
+# Per conversation in which she brought words: what was kept, by voice, and every refusal, by reason.
+THREADS_SQL = """
+WITH ep AS (
+  SELECT s.episode_id, max(s.last_turn_at) AS at, count(*) AS messages, sum(jsonb_array_length(c.client_meta->'carried'->'parts')) AS parts
+  FROM memory_episode_shadow s CROSS JOIN LATERAL jsonb_array_elements(s.turns) t
+  JOIN chat_history_log c ON c.correlation_id = t ->> 'correlation_id'
+  WHERE s.last_turn_at >= '{since}'::timestamptz AND jsonb_typeof(c.client_meta->'carried'->'parts') = 'array'
+  GROUP BY s.episode_id)
+SELECT coalesce(json_agg(json_build_object('episode', ep.episode_id, 'messages', ep.messages, 'parts', ep.parts,
+  'kept', (SELECT json_object_agg(k.voice, k.n) FROM (SELECT voice, count(*) AS n FROM episode_memory
+           WHERE episode_id = ep.episode_id GROUP BY voice) k),
+  'refused', (SELECT json_object_agg(r.reason, r.n) FROM (SELECT coalesce(reason, 'no reason') AS reason, count(*) AS n
+              FROM episode_memory_event WHERE episode_id = ep.episode_id AND op = 'rejected_invalid' GROUP BY 1) r)) ORDER BY ep.at), '[]')
+FROM ep
+"""
+
+
+def threads(rows: list[dict[str, Any]]) -> str:
+    def counted(counts: Optional[dict[str, int]]) -> str:
+        return ", ".join(f"{name} {n}" for name, n in sorted((counts or {}).items())) or "none"
+    return "".join(f"\nbrought in {r['episode']} ({r['messages']} messages, {r['parts']} parts): kept {counted(r['kept'])}; "
+                   f"refused {counted(r['refused'])}" for r in rows)
+
 
 def crossed(rows: list[dict[str, Any]]) -> int:
     def is_crossed(m: dict[str, Any]) -> bool:
@@ -270,6 +297,7 @@ def main() -> int:
             print("nothing to judge yet, no chat message has been stored with a speaker")
             return NOTHING_YET
         code, text = check(since, host_fetch)
+        text += threads(host_fetch(THREADS_SQL.format(since=since.astimezone(timezone.utc).isoformat())))
         text += "\n" + repairs(since, host_fetch)
     except (RuntimeError, ValueError) as exc:
         code, text = UNREADABLE, str(exc)

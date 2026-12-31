@@ -1423,8 +1423,8 @@ background outreach stays refused, with one exception: when the current strained
 lasted `ENDOGENOUS_OUTREACH_STRAIN_REPORT_MIN_EPISODE_SEC` (3600), Orion may send Juniper ONE
 report about it. Rules:
 
-- It passes only the `arousal_strained` refusal. Disabled, turn-in-flight, recent-chat, quiet
-  hours, the daily cap, the cooldowns all still hold. Inside quiet hours it waits, and goes out
+- It passes the `arousal_strained` refusal and the daily cap. Disabled, turn-in-flight, recent-chat,
+  quiet hours, the cooldowns all still hold. Inside quiet hours it waits, and goes out
   after quiet hours if the same episode is still open.
 - One per episode (keyed on the episode start, `arousal.since`) and one per local day
   (`ORION_SITUATION_TIMEZONE`). Both are rebuilt from `endogenous_outreach_decisions` on first
@@ -1434,8 +1434,8 @@ report about it. Rules:
   row alone blocks a re-send even if the final `sent` row is lost. A PASS from Orion closes the
   episode; a failed compose may retry after 30 min, at most 3 times per episode
   (`attempts_exhausted`).
-- A strain report spends one daily-cap slot (`count_sent_on` counts it), on purpose: it is a
-  background message.
+- A strain report spends no daily-cap slot, and a full cap does not hold it back
+  (`attention_pacing.CAP_EXEMPT_SOURCES`): it speaks when strain holds everything else.
 - Known limits: the episode key is the regulation `since`, so a regulation outage long enough to
   reset `since` makes a new episode (the once-per-day rule still bounds it). History looks back
   30 days. If the reading goes stale between the two gate reads the row says

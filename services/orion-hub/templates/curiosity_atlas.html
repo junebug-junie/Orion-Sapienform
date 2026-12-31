@@ -647,7 +647,7 @@ function renderFocus(pf) {
       `Orion can queue one question for its next world-question run from a chat.</p>`;
     return;
   }
-  const who = f.origin === "juniper" ? "you asked for this" : "Orion chose this";
+  const who = f.origin === "juniper" ? "Orion marked this as coming from you" : "Orion chose this";
   el.innerHTML = `<div class="label">Queued focus for the next world-question run</div>
     <div class="focus-q">${esc(f.question)}</div>
     <div class="foot">Why: ${esc(f.why)}</div>

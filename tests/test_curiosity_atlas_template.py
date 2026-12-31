@@ -707,7 +707,8 @@ def test_the_pending_focus_shows_with_a_clear_button_and_is_escaped(tmp_path) ->
 def test_juniper_origin_nothing_queued_and_unreadable_read_differently(tmp_path) -> None:
     runs = _runs()
     runs["schedule"]["pending_focus"] = {"available": True, "enabled": True, "focus": _focus(origin="juniper")}
-    assert "you asked for this" in _render({"runs": runs}, tmp_path)["focus-pending"]
+    card = _render({"runs": runs}, tmp_path)["focus-pending"]
+    assert "Orion marked this as coming from you" in card and "you asked for this" not in card
     runs["schedule"]["pending_focus"] = {"available": True, "enabled": False, "focus": None}
     empty = _render({"runs": runs}, tmp_path)["focus-pending"]
     assert "Nothing queued" in empty and "switched off" in empty and "data-focus-clear" not in empty

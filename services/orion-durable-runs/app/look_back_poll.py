@@ -88,6 +88,7 @@ class TickResult:
     marks_covered: bool | None = None
     chronicled: list[str] = field(default_factory=list)      # days this tick put in the chronology
     deadline_at: str | None = None
+    unread_answers: int | None = None      # lines of the answers file this code cannot read, in no count. None: the file could not be looked at
     dry_run: bool = False
     error: str | None = None
     request: DurableRunRequestV1 | None = field(default=None, repr=False)
@@ -127,6 +128,12 @@ class LookBackTicker:
         day = now.astimezone(ZONE).date()
         lo, hi = window(day, int(self.settings.look_back_hour_local), int(self.settings.look_back_end_hour_local))
         out = TickResult(at=now.isoformat(), day=day.isoformat(), deadline_at=hi.isoformat(), dry_run=dry_run)
+        try:      # on every tick: a line that is skipped is in no count, and an act of today could be asked about twice
+            out.unread_answers = await asyncio.to_thread(self.store.unread)
+        except (OSError, ValueError) as exc:
+            logger.warning("look_back_answers_not_looked_at %s", type(exc).__name__)
+        if out.unread_answers:
+            logger.warning("look_back_answers_unread lines=%d: written by newer code? See scripts/strip_refused_saves.py", out.unread_answers)
         inside = lo <= now < hi
         if not inside and not ignore_window:
             out.decision = "outside_window"

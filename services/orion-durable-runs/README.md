@@ -735,6 +735,8 @@ Once a day Orion looks back at three of their own acts from 3 to 10 days ago and
   the restarts does not cover this: Orion's turn imports `/mnt/orion-fcc/repo` before the governor's own copy, and that checkout is synced only at the end of a deploy.
   So **pull outside 09:00-20:00 Denver time**, when nothing is drawn or saved. In between, `dig look-back` refuses with the reason and saves nothing. A rollback needs
   those three keys taken out of the newer `self/look_back/<day>.json` files, and `refused_saves` out of the lines of `self/looked_back.jsonl`: old code skips a line that has it.
+  `scripts/strip_refused_saves.py` does the second, right after the rollback and before 09:00 Denver (`--apply` needs Juniper's yes). `/health` -> `look_back_tick.unread_answers`
+  counts lines this code cannot read, and the tick warns `look_back_answers_unread`. Code from before PR #6108 has no such line; there `scripts/report_look_back.py` says `UNREAD`.
 - **Run** (`app/look_back_graph.py`): two steps for each act under one hold. `first:<n>` is the cortex verb `self_now_turn`, which
   has no tools. Its reply is on disk before `answer:<n>`, a harness turn with Orion's tools, can start. That turn saves with `dig
   look-back write`. The step is done only when the reply holds the receipt and `self/looked_back.jsonl` holds that id. A reply that

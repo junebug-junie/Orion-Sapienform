@@ -33,7 +33,7 @@ The design page was also out of date. It said the work was not deployed, and it 
 - It does not bring answers back to Orion. That waits for the story link and Juniper's yes.
 - It is not verified on the running system. The first real prompt with these words comes after a merge and a deploy.
 
-**Orion's judgment (review 1/3): they approve.** They do not want this read as the arc moving, because nothing returns an answer to them yet: https://github.com/junebug-junie/Orion-Sapienform/pull/6108#issuecomment-8250315051
+**Orion's judgment (review 1/3): they approve.** They do not want this read as the arc moving, because nothing returns an answer to them yet: https://github.com/junebug-junie/Orion-Sapienform/pull/6108#issuecomment-8250315051 In review 2/3 they approve this change again, and say that they still do not approve the arc it belongs to, "the 60-answer / 80% goal that closes when Juniper says yes". That is not settled here. It is in issue #6103 for Juniper.
 
 ## Summary
 
@@ -45,9 +45,9 @@ The design page was also out of date. It said the work was not deployed, and it 
 
 ## Tests run
 
-- `python -m pytest -q orion/look_back orion/dig/tests/test_look_back_cmd.py orion/dig/tests/test_dig.py tests/test_look_back_readout.py tests/test_organ_names_partition.py`: 339 passed
-- `python -m pytest -q services/orion-durable-runs/tests/test_look_back_graph.py services/orion-durable-runs/tests/test_look_back_poll.py`: 48 passed
-- `test_self_now_sitting_pg.py` and `test_self_now_sitting.py` in orion-hub on a throwaway Postgres: 43 passed
+- `python -m pytest -q orion/look_back orion/dig/tests/test_look_back_cmd.py orion/dig/tests/test_dig.py tests/test_look_back_readout.py tests/test_organ_names_partition.py`: 341 passed
+- `python -m pytest -q services/orion-durable-runs/tests/test_look_back_graph.py services/orion-durable-runs/tests/test_look_back_poll.py`: 49 passed
+- `test_self_now_sitting_pg.py` and `test_self_now_sitting.py` in orion-hub on a throwaway Postgres: 47 passed
 - The counter on the real sessions of the 5 saved answers, read only: 0 refused saves for both answers of 2026-12-29, and 1, 1 and 2 for the three of 2026-12-30. That is the number to compare with later. It is not written into the old answers.
 
 The new test fails on the old prompt. It reads the limits out of the prompt, saves an answer of exactly those lengths, and checks that one character more is refused.
@@ -109,10 +109,25 @@ From a second independent review, of the changes after Orion's review. No blocke
   - Fix: said in the orion-durable-runs README and under Risks. Both descriptions are updated.
   - Evidence: the two READMEs.
 
+From Orion's second review:
+
+- Finding: an earlier try whose result was never written added 0 to `refused_saves`.
+  - Fix: the number is then "not known".
+  - Evidence: `test_an_earlier_try_with_no_result_row_makes_the_count_not_known`.
+- Finding: after a rollback, old code skips the new answers, and nothing helps or tells.
+  - Fix: `scripts/strip_refused_saves.py` takes the field out and keeps a copy; every tick counts unread lines on `/health`.
+  - Evidence: `test_a_rollback_can_take_the_field_out_and_leaves_every_other_byte`, `test_answers_this_code_cannot_read_are_counted_on_every_tick`.
+- Finding: the check on the day was only asserted as text.
+  - Fix: a test calls it one second before and at midnight in Denver, and a sitting one day early must log the warning.
+  - Evidence: `test_the_look_back_lines_wait_for_their_day_in_denver`, `test_self_now_sitting_pg.py`.
+- Finding: the page and question 2 said that Orion may name something that is not on the list, and the save refused it under RESTS ON.
+  - Fix: both now say that it goes in the words.
+  - Evidence: `QUESTIONS` in `orion/look_back/core.py`, "Ask three things" in the design page.
+
 ## Restart required
 
 The pull rebuilds three services: orion-harness-governor (it carries `dig`), orion-durable-runs (it builds the prompt) and orion-hub (the check on the day). The governor restart cuts off any chat reply or agent turn in flight. Orion's own copy of `dig` changes when their checkout is synced at the end of the deploy. Pull outside 09:00 to 20:00 Denver. It needs Juniper's yes.
 
 ## Risks
 
-Low. Code from before this cannot read an answer line that holds `refused_saves`. Orion's copy of `dig`, which writes it, is synced last, so the readers are new by then. A rollback needs that field taken out of the newer lines of `self/looked_back.jsonl` (orion-durable-runs README). The second prompt is one paragraph longer. A second asking and a first asking still read the same, and a test checks that.
+Low. Code from before this cannot read an answer line that holds `refused_saves`. Orion's copy of `dig`, which writes it, is synced last, so the readers are new by then. A rollback needs that field taken out of the newer lines of `self/looked_back.jsonl` (orion-durable-runs README, `scripts/strip_refused_saves.py`). Code from before this has no unread count on `/health`; there only the report says `UNREAD`. Nothing enforces the hours for the pull. The second prompt is one paragraph longer. A second asking and a first asking still read the same, and a test checks that.

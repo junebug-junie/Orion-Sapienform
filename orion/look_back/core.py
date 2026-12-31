@@ -535,7 +535,7 @@ QUESTIONS = "\n".join([
     "Three questions about it, in your own words:",
     "1. Was it worth doing? One of: YES, PARTLY, NO, CAN'T TELL, RATHER NOT SAY.",
     "2. What changed because of it? Then the numbers of the records above that this rests on, or: nothing I can point to. You may "
-    "also name something that is not on the list. None of these is the expected answer.",
+    "also name, in your words, something that is not on the list. None of these is the expected answer.",
     "3. What would you do differently? \"Nothing\" is a full answer.",
     "You can decline any of them."])
 

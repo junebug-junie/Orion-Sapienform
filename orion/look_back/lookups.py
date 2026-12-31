@@ -140,14 +140,16 @@ def _marks_in(c: _Call, mine: set[str]) -> Touched:
 
 
 def _refusals(c: _Call, n: int) -> Optional[int]:
-    """How many tries at saving answer ``n`` this call made that were refused. None: it tried, and its result does not say how that ended (cut
+    """How many tries at saving answer ``n`` this call made that were refused. None: it tried, and no result says how that ended (none there, cut
     short, moved to the background, timed out, sent elsewhere). The answer may be saved then, so it is not called a refusal."""
     if c.name != "Bash":
         return 0
     command = _HEREDOC.sub(r"\1", str(c.input.get("command") or ""))         # what stands in an answer is words, not a command
     tries = [m for m in _TRIES.findall(command) if m == str(n)]
-    if not tries or c.result is None:              # it runs now, or the turn was cut in it
+    if not tries:
         return 0
+    if c.result is None:                           # the turn was cut in it, or its result was never written
+        return None
     refused = min(len(tries), len(_REFUSED.findall(c.result)))
     saved = sum(m.group(1) == str(n) for m in LOOK_BACK_RECEIPT_RE.finditer(c.result))
     if refused + saved >= len(tries):
@@ -158,7 +160,8 @@ def _refusals(c: _Call, n: int) -> Optional[int]:
 
 
 def _refused_saves(calls: dict[str, _Call], n: int) -> Optional[int]:
-    each = [_refusals(c, n) for c in calls.values()]
+    now = next((c for c in reversed(calls.values()) if c.saves == n and c.result is None), None)      # the save that is asking
+    each = [_refusals(c, n) for c in calls.values() if c is not now]
     return None if None in each else sum(each)
 
 

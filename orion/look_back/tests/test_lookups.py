@@ -56,9 +56,17 @@ GOT = "look-back 1 saved lb:2027-03-20:1:0123456789"
 
 
 def test_refused_saves_are_counted_over_restarts_and_only_for_this_number(tmp_path):
-    turn(tmp_path, (SAVE, NO), (SAVE, None), generation=0, last=1)             # the second try was cut off: not known to be a refusal
+    turn(tmp_path, (SAVE, NO), generation=0, last=1)
     turn(tmp_path, (core.save_command(2), NO), (SAVE + "\nls", NO + "\na file"), (SAVE, GOT), (SAVE, None), generation=1)
     assert of(tmp_path).refused == 2 and NOT_KNOWN.refused is None
+
+
+def test_an_earlier_try_with_no_result_row_makes_the_count_not_known(tmp_path):
+    turn(tmp_path, (SAVE, NO), (SAVE, None), generation=0, last=1)             # cut in its second try
+    turn(tmp_path, (SAVE, None), generation=1)
+    assert of(tmp_path) == Lookups(0, "no", refused=None)
+    turn(tmp_path / "b", (SAVE, None), (SAVE, NO), (SAVE, None))
+    assert of(tmp_path / "b").refused is None
 
 
 @pytest.mark.parametrize("command,result,failed,refused", [

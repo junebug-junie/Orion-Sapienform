@@ -138,6 +138,24 @@ def test_refused_saves_are_told_in_numbers_and_an_answer_without_that_field_is_n
     assert "saves refused before the answer went through: 2, on 1 of 2 answers; not known for 1" in run(tmp_path, said)
 
 
+def test_a_rollback_can_take_the_field_out_and_leaves_every_other_byte(tmp_path):
+    script = ROOT / "scripts" / "strip_refused_saves.py"
+    said = [answer(0, "yes", refused_saves=2), answer(1, "no")]
+    said[0] = said[0].model_copy(update={"why": "SECRET é" + chr(0x2028) + ' ,"refused_saves":7} "'})
+    path = tmp_path / core.LEDGER_FILE
+    path.write_text("".join(a.model_dump_json() + "\n" for a in said), encoding="utf-8")
+    was = path.read_bytes()
+
+    def go(*more):
+        got = subprocess.run([sys.executable, str(script), "--self-dir", str(tmp_path), *more], capture_output=True, text=True)
+        assert got.returncode == 0 and "SECRET" not in got.stdout + got.stderr, got.stderr
+        return got.stdout
+    assert go().startswith("1 line(s)") and path.read_bytes() == was
+    assert "out of 1 line(s)" in go("--apply")
+    assert path.read_text(encoding="utf-8") == "".join(a.model_copy(update={"refused_saves": None}).model_dump_json() + "\n" for a in said)
+    assert [p.read_bytes() for p in tmp_path.glob("*.before-strip-*")] == [was] and go("--apply").startswith("0 line(s)")
+
+
 def _drawn(tmp_path, said, **item):
     for a in said:
         core.save_day(tmp_path, core.LookBackDayV1(day=a.day, seed="s", drawn_at="t", cover_until="2028-01-01T00:00:00+00:00", items=[

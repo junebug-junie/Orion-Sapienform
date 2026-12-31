@@ -210,6 +210,7 @@ def test_a_turn_cut_between_a_refused_save_and_the_next_try_leaves_the_act_cover
     assert asyncio.run(w.start(saver))["status"] == "retrying" and w.uncovered == [] and [ids for ids, _ in w.covered] == [w.acts(1)]
     assert asyncio.run(w.again(saver))["status"] == "completed" and w.uncovered == w.acts(1, 2)
     assert [ids for ids, _ in w.covered] == [w.acts(1), w.acts(1), w.acts(2)]
+    assert [a.n for a in core.load_answers(tmp_path)[0]] == [1, 2]                     # once each
 
 
 def test_an_answer_saved_by_a_turn_that_then_replied_badly_is_not_asked_again(tmp_path):

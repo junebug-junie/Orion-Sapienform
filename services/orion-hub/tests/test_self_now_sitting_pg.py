@@ -558,7 +558,7 @@ async def test_a_run_that_is_over_closes_its_sitting() -> None:
 # --- the look-back answers in the text (LOOK_BACK_IN_STORY) --------------------------------
 
 
-async def test_with_the_switch_on_an_answer_is_in_the_text_its_id_is_on_the_sitting_and_dig_marks_it(tmp_path, monkeypatch) -> None:
+async def test_with_the_switch_on_an_answer_is_in_the_text_its_id_is_on_the_sitting_and_dig_marks_it(tmp_path, monkeypatch, caplog) -> None:
     """The whole way: Orion saves answers, a sitting is held, Orion is shown the text, and look-back says which lines stood in it."""
     import httpx
 
@@ -625,8 +625,10 @@ async def test_with_the_switch_on_an_answer_is_in_the_text_its_id_is_on_the_sitt
 
         # On, and one day before its day: the same as off.
         early = now + timedelta(seconds=90)
+        assert "look_back_too_early" not in caplog.text
         shown, refs = await hold("early", on=True, at=early, opens=_denver_day(early) + timedelta(days=1))
         assert (asked, refs) == ([], []) and "The light held." not in shown
+        assert "curiosity_self_now_look_back_too_early run=early" in caplog.text
 
         at = now + timedelta(minutes=2)
         shown, refs = await hold("on", on=True, at=at, opens=_denver_day(at))

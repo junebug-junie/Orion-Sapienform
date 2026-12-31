@@ -17,8 +17,8 @@ Slow database upkeep: the live Postgres sits on one spinning disk, and its clean
 
 ## What this changes
 
-- The repo now says what the live database does: automatic vacuum is on for this table.
-- It records a calmer setting: a vacuum after 50,000 dead rows, not after about 4,000.
+- The repo now says what the live database does: automatic vacuum is on for this table. It has been on since 05:21 UTC on 2026-12-31, set by hand on Juniper's yes. This pull request does not switch it on there.
+- It records a calmer setting: the table is checked and cleaned after 50,000 changed rows, not after about 4,000. That is every 45 to 90 minutes, not every 5.
 - `orion-substrate-runtime` stops asking for a vacuum that Postgres refuses every time, so that warning leaves the log.
 - Orion sees no difference.
 
@@ -27,7 +27,9 @@ Slow database upkeep: the live Postgres sits on one spinning disk, and its clean
 - It does not change the live setting. Settings files are run by hand, and this one waits for Juniper's yes. Until then live keeps the busier setting.
 - It does not shrink the 8.7 GB file. New rows reuse the space.
 - It does not touch the blind check. PR #6109 does that.
-- It does not prove that the frequent vacuums slowed anything. All automatic vacuums together read about 0.8 MB/s in the five minutes I measured.
+- It does not prove that the frequent runs slowed anything. They read about 0.8 MB/s from the busy disk; the new setting should bring that to about a ninth.
+
+**Orion's judgment:** they approve the direction, and asked to have it said clearly that automatic vacuum is already on ([review 1/3](https://github.com/junebug-junie/Orion-Sapienform/pull/6112#issuecomment-8252878643)).
 
 ## Summary
 
@@ -38,7 +40,11 @@ Slow database upkeep: the live Postgres sits on one spinning disk, and its clean
 
 ## Outcome moved
 
-Not measured yet: the setting is not on live. With the setting now on live there were 46 automatic vacuums in the first 3 hours, at times one a minute. The clean-up deletes about 550 rows a minute (43 runs, 118,712 rows, 05:25 to 09:00 UTC), so 50,000 should mean one about every hour and a half.
+Not measured yet: the setting is not on live. Measured with the setting that is on live now, 11:43 to 11:53 UTC on 2026-12-31:
+
+- A statistics pass (ANALYZE) and then a vacuum every 5 minutes.
+- The statistics pass read about 245 MB each time. The two vacuums read about 65 and 21 MB.
+- About 1,100 rows change a minute (half deleted, half added), so 50,000 means one statistics pass about every 45 minutes.
 
 ## Current architecture
 
@@ -46,8 +52,9 @@ The receipt clean-up deletes expired rows every 5 minutes and then ran `VACUUM`.
 
 That setting is wrong for a table with few rows and a very large file:
 
+- The statistics pass reads 30,000 random pages however few rows there are. It ran every 5 minutes, and it is most of the reading.
+- It also starts the vacuum. While dead rows sit on fewer than 2% of the pages, a vacuum clears the rows but skips the indexes and leaves the row markers. It then reports 0 dead rows, and the next statistics pass counts the markers as dead: 2,698 became 60,100, and 5 minutes later 2,760 became 65,006, with nothing deleted in between. Seen on live, and repeated in a throwaway Postgres 15 (1,200, then 2,400, then 3,600 "dead" rows, each right after a vacuum that had cleared everything).
 - 7,358 dead rows that an older snapshot could still see stayed over the trigger, so a new vacuum started every minute and could not clear them.
-- ANALYZE counts dead rows on 30,000 of 1.1 million pages and scales up, so one row becomes 37. It reported 123,814 and 126,899 dead rows, far more than were deleted in that time.
 
 ## Architecture touched
 
@@ -105,6 +112,9 @@ landed on the table and its TOAST table. The only table lock was SHARE UPDATE EX
 - Finding (CI): an older pruner test failed on a freshly started machine. The code took "never ran" as "ran at boot", so an emergency clean-up had to wait up to 5 minutes after the host starts.
   - Fix: the start value now means "never".
   - Evidence: a new test with the clock at 40 s after boot.
+- Finding (while answering Orion's review): the first explanation of the busy setting was wrong. It said that the statistics pass turns one dead row into 37 by scaling up its sample.
+  - Fix: the file and this report now give the measured cause. The 50,000 stays. The expected pace changes from "every hour and a half" to every 45 to 90 minutes.
+  - Evidence: the numbers above; live samples every 15 seconds from 11:43 to 11:53 UTC, and the throwaway database.
 - A first version also changed the blind check. PR #6109 already does that, so it was taken out.
 
 ## Restart required
@@ -126,7 +136,11 @@ docker exec -i orion-athena-sql-db psql -U postgres -d conjourney < services/ori
 - Mitigation: the usual cost limits stay on. Postgres used 10.8 of its 16 GB just after the large vacuum by hand. The guard file undoes the setting in one command.
 
 - Severity: low
-- Concern: 50,000 is reasoned from the delete rate, not measured.
-- Mitigation: after it is applied, count the vacuums over a day.
+- Concern: 50,000 is reasoned from the measured rate of change. How it behaves on live is UNVERIFIED until it is applied.
+- Mitigation: after it is applied, count the statistics passes and vacuums over a day. Expected: about 32 statistics passes and 16 to 32 vacuums, apart from the hours of the backup (next point). Now it is about 290 of each.
+
+- Severity: low
+- Concern: the nightly Postgres backup holds one snapshot for 2 hours or more. Rows deleted in that time cannot be cleared, so after about 90 minutes they pass 50,000 and a vacuum may run every minute until the backup ends. With the setting on live now that should start after about 10 minutes.
+- Mitigation: none here. Each of those runs reads only the pages that changed.
 
 🤖 Generated with [Claude Code](https://claude.com/claude-code)

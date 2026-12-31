@@ -1,6 +1,9 @@
 -- ORION-MIGRATION-REQUIRED-BY: none storage settings only, no service reads them
 --
--- Autovacuum back on for substrate_reduction_receipts, with a flat trigger of 50,000 dead rows.
+-- Autovacuum on for substrate_reduction_receipts, with a flat trigger of 50,000 dead rows.
+--
+-- On live, autovacuum is already on: Juniper said yes to it on 2026-12-31, and it was set by hand at 05:21 UTC with scale 0.05
+-- + 3,000. Running this file there changes only the triggers. On a new database it is what turns autovacuum on.
 --
 -- WHY IT WAS OFF, AND WHY IT IS ON AGAIN
 -- manual_migration_substrate_receipts_autovacuum_guard.sql switched it off after the June 2026 host freeze and left the
@@ -10,15 +13,16 @@
 -- Postgres memory was 10.8 of its 16 GB limit just after it. The usual cost limits (200 per 2 ms) stay as they are.
 --
 -- WHY 50,000 AND NO PERCENTAGE
--- First tried on live, 2026-12-31 05:21 UTC: scale 0.05 + 3,000, as on the sibling tables. With 20,000 live rows that
--- fires at about 4,000 dead rows, and it ran up to once a minute (46 runs in the first 3 hours). Two reasons:
---   * A few thousand dead rows that an older snapshot can still see cannot be cleared. Seen at 7,358, unchanged over
---     several runs: above the trigger, so the next minute started another run that could not clear them either.
---   * ANALYZE counts dead rows on 30,000 sampled pages and scales up to all 1.1 million, so one row becomes 37. It
---     reported 123,814 and 126,899 dead rows minutes apart, far more than were deleted in that time.
--- Each run may also read six indexes, 1.9 GB together, on a disk that is already busy. The pruner deletes about 500 rows
--- a minute, so 50,000 is a run every hour and a half or so, and about 50 MB of dead rows in between. The ANALYZE overshoot
--- can still start an extra run now and then.
+-- Scale 0.05 + 3,000, as on the sibling tables, fires at about 4,000 rows here. Measured on live, 2026-12-31 11:43 to 11:53
+-- UTC: ANALYZE and then VACUUM every 5 minutes. ANALYZE is the expensive half. It reads 30,000 random pages, about
+-- 245 MB each time (0.8 MB/s, on one spinning disk), against 20 to 65 MB for the VACUUM.
+-- ANALYZE also starts the VACUUM. While dead rows sit on fewer than 2% of the pages (22,300 here), VACUUM clears the rows but
+-- skips the indexes and leaves the row markers behind. It reports 0 dead; the next ANALYZE counts the markers as dead rows:
+-- 2,698 became 60,100, then 2,760 became 65,006, with nothing deleted in between.
+-- An older snapshot adds runs: 7,358 dead rows it could still see stayed above the trigger, so a VACUUM ran every minute.
+-- The pruner deletes about 550 rows a minute and as many come in, so 50,000 changed rows is an ANALYZE every 45 minutes or so.
+-- A VACUUM will mostly follow it, for the reason above, so expect one every 45 to 90 minutes, not one every 90. In between
+-- there are about 50 MB of dead rows. The indexes are cleaned when the 2% is reached, whatever the trigger is.
 --
 -- HOW TO RUN (a change to the live database: Juniper's yes first). It takes SHARE UPDATE EXCLUSIVE, rewrites nothing
 -- and blocks no reader or writer.

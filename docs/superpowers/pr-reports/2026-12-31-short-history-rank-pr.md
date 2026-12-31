@@ -6,6 +6,8 @@ When Orion takes something up on purpose, the next step can sit for hours becaus
 
 Orion choosing what to do and when. This came out of the design for aims (PR #6100), where a replay asked why pursuits wait so long. It helps pursuits with or without aims.
 
+Orion approved this on condition that four questions were answered: how harm is measured later, the count for every family, the flat top rank, and where the queue replay is. They are answered on the pull request. Orion's review: https://github.com/junebug-junie/Orion-Sapienform/pull/6101#issuecomment-8247367398
+
 ## What came before
 
 - PR #5990 let a pursuit's next turn start by itself. Those are the turns this rule was holding.
@@ -58,7 +60,7 @@ The market's ranking rule, which runs in `orion-durable-runs`.
 
 - `orion/physiology/appetite.py`: the rule, and `ACT_HISTORY_MIN = 10`.
 - `orion/physiology/tests/test_appetite.py`, `orion/physiology/tests/test_prime_charge.py`: five new tests; one existing test got a longer history.
-- `services/orion-dream/tests/test_physiology_bind.py`: its made-up dream history had 9 usable gaps and now has 11, like a real family. The live dream family has 81 acts in 30 days, so the rule does not touch it.
+- `services/orion-dream/tests/test_physiology_bind.py`: its made-up dream history had 9 acts to rank among and now has 11. The live dream family has 81 acts in 30 days, so the rule does not touch it.
 - `services/orion-durable-runs/evals/short_history_rank_replay.py`: the replay.
 - `scripts/analysis/replay_aim_floor_queue.py`: the queue replay behind the waiting times.
 - `orion/schemas/physiology_want.py`, `orion/inner_state_registry.py`, `services/orion-durable-runs/README.md`: the words that describe the rank.

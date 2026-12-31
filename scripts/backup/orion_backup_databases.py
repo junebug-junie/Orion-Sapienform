@@ -69,7 +69,20 @@ DEFAULT_SUBPROCESS_TIMEOUT_SEC = 300
 # The real fix is the compressor (see capture_postgres), but the ceiling
 # gets headroom too, and TimeoutStartSec in the systemd service was widened
 # to 4h in the same change -- same coupling as 2026-08-18.
-POSTGRES_DUMP_TIMEOUT_SEC = 7200
+#
+# Bumped 7200s -> 10800s on 2026-12-31 (issue #6063): at 128 GB the cluster
+# outgrew 7200s two nights running (2026-12-29, 2026-12-30). Each failed run
+# wrote 21,421,039,616 compressed bytes and was still growing when killed, so
+# a full dump's true duration is STILL unknown -- 10800s is a guess sized by
+# the 12-28 run passing under 7200s. This ceiling has now been outgrown three
+# times (1800 -> 5400 -> 7200). TimeoutStartSec=4h still covers the new value
+# with 3600s of margin for falkordb/chroma/orion-files, so no unit reinstall
+# (sudo) is needed for this bump -- but that margin is thin: the NEXT bump
+# must widen TimeoutStartSec in the same change, or stop being a bump: dump
+# in parallel, or leave rebuildable bulk (substrate_perception_embedding_
+# baseline alone is 36 GB of the 128 GB, rebuildability unverified) out of
+# the nightly cluster dump.
+POSTGRES_DUMP_TIMEOUT_SEC = 10800
 
 ORION_FILES_ROOT = Path("/mnt/orion-fcc")
 # Folders on Orion's own disk that hold the only copy of something Orion made
@@ -293,8 +306,8 @@ def capture_postgres(dest_dir: Path, *, container: str, pg_user: str, log: list[
                     dump.stdout.close()
                 # One deadline shared across both waits, not two full
                 # timeouts in series: communicate() plus wait() at
-                # POSTGRES_DUMP_TIMEOUT_SEC each would allow 2x7200s, which
-                # equals the service's TimeoutStartSec=4h and lets a hung
+                # POSTGRES_DUMP_TIMEOUT_SEC each would allow 2x10800s, which
+                # exceeds the service's TimeoutStartSec=4h and lets a hung
                 # pg_dumpall client after compressor EOF eat the whole unit
                 # window before systemd kills it, starving falkordb/chroma.
                 dump_started = time.monotonic()
@@ -318,7 +331,9 @@ def capture_postgres(dest_dir: Path, *, container: str, pg_user: str, log: list[
             if isinstance(exc, subprocess.TimeoutExpired):
                 raise RuntimeError(
                     f"postgres dump hit its {POSTGRES_DUMP_TIMEOUT_SEC} s limit after writing {partial} compressed "
-                    "bytes; if it was still growing, raise POSTGRES_DUMP_TIMEOUT_SEC"
+                    "bytes; if it was still growing, raise POSTGRES_DUMP_TIMEOUT_SEC -- but check the coupling "
+                    "first: TimeoutStartSec=4h in deploy/systemd/orion-backup-databases.service leaves only "
+                    f"{14400 - POSTGRES_DUMP_TIMEOUT_SEC} s for the other stores, and widening it needs sudo"
                 ) from exc
             raise
         dump_err_file.seek(0)

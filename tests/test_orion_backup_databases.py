@@ -302,7 +302,12 @@ def test_capture_postgres_terminates_orphaned_backend_on_timeout(
     # With the pipeline, a hung dump surfaces as the compressor still waiting on stdin.
     calls, procs = _patch_dump_pipeline(monkeypatch, comp_timeout=True)
     dest = tmp_path / "postgres_snapshot"
-    with pytest.raises(RuntimeError, match="7200 s limit after writing .* compressed bytes"):
+    # The ceiling value in the message is the constant, not a literal: a bump
+    # to POSTGRES_DUMP_TIMEOUT_SEC must not silently break this match.
+    with pytest.raises(
+        RuntimeError,
+        match=rf"{POSTGRES_DUMP_TIMEOUT_SEC} s limit after writing .* compressed bytes",
+    ):
         capture_postgres(dest, container="orion-athena-sql-db", pg_user="postgres", log=[])
 
     terminate_calls = [c for c in calls if "pg_terminate_backend" in " ".join(c)]

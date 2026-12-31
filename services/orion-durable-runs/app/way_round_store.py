@@ -47,6 +47,11 @@ CLAIM_ANSWERS_SQL = """
 SELECT root_claim_id, max(answered_at) AS at FROM understanding_miss_answer
 WHERE root_claim_id = ANY(%(ids)s::text[]) AND answer <> 'not_answered' GROUP BY root_claim_id
 """
+# What Orion said when something came back to them (part 6c). Silence is no answer. The refs are the ones used here: prior:, understanding_claim:.
+MIND_ANSWERS_SQL = """
+SELECT about_ref, max(answered_at) AS at FROM mind_answer
+WHERE about_ref = ANY(%(refs)s::text[]) AND answer <> 'not_answered' GROUP BY about_ref
+"""
 # What a curiosity run was about: the beliefs it tested or formed, never the ones it was offered.
 RUNS_OF_PRIORS_SQL = """
 SELECT o.run_id, p.value->>'prior_id' AS prior_id, bool_or(p.value->>'kind' = 'tested') AS tested
@@ -177,6 +182,9 @@ class WayRoundStore:
             if roots := S.ids_of(abouts, S.CLAIM):
                 for r in await _all(conn, CLAIM_ANSWERS_SQL, {"ids": roots}):
                     abouts[f"{S.CLAIM}{r['root_claim_id']}"].answered(r["at"])
+            if asked_back := [r for r in abouts if r.startswith((S.CLAIM, S.PRIOR))]:
+                for r in await _all(conn, MIND_ANSWERS_SQL, {"refs": asked_back}):
+                    abouts[r["about_ref"]].answered(r["at"])
             if priors := S.ids_of(abouts, S.PRIOR):
                 for r in await _all(conn, RUNS_OF_PRIORS_SQL, {"ids": priors, "lo": lo}):
                     about, event_id = abouts[f"{S.PRIOR}{r['prior_id']}"], f"{S.RUN_KIND}:{r['run_id']}"

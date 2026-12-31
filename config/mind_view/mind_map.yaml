@@ -76,6 +76,7 @@ parts:
       understanding_claim: {at: created_at}
       understanding_miss: {at: created_at}
       understanding_miss_answer: {at: answered_at}
+      mind_answer: {at: answered_at}
 
   expecting:
     title: Expecting

@@ -498,6 +498,15 @@ the same amendment. Orion set the rule: nothing of the charter or the bill of ri
   can meet the answer only if Orion writes about it in a turn.
 - **Off:** no second call and no row. Prime's own prompt is the same either way.
 
+### One past choice, and whether it was worth it (2026-12-31)
+
+`WAY_ROUND_ANSWERS_ENABLED` (ships `false`; Join 6, part 6c, `docs/superpowers/plans/2026-12-31-way-round-build.md`). Rules: `orion/prime/worth_doing.py`. Loop side: `app/prime_worth_side.py`.
+
+- **What.** A thought that can take a concern on is shown one concern Orion took up before, with what came of it as facts. The reply may say in `worth_doing`: keep, change, let_go or not_sure, and why. One a day, each in at most two thoughts.
+- **What it never shows.** No mark that code gave the act, and none of Orion's earlier answers. Orion's hold of 2026-12-29 keeps those out of the story, and here they would steer the choices that step 9c measures. The answer is shown to no later thought.
+- **Where.** orion-durable-runs picks the act (`GET /prime/worth-doing`) and stores the answer or the silence (`POST`), one row of `mind_answer`. A showing counts only when the model answered. A failure of either costs the thought nothing.
+- **Off:** no read, no section, no key in the reply, no row, and the list of what Prime reads is as before. On, that list changes, so an attention test that is open needs a new id. Deploy orion-durable-runs first.
+
 ### Prime's concerns from funded event wants (2026-11-04, patch 2)
 
 `PRIME_CONCERNS_FROM_EVENT_WANTS` (default true): the frame's ATTENTION section (Temporal Self arcs,

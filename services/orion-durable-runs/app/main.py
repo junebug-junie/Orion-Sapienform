@@ -2618,6 +2618,48 @@ async def prime_choice_value(body: dict) -> dict[str, bool]:
                                  "orion_durable_runs (scripts/apply_service_grants.py)") from exc
 
 
+def _way_round_answers_are_on() -> None:
+    if not _settings.way_round_answers_enabled:
+        raise HTTPException(404, "WAY_ROUND_ANSWERS_ENABLED is false in orion-durable-runs")
+
+
+async def _mind_answers(call: Any) -> Any:
+    from psycopg.errors import InsufficientPrivilege, UndefinedTable
+
+    if _checkpointer_cm is None:
+        raise HTTPException(503, "no database pool yet (service starting or durable runs disabled)")
+    try:
+        return await call(_checkpointer_cm)
+    except (UndefinedTable, InsufficientPrivilege) as exc:
+        raise HTTPException(503, "apply services/orion-sql-db/manual_migration_mind_answer_v1.sql, then "
+                                 "scripts/sql/2026-12-31_grant_services_mind_answer.sql") from exc
+
+
+@app.get("/prime/worth-doing", dependencies=[Depends(_way_round_answers_are_on)])
+async def prime_worth_doing() -> dict:
+    """One concern Prime took up before, with facts and no mark, to be asked about in this thought (``WorthDoingReadV1``), or why there is none.
+    At most one a day. 404 while WAY_ROUND_ANSWERS_ENABLED is false."""
+    from app.mind_answers import past_act
+
+    got = await _mind_answers(lambda pool: past_act(pool, _settings.look_back_ledger_dir, datetime.now(timezone.utc)))
+    return got.model_dump(mode="json")
+
+
+@app.post("/prime/worth-doing", dependencies=[Depends(_way_round_answers_are_on)])
+async def prime_worth_doing_answer(body: dict) -> dict[str, bool]:
+    """What Prime said about it, or the silence (``WorthDoingAnswerV1``), one row of mind_answer for each thought it was shown in."""
+    from pydantic import ValidationError
+
+    from app.mind_answers import store_act_answer
+    from orion.prime.worth_doing import WorthDoingAnswerV1
+
+    try:
+        said = WorthDoingAnswerV1.model_validate(body)
+    except ValidationError as exc:
+        raise HTTPException(422, exc.errors(include_url=False, include_context=False, include_input=False)) from exc
+    return {"stored": await _mind_answers(lambda pool: store_act_answer(pool, said))}
+
+
 def _looks_are_on() -> None:
     if not _settings.prime_look_enabled:
         raise HTTPException(404, "PRIME_LOOK_ENABLED is false in orion-durable-runs")

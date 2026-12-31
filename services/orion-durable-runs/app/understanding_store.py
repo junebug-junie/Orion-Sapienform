@@ -14,7 +14,7 @@ from typing import Any, Awaitable, Callable, Iterable, Mapping, Optional, Sequen
 
 from psycopg import OperationalError
 
-from app.expecting_store import feeling_line, insert_answers, read_roots, read_waiting
+from app.expecting_store import feeling_line, insert_answers, read_left, read_refused, read_roots, read_waiting
 from orion.expecting.misses import Miss
 from orion.expecting.score import WAKE_LINE
 from orion.exploration.words import read_finding_words
@@ -25,6 +25,7 @@ from orion.schemas.expecting import UnderstandingMissAnswerV1
 from orion.schemas.understanding import (
     UnderstandingCitationV1, UnderstandingClaimV1, UnderstandingMissV1, UnderstandingRunBriefV1, UnderstandingVersionV1,
 )
+from orion.understanding.back import LeftMiss, told_lines
 from orion.understanding.evidence import ALLOWED_KINDS
 from orion.understanding.gather import gather
 from orion.understanding.prompt import Concern, build_prompt
@@ -282,13 +283,15 @@ async def _with_links(pool: Any, links: Links, previous: Sequence[UnderstandingC
 
 async def gather_run(pool: Any, redis_get: Callable[[str], Awaitable[Any]], brief: UnderstandingRunBriefV1, run_id: str, *,
                      now: datetime, expecting: bool = True, feeling: bool = False, reads_self: bool = False,
-                     feeling_transitions: bool = False,
+                     feeling_transitions: bool = False, asks_back: bool = False,
                      situation: Optional[Situation] = None, links: Optional[Links] = None) -> dict[str, Any]:
     """Everything the run needs, as plain data for its checkpoint. ``expecting`` False: no guess that went wrong is asked about.
     ``feeling``: AROUSAL_SPELL_UNDERSTANDING_ENABLED.
     ``feeling_transitions``: FEELING_UNDERSTANDING_ENABLED. Half of the runs are held back.
     ``situation`` (UNDERSTANDING_REPLY_OUTCOMES_ENABLED): what came of the replies since the last picture, one line of context, apart
     from the guesses. None: nothing is read and the prompt has no such line.
+    ``asks_back``: WAY_ROUND_ANSWERS_ENABLED. Read without looking at any arm, so both halves of every comparison get the same questions.
+    While mind_answer cannot be read nobody can say how often a thing was asked, so the run goes on as with the switch off.
     ``reads_self``: the model is also shown Orion's own words about themself (step 9b).
     ``links`` (WAY_ROUND_SEATS_ENABLED): WayRoundStore.linked. What happened to the picture's claims, the held wants and the live pursuits
     gets up to three seats. None: nothing is read, and the run is what it was."""
@@ -301,6 +304,9 @@ async def gather_run(pool: Any, redis_get: Callable[[str], Awaitable[Any]], brie
     line = brief.wake_line or await feeling_line(redis_get)
     misses: list[Miss] = []
     lost: list[str] = []
+    left: list[LeftMiss] = []
+    told_back: list[str] = []
+    asks_back = asks_back and expecting
     async with pool.connection() as conn:
         parent, previous = await read_picture(conn)
         asked_at = (await _all(conn, LAST_ASKED_SQL, {"not_asked": NO_NEW_EVENTS}))[0]["at"]
@@ -339,10 +345,18 @@ async def gather_run(pool: Any, redis_get: Callable[[str], Awaitable[Any]], brie
         bodies, cited_bodies = with_words(bodies, told), with_words(cited_bodies, told)
     lines = await situation(since, as_of) if situation is not None else []
 
+    if asks_back:
+        try:
+            async with pool.connection() as conn:
+                left = await read_left(conn, previous, line=line, now=now)
+                told_back = told_lines(await read_refused(conn, asked_at)) if asked_at is not None else []
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("understanding_back_unread run=%s err=%s: %s", run_id, type(exc).__name__, str(exc)[:200])
+            asks_back, left, told_back = False, [], []
     if expecting:
         try:  # on a connection of its own: what cannot be read is not asked about, and the picture goes on
             async with pool.connection() as conn:
-                misses, lost = await read_waiting(conn, previous, line=line, now=now)
+                misses, lost = await read_waiting(conn, previous, line=line, now=now, **({"asks_back": True} if asks_back else {}))
         except Exception as exc:  # noqa: BLE001
             logger.warning("understanding_misses_unread run=%s err=%s: %s", run_id, type(exc).__name__, str(exc)[:200])
     due = [c for c in previous if c.expect_by is not None and c.expect_by <= as_of]
@@ -357,7 +371,8 @@ async def gather_run(pool: Any, redis_get: Callable[[str], Awaitable[Any]], brie
             plain = gather(before_pin, bodies, since=since, as_of=as_of, run_ref=run_id, registry=load_organs(), held=held, arc_subjects=subjects, linked=linked)
             displaced = [{"event_id": e.event_id, "source_kind": e.source_kind} for e in plain.events if e.event_id not in kept]
         ask_with = dict(as_of=as_of, concerns=concerns, previous=previous, misses=misses, situation=lines,
-                        standing=standing_text(previous, events=cited, bodies=cited_bodies, as_of=as_of))
+                        standing=standing_text(previous, events=cited, bodies=cited_bodies, as_of=as_of),
+                        **({"left": left, "told_back": told_back, "asks_back": True} if asks_back else {}))
         shown = build_prompt(got.events, **ask_with)
         # The same prompt with a place for Orion's words. The graph puts them in when it asks, and asks without them when it cannot.
         place = build_prompt(got.events, **ask_with, self_lines=(SELF_PLACE,)).prompt if me else None
@@ -378,7 +393,9 @@ async def gather_run(pool: Any, redis_get: Callable[[str], Awaitable[Any]], brie
             "lost_texts": [t for t in lost if t not in spared], "wake_line": line,
             "shown": {"prompt": shown.prompt, "events": dict(shown.events), "concerns": dict(shown.concerns),
                       "previous": {h: c.claim_id for h, c in shown.previous.items()}, "due": sorted(shown.due),
-                      "misses": {h: m.plain() for h, m in shown.misses.items()}},
+                      "misses": {h: m.plain() for h, m in shown.misses.items()},
+                      # A claim that left asks for no model call of its own: it is asked about when a run asks something anyway.
+                      **({"left": {h: m.plain() for h, m in shown.left.items()}, "asks_back": True} if asks_back else {})},
             "label_lost_by_kind": got.label_lost_by_kind,
             "self": {"shown": me.refs() if me else None, "why_not": no_self, "prompt": place},
             "counts": {"claims_before": len(previous), "seen_by_kind": got.seen_by_kind, "read_by_kind": got.read_by_kind,

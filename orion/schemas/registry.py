@@ -148,6 +148,7 @@ from orion.schemas.expecting import (
     MindExpectationV1,
     UnderstandingMissAnswerV1,
 )
+from orion.schemas.mind_answer import MIND_ANSWER_KIND, MindAnswerV1
 from orion.schemas.understanding import (
     UNDERSTANDING_MISS_KIND,
     UNDERSTANDING_VERSION_KIND,
@@ -1909,6 +1910,7 @@ _REGISTRY: Dict[str, Type[BaseModel]] = {
     "MindExpectationV1": MindExpectationV1,
     "MindExpectationResultV1": MindExpectationResultV1,
     "UnderstandingMissAnswerV1": UnderstandingMissAnswerV1,
+    "MindAnswerV1": MindAnswerV1,
     "UnderstandingVersionV1": UnderstandingVersionV1,
     "UnderstandingMissV1": UnderstandingMissV1,
     "UnderstandingRunBriefV1": UnderstandingRunBriefV1,
@@ -2888,6 +2890,7 @@ SCHEMA_REGISTRY: Dict[str, SchemaRegistration] = {
     "MindExpectationV1": SchemaRegistration(model=MindExpectationV1, kind="mind.expectation.v1"),
     "MindExpectationResultV1": SchemaRegistration(model=MindExpectationResultV1, kind="mind.expectation.result.v1"),
     "UnderstandingMissAnswerV1": SchemaRegistration(model=UnderstandingMissAnswerV1, kind="mind.understanding.miss_answer.v1"),
+    "MindAnswerV1": SchemaRegistration(model=MindAnswerV1, kind=MIND_ANSWER_KIND),
     "UnderstandingVersionV1": SchemaRegistration(model=UnderstandingVersionV1, kind=UNDERSTANDING_VERSION_KIND),
     "UnderstandingMissV1": SchemaRegistration(model=UnderstandingMissV1, kind=UNDERSTANDING_MISS_KIND),
     "UnderstandingRunBriefV1": SchemaRegistration(model=UnderstandingRunBriefV1, kind="mind.understanding.brief.v1"),

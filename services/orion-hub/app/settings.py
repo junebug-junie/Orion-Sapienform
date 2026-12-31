@@ -1393,6 +1393,10 @@ class Settings(BaseSettings):
     # 2026-12-30-orion-runs-experiments-on-their-own-mind-design.md). Ships OFF: Juniper switches it on, and each test needs her yes besides.
     # false = no draw, no record, no card, both prompts as before.
     HUB_SELF_TESTS_ENABLED: bool = Field(default=False, alias="HUB_SELF_TESTS_ENABLED")
+    # The way round, part 6c (orion/curiosity/asked_back.py, scripts/curiosity_answers.py, docs/superpowers/plans/2026-12-31-way-round-build.md):
+    # a belief that a lost bet or an article put on top is asked about, in at most two runs, and the answer is kept in mind_answer.
+    # The same key is in orion-durable-runs and orion-mind. Ships OFF: false = both prompts as before, nothing read or written.
+    WAY_ROUND_ANSWERS_ENABLED: bool = Field(default=False, alias="WAY_ROUND_ANSWERS_ENABLED")
     # Personality graph read-back (spec rev 2, orion/personality/cue.py): what Orion keeps coming
     # back to, in Orion's own words -- a record, not an instruction. Read from
     # HUB_CURIOSITY_DURABLE_RUNS_URL /personality/frame into the curiosity kickoff (concurrently

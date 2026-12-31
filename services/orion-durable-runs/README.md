@@ -1584,6 +1584,7 @@ Spec: `docs/superpowers/specs/2026-11-15-orion-integration-and-a-life-design.md`
   offered again. Bound: never closed -> a rolling 24 h; stopped closing -> since its last close, at most 30
   days. `&include=<id>,<id>` (at most 3): rows the reader
   shows anyway as a need's content (Prime hunger); pinned first, outside the per-organ cap, so a cite is valid.
+  `&about=<ref>` (repeatable) is for linked seats: see "Words and linked seats" below.
 - `POST /prime/look-answer` <- `CameraAnswerV1` (`orion/schemas/prime_look.py`; `app/camera_answers.py`): what one still picture showed when Prime
   asked a camera a question. One row of `temporal_self_event`, kind `camera_answer`, `source_table` `prime_look`, no salience. The first write
   wins. A look that failed is never sent. 404 and no row while `PRIME_LOOK_ENABLED` (default `false`) is
@@ -1655,6 +1656,22 @@ Tables: `services/orion-sql-db/manual_migration_experience_now_v1.sql` (BEFORE d
 INSERT names the new columns) and `manual_migration_experience_shown_closed_v1.sql` (`closed_at`, #3498; BEFORE
 deploy: the cursor and close SQL name it). Retention: `experience_shown`/`experience_use` follow the event horizon.
 Kill switch: `TEMPORAL_SELF_NOW_ENABLED=false` (both now routes 404; salience and the sources stay).
+
+#### Words and linked seats (The way round, 6a and 6b)
+
+Plan: `docs/superpowers/plans/2026-12-31-way-round-build.md`. Two switches, both `false`. Off, the bodies and the stored rows are the old ones.
+
+| Key | On |
+|---|---|
+| `WAY_ROUND_WORDS_ENABLED` | A finished curiosity run and a memory carry their stored sentence in the now and the catch-up. A run: its `:Finding`, else its `continue_note`, else "no stored sentence". A memory: its statement, with who said it. At most 200 characters. |
+| `WAY_ROUND_SEATS_ENABLED` | A reader that sends `about=` gets at most 3 rows that a stored link ties to what it is about, inside the caps of 2 an organ and 32. Those items carry `about_refs`. The standing picture's run gets them too, for its own claims. orion-mind and orion-hub have the same key. |
+
+- Words are looked up at read time (`app/way_round_store.py`, rules in `orion/way_round/words.py`) and never stored in `temporal_self_event`. A lookup that fails leaves today's line and logs `way_round_words_unread`. A run whose text was blanked on purpose keeps today's line.
+- `about=` takes `prior:<id>`, `want:<id>`, `understanding_claim:<id>` and `pursuit:<id>`. The wants Orion holds and the live pursuits are added here, so an empty `about=` still asks for those. A curiosity run is about the beliefs it tested or formed (`per_prior`), never the ones it was offered.
+- A thing linked to more than 20 rows in 30 days gets no seat. A seat ends after two closed showings with no answer, or 7 days after the last news. A live pursuit stops both clocks (`orion/way_round/seats.py`). `experience_shown.about_seats` stores what sat for what.
+- Orion ends one pair with `dig want not-about <ref> <record>`.
+- Held (`orion/way_round/holds.py`): `curiosity` while issue #5679 is open, and `play`. Prime never gets a seat by a claim of the picture. The kinds held from the picture's run get no seat by a link.
+- Needs `manual_migration_way_round_seats_v1.sql`, also for the first new orion-sql-writer.
 
 ### Links between experiences and the working context (issue #5155)
 

@@ -16,10 +16,10 @@ from __future__ import annotations
 import hashlib
 import re
 from datetime import datetime
-from typing import Literal, Optional
+from typing import Any, Literal, Optional
 from uuid import uuid4
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, SerializerFunctionWrapHandler, field_validator, model_serializer, model_validator
 
 ORION_WANT_KIND = "orion.want.v1"
 ORION_WANT_CHANNEL = "orion:dig:want"
@@ -44,6 +44,7 @@ WAIT_NEXT_TOUCH = "next_touch"
 WAIT_JUNIPER_CHAT = "juniper_chat"
 WAIT_AT_PREFIX = "at:"
 TOUCH_ID_RE = re.compile(r"wanttouch_[0-9a-f]{12}")
+ABOUT_REF_RE = re.compile(r"(?:prior|want|understanding_claim|pursuit):\S(?:.*\S)?")  # orion/way_round/seats.py ABOUT_PREFIXES
 
 # A need reaches for a want (design 2026-12-25-need-reaches-want). The needs a want can be for: orion/prime/hunger.py decides when each rises.
 WANT_NEEDS = ("connection", "surprise", "learning")
@@ -181,7 +182,8 @@ class OrionWantEventV1(BaseModel):
 
 class OrionWantTouchMarkV1(BaseModel):
     """Orion's own word on one touch: it is about this want, or it is not. The newest mark counts. With ``want_id`` and
-    ``record_ref`` Orion links a record nothing had linked, such as an act of their own."""
+    ``record_ref`` Orion links a record nothing had linked, such as an act of their own. With ``about_ref`` and ``record_ref`` the
+    mark is on a seat in the now (The way round, part 6b): this record is, or is not, about that belief, want, claim or pursuit."""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -191,14 +193,28 @@ class OrionWantTouchMarkV1(BaseModel):
     about_this: bool
     want_id: Optional[str] = Field(default=None, max_length=64)
     record_ref: Optional[str] = Field(default=None, max_length=256)
+    about_ref: Optional[str] = Field(default=None, max_length=300)
     at: datetime
     turn_corr: str = Field(min_length=1, max_length=128)
+
+    @model_serializer(mode="wrap")
+    def _omit_no_about(self, handler: SerializerFunctionWrapHandler) -> Any:
+        """A mark without the field is the message it was before the field existed, so an older sql-writer still accepts it."""
+        out = handler(self)
+        if isinstance(out, dict) and out.get("about_ref") is None:
+            out.pop("about_ref", None)
+        return out
 
     @model_validator(mode="after")
     def _shape(self) -> "OrionWantTouchMarkV1":
         if not TOUCH_ID_RE.fullmatch(self.touch_id):
             raise ValueError("touch_id must match wanttouch_<12 hex>")
-        if (self.want_id is None) != (self.record_ref is None):
+        if self.about_ref is not None:
+            if not ABOUT_REF_RE.fullmatch(self.about_ref):
+                raise ValueError("about_ref must be prior:, want:, understanding_claim: or pursuit: and an id")
+            if self.want_id is not None or ":" not in (self.record_ref or ""):
+                raise ValueError("a mark on a seat names about_ref and an exact <kind>:<id> record, and no want_id")
+        elif (self.want_id is None) != (self.record_ref is None):
             raise ValueError("a link names both the want and the record")
         if self.want_id is not None and not (WANT_ID_RE.fullmatch(self.want_id) and ":" in (self.record_ref or "") and self.about_this):
             raise ValueError("a link is about_this, with a want id and an exact <kind>:<id> record")

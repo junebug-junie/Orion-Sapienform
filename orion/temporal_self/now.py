@@ -523,6 +523,8 @@ def now_label(source_kind: str, label: Optional[str], verdict: Optional[str], pa
 # ``arc:<arc_id>`` and ``prime_concern:<concern_id>``). A row is about a held ref when one of its own ids equals one
 # of the ref's keys. Exact id equality only: no text, no word list.
 NOW_MAX_HELD = 3  # held-concern rows that rank first (more of them compete as ordinary rows)
+NOW_MAX_LINKED = 3  # rows a stored link ties to what the reader is about (orion/way_round/seats.py), after the held ones
+LED_HELD, LED_LINKED = 2, 1
 HELD_TAIL_MIN = 12  # a ref's last ":" segment is a key only when at least this long (no "2026-11-23"-size ids)
 ARC_REF_PREFIX = "arc:"
 
@@ -711,8 +713,11 @@ def _standing(c: Mapping[str, Any]) -> float:
 
 def _fair_order(pool: Sequence[Mapping[str, Any]], registry: OrganRegistry,
                 held: Mapping[str, list[tuple[str, int]]],
-                max_per_organ: int) -> list[tuple[Mapping[str, Any], int, bool]]:
-    """(row, its place among its organ's rows, about a held ref), best first.
+                max_per_organ: int, linked: Sequence[str] = ()) -> list[tuple[Mapping[str, Any], int, int]]:
+    """(row, its place among its organ's rows, LED_HELD, LED_LINKED or 0), best first.
+
+    ``linked`` (The way round, part 6b): event ids that a stored link ties to what the reader is about, best first. At most
+    NOW_MAX_LINKED of them come after the held rows and before the rest, under the same organ cap.
 
     Fair ranking (#3783): no kind loses because it has no salience score.
 
@@ -737,7 +742,7 @@ def _fair_order(pool: Sequence[Mapping[str, Any]], registry: OrganRegistry,
         kind_count[kind] = max(totals) if totals else len(rows)
         for i, r in enumerate(sorted(rows, key=_kind_key)):
             kind_rank[str(r["event_id"])] = i
-    is_held: dict[str, bool] = {str(c["event_id"]): False for c in pool}
+    led: dict[str, int] = {str(c["event_id"]): 0 for c in pool}
     tiers = {str(c["event_id"]): held_tier(c, held) for c in pool}
     held_per_organ: dict[str, int] = {}
     seats = 0
@@ -748,19 +753,29 @@ def _fair_order(pool: Sequence[Mapping[str, Any]], registry: OrganRegistry,
             break
         if held_per_organ.get(organ, 0) < max_per_organ:  # held rows lead their organ, so this is their place
             held_per_organ[organ] = held_per_organ.get(organ, 0) + 1
-            is_held[str(c["event_id"])] = True
+            led[str(c["event_id"])] = LED_HELD
             seats += 1
+    organ_by_id = {str(c["event_id"]): registry.organ_of[c["source_kind"]] for c in pool}
+    linked_seats = 0
+    for eid in linked:
+        if linked_seats >= NOW_MAX_LINKED:
+            break
+        organ = organ_by_id.get(eid)
+        if organ is not None and not led[eid] and held_per_organ.get(organ, 0) < max_per_organ:
+            held_per_organ[organ] = held_per_organ.get(organ, 0) + 1
+            led[eid] = LED_LINKED
+            linked_seats += 1
 
     def key(c: Mapping[str, Any]) -> tuple:
         eid = str(c["event_id"])
-        return (0 if is_held[eid] else 1, kind_rank[eid], -_standing(c), kind_count[str(c["source_kind"])],
+        return (-led[eid], kind_rank[eid], -_standing(c), kind_count[str(c["source_kind"])],
                 -_recency(c), eid)
 
     by_organ: dict[str, list[Mapping[str, Any]]] = {}
     for c in sorted(pool, key=key):
         by_organ.setdefault(registry.organ_of[c["source_kind"]], []).append(c)
-    placed = [(c, place, is_held[str(c["event_id"])]) for rows in by_organ.values() for place, c in enumerate(rows)]
-    placed.sort(key=lambda t: (0 if t[2] else 1, t[1], *key(t[0])[1:]))
+    placed = [(c, place, led[str(c["event_id"])]) for rows in by_organ.values() for place, c in enumerate(rows)]
+    placed.sort(key=lambda t: (-t[2], t[1], *key(t[0])[1:]))
     return placed
 
 
@@ -781,6 +796,8 @@ def build_now(
     arc_subjects: Optional[Mapping[str, str]] = None,
     shuffle: Optional[Callable[[list], None]] = None,
     placed: Optional[dict[str, list[str]]] = None,
+    linked: Optional[Mapping[str, Sequence[str]]] = None,
+    about_seats: Optional[dict[str, list[str]]] = None,
 ) -> TemporalNowV1:
     """Pick the now from candidate rows (stored shape: event_id, source_kind, occurred_at, label, verdict,
     payload, related_refs, salience, surprise_nats; optional source_ref, correlation_id, subject_ref, kind_total).
@@ -796,7 +813,11 @@ def build_now(
 
     ``shuffle`` (issue #5155, A7; ``random.shuffle``'s shape): reorders the shown rows that are neither pinned nor there
     for a held ref, among their own places. It runs after both cuts, so the same rows are shown either way. Nothing in
-    the returned now says it ran. ``placed``, when given, is filled with the pinned and the held event ids."""
+    the returned now says it ran. ``placed``, when given, is filled with the pinned and the held event ids.
+
+    ``linked`` (orion.way_round.seats.linked_rows): event id -> the things the row is about, best first; the rows must be among the
+    candidates. The ones that get a seat this way carry ``about_refs``, count as held for ``shuffle`` and ``placed``, and fill
+    ``about_seats`` when it is given. None: no item carries the field."""
     if reader_organ not in registry.organs:
         raise ValueError(f"unknown organ {reader_organ!r}; registered: {', '.join(registry.organs)}")
     max_items = max(0, min(int(max_items), NOW_MAX_ITEMS))
@@ -822,10 +843,13 @@ def build_now(
             pool.append(c)
     # The organ cap first (over every candidate), then the total cap over what is left: both counts
     # are then independent of where the cut falls.
-    ordered = _fair_order(pool, registry, lookup, max_per_organ)
+    ordered = _fair_order(pool, registry, lookup, max_per_organ, tuple(linked or ()))
     within = [c for c, place, _ in ordered if place < max_per_organ]
     picked = within[:max_items]
-    for_held = {str(c["event_id"]) for c, _, is_held in ordered if is_held}
+    for_held = {str(c["event_id"]) for c, _, led in ordered if led}
+    by_link = {str(c["event_id"]) for c, _, led in ordered if led == LED_LINKED}
+    if about_seats is not None:
+        about_seats.update({e: list(linked[e]) for c in picked if (e := str(c["event_id"])) in by_link})
     if placed is not None:
         placed["pinned"] = [str(p["event_id"]) for p in pins]
         placed["held"] = [str(c["event_id"]) for c in picked if str(c["event_id"]) in for_held]
@@ -845,6 +869,7 @@ def build_now(
             related_refs=[str(r) for r in (c.get("related_refs") or [])
                           if len(str(r)) <= NOW_REF_MAX][:NOW_RELATED_REFS_CAP],
             held_refs=held_refs_of(c, lookup)[:NOW_HELD_REFS_CAP],
+            about_refs=list(linked[str(c["event_id"])])[:NOW_HELD_REFS_CAP] if str(c["event_id"]) in by_link else [],
         )
 
     items = [item(c) for c in [*pins, *picked]]

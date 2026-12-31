@@ -597,6 +597,9 @@ INSERT_SHOWN_SQL = """
 INSERT INTO experience_shown (shown_id, reader_organ, reader_run_ref, event_ids, since, shown_at, advances_cursor)
 VALUES (%(shown_id)s, %(reader_organ)s, %(reader_run_ref)s, %(event_ids)s, %(since)s, %(shown_at)s, %(advances_cursor)s)
 """
+# The same row with the seats that a stored link gave (orion/way_round/seats.py). Only while WAY_ROUND_SEATS_ENABLED is on.
+INSERT_SHOWN_SEATS_SQL = INSERT_SHOWN_SQL.replace("advances_cursor)\nVALUES", "advances_cursor, about_seats)\nVALUES").replace(
+    "%(advances_cursor)s)", "%(advances_cursor)s, %(about_seats)s)")
 # Whether this read's list was shuffled, and the order it was shown in (issue #5155, A7). Its own table, which
 # orion_readonly is never granted: the order alone would give a shuffled read away.
 INSERT_SHUFFLE_SQL = """
@@ -847,12 +850,12 @@ class ExperienceStore:
                            event_ids: list[str], since: datetime, shown_at: datetime,
                            advances_cursor: bool = True, pinned_ids: Optional[list[str]] = None,
                            held_ids: Optional[list[str]] = None, shuffled: Optional[bool] = None,
-                           shuffle_share: float = 0.0) -> None:
-        """``shuffled``: the draw's answer, None when this read was not one that can be shuffled (no mark is stored). A
+                           shuffle_share: float = 0.0, about_seats: Optional[dict[str, list[str]]] = None) -> None:
+        """``about_seats``: which thing gave which row its seat; None or empty is not stored. ``shuffled``: the draw's answer, None when this read was not one that can be shuffled (no mark is stored). A
         read that drew keeps its order in the mark's table, and its ids here are sorted."""
         async with self._pool.connection() as conn, conn.transaction():
-            await conn.execute(INSERT_SHOWN_SQL, {
-                "shown_id": shown_id, "reader_organ": reader_organ, "reader_run_ref": reader_run_ref,
+            await conn.execute(INSERT_SHOWN_SEATS_SQL if about_seats else INSERT_SHOWN_SQL, {
+                **({"about_seats": json.dumps(about_seats)} if about_seats else {}), "shown_id": shown_id, "reader_organ": reader_organ, "reader_run_ref": reader_run_ref,
                 "event_ids": event_ids if shuffled is None else sorted(event_ids), "since": since, "shown_at": shown_at,
                 "advances_cursor": advances_cursor})
             if shuffled is not None:
@@ -924,6 +927,16 @@ class ExperienceStore:
                         await cur.executemany(INSERT_USE_SQL, rows)
                     await cur.execute(CLOSE_SHOWN_SQL, {"s": shown_id, "at": shown_at})
         return result
+
+    async def record_seats(self, *, shown_id: str, reader_organ: str, reader_run_ref: str, event_ids: list[str],
+                           shown_at: datetime, about_seats: dict[str, list[str]]) -> None:
+        """A closed showing that is written after the model was asked (the standing picture's run). A retry keeps the first row, and
+        ``record_arc_use`` with the same id adds its uses to it."""
+        async with self._pool.connection() as conn, conn.transaction():
+            await conn.execute(INSERT_SHOWN_SEATS_SQL.rstrip() + "\nON CONFLICT (shown_id) DO NOTHING", {
+                "shown_id": shown_id, "reader_organ": reader_organ, "reader_run_ref": reader_run_ref, "event_ids": event_ids,
+                "since": shown_at, "shown_at": shown_at, "advances_cursor": False, "about_seats": json.dumps(about_seats)})
+            await conn.execute(CLOSE_SHOWN_SQL, {"s": shown_id, "at": shown_at})
 
     async def rate_inputs(self, lo: datetime, hi: datetime) -> tuple[dict[str, int], list[tuple[str, str, str]], dict[str, int]]:
         async with self._pool.connection() as conn:

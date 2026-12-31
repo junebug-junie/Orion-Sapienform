@@ -275,6 +275,12 @@ class Settings(BaseSettings):
     # The share of now reads shown in random order, after the rows are picked (issue #5155, A7; Juniper 2026-12-15). Only
     # this separates "good ranking" from "read first". 0: every read in the ranked order.
     now_shuffle_share: float = Field(0.1, ge=0.0, le=1.0, alias="NOW_SHUFFLE_SHARE")
+    # The way round (docs/superpowers/plans/2026-12-31-way-round-build.md), part 6a: the now shows the stored sentence of a curiosity run
+    # and of a memory, looked up when it is read (app/way_round_store.py). false: the labels are the ones without it.
+    way_round_words_enabled: bool = Field(False, alias="WAY_ROUND_WORDS_ENABLED")
+    # Part 6b: a reader that sends about= gets up to 3 rows that a stored link ties to what it is about, and so does the standing picture.
+    # Needs manual_migration_way_round_seats_v1.sql. false: about= is ignored, and nothing is read or stored for it.
+    way_round_seats_enabled: bool = Field(False, alias="WAY_ROUND_SEATS_ENABLED")
     # Link writers, the working context and its snapshots, every 15 minutes (app/experience_graph.py). false: no new
     # links or snapshots, GET /working-context is 404; stored rows stay.
     experience_graph_enabled: bool = Field(True, alias="EXPERIENCE_GRAPH_ENABLED")

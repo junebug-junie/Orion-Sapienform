@@ -674,6 +674,21 @@ class AdmissionRuntime:
         on = bool(getattr(self.settings, "understanding_expecting_enabled", True))
         self.expecting_client = guesses.PredictionClient(lambda: getattr(self.settings, "physiology_prediction_url", ""))
 
+        async def note_seats(run_id, shown, about_seats):
+            try:
+                await ExperienceStore(self.pool).record_seats(
+                    shown_id=f"understanding:{run_id}", reader_organ="understanding", reader_run_ref=run_id, event_ids=shown,
+                    shown_at=self.now(), about_seats=about_seats)
+            except Exception as exc:  # noqa: BLE001 -- the picture is stored by then and stays
+                logger.warning("understanding_seats_unstored run=%s err=%s: %s", run_id, type(exc).__name__, str(exc)[:200])
+
+        way_round = bool(getattr(self.settings, "way_round_seats_enabled", False))
+        links = {}
+        if way_round:
+            from app.way_round_store import WayRoundStore
+
+            links = {"links": WayRoundStore(self.pool).linked}
+
         async def read_events(ids):
             async with self.pool.connection() as conn:
                 return await store.read_events(conn, ids)
@@ -705,7 +720,7 @@ class AdmissionRuntime:
                 self.pool, lambda key: runner._bus.redis.get(key), brief, run_id, now=self.now(), expecting=on,
                 reads_self=bool(getattr(self.settings, "understanding_reads_self_enabled", False)),
                 feeling=bool(getattr(self.settings, "arousal_spell_understanding_enabled", False)),
-                feeling_transitions=bool(getattr(self.settings, "feeling_understanding_enabled", False)), **extra),
+                feeling_transitions=bool(getattr(self.settings, "feeling_understanding_enabled", False)), **extra, **links),
             ask=lambda *args, **kwargs: runner._call_verb_reply(*args, **kwargs),
             read_events=read_events, read_self=lambda shown, **how: store.read_self_again(self.pool, shown, **how),
             persist=lambda run_id, record, answers: store.persist(self.pool, run_id, record, answers),
@@ -715,7 +730,8 @@ class AdmissionRuntime:
                 ask=lambda *args, **kwargs: runner._call_verb_reply(*args, **kwargs),
                 place=lambda rows: self.expecting_client.place(rows)) if on else None,
             wake_grader=lambda: getattr(self, "understanding_wake", lambda: None)(),
-            note_use=note_use if reaches_prime(self.settings) else None)
+            note_use=note_use if reaches_prime(self.settings) else None,
+            note_seats=note_seats if way_round else None)
 
     def _dream_day_deps(self, runner) -> DreamDayDeps:
         """The day dream's reads and its write (app/dream_day_store.py). Late-bound on the runner, like the

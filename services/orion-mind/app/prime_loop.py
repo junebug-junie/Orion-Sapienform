@@ -283,6 +283,7 @@ from orion.prime.thought import (
     drop_unopened,
     event_ids,
     frame_sections,
+    about_now_refs,
     held_now_refs,
     shown_experience_ids,
     shows_now,
@@ -3105,8 +3106,10 @@ class PrimeRuntime(DecideSide, GateSide, RunNowSide, LookSide, PursuitSide, Want
         # #3783: what Prime holds, so rows about a held concern rank first. Repeated ``held=`` keys (refs may hold
         # commas); the reuse check below keys on them too, so a concern change reads a fresh now.
         held = held_now_refs(self.state)
+        # The way round: an empty about= still asks for what the server adds. No switch: no key, and the old body.
+        about = (about_now_refs(self.state) or [""]) if self.s.WAY_ROUND_SEATS_ENABLED else []
         self._now_refs = None
-        reuse_key = include + "\n" + "\n".join(held)
+        reuse_key = include + "\n" + "\n".join([*held, *(f"about={a}" for a in about)])
         clock = self.clock()
         if self._now_unseen is not None:
             u_since, read_at, page = self._now_unseen
@@ -3118,7 +3121,7 @@ class PrimeRuntime(DecideSide, GateSide, RunNowSide, LookSide, PursuitSide, Want
             self._now_unseen = None
         if self._thought_id:
             params["run_ref"] = f"{PRIME_IDENTITY.thought_ref}{self._thought_id}"
-        url = f"{base}{NOW_PATH}?{urllib.parse.urlencode([*params.items(), *(('held', h) for h in held)])}"
+        url = f"{base}{NOW_PATH}?{urllib.parse.urlencode([*params.items(), *(('held', h) for h in held), *(('about', a) for a in about)])}"
         try:
             data = await asyncio.to_thread(self.get_json, url)
         except Exception as exc:  # noqa: BLE001 -- the now never fails a thought

@@ -253,6 +253,9 @@ organs, a seat for every organ since #4752, each with `[experience:<id>]`, salie
 thought goes on. A failed use POST is logged (`prime_now_use_failed`), never a failed thought. Logs: `prime_now_read`,
 `prime_now_unread`, `prime_now_use`. The frame no longer reads Hub's curiosity dashboard; curiosity's runs arrive
 through the now (settling still reads it).
+`WAY_ROUND_SEATS_ENABLED` (default `false`; the same key is in orion-durable-runs, which must be on first): Prime sends `about=` with the
+beliefs, wants and pursuits it holds, never a claim of the picture, and a row that a stored link ties to one says "it happened to something of
+yours". An old orion-durable-runs ignores `about=`.
 If something changed, the refractory interval has passed and no Juniper turn is running, Prime bids in the body
 economy (family `prime`, Tier 1, lane `chat`) and **obeys the answer**: funded thinks, and so does a `capacity_reserved` deferral with a positive net (the lane is full
 but the thought is worth its price; it queues at the GPU pool). Any other deferral, or no answer, waits.

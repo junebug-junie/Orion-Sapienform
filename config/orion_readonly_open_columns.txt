@@ -38,7 +38,7 @@ exo_exploration_listings_current: description expires_at external_listing_id fir
 exo_exploration_listings_observed: crawl_id description external_listing_id observed_at observed_id posted_or_renewed_at price price_raw raw_content_hash source source_category title url
 experience_blind_window: closes_at window_id
 experience_edge: evidence_ref from_ref kind observed_at origin to_ref weight written_at written_by
-experience_shown: advances_cursor closed_at event_ids reader_organ reader_run_ref shown_at shown_id since
+experience_shown: about_seats advances_cursor closed_at event_ids reader_organ reader_run_ref shown_at shown_id since
 experience_use: cited_at citing_act_id citing_organ citing_ref event_id shown_id use_id
 exploration_finding: chain_id evidence_refs finding_id found_at kind look_id measure measure_json replaces shares_with things upstream work_id
 explore_talk_tick_log: correlation_id created_at decided_at decision lease_id reason result_json session_id tick_id

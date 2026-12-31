@@ -934,6 +934,15 @@ def held_now_refs(state: PrimeStateV1) -> list[str]:
     return refs[:NOW_MAX_HELD_REFS]
 
 
+def about_now_refs(state: PrimeStateV1) -> list[str]:
+    """What Prime's concerns are about, as refs for GET /temporal-self/now?about=... (The way round, part 6b): beliefs, wants and pursuits.
+    Never a claim of the standing picture: Prime is not shown that picture on some of its thoughts, and must not learn of it here."""
+    from orion.way_round.seats import CLAIM, about_ref
+
+    refs = [about_ref(c.event_ref) for c in state.concerns]
+    return [r for r in dict.fromkeys(refs) if r and not r.startswith(CLAIM)]
+
+
 def _held_concern_ids(item: dict[str, Any], state: Optional[PrimeStateV1]) -> list[str]:
     """The held concerns an item's ``held_refs`` point at (by the same refs ``held_now_refs`` sent)."""
     refs = {str(r) for r in (item.get("held_refs") or []) if r}
@@ -957,10 +966,12 @@ def _now_lines(inputs: FrameInputs, state: Optional[PrimeStateV1] = None) -> lis
             label = without_unclean_pursuit_words(label)
         refs = [str(r) for r in (item.get("related_refs") or []) if r][:NOW_LINE_REFS]
         about = _held_concern_ids(item, state)
+        linked = [str(r) for r in (item.get("about_refs") or []) if r]
         lines.append(f"- [experience:{str(item['event_id']).strip()}] {item.get('organ') or '?'} "
                      f"{_age(inputs.now, item.get('occurred_at'))}: {label} ({'; '.join(scores)})"
                      + (f" refs {', '.join(refs)}" if refs else "")
-                     + (f" -- ABOUT YOUR CONCERN {', '.join(about)}" if about else ""))
+                     + (f" -- ABOUT YOUR CONCERN {', '.join(about)}" if about else "")
+                     + (f" -- it happened to something of yours: {', '.join(linked)}" if linked else ""))
     if not lines:
         return ["(nothing new from the other organs since your last thought)"]
     dropped_organ = int(_num((inputs.orion_now or {}).get("dropped_by_organ_cap")))

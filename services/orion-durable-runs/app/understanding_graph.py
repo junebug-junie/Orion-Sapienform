@@ -54,6 +54,8 @@ class UnderstandingDeps:
     read_self: Callable[..., Awaitable[SelfContext]] | None = None  # Orion's own words, by the ids the gather chose
     # (run id, the ids of the events it was shown, what it built). None: Step 1b is off, and nothing is counted as used.
     note_use: Callable[[str, list[str], UnderstandingRecord], Awaitable[Any]] | None = None
+    # (run id, the ids of the events it was shown, which thing gave which one its seat). Only with WAY_ROUND_SEATS_ENABLED.
+    note_seats: Callable[[str, list[str], dict[str, list[str]]], Awaitable[Any]] | None = None
 
 
 class UnderstandingState(TypedDict, total=False):
@@ -212,6 +214,8 @@ def build_understanding_graph(deps: UnderstandingDeps, admission: AdmissionDeps,
                 misses=list(shown.misses.values()), wake_line=got.get("wake_line"),
                 self_texts=me.texts() if me else ())
         stored = await deps.persist(state["run_id"], record, answers)
+        if deps.note_seats is not None and got.get("about_seats") and reply.get("asked") and not reply.get("error"):
+            await deps.note_seats(state["run_id"], [str(e) for e in shown.events.values()], got["about_seats"])
         if deps.note_use is not None and stored.get("version_id"):
             await deps.note_use(state["run_id"], [str(e) for e in shown.events.values()], record)
         logger.info("understanding_run_stored run=%s outcome=%s claims=%s", state["run_id"], stored.get("outcome"),

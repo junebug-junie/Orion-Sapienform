@@ -62,9 +62,12 @@ def gather(
     arc_subjects: Optional[Mapping[str, str]] = None,
     max_events: int = GATHER_MAX_EVENTS,
     pinned: Collection[str] = (),
+    linked: Optional[Mapping[str, Sequence[str]]] = None,
+    about_seats: Optional[dict[str, list[str]]] = None,
 ) -> Gathered:
     """``rows``: every event of the window (sql.WINDOW_EVENTS_SQL). ``held``: orion.prime.thought.held_now_refs(state).
-    ``pinned``: event ids that keep a seat whatever else is in the window, the newest NOW_MAX_PINNED of them."""
+    ``pinned``: event ids that keep a seat whatever else is in the window, the newest NOW_MAX_PINNED of them.
+    ``linked`` and ``about_seats``: as in build_now (The way round, part 6b). The model sees the event's own words, as for every other."""
     allowed = [r for r in rows if str(r["source_kind"]) in ALLOWED_KINDS]
     texts: dict[str, str] = {}
     unreadable: Counter[str] = Counter()
@@ -91,7 +94,7 @@ def gather(
     now = build_now(
         candidates=keep_latest_review_per_pr(candidates), reader_organ=READER_ORGAN, since=since, as_of=as_of,
         shown_id=run_ref, registry=with_reader(registry), max_items=max_events, held=held, arc_subjects=arc_subjects,
-        pinned=pins)
+        pinned=pins, linked=linked, about_seats=about_seats)
     events = tuple(GatheredEvent(i.event_id, i.source_kind, i.organ, i.occurred_at, texts[i.event_id], tuple(i.held_refs or ()))
                    for i in now.items)
     read = Counter(str(r["source_kind"]) for r in allowed)

@@ -136,6 +136,22 @@ def test_a_hold_that_outlives_the_trial_is_said_once(run, issue, monkeypatch):
     assert run(_trial(21)) == (0, [])
 
 
+def test_the_way_rounds_holds_are_lifted_with_the_others(run, issue, monkeypatch, tmp_path):
+    """The way round, 6a and 6b: no stored words and no linked seats in curiosity's now while the trial runs."""
+    assert mod.way_round_holds() == ["WORDS_HELD_FROM", "ABOUT_HELD_FROM"]
+    monkeypatch.setattr(mod, "held_from_curiosity", lambda: [])
+    issue.reason = "completed"
+    [said] = run(_trial(20))[1]
+    assert "`WORDS_HELD_FROM`, `ABOUT_HELD_FROM` (`orion/way_round/holds.py`)" in said and "HELD_FROM_READERS" not in said
+    lifted = tmp_path / "holds.py"
+    lifted.write_text('WORDS_HELD_FROM: frozenset[str] = frozenset({"play"})\n')
+    monkeypatch.setattr(mod, "HOLDS_FILE", lifted)
+    assert mod.way_round_holds() == []
+    lifted.write_text("OTHER = 1\n")
+    with pytest.raises(RuntimeError, match="was found"):
+        mod.way_round_holds()
+
+
 def test_a_hold_list_that_cannot_be_found_is_not_an_empty_one(monkeypatch, tmp_path):
     (tmp_path / "now.py").write_text("OTHER = {}\n")
     monkeypatch.setattr(mod, "NOW_FILE", tmp_path / "now.py")
@@ -147,6 +163,7 @@ def test_a_dry_run_and_a_finished_issue_post_nothing(run, issue, capsys, monkeyp
     assert run(_trial(3.1), "--dry-run") == (0, [])
     assert "would post" in capsys.readouterr().out
     monkeypatch.setattr(mod, "held_from_curiosity", lambda: [])
+    monkeypatch.setattr(mod, "way_round_holds", lambda: [])
     issue.reason = "completed"
     assert run(_trial(3.1)) == (0, [])
     issue.reason = "not_planned"  # the stale-ticket sweep closed it: the trial still runs

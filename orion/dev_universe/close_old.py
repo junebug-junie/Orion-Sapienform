@@ -32,6 +32,8 @@ from orion.dev_universe import touched as touched_mod
 PROJECTS = Path.home() / ".claude" / "projects"
 REPO = Path(__file__).resolve().parents[2]
 PLAN = "close-plan.json"
+LOG = "close-old.jsonl"
+PR_LIMIT = 1000
 _AT = re.compile(rb'"timestamp":"([^"]+)"')
 _PULL = re.compile(rb"/pull/(\d+)")
 _PATH = re.compile(rb"/[A-Za-z0-9_][A-Za-z0-9_./-]*")
@@ -49,12 +51,20 @@ def _git(folder: str, *args: str) -> str:
     return p.stdout
 
 
-def open_prs() -> set[int]:
-    p = subprocess.run(["gh", "pr", "list", "--state", "open", "--limit", "1000", "--json", "number"],
-                       capture_output=True, text=True, timeout=60, cwd=REPO)
-    if p.returncode != 0:
-        raise RuntimeError((p.stderr or p.stdout).strip()[:200])
-    return {int(r["number"]) for r in json.loads(p.stdout)}
+def open_prs(run: live_mod.Runner = live_mod._run) -> set[int]:
+    """Every open pull request. No answer, an empty one or a cut-off one raises: read as "none
+    open", it would call a terminal with an open pull request safe."""
+    out = run(["gh", "pr", "list", "--repo", "junebug-junie/Orion-Sapienform", "--state", "open",
+               "--limit", str(PR_LIMIT), "--json", "number"])
+    try:
+        got = {int(r["number"]) for r in json.loads(out)}
+    except (ValueError, KeyError, TypeError):
+        raise RuntimeError("GitHub's list of open pull requests could not be read") from None
+    if not got:
+        raise RuntimeError("GitHub named no open pull request. That is more likely a failed answer than the truth")
+    if len(got) >= PR_LIMIT:
+        raise RuntimeError(f"GitHub's list of open pull requests is cut off at {PR_LIMIT}")
+    return got
 
 
 def worktrees() -> list[str]:
@@ -255,7 +265,8 @@ def plan(state: Path, days: float, *, now: float | None = None, me: str | None =
         names = [{"tmux": n, "ids": i} for n, i in ids.items()]
         code = hashlib.sha256(json.dumps([names, now]).encode()).hexdigest()[:6]
         tmp = state / (PLAN + ".tmp")
-        tmp.write_text(json.dumps({"code": code, "at": now, "days": days, "terminals": names}))
+        tmp.write_text(json.dumps({"code": code, "at": now, "days": days, "terminals": names,
+                                   "kept": [{"tmux": r["tmux"], "why": r["why"]} for r in got["kept"]]}))
         tmp.replace(state / PLAN)
         out.append(f"To close those {len(names)}: {REPO}/scripts/universe close-old --yes {code}")
     return "\n".join(out)
@@ -299,6 +310,12 @@ def _gone(name: str, run: live_mod.Runner) -> bool:
     return False
 
 
+def _log(state: Path, rows: list[dict[str, Any]]) -> None:
+    """One line per terminal, never rewritten: what a run closed and kept, and why."""
+    with open(state / LOG, "a", encoding="utf-8") as fh:
+        fh.writelines(json.dumps(r) + "\n" for r in rows)
+
+
 def close(state: Path, code: str, *, now: float | None = None, me: str | None = None, run=live_mod._run,
           socket_dir: Path | None = None, sessions_dir: Path | None = None, **kw: Any) -> tuple[str, bool]:
     """(what happened, whether every terminal in the plan is closed)."""
@@ -318,6 +335,13 @@ def close(state: Path, code: str, *, now: float | None = None, me: str | None = 
     for r in got["safe"]:
         by_name.setdefault(r["tmux"], []).append(r)
     done = []
+
+    def note(name: str, what: str, why: str | None = None, **more: Any) -> dict[str, Any]:
+        return {"at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"), "code": code, "tmux": name,
+                "what": what, "why": why, "by": me, **more}
+
+    # Before the first close: when this cannot be written, nothing is closed.
+    _log(state, [note(k["tmux"], "kept", k["why"]) for k in saved.get("kept") or []])
     for name, rows in by_name.items():
         if sorted(i for r in rows for i in r["ids"]) != sorted(want[name]):
             skipped[name] = "it holds another session now"
@@ -342,8 +366,10 @@ def close(state: Path, code: str, *, now: float | None = None, me: str | None = 
         if _gone(name, run):
             _save_ended(state / "ended", name, rows[0]["last_id"], lines, now)
             done.append(name)
+            _log(state, [note(name, "closed", was=rows[0]["state"], session_id=rows[0]["last_id"], cwd=rows[0]["cwd"])])
         else:
             skipped[name] = "tmux did not confirm that it stopped, so look at it"
+    _log(state, [note(n, "kept", w) for n, w in sorted(skipped.items())])
     gone = sorted(set(want) - set(done) - set(skipped))
     out = [f"Closed {len(done)} of {len(want)}."]
     out += [f"  {n}" for n in done]
@@ -353,6 +379,7 @@ def close(state: Path, code: str, *, now: float | None = None, me: str | None = 
         out.append(f"{len(skipped)} were not closed:")
         out += [f"  {n}  {w}" for n, w in sorted(skipped.items())]
     if done:
+        out.append(f"What was closed and kept, and why: {state / LOG}")
         out.append("The conversations are kept. For 3 days, claude-reopen <part of the name> gets one back. After that, "
                    f"the id and folder are in {state / 'ended'}.")
     return "\n".join(out), not skipped

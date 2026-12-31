@@ -37,7 +37,7 @@ None. Juniper asked for it directly.
 
 ## Outcome moved
 
-On athena, 2026-12-31, for 5 days: 167 terminals look safe to close and 69 stay open with a reason. None has been closed.
+On athena, 2026-12-31, for 5 days: 167 terminals look safe to close and 70 stay open with a reason. None has been closed.
 
 ## Current architecture
 
@@ -69,7 +69,7 @@ None.
 
 ```text
 PYTHONPATH=. pytest -q orion/dev_universe/tests tests/test_agents_wiki.py
-497 passed in 49.76s
+504 passed in 49.18s
 ```
 
 ## Evals run
@@ -115,6 +115,15 @@ A code review in a separate session found 11 problems. All are fixed, each with 
   - Fix: passed as one argument.
   - Evidence: `test_reopen_takes_a_word_that_starts_with_a_dash`
 
+From Orion's first review (they approve; [their review](https://github.com/junebug-junie/Orion-Sapienform/pull/6114)):
+
+- Finding: an empty answer from GitHub read as "no open pull request", so a terminal with one could be called safe.
+  - Fix: an empty, unreadable or cut-off answer stops the run.
+  - Evidence: `test_an_answer_from_github_that_names_no_pr_is_not_believed`, `test_an_empty_pr_list_stops_the_run_before_anything_closes`
+- Finding: a run left no lasting record of what it closed and kept.
+  - Fix: one line per terminal in `~/.orion/dev-universe/close-old.jsonl`. When it cannot be written, nothing is closed.
+  - Evidence: `test_a_run_leaves_one_line_per_terminal`, `test_without_a_log_nothing_is_closed`
+
 Found while testing the fixes: right after a stop, tmux sometimes says "server exited unexpectedly" (11 of 300 under load), which read as not closed. It is asked again now: `test_a_server_that_is_still_stopping_is_asked_again`.
 
 ## Restart required
@@ -132,6 +141,10 @@ It backs up `~/.bashrc` first. Between the pull and that run, `claude-reopen` in
 - Severity: medium
 - Concern: a terminal she still wants is called safe. A half-typed prompt is invisible to it.
 - Mitigation: it needs her yes to a list she has seen, looks again before each close, and keeps the conversation.
+
+- Severity: low
+- Concern: Orion cannot read the record of a run. It is a file on the host, outside their containers.
+- Mitigation: the session that closes a list posts the totals on this pull request.
 
 ## PR link
 

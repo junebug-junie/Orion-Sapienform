@@ -355,3 +355,42 @@ def test_repo_of_a_folder(tmp_path):
     (tmp_path / "plain").mkdir()
     assert close_old.repo_of(str(tmp_path / "g" / "sub")) == str((tmp_path / "g").resolve())
     assert close_old.repo_of(str(tmp_path / "plain")) is None and close_old.repo_of(str(tmp_path / "gone")) is None
+
+
+@pytest.mark.parametrize("answer,why", [("[]", "named no open"), ("", "could not be read"), ("null", "could not be read"),
+                                        (json.dumps([{"number": i} for i in range(close_old.PR_LIMIT)]), "cut off")])
+def test_an_answer_from_github_that_names_no_pr_is_not_believed(answer, why):
+    with pytest.raises(RuntimeError, match=why):
+        close_old.open_prs(lambda cmd: answer)
+    assert close_old.open_prs(lambda cmd: '[{"number": 7}]') == {7}
+
+
+def test_an_empty_pr_list_stops_the_run_before_anything_closes(tmp_path):
+    kw, killed = _closable(_setup(tmp_path, (A, "idle")))
+    code = _code(close_old.plan(tmp_path, 5, now=NOW, **kw))
+    with pytest.raises(RuntimeError, match="named no open"):
+        close_old.close(tmp_path, code, now=NOW, **{**kw, "prs_of": lambda: close_old.open_prs(lambda cmd: "[]")})
+    assert killed == []
+
+
+def test_a_run_leaves_one_line_per_terminal(tmp_path):
+    kw, _ = _closable(_setup(tmp_path, (A, "idle"), (B, "idle"), (C, "busy")))
+    code = _code(close_old.plan(tmp_path, 5, now=NOW, **kw))
+    assert not (tmp_path / close_old.LOG).exists()  # listing is not a run
+    _transcript(tmp_path, B, 0.1)
+    close_old.close(tmp_path, code, now=NOW, me="agent-1", **kw)
+    rows = {r["tmux"]: r for r in map(json.loads, (tmp_path / close_old.LOG).read_text().splitlines())}
+    assert {n: (r["what"], r["why"]) for n, r in rows.items()} == {
+        "cc-t-0001": ("closed", None), "cc-t-0002": ("kept", "it was active in this time without you"),
+        "cc-t-0003": ("kept", "working now")}
+    assert rows["cc-t-0001"]["session_id"] == A and rows["cc-t-0001"]["was"] == "idle"
+    assert all(r["code"] == code and r["by"] == "agent-1" and r["at"] for r in rows.values())
+
+
+def test_without_a_log_nothing_is_closed(tmp_path):
+    kw, killed = _closable(_setup(tmp_path, (A, "idle")))
+    code = _code(close_old.plan(tmp_path, 5, now=NOW, **kw))
+    (tmp_path / close_old.LOG).mkdir()
+    with pytest.raises(OSError):
+        close_old.close(tmp_path, code, now=NOW, **kw)
+    assert killed == []

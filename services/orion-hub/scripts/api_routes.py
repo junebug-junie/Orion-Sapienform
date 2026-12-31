@@ -3315,7 +3315,8 @@ async def handle_chat_request(
             correlation_id=corr_id,
             session_id=session_id,
             user_message=user_prompt,
-            payload=payload,
+            # Asked for in the X-Orion-No-Write header alone, it counts for the turn as well.
+            payload={**payload, "no_write": True} if no_write else payload,
             continuity_messages=continuity_messages,
             harness_rpc_bus=rpc_bus or bus,
             harness_step_relay=harness_step_relay,

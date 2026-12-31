@@ -264,6 +264,9 @@ class Settings(BaseSettings):
     feeling_attention_tick_interval_sec: float = Field(
         30.0, ge=5.0, alias="FEELING_ATTENTION_TICK_INTERVAL_SEC"
     )
+    # A feeling that wins a stored contest keeps its transition id in the row and goes to Redis orion:feeling:won
+    # (design 2026-12-30-noticing-a-feeling). One switch, also in orion-durable-runs and orion-harness-governor.
+    feeling_noticed_enabled: bool = Field(True, alias="FEELING_NOTICED_ENABLED")
     strain_attention_tick_interval_sec: float = Field(
         30.0, ge=5.0, alias="SUBSTRATE_STRAIN_ATTENTION_TICK_INTERVAL_SEC"
     )

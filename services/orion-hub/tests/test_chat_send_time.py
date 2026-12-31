@@ -199,6 +199,8 @@ def test_the_http_unified_lane_passes_the_time_the_request_came_in(monkeypatch):
     asyncio.run(api.handle_chat_request(object(), payload, "s", no_write=True))    # the curiosity reply's way in
     first, second = (datetime.fromisoformat(c.kwargs["user_sent_at"]) for c in turn.await_args_list)
     assert start <= first < start + timedelta(seconds=_SLOW_SEC)
+    # An eval may ask for no_write in the header only; the turn still has to know it is not Juniper's.
+    assert [bool(c.kwargs["payload"].get("no_write")) for c in turn.await_args_list] == [False, True] and "no_write" not in payload
     assert start + timedelta(seconds=2 * _SLOW_SEC) <= second < datetime.now(timezone.utc) - timedelta(seconds=_SLOW_SEC * 0.9)
 
 

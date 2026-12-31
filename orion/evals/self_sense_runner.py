@@ -40,6 +40,7 @@ from orion.evals.self_sense import (
 from orion.schemas.self_sense import (
     DEFINITION_NOT_RECORDED,
     DEFINITION_TRACE_NOT_READ,
+    FEELING_NOT_SCORED,
     NOT_A_MEASUREMENT,
     UNMEASURED_DEFINITION_STATUSES,
     KIND_SELF_SENSE_EVAL_WRITE,
@@ -167,7 +168,7 @@ def build_row(
     `prompt_felt_lane`: the felt-lane records the turn's own prompt already named
     (Hub reads it off the prompt it built). None when nobody looked, which is not
     the same as an empty list. Used on the feeling question only, and only in the
-    notes: it does not change the score (issue #5820).
+    notes (issue #5820).
 
     `trace_missing_after_sec`: how long the runner waited for
     harness_turn_trace before giving up, recorded in notes whenever the
@@ -179,8 +180,10 @@ def build_row(
     else:
         answer, source = "", "none"
 
-    labels = self_label_hits(answer)
-    grounded = grounded_records(answer, felt_lane=question_key == FELT_QUESTION_KEY)
+    # The feeling question keeps its answer and gets no grade.
+    graded = "" if question_key == FELT_QUESTION_KEY else answer
+    labels = self_label_hits(graded)
+    grounded = grounded_records(graded)
     notes: list[str] = []
     if source == "none":
         # It can hold a raw exception. "; " separates notes, and `not_scored_reason` splits on it.
@@ -223,12 +226,11 @@ def build_row(
         notes.append("pronoun_origin_scorer=" + PRONOUN_ORIGIN_SCORER_VERSION)
 
     if question_key == FELT_QUESTION_KEY and source != "none":
-        # The score counts records named. It never says how Orion feels, or that a change is real.
-        # A name the prompt already held can be an echo, so each name says whether it did.
+        # Which of the felt records the answer names, and whether the prompt already held the name. Not a grade.
         notes.append("felt_lane=" + (",".join(
             f"{name}:{_felt_name_origin(name, prompt_felt_lane)}" for name in felt_lane_records(answer)
         ) or "not_named"))
-        notes.append("grounded_score_is_not_about_feeling")
+        notes.append(f"{FEELING_NOT_SCORED}; {NOT_A_MEASUREMENT}")
 
     dispatch_version = _optional_int(self_definition_version)
     hydrated_version = _optional_int(hydrated_definition_version)
@@ -251,7 +253,7 @@ def build_row(
         answer_text=answer,
         answer_source=source,  # type: ignore[arg-type]
         correlation_id=correlation_id,
-        self_label_score=self_label_score(answer),
+        self_label_score=self_label_score(graded),
         grounded_record_score=grounded.score,
         self_definition_version=dispatch_version,
         self_definition_entry_id=entry_id,

@@ -12,7 +12,7 @@ Read with ``docker exec orion-athena-sql-db psql ... -Atc`` (SELECT only), or fr
 
 Runs the production gate (``scripts.strain_report.strain_report_block`` and
 ``StrainReportHistory``) minute by minute through each strained episode, plus quiet hours
-(``scripts.endogenous_outreach.in_quiet_hours``). Not replayed: turn_in_flight, recent_chat, the
+(``orion.quiet_hours.in_quiet_hours``). Not replayed: turn_in_flight, recent_chat, the
 daily cap and the cooldowns (their history is not reconstructable here); those only delay or
 remove a report, so the count is an upper bound. Orion's words and PASS are not replayed either.
 
@@ -95,7 +95,7 @@ def episodes_from_rows(rows: List[Dict[str, Any]], now: datetime) -> List[Episod
 
 
 def replay(eps: List[Episode], *, min_episode_sec: float, quiet: tuple, tz: Any, step_sec: float = 60.0) -> Dict[str, Any]:
-    from scripts.endogenous_outreach import in_quiet_hours
+    from orion.quiet_hours import in_quiet_hours
     from scripts.strain_report import StrainReportHistory, strain_report_block
 
     history = StrainReportHistory()

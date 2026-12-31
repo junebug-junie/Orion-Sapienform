@@ -220,6 +220,8 @@ class TemporalSelfDeps:
     record_feeling_rollup: Optional[Callable[[FeelingDailyRollup], Awaitable[Optional[int]]]] = None
     feeling_news_config: Optional[FeelingNewsConfig] = None
     feeling_tz_name: str = "America/Denver"
+    # Feelings that won attention: one row each, brought up to date (app/feeling_noticed_store.py). Never raises. None: switch off.
+    sync_feeling_noticed: Optional[Callable[[datetime], Awaitable[Optional[int]]]] = None
     feeling_timeout_sec: float = 30.0
 
 
@@ -893,6 +895,8 @@ def build_temporal_self_graph(deps: TemporalSelfDeps, checkpointer: Any):
     async def chronicle(state: TemporalSelfGraphState) -> dict:
         if deps.copy_rest_transitions is not None:
             await deps.copy_rest_transitions()
+        if deps.sync_feeling_noticed is not None:
+            await deps.sync_feeling_noticed(deps.now())
         if deps.chronicle is None:
             return {"chronicle": None}
         try:

@@ -247,6 +247,8 @@ class FeelingTransitionV1(BaseModel):
     prev_activation: Optional[float] = Field(default=None, ge=0.0, le=1.0)
     mixed: bool = False
     events_today: int = Field(ge=1)
+    # Stored while there was no daily limit (FEELING_NOTICED_ENABLED): there can be a month of these, so Prime's list never has one as a line.
+    no_daily_limit: bool = False
     causes: List[str] = Field(default_factory=list)
     evidence_refs: List[str] = Field(default_factory=list)
     domain_statuses: Dict[FeelingEvidenceFamily, AppraisalStatus] = Field(default_factory=dict)

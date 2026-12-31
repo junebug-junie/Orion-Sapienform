@@ -62,8 +62,12 @@ OPEN_WINDOW_SEARCH_HOURS = 192.0
 MAX_HOURS = OPEN_WINDOW_SEARCH_HOURS
 MAX_LIMIT = 50
 
-SOMEONE_TABLE_SQL = "SELECT coalesce(has_table_privilege(to_regclass('orion_someone_offer')::oid, 'SELECT'), false) AS present"
-SOMEONE_LABELS_SQL = "SELECT offer_id, label FROM orion_someone_offer WHERE offer_id = ANY(%(ids)s::text[])"
+SOMEONE_TABLE_SQL = ("SELECT coalesce(has_table_privilege(to_regclass('orion_someone_offer')::oid, 'SELECT'), false)"
+                     " AND coalesce(has_table_privilege(to_regclass('orion_someone_event')::oid, 'SELECT'), false) AS present")
+# A line is over once Orion did anything about that somebody after it, or cited what it was about ("open" cites the exchange).
+SOMEONE_LABELS_SQL = """SELECT o.offer_id, o.label FROM orion_someone_offer o WHERE o.offer_id = ANY(%(ids)s::text[]) AND NOT EXISTS (
+  SELECT 1 FROM orion_someone_event e WHERE e.stored_at > o.offered_at AND e.refused IS NULL
+     AND (e.person_id = o.person_id OR e.cites @> jsonb_build_array(jsonb_build_object('ref', o.cause_ref))))"""
 LATEST_EVENT_DECISIONS_SQL = """
 SELECT * FROM (
 SELECT DISTINCT ON (want_id) want_id, family, outcome, decided_at, net,
@@ -390,7 +394,7 @@ async def read_menu(pool: Any, families: Optional[FamiliesConfig], *, now: datet
         if present and present[0]["present"]:
             said = {r["offer_id"]: r["label"] for r in await (await conn.execute(SOMEONE_LABELS_SQL, {"ids": list(someone_refs.values())})).fetchall()}
             labels.update({ref: str(said[o])[:300] for ref, o in someone_refs.items() if o in said})
-        gone |= {x for x in someone_refs if x not in labels}  # no words, no line
+        gone |= {x for x in someone_refs if x not in labels}  # no words, or answered: no line
         if run_ids:
             for r in await (await conn.execute(FINISH_LABELS_SQL, {"ids": run_ids})).fetchall():
                 label = finding_label(r["detail"])

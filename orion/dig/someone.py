@@ -17,7 +17,7 @@ from __future__ import annotations
 import json
 import time
 from collections.abc import Callable, Iterable, Mapping
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 from typing import Any, Optional
 
 from orion.dig.wants import PsqlRunner, WantError, _confirm, _lit, _publish_bus, _require_turn, psql_rows, quote, stamp
@@ -26,7 +26,7 @@ from orion.someone.joins import JUNIPER, THEMSELF, refuse_same, said_by, standin
 from orion.person_model.record import minted_person_id
 from orion.person_model.resolve import PERSONS_SQL, ROADS_SQL, People
 from orion.someone.sightings import Sighting, beliefs_sql, judge
-from orion.someone.someone import THEIR_ROWS_SQL, Exchange, Someone, TieLine, as_time, cite_words, exchanges, fold, tie
+from orion.someone.someone import THEIR_ROWS_SQL, Exchange, Someone, TieLine, cite_words, exchanges, fold, tie
 from orion.schemas.orion_someone import (
     HANDLE_RE, LOOK_AGAIN, MAX_CITES, MAX_TEXT_CHARS, ORION_SOMEONE_CHANNEL, ORION_SOMEONE_KIND, OrionSomeoneEventV1, new_event_id, someone_ref,
 )

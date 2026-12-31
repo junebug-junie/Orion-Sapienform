@@ -81,6 +81,7 @@ _OPENS: tuple[tuple[str, str, str], ...] = (
     (rf"office_session:{_ID}", "that visit to the office", "sky experience:office_session:{}"),
     (r"want:(want_[0-9a-f]{12}):wantoffer_[0-9a-f]{12}", "that want and its story", "want {}"),
     (r"someone:((?!unknown:)[A-Za-z0-9_-]+):someoneoffer_[0-9a-f]{12}", "what is on record about them", "someone {}"),
+    (r"someone:(unknown):someoneoffer_[0-9a-f]{12}", "what others than Juniper said lately, with the ids to cite", "someone exchanges"),
     (rf"retro_sitting:{_ID}", "that game sitting", "sky experience:retro_play:sitting:{}"),
 )
 

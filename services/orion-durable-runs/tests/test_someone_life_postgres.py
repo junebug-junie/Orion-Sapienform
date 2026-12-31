@@ -179,7 +179,9 @@ def test_an_act_is_the_answer_to_the_review():
         await w.tick(T + 10 * D + H)
         (o,) = await w.offers("review")
         await w.thought(T + 10 * D + 2 * H, f"someone:{SAM}:{o['offer_id']}")
-        await w.act(SAM, "still", T + 11 * D, look_on=T + 39 * D)
+        assert [x.event_ref for x in await w.menu()] == [f"someone:{SAM}:{o['offer_id']}"]
+        await w.act(SAM, "still", T + 10 * D + 3 * H, look_on=T + 39 * D)
+        assert await w.menu() == []                                  # answered, so the line goes
         await w.tick(T + 13 * D)
         assert w.looked == [] and len(await w.offers("review")) == 1
     run(go)
@@ -233,7 +235,10 @@ def test_after_an_exchange_ends_one_line_says_what_can_be_done_and_it_is_not_rep
         await w.tick(T + 4 * H)
         got = await w.offers("exchange")
         assert len(got) == 2 and got[-1]["person_id"] is None and got[-1]["speaker"] == "discord:77"
-        assert f"someone:unknown:{got[-1]['offer_id']}" in {x.event_ref for x in await w.menu()}
+        ref = f"someone:unknown:{got[-1]['offer_id']}"
+        assert ref in {x.event_ref for x in await w.menu()}
+        await w.act("person-new", "open", T + 4 * H, because="they asked", cites=[{"kind": "exchange", "ref": "chat_history_log:s1"}], person_kind="human")
+        assert ref not in {x.event_ref for x in await w.menu()}
         await w.said("s2", T + 5 * H, speaker="discord:78")
         await w.tick(T + 6 * H)
         assert len(await w.offers("exchange")) == 2                  # two of these a day at most

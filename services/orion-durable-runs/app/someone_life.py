@@ -14,7 +14,7 @@ ORION_SOMEONE_ENABLED=false: none of this runs, and every stored row stays. Logs
 from __future__ import annotations
 
 import logging
-from collections.abc import Awaitable, Callable, Iterable, Mapping
+from collections.abc import Awaitable, Callable, Iterable
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 from typing import Any, Optional

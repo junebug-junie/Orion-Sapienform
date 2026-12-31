@@ -88,8 +88,10 @@ def _pct(v: float) -> str:
 
 def build_options(*, free: Optional[Sequence[float]], detections: Sequence[Detection], image_width: float,
                   novelty: Optional[float], place_visits: Optional[int], intent: str,
-                  blocked_free: float = BLOCKED_FREE_DEFAULT) -> list[BodyRoamOptionV1]:
-    """Up to five options: left, ahead, right, turn_around (only when boxed in), hold (always)."""
+                  blocked_free: float = BLOCKED_FREE_DEFAULT, close_up: bool = False) -> list[BodyRoamOptionV1]:
+    """Up to five options: left, ahead, right, turn_around (only when boxed in), hold (always).
+    close_up: the zeros in free come from one blurred surface at the nose, not from a wall the camera saw. The
+    words say so, and the stored decision keeps them."""
     by_side = thirds(free)
     in_side: dict[str, list[Detection]] = {s: [] for s in SIDES}
     for d in detections:
@@ -101,7 +103,10 @@ def build_options(*, free: Optional[Sequence[float]], detections: Sequence[Detec
         things = _things(in_side[side])
         target = any(names_target(d.label, intent) for d in in_side[side])
         parts = [f"go {side}" if side != "ahead" else "go straight ahead"]
-        parts.append(f"free floor {_pct(f)}" if f is not None else "free floor not known")
+        if close_up:
+            parts.append("no free floor: the picture is blurred, something is at the nose")
+        else:
+            parts.append(f"free floor {_pct(f)}" if f is not None else "free floor not known")
         if things:
             parts.append("sees " + ", ".join(things))
         if target:

@@ -27,7 +27,7 @@ def test_no_floor_seen_means_free_is_not_known():
 def test_a_close_up_is_a_shut_way_and_not_an_unknown_one():
     nav = c.parse_nav({"ts": 1798200000.5, "frame_age_ms": 90, "free": [0.0] * 9, "shift_px": None,
                        "floor_seen": False, "close_up": True})
-    assert nav.free == [0.0] * 9 and nav.floor_seen is False
+    assert nav.free == [0.0] * 9 and nav.floor_seen is False and nav.close_up is True
 
 
 @pytest.mark.parametrize("body", [None, [], {"floor_seen": True, "free": [0.5] * 3},

@@ -43,6 +43,7 @@ class Nav:
     shift_px: Optional[float]
     floor_seen: bool
     ts: Optional[datetime]
+    close_up: bool = False         # one blurred surface at the nose: free is nine zeros
 
 
 @dataclass(frozen=True)
@@ -97,7 +98,7 @@ def parse_nav(body: Any) -> Nav:
         free=free,
         frame_age_ms=int(age) if isinstance(age, (int, float)) and not isinstance(age, bool) else None,
         shift_px=float(shift) if isinstance(shift, (int, float)) and not isinstance(shift, bool) else None,
-        floor_seen=floor_seen, ts=parse_ts(body.get("ts")))
+        floor_seen=floor_seen, ts=parse_ts(body.get("ts")), close_up=body.get("close_up") is True)
 
 
 def parse_detections(artifacts: Any) -> Look:

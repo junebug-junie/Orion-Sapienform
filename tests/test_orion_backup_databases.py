@@ -345,6 +345,27 @@ def test_dump_ceiling_and_stopped_window_fit_inside_the_shipped_unit_ceiling() -
     assert backup_mod.unit_margin_after_dump_sec() >= backup_mod.MIN_STOPPED_WINDOW_SEC
 
 
+def test_the_shipped_unit_leaves_the_kill_shape_at_the_defaults_the_guard_assumes() -> None:
+    """The SIGTERM guard argues from the unit's kill behaviour, so pin it here.
+
+    deploy/systemd/orion-backup-databases.service sets neither `KillMode` nor
+    `TimeoutStopSec`, so it runs on systemd's defaults: `KillMode=control-group`
+    signals every process in the unit, and a `docker start` spawned after that
+    signal can run to completion. The guard's docstring reasons from exactly
+    those defaults. A future `KillMode=` here -- `none` above all, which would let
+    a run outlive its own TimeoutStartSec and make the whole budget fiction --
+    should force that docstring to be re-read, and fail here first. Same
+    checkout-versus-installed limit as the parser: a host drop-in can still differ.
+    """
+    settings = [
+        line.split("=", 1)[0].strip()
+        for line in backup_mod.UNIT_FILE.read_text().splitlines()
+        if "=" in line and not line.strip().startswith("#")
+    ]
+    assert "KillMode" not in settings, settings
+    assert "TimeoutStopSec" not in settings, settings
+
+
 @pytest.mark.parametrize(
     ("written", "expected"),
     [
@@ -386,6 +407,30 @@ def test_unit_timeout_start_sec_reads_the_env_override_for_an_installed_unit(
     assert backup_mod.unit_timeout_start_sec(unit) == 21600
     monkeypatch.setenv("ORION_BACKUP_UNIT_TIMEOUT_SEC", "not-a-number")
     assert backup_mod.unit_timeout_start_sec(unit) == 14400  # a bad override costs the night nothing
+
+
+def test_the_unit_timeout_override_takes_systemds_own_time_forms(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A host states its installed ceiling in the notation systemd itself uses.
+
+    The override exists because the installed unit is what kills the run and
+    Orion's container cannot read it (issue #6104, question 2). Accepting only a
+    bare integer meant the line a person would naturally write into the unit's
+    `EnvironmentFile` -- `ORION_BACKUP_UNIT_TIMEOUT_SEC=5h`, matching the
+    `TimeoutStartSec=4h` they just read -- was silently ignored, and the run went
+    on reporting the checkout's 4 h as though it were the host's. That is the
+    exact mistake the override exists to prevent, so it is parsed by the same
+    rules as the unit file.
+    """
+    unit = tmp_path / "orion-backup-databases.service"
+    unit.write_text("[Service]\nTimeoutStartSec=4h\n")
+    for written, expected in (("5h", 18000), ("90min", 5400), ("21600", 21600), (" 3h ", 10800)):
+        monkeypatch.setenv("ORION_BACKUP_UNIT_TIMEOUT_SEC", written)
+        assert backup_mod.unit_timeout_start_sec(unit) == expected, written
+    # And the budget the window guard reads follows the override, not the file.
+    monkeypatch.setenv("ORION_BACKUP_UNIT_TIMEOUT_SEC", "3h")
+    assert backup_mod.unit_margin_after_dump_sec() == 3 * 3600 - POSTGRES_DUMP_TIMEOUT_SEC
 
 
 def test_capture_postgres_warns_when_the_dump_ceiling_outgrows_the_unit(
@@ -627,6 +672,110 @@ def test_capture_stopped_container_tree_restarts_container_even_if_copy_fails(
         )
 
     assert calls[-1] == ["docker", "start", "my-container"]
+
+
+def test_a_start_that_leaves_the_container_down_fails_the_capture(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A copied store that is not running is not a captured store.
+
+    A failed `docker start` used to log a WARNING and let the capture return
+    normally: the target reported success, a snapshot was promoted, and my Chroma
+    sat dark with a green row next to it. The SIGTERM guard covers a kill landing
+    mid-window; this covers a start that simply fails, which the bump made more
+    likely because the daemon is likelier to refuse a start at the end of a long,
+    loaded night than at the start of a short one.
+    """
+    source = tmp_path / "source"
+    source.mkdir()
+    (source / "d.bin").write_bytes(b"segment-contents")
+    calls: list[list[str]] = []
+
+    def start_fails(cmd: list[str], capture_output: bool, timeout: int) -> subprocess.CompletedProcess:
+        calls.append(cmd)
+        rc = 0 if cmd[:2] == ["docker", "stop"] else 1
+        return subprocess.CompletedProcess(cmd, rc, stdout=b"", stderr=b"daemon refused")
+
+    monkeypatch.setattr(subprocess, "run", start_fails)
+    log: list[str] = []
+
+    with pytest.raises(RuntimeError, match="did not bring it back") as excinfo:
+        capture_stopped_container_tree(
+            tmp_path / "dest", container="my-container", host_path=source, log=log
+        )
+
+    assert ["docker", "start", "my-container"] in calls  # the restart was attempted
+    assert "my-container is DOWN" in str(excinfo.value)
+    assert "docker start my-container" in str(excinfo.value)  # and says how to fix it
+    assert any("IS DOWN" in line for line in log)
+    assert backup_mod._STOPPED_FOR_COPY == {}
+
+
+def test_a_failed_start_does_not_replace_the_copy_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The start-failure report must not swallow the reason the copy failed:
+    # `_restart_after_copy` returns its answer instead of raising, precisely so
+    # the first error is the one this target is filed under. Both facts survive:
+    # the disk error as the failure, the downed container in the log.
+    calls: list[list[str]] = []
+
+    def start_fails(cmd: list[str], capture_output: bool, timeout: int) -> subprocess.CompletedProcess:
+        calls.append(cmd)
+        rc = 0 if cmd[:2] == ["docker", "stop"] else 1
+        return subprocess.CompletedProcess(cmd, rc, stdout=b"", stderr=b"daemon refused")
+
+    monkeypatch.setattr(subprocess, "run", start_fails)
+    monkeypatch.setattr(shutil, "copytree", MagicMock(side_effect=OSError("disk full")))
+    log: list[str] = []
+
+    with pytest.raises(OSError, match="disk full"):
+        capture_stopped_container_tree(
+            tmp_path / "dest", container="my-container", host_path=tmp_path, log=log
+        )
+
+    assert ["docker", "start", "my-container"] in calls
+    assert any("IS DOWN" in line for line in log)
+    assert backup_mod._STOPPED_FOR_COPY == {}
+
+
+def test_a_container_left_down_keeps_yesterdays_snapshot_the_newest(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """End to end: a night that ends with the store dark is a FAILED night.
+
+    The code comment promises the new snapshot is thrown away and the last good
+    copy stays newest. That is checked here rather than asserted in prose: one
+    good night, then one where the start fails.
+    """
+    source = tmp_path / "chroma-data"
+    source.mkdir()
+    (source / "d.bin").write_bytes(b"segment-contents")
+
+    def capture(dest: Path, log: list[str]) -> None:
+        capture_stopped_container_tree(dest, container="my-container", host_path=source, log=log)
+
+    monkeypatch.setattr(subprocess, "run", _fake_docker_run([]))
+    good, _log = run_target_backup(
+        Target("chroma-vec", capture), storage_warm=tmp_path, node_name="node-a", run_id="run-1"
+    )
+    assert good.status == "success"
+
+    def start_fails(cmd: list[str], capture_output: bool, timeout: int) -> subprocess.CompletedProcess:
+        rc = 0 if cmd[:2] == ["docker", "stop"] else 1
+        return subprocess.CompletedProcess(cmd, rc, stdout=b"", stderr=b"daemon refused")
+
+    monkeypatch.setattr(subprocess, "run", start_fails)
+    bad, _log2 = run_target_backup(
+        Target("chroma-vec", capture), storage_warm=tmp_path, node_name="node-a", run_id="run-2"
+    )
+
+    assert bad.status == "failure"
+    assert bad.snapshot_path is None
+    assert "DOWN" in bad.error_summary
+    latest = tmp_path / "backups" / "node-a" / "db" / "chroma-vec" / "latest"
+    assert latest.resolve().name == "run-1"  # yesterday is still the newest copy
+    assert not (tmp_path / "backups" / "node-a" / "db" / "chroma-vec" / "snapshots" / "run-2").exists()
 
 
 def test_run_backup_notifies_on_success_not_just_failure(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

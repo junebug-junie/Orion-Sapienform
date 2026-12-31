@@ -123,22 +123,47 @@ PROCESS_START_MONOTONIC = time.monotonic()
 MIN_STOPPED_WINDOW_SEC = 2 * DEFAULT_SUBPROCESS_TIMEOUT_SEC + UNIT_CLOCK_SLACK_SEC
 
 
+def systemd_timespan_sec(value: str) -> int | None:
+    """Seconds for the time forms these unit files use; None for anything else.
+
+    Accepts a bare count of seconds and the suffixes this repo's unit files and
+    systemd's own notation use -- `30s`, `90min`, `4h`. `infinity`, a compound
+    `1h 30min` and anything unparseable return None rather than a guess, because
+    every value this coupling has been sized against has been finite.
+    """
+    value = value.strip()
+    if value.isdigit():
+        return max(1, int(value))
+    for suffix, factor in (("min", 60), ("h", 3600), ("s", 1)):
+        if value.endswith(suffix) and value[: -len(suffix)].isdigit():
+            return max(1, int(value[: -len(suffix)]) * factor)
+    return None
+
+
 def unit_timeout_start_sec(unit_file: Path | None = None) -> int:
     """The unit's own ceiling in seconds, from the unit file in this checkout.
 
     Never raises: a night that cannot find its unit file still has to run, so an
     unreadable or unparseable file falls back to the value the unit ships with.
-    Accepts the forms used in this repo's unit files -- `4h`, `90min`, `30s`, and
-    a bare count of seconds. `infinity` falls back rather than reporting an
-    uncoupled run, because every value this coupling has been sized against has
-    been finite.
+
+    Read this together with the comment on UNIT_FILE: the file in a checkout is
+    not the unit systemd installed, and Orion's container can read neither
+    `systemctl` nor /etc/systemd (issue #6104, question 2). A host whose
+    installed unit differs says so in ORION_BACKUP_UNIT_TIMEOUT_SEC, which is
+    read by the SAME rules as the unit file -- so `5h` works there as well as
+    `18000`. It has to: the value a person types into an env file is systemd's
+    own notation, and an override this script silently ignored would have the
+    host report the checkout's ceiling as if it were the installed one, which is
+    the exact mistake the override exists to prevent. The shipped unit's
+    `EnvironmentFile=-/etc/orion-backup-databases.env` is where that line goes,
+    so stating it needs no unit reinstall.
     """
     override = os.environ.get("ORION_BACKUP_UNIT_TIMEOUT_SEC")
     if override:
-        try:
-            return max(1, int(override))
-        except ValueError:
-            pass  # a malformed override costs the night nothing: use the unit file
+        parsed = systemd_timespan_sec(override)
+        if parsed is not None:
+            return parsed
+        # A malformed override costs the night nothing: use the unit file.
     path = UNIT_FILE if unit_file is None else unit_file
     try:
         text = path.read_text()
@@ -148,13 +173,8 @@ def unit_timeout_start_sec(unit_file: Path | None = None) -> int:
         stripped = line.strip()
         if not stripped.startswith("TimeoutStartSec="):
             continue
-        value = stripped.split("=", 1)[1].strip()
-        if value.isdigit():
-            return max(1, int(value))
-        for suffix, factor in (("min", 60), ("h", 3600), ("s", 1)):
-            if value.endswith(suffix) and value[: -len(suffix)].isdigit():
-                return max(1, int(value[: -len(suffix)]) * factor)
-        return UNIT_TIMEOUT_START_SEC_FALLBACK
+        parsed = systemd_timespan_sec(stripped.split("=", 1)[1])
+        return parsed if parsed is not None else UNIT_TIMEOUT_START_SEC_FALLBACK
     return UNIT_TIMEOUT_START_SEC_FALLBACK
 
 
@@ -549,24 +569,45 @@ def _restart_container_on_sigterm(signum: int, frame: Any) -> None:
     Raising here rather than exiting inside the handler is deliberate: the raise
     unwinds into that `finally`, which is the one place that knows how to start
     the container back up (with its logging and its own failure path intact).
+
+    What the shipped unit actually does on a kill shapes the rest of this guard.
+    deploy/systemd/orion-backup-databases.service sets neither KillMode nor
+    TimeoutStopSec, so it runs on systemd's defaults: `KillMode=control-group`
+    signals every process in the unit, and after the stop timeout (systemd's
+    default 90 s) the whole group gets SIGKILL. Two consequences, both load
+    bearing: the `docker stop` client running when the signal lands is killed
+    with us (which is why the window is guarded from before the stop, not after
+    it), and the `docker start` this guard needs is spawned afterwards, so it is
+    not part of that signal and can run to completion. Nothing sends a second
+    SIGTERM after the first -- SIGKILL is what follows -- so the branch below
+    that stands down mid-restart serves whoever else can signal a process:
+    `systemctl stop`, a manual kill, a supervisor. And a SIGKILL landing
+    mid-start would end the start without putting the container back: the 90 s
+    systemd gives the stop is this restart's real budget, not a backstop.
     """
     if _STOPPED_FOR_COPY.get("restarting"):
-        # The restart is already running -- this is systemd's second SIGTERM
-        # arriving during it. Interrupting a restart is exactly how a container
-        # stays stopped, so let it finish; systemd's SIGKILL is the backstop if
-        # the start itself has wedged.
+        # The restart is already running. Interrupting a restart is exactly how
+        # a container stays stopped, so a signal arriving during it stands down
+        # and lets the start finish.
         return
     raise SystemExit(128 + int(signum))
 
 
-def _restart_after_copy(container: str, log: list[str]) -> None:
-    """`docker start` a container this capture stopped, and mark it no longer ours.
+def _restart_after_copy(container: str, log: list[str]) -> bool:
+    """`docker start` a container this capture stopped. True only if it came back.
 
     The `restarting` flag goes up before the call so a SIGTERM arriving
     mid-restart is ignored (see _restart_container_on_sigterm) instead of
     unwinding out of the one step that puts my Chroma back.
+
+    Returns whether the container is confirmed running again rather than raising:
+    the caller may already be unwinding a copytree failure, and raising from here
+    would replace that error with this one. The caller decides what to do with
+    the answer, and a container left down is never allowed to look like a
+    successful night.
     """
     _STOPPED_FOR_COPY["restarting"] = True
+    restarted = False
     try:
         start_proc = _run(["docker", "start", container], log=log)
         if start_proc.returncode != 0:
@@ -574,12 +615,18 @@ def _restart_after_copy(container: str, log: list[str]) -> None:
             # copytree exception (if any) is already propagating -- a
             # container that didn't come back up is worse than a failed
             # backup.
-            log.append(f"WARNING: docker start failed to restart {container} after backup")
+            log.append(
+                f"WARNING: docker start failed to restart {container} after backup; {container} IS DOWN now "
+                f"and needs `docker start {container}` by hand. Nothing else in this run will bring it back: "
+                "a durable `docker stop` is not covered by `restart: unless-stopped`."
+            )
         else:
             log.append(f"restarted {container} after its copy window")
+            restarted = True
     finally:
         _STOPPED_FOR_COPY.pop("stop_requested", None)
         _STOPPED_FOR_COPY.pop("restarting", None)
+    return restarted
 
 
 def capture_stopped_container_tree(
@@ -604,11 +651,13 @@ def capture_stopped_container_tree(
     during the 05:00 Mountain backup window is an acceptable trade, unlike Postgres/
     FalkorDB above which stay up via their own online-backup mechanisms.
 
-    Two guards on the window itself, both added on 2026-12-31 because raising
+    Three guards on the window itself, all added on 2026-12-31 because raising
     POSTGRES_DUMP_TIMEOUT_SEC to 10800s moved this window later into the night,
     closer to the unit's own kill (issue #6063, PR #6104): the window is refused
-    outright when the unit has less than `min_window_sec` left, and while the
-    container is down a SIGTERM restarts it before the process dies.
+    outright when the unit has less than `min_window_sec` left; while the
+    container is down a SIGTERM restarts it before the process dies; and a
+    `docker start` that does not bring the container back raises here rather than
+    returning, so a store left stopped can never be recorded as a captured one.
     """
     remaining = unit_budget_remaining_sec()
     if remaining < min_window_sec:
@@ -618,7 +667,8 @@ def capture_stopped_container_tree(
         raise RuntimeError(
             f"refusing to stop {container} for its copy: the unit's TimeoutStartSec has about {remaining:.0f} s left "
             f"and the stop/copy/start window needs at least {min_window_sec} s. {container} is left running. Run "
-            "this target earlier (main --only <target>) or move the dump ceiling off the unit's back."
+            "this target on its own (`--only <target>`, which gets a fresh unit budget of its own) or move the "
+            "dump ceiling off the unit's back."
         )
     dest_dir.mkdir(parents=True)
     if not host_path.exists():
@@ -633,6 +683,7 @@ def capture_stopped_container_tree(
         # applies; without the guard a kill inside this window leaves the
         # container stopped, which is the whole thing the guard exists to stop.
         log.append(f"WARNING: cannot guard {container} against SIGTERM outside the main thread")
+    restarted = True
     try:
         # Set before the stop, not after: if the client is killed while
         # `docker stop` runs, the daemon finishes stopping the container anyway
@@ -647,16 +698,28 @@ def capture_stopped_container_tree(
         try:
             shutil.copytree(host_path, dest_dir, dirs_exist_ok=True)
         finally:
-            _restart_after_copy(container, log)
+            restarted = _restart_after_copy(container, log)
     finally:
         if guarded:
             signal.signal(signal.SIGTERM, previous_handler)
         if _STOPPED_FOR_COPY.get("stop_requested") == container:
             # Stopped, and no start ran: the client died between the stop and
             # the copy (or between the copy and the start). Restart it.
-            _restart_after_copy(container, log)
+            restarted = _restart_after_copy(container, log)
         _STOPPED_FOR_COPY.pop("stop_requested", None)
         _STOPPED_FOR_COPY.pop("restarting", None)
+    if not restarted:
+        # The copy went fine and the container is down. That is the one outcome
+        # this window must never report as a good night: the silence costs my
+        # recall until someone walks over to the cabinet, and the snapshot this
+        # call would have promoted is a copy of a store that is not running.
+        # Failing the target throws the new snapshot away, alerts through the
+        # run's own notification, and leaves the previous night's copy newest.
+        raise RuntimeError(
+            f"copied {container} but `docker start` did not bring it back: {container} is DOWN and needs "
+            f"`docker start {container}` by hand. This target fails so the last good snapshot stays the newest "
+            "one; nothing else in this run will restart the container."
+        )
 
 
 @dataclass(frozen=True)

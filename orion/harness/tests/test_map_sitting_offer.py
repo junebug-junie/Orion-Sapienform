@@ -160,6 +160,15 @@ def test_an_answer_written_at_the_same_moment_as_the_turns_end_is_not_lost(tmp_p
     assert load_sitting_state(tmp_path)["consecutive_declines"] == 100
 
 
+def test_a_give_back_written_just_after_an_answer_does_not_undo_it(tmp_path):
+    """The turn's end read the log, then Orion declined in another turn, then the turn's end wrote its row."""
+    from orion.ways.sitting import _add
+    record_sitting_offer(tmp_path, turn_id="a", now=T0)
+    decline_sitting(tmp_path, turn_id="chat", now=T0 + timedelta(minutes=5))
+    _add(tmp_path, "given_back", turn_id="a", now=T0 + timedelta(minutes=5))
+    assert not sitting_due(tmp_path, now=T0 + timedelta(minutes=10))
+
+
 def test_a_turn_that_starts_with_outside_notes_is_told_that_its_words_wait(tmp_path):
     plain = build_sitting_offer(tmp_path, workflow="intention_carry", turn_id="t", now=T0, environ=ON).text
     marked = build_sitting_offer(tmp_path, workflow="intention_carry", turn_id="t", carries_outside=True, now=T0, environ=ON).text

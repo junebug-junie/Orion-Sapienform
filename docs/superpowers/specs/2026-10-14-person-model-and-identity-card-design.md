@@ -49,11 +49,11 @@ Concept induction is not the organ for this. Juniper's read is right and verifie
 Her words first, then what the design does with them.
 
 1. Gap asks: **"Orion is welcome to ask anything about anything."** Asks may cover any category, including empty ones and the sensitive ones (spirituality, gender, sexuality, health). What does not change: Orion still never *infers* a sensitive attribute. A sensitive value comes only from her own answer or her own statement. Asking is allowed; guessing is not.
-2. Third-party facts ([spouse]'s health): **"Orion can ask anything about anything."** Recorded literally: Orion may ask her about third parties too, including their health or private life. The separate rule that third-party facts are never sent to an outside service (ask-Claude, peer briefs, any outbound message not to her) was a question about egress, not about asking, and her answer does not address it. That rule stays in, marked **still assumed, needs her confirmation** (open question 1 below).
+2. Third-party facts (for example about [spouse]): **"Orion can ask anything about anything."** Recorded literally: Orion may ask her about third parties too, including their health or private life. The separate rule that third-party facts are never sent to an outside service (ask-Claude, peer briefs, any outbound message not to her) was a question about egress, not about asking, and her answer does not address it. That rule stays in, marked **still assumed, needs her confirmation** (open question 1 below).
 3. One-time cleanup: produce it **as an HTML file for her to review**. Done as `docs/superpowers/evals/2026-10-14-person-cleanup-review.html` (section 5, "One-time cleanup").
 4. **Home is [home city].** The `referent_alias` row mapping "home" to `place:other-city` is wrong as a home claim. [other city] mentions are kept as places she has been or talked about, never as home.
 5. Embeddings in merges: **"seems like a fucked design — we need a best practice that requires me reviewing only fucked cases — do it in the Orion asks section of Hub."** The design now uses standard record-linkage practice: Fellegi-Sunter match scoring with two thresholds. Above the upper one, merge automatically (logged, reversible). Below the lower one, call it a non-match automatically. Only the "possible match" band in between goes to her, as an "Orion is asking" card in Hub. An embedding similarity (mean-centered, because raw bge cosine has no calm state, PR #2647) is allowed as one feature among string, phonetic, and context features. No single feature can force a merge. Thresholds are calibrated on the labeled cleanup so the band she reviews is small; the expected ask volume is reported (section 5).
-6. The AI-town character card about her (`services/orion-ai-town/cards/town_cards.yaml`, `juniper_feld`) **is about her and is her own words**: first-party evidence (`source_kind=authored_profile`, `voice=person_said`), able to support sensitive categories like any statement of hers.
+6. The AI-town character card about her (`services/orion-ai-town/cards/town_cards.yaml`, the card named "[Juniper, full name]") **is about her and is her own words**: first-party evidence (`source_kind=authored_profile`, `voice=person_said`), able to support sensitive categories like any statement of hers.
 
 ## Current architecture (checked live 2026-10-13/14, read-only)
 
@@ -65,8 +65,8 @@ Her words first, then what the design does with them.
 | `episode_memory_evidence` | 73 quotes, all `verified=true`, sources `chat_prompt`/`chat_response`. | same DB |
 | `chat_history_log` | 626 turns, 2026-07-24 to 2026-10-13. Everything before 10-04 was never distilled into memory. | `min/max(created_at)` |
 | Names in chat never distilled | [spouse] in 9 prompts (08-15 to 10-05), [child A] 4, [child B] 3, [sibling] 2, [boss]/[team member 2]/[team member 1] 1 each (10-05). Only 4 episode memories mention any of them. | `prompt ilike` counts |
-| `orion_worldview` `:LivedAnswer` (121) | `lived.her_team_unnamed`, `lived.who_matters`, `lived.known_only_through_juniper` hold the family and team in prose: [spouse] (with a health detail), [child A], [child B] (with a health detail), [sibling], in-laws, [boss], reports "[name J], [name J], [team member 2], [team member 1]". | Cypher on `orion_worldview` |
-| `services/orion-ai-town/cards/town_cards.yaml` (`juniper_feld`) | A rich authored bio: pronouns she/her, gender identity, AI Architect, family roles. Read only by the AI-town service. The commits are by the agent identity "Athena Orchestration", but Juniper confirmed 2026-10-14 the card is about her and is her own words: first-party evidence. | `git log` on the file; her answer 6 |
+| `orion_worldview` `:LivedAnswer` (121) | `lived.her_team_unnamed`, `lived.who_matters`, `lived.known_only_through_juniper` hold the family and team in prose: [spouse], [child A], [child B], [sibling], in-laws, [boss], reports "[name J], [name J], [team member 2], [team member 1]". | Cypher on `orion_worldview` |
+| `services/orion-ai-town/cards/town_cards.yaml` (the card named "[Juniper, full name]") | A rich authored bio: pronouns she/her, gender identity, AI Architect, family roles. Read only by the AI-town service. The commits are by the agent identity "Athena Orchestration", but Juniper confirmed 2026-10-14 the card is about her and is her own words: first-party evidence. | `git log` on the file; her answer 6 |
 | biographical-curiosity-miss spec (2026-09-03) | Her promotion to Team Lead while staying AI/ML Architect / FDE. | spec text |
 
 ### Stakes policy is not holding
@@ -89,7 +89,7 @@ So "stakes by LLM judgment" is a measured failure. This design derives stakes fr
 | `referent-b96fc90e...` | juniper | memory.referents, `entity_type=person` | **The** person node. 14 `observed_in` edges. |
 | `sub-concept-seed-juniper` | Juniper | seed_concepts_loader | Same person, different producer |
 | `sub-entity-topicfoundry-...-ca5c...` | juniper | topic foundry | Same person |
-| `sub-entity-topicfoundry-...-e500...` | juniper feld | topic foundry | Same person, full name |
+| `sub-entity-topicfoundry-...-e500...` | [Juniper, full name] | topic foundry | Same person, full name |
 | `sub-entity-topicfoundry-...-6d08...` | juniper's taste | topic foundry | A facet *about* her, not her |
 | `sub-entity-topicfoundry-...-1026...` | juniper affect | topic foundry | Facet about her |
 | `sub-concept-seed-orion_juniper_relationship` | Orion-Juniper relationship | seed_concepts_loader | The relationship, not her |
@@ -100,11 +100,11 @@ So "stakes by LLM judgment" is a measured failure. This design derives stakes fr
 
 So "merge the 11 nodes" is wrong as stated: 4 are the same person, 3 are facets or the relationship (link, don't merge), 2 are leaked field names (flag as junk), 2 are topics. The reducer needs several outcomes, not one.
 
-Population the reducer works over: 1,826 topic-foundry `:Entity` nodes (all `entity_type=unknown`, so a kind gate alone cannot block them), ~1,020 `:Concept` nodes, 11 referent nodes. Person referents: only 2 exist (`juniper`, `orion`) with 4 alias rows in `referent_alias`. [spouse], [child A], [child B], [boss], the sister: zero nodes.
+Population the reducer works over: 1,826 topic-foundry `:Entity` nodes (all `entity_type=unknown`, so a kind gate alone cannot block them), ~1,020 `:Concept` nodes, 11 referent nodes. Person referents: only 2 exist (`juniper`, `orion`) with 4 alias rows in `referent_alias`. [spouse], [child A], [child B], [boss], [sibling]: zero nodes.
 
 An open identity question already sits unanswered: `memory_tension_shadow` has 9 open `scope=juniper, answer_via=conversation` questions, including "Is the 'juniper' from our conversations the same as the 'juniper' already in my graph?". The referent spec deferred the producer that would ask them (its Non-goals: "The Stage 3 'Orion is asking' producer"). Nothing has picked it up: `orion_ask` holds 9 rows, all `source_kind=memory_confirmation`. `RESOLVABLE_KINDS` lists `open_question` (`confirmation.py:47`), but no code produces it.
 
-A contradiction the store could not see: `referent_alias` maps "home" to `place:other-city` (grounded in `chat_prompt:fb42f555...`), while a confirmed memory says Juniper corrected the home city ([home city], not a city she was visiting) **Resolved by Juniper 2026-10-14: home is [home city].** The person model seeds `home = [home city], Utah` from her answer (`voice=ask_answer`), and the "home -> place:other-city" alias is marked non-home in the cleanup review ([other city] stays a place she has mentioned).
+A contradiction the store could not see: `referent_alias` maps "home" to `place:other-city` (grounded in `chat_prompt:fb42f555...`), while a confirmed memory says Juniper corrected the home city ([home city], not a city she was visiting) **Resolved by Juniper 2026-10-14: home is [home city].** The person model seeds `home = [home city]` from her answer (`voice=ask_answer`), and the "home -> place:other-city" alias is marked non-home in the cleanup review ([other city] stays a place she has mentioned).
 
 ### What chat reads today, and the stubs Juniper remembers
 
@@ -298,14 +298,14 @@ Pinned: GLiNER multitask-large at threshold 0.85 (ties BERT at the gate, ahead o
 
 **Blocking.** Topic-foundry entities are all `entity_type=unknown`, so kind cannot block them. Instead each candidate is scored only against person anchors (person referents and their aliases) that share a normalized name token or a first-token prefix. Concepts and non-person entities are never paired with each other by this reducer.
 
-**Features per pair (each one a log-weight, none a decider).** Exact normalized label; token containment ("juniper" in "juniper feld"); Jaro-Winkler; phonetic key agreement (jellyfish Metaphone: "Kayt"/"Kate"); possessive or facet pattern (`<name>'s X`, `<name> affect`), which yields `facet_of`; a label matching a known prompt context key (`*_summary`, `*_context`, snake_case keys), which yields `junk`; shared evidence refs; producer pair; the extractor label for mentions; and **centered embedding similarity**.
+**Features per pair (each one a log-weight, none a decider).** Exact normalized label; token containment ("juniper" in "[Juniper, full name]"); Jaro-Winkler; phonetic key agreement (jellyfish Metaphone: "Kayt"/"Kate"); possessive or facet pattern (`<name>'s X`, `<name> affect`), which yields `facet_of`; a label matching a known prompt context key (`*_summary`, `*_context`, snake_case keys), which yields `junk`; shared evidence refs; producer pair; the extractor label for mentions; and **centered embedding similarity**.
 
 **Embedding feature (rev 3, Juniper's answer 5).** Raw bge cosine is anisotropic: unrelated text rests near 0.6 (PR #2647 measured it). The feature therefore uses mean-centered cosine (subtract the population mean vector, renormalize; All-but-the-Top, Mu & Viswanath 2018), binned into agree / weak / disagree like any other comparison. It is one feature. Its maximum weight is capped below the gap between the two thresholds, so an embedding alone can move a pair into the review band but can never push it over the auto-merge line. This lifts the approved referent spec's "no vectors for identity" non-goal only that far: a capped, centered feature inside a scorer, never a decider. If the vector host is unreachable, the feature reads "missing" (weight 0), not "disagree".
 
 **Decision rule: Fellegi-Sunter with two thresholds (standard record-linkage practice).** Each pair's score is the sum of its feature log-weights (log2 m/u).
 - **Score >= upper threshold: auto-merge** (`same_as`), written to `entity_merge_log` with `decision=auto`, every feature weight in `features_json`, one-command unmerge. No ask.
 - **Score <= lower threshold: auto non-match.** Logged in the dry-run decisions, no ask.
-- **Between the thresholds: "possible match"**. Only these go to Juniper, as an `entity_merge` ask in Hub's "Orion is asking" section ("Is 'juniper feld' in my graph you?").
+- **Between the thresholds: "possible match"**. Only these go to Juniper, as an `entity_merge` ask in Hub's "Orion is asking" section ("Is '[Juniper, full name]' in my graph you?").
 - Facet and junk outcomes are pattern rules evaluated before scoring: `facet_of` gets an `about` edge (never a merge); `junk` is flagged and excluded from person views (deletion stays a separate approved step, AGENTS.md section 13).
 - Hard guard, independent of score: two names that occur side by side in one source ("[name J], [name J]") are never auto-merged; that pair is forced into the review band.
 
@@ -317,7 +317,7 @@ Pinned: GLiNER multitask-large at threshold 0.85 (ties BERT at the gate, ahead o
 
 **P2 dry run over the live graph (2026-10-14, read only).** 120 decisions over the 11 Juniper nodes, the 2 person referents and their aliases, every graph entity or concept that blocks against them, and 158 person-name mentions from her 377 chat prompts. Thresholds: auto-merge at >= 8.5, auto-reject at <= 2.0.
 - **Auto-merge: 53** (18 same-person merges, e.g. "Juniper" seed concept and the topic-modeler "juniper" into her referent, "oríon" into Orion, and her mentions of family and team names into the topic-modeler entities that already carry those names; plus 35 facet links such as "juniper's taste", "juniper affect", "orion hub").
-- **Needs her call: 3.** "juniper feld" (her full name; one card also covers the mention cluster), "Skye" vs "Skye Laflamme" (the card also decides where the "skye" and "skye laflamme" graph nodes go), and "[name J], [name J]" (one name, two people; the "[name J]" node merge waits on her answer).
+- **Needs her call: 3.** "[Juniper, full name]" (her full name; one card also covers the mention cluster), "[author, first name]" vs "[author, full name]" (the card also decides where the two graph nodes of those names go), and "[name J], [name J]" (one name, two people; the "[name J]" node merge waits on her answer).
 - **Auto-reject: 64** (44 code identifiers, 16 topic clusters, 1 scored non-match, the two leaked `juniper_relationship_summary` fields flagged as junk, and "home -> other-city" marked non-home per her answer).
 - Expected ask volume for the one-time cleanup: **3**. Rerun is byte-identical (`decisions.csv` sha256 `ad2ac313a45089e9...`). On the agent's provisional labels auto-merge precision is 1.0 (18/18) and recall 0.90; those labels were made after seeing the output, so her exported CSV is the real calibration set. The rule outcomes left only one scored non-match, so the labels cannot yet place the upper line: 8.5 is a design choice (an exact name needs the extractor to read it as a name and a second producer to agree) until her decisions come back.
 
@@ -386,7 +386,7 @@ Rules: no LLM in the reducer, so the same inputs produce the same card and versi
 - **Data touched:** reads `chat_history_log`, `episode_memory` (+ evidence, referent), `referent_alias`, `orion_worldview` (`:LivedAnswer`, `:SelfDefinition`), `dreams`, `orion_day_letter`, `orion_substrate` nodes, AGENTS.md. Writes the new tables, `:PersonAttributeProposal` nodes, `orion_ask` rows, `referent_alias` rows from merges, and `merged_into`/`same_as`/`about` on substrate nodes. No deletions.
 - **Privacy boundary:** there is no boundary between Juniper and Orion (her stated policy). Orion may ask her anything about anything, including about third parties (her answer 2). The one remaining boundary is outward, for **third parties** (family, coworkers):
   - Stored only as Juniper said it, with her quote; never inferred, never researched elsewhere.
-  - **Still assumed, needs her confirmation:** sensitive facts about third parties ([spouse]'s health detail) are marked `third_party=true, sensitive=true`, which excludes them from every egress that leaves Orion: ask-Claude, peer briefs, any outbound message other than to Juniper. A test per egress builder enforces it. Her answer covered asking, not egress, so this rule is kept until she says otherwise (open question 1).
+  - **Still assumed, needs her confirmation:** sensitive facts about third parties (for example about [spouse]) are marked `third_party=true, sensitive=true`, which excludes them from every egress that leaves Orion: ask-Claude, peer briefs, any outbound message other than to Juniper. A test per egress builder enforces it. Her answer covered asking, not egress, so this rule is kept until she says otherwise (open question 1).
   - Juniper can remove any attribute or a whole person in Hub; the do-not-remint rule honors it.
 - **Trace proving it worked:** `person_mention` rows with `extractor_version`; `entity_merge_log` rows with `features_json`; `person_study_run` rows with accept/reject counts by reason; `person_attribute_event` rows; `orion_ask` rows with the new `source_kind`s and answers; chat log `identity_kernel_source=identity_card card_versions=...`; `orion:situation:latest` showing `people[]` with the same versions.
 - **Dangerous failure modes:**
@@ -466,4 +466,4 @@ Each phase is one PR, independently useful, flags ON.
 
 Rev 2's six questions are answered (see "Juniper's answers" under Requirements). One remains, because her answer to question 2 was about asking, not about sending:
 
-1. Third-party egress: should sensitive facts about other people ([spouse]'s health) stay inside Orion, never sent to ask-Claude, peer briefs, or any outbound message that is not to you? The design keeps this rule until you say otherwise.
+1. Third-party egress: should sensitive facts about other people (for example about [spouse]) stay inside Orion, never sent to ask-Claude, peer briefs, or any outbound message that is not to you? The design keeps this rule until you say otherwise.

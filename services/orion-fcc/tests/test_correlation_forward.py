@@ -50,7 +50,10 @@ class H(BaseHTTPRequestHandler):
 
     def do_POST(self):
         payload = json.loads(self.rfile.read(int(self.headers.get("content-length") or 0)))
-        seen.append((payload["messages"][0]["content"], self.headers.get("X-Orion-Correlation-Id")))
+        seen.append((payload["messages"][0]["content"], [
+            self.headers.get("X-Orion-Correlation-Id"),
+            self.headers.get("X-Orion-Caller"),
+        ]))
         self.send_response(200)
         self.send_header("content-type", "text/event-stream")
         self.send_header("content-length", str(len(SSE)))
@@ -104,20 +107,25 @@ class CorrelationForwardTests(unittest.TestCase):
         cls.seen = run_probe()
 
     def test_streamed_turn_forwards_its_id(self):
-        self.assertEqual(self.seen["stream"], "turn-stream")
+        self.assertEqual(self.seen["stream"][0], "turn-stream")
+        self.assertEqual(self.seen["stream"][1], "fcc")
 
     def test_non_streamed_turn_forwards_its_id(self):
-        self.assertEqual(self.seen["nonstream"], "turn-json")
+        self.assertEqual(self.seen["nonstream"][0], "turn-json")
+        self.assertEqual(self.seen["nonstream"][1], "fcc")
 
     def test_no_header_sends_none(self):
-        self.assertIsNone(self.seen["none"])
+        self.assertIsNone(self.seen["none"][0])
+        self.assertEqual(self.seen["none"][1], "fcc")
 
     def test_long_id_is_clipped_to_the_gateway_limit(self):
-        self.assertEqual(self.seen["long"], "t" * 128)
+        self.assertEqual(self.seen["long"][0], "t" * 128)
+        self.assertEqual(self.seen["long"][1], "fcc")
 
     def test_concurrent_turns_never_swap_ids(self):
         for i in range(8):
-            self.assertEqual(self.seen[f"c{i}"], f"turn-{i}")
+            self.assertEqual(self.seen[f"c{i}"][0], f"turn-{i}")
+            self.assertEqual(self.seen[f"c{i}"][1], "fcc")
 
     def test_forward_is_installed_when_the_app_imports(self):
         probe = ("import api.app\n"

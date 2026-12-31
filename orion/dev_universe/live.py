@@ -14,6 +14,7 @@ import os
 import re
 import subprocess
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any, Callable
 
@@ -32,20 +33,32 @@ def tmux_socket_dir() -> Path:
     return Path(os.environ.get("TMUX_TMPDIR", "/tmp")) / f"tmux-{os.getuid()}"
 
 
-def tmux_panes(run: Runner = _run, socket_dir: Path | None = None) -> dict[int, dict[str, Any]]:
-    """pane pid -> {tmux, attached} for every live cc-* server. A dead socket is skipped."""
+# What tmux says when a socket file is all that is left of a server.
+_NO_SERVER = ("no server running", "No such file or directory", "Connection refused")
+
+
+def tmux_panes(run: Runner = _run, socket_dir: Path | None = None,
+               failed: dict[str, str] | None = None) -> dict[int, dict[str, Any]]:
+    """pane pid -> {tmux, attached} for every live cc-* server. A dead socket is skipped. A server
+    that did not answer for another reason, such as a timeout, is put in failed: name -> why."""
     out: dict[int, dict[str, Any]] = {}
     d = socket_dir or tmux_socket_dir()
     if not d.is_dir():
         return out
-    for sock in sorted(d.glob("cc-*")):
-        name = sock.name
-        if not TMUX_NAME_RE.match(name):
-            continue
+    names = [s.name for s in sorted(d.glob("cc-*")) if TMUX_NAME_RE.match(s.name)]
+
+    def read(name: str) -> str:
         try:
-            text = run(["tmux", "-L", name, "list-panes", "-a", "-F", "#{pane_pid}\t#{session_attached}"])
-        except (OSError, RuntimeError, subprocess.TimeoutExpired):
-            continue
+            return run(["tmux", "-L", name, "list-panes", "-a", "-F", "#{pane_pid}\t#{session_attached}"])
+        except (OSError, RuntimeError, subprocess.TimeoutExpired) as exc:
+            if failed is not None and not any(m in str(exc) for m in _NO_SERVER):
+                failed[name] = "timed out" if isinstance(exc, subprocess.TimeoutExpired) else str(exc)[:120]
+            return ""
+
+    # One tmux process per server, and there can be hundreds of servers.
+    with ThreadPoolExecutor(max_workers=16) as pool:
+        texts = list(pool.map(read, names))
+    for name, text in zip(names, texts):
         for line in text.splitlines():
             parts = line.split("\t")
             if len(parts) == 2 and parts[0].isdigit():
@@ -94,13 +107,16 @@ def tmux_exists(name: str, run: Runner = _run) -> bool:
         return False
 
 
-def live_sessions(run: Runner = _run, socket_dir: Path | None = None) -> dict[str, Any]:
+def live_sessions(run: Runner = _run, socket_dir: Path | None = None,
+                  panes: dict[int, dict[str, Any]] | None = None) -> dict[str, Any]:
+    """panes: what tmux_panes gave, when the caller has already read it."""
     checked_at = time.time()
     try:
         agents = json.loads(run(["claude", "agents", "--json"]) or "[]")
     except (OSError, RuntimeError, ValueError, subprocess.TimeoutExpired) as exc:
         return {"status": "unavailable", "error": str(exc)[:300], "checked_at": checked_at, "sessions": []}
-    panes = tmux_panes(run, socket_dir)
+    failed: dict[str, str] = {}
+    panes = tmux_panes(run, socket_dir, failed) if panes is None else panes
     sessions = []
     for a in agents if isinstance(agents, list) else []:
         if not isinstance(a, dict) or not a.get("sessionId"):
@@ -114,6 +130,9 @@ def live_sessions(run: Runner = _run, socket_dir: Path | None = None) -> dict[st
         elif kind == "interactive":
             open_ = None
             why_not = "Started outside tmux: its terminal is a window on another machine. Sessions started from now on can be opened."
+            if failed:
+                why_not = (f"Not found in a tmux terminal, but {len(failed)} tmux servers did not answer just now. "
+                           "It may be in one of those, so look again in a moment.")
         else:
             open_ = None
             why_not = "A Claude Code background session (claude --bg). The map does not open these yet."
@@ -129,4 +148,5 @@ def live_sessions(run: Runner = _run, socket_dir: Path | None = None) -> dict[st
             "open": open_,
             "why_not": why_not,
         })
-    return {"status": "ok", "error": None, "checked_at": checked_at, "sessions": sessions}
+    return {"status": "ok", "error": None, "checked_at": checked_at, "sessions": sessions,
+            "not_answering": failed}

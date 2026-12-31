@@ -400,7 +400,13 @@ def lived_block_report(capsule: Any, prompt: str) -> dict[str, Any]:
     rendered_gists = sum(1 for q in sent_ids if _lived_slug(q) in rendered)
     full_cut = any(line.startswith(f"{LIVED_FULL_CUT_HEADER} (lived / ") for line in region)
     full = full_cut or any(line.startswith(f"{LIVED_FULL_HEADER} (lived / ") for line in region)
+    # Only a turn that read positions reports them. The lines carry Orion's words, so only whether they arrived is said.
+    read = lived.get("positions")
+    want = list(getattr(capsule, "positions", None) or [])
+    positions = {"positions_in_prompt": bool(want) and all(line in region for line in want)} if isinstance(read, dict) else {}
+    sent_positions = bool(positions) and bool(read.get("shown") or read.get("read_error"))
     return {
+        **positions,
         "sent_gists": sent_gists,
         "capsule_gists": len(getattr(capsule, "lived_gists", None) or []) if capsule is not None else 0,
         "block_in_prompt": block,
@@ -409,5 +415,6 @@ def lived_block_report(capsule: Any, prompt: str) -> dict[str, Any]:
         "full_in_prompt": full,
         "full_cut_in_prompt": full_cut,
         # Fewer rendered than sent is skew too: seven sent, three shown is not healthy.
-        "skew": (rendered_gists < sent_gists) or (sent_full and not full),
+        "skew": (rendered_gists < sent_gists) or (sent_full and not full)
+        or (sent_positions and not positions["positions_in_prompt"]),
     }

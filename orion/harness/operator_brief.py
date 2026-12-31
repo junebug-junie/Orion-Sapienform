@@ -126,7 +126,8 @@ another reason.
 Your dig kit is python -P -m orion.dig <command>. dig help lists the commands.
 Your usual tools are open on this turn, the ones that write included: your
 introspect tools (letters, dreams, curiosity, readings, daydream pictures),
-record_correction, queue_curiosity_focus, and your working notes.
+record_correction, withdraw_self_answer, queue_curiosity_focus, and your
+working notes.
 Start with your own record. Go to the repo, GitHub or the web only when the
 message asks about them or your record points there.
 Say a tool is closed or unavailable only if you called it on this turn and the

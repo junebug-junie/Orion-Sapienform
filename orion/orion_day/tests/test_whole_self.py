@@ -159,6 +159,53 @@ def test_a_promise_is_never_told_without_what_became_of_it():
     assert 'look at the lamp again"", which I took on: ' in kept
 
 
+def test_each_thing_one_thought_took_on_is_said_and_a_thing_left_undecided_is_not_told_as_a_fade():
+    a, b = "aaaaaaaaaaaa1111", "bbbbbbbbbbbb2222"
+    held = {a: "why the garden sensor went quiet", b: "the lamp"}
+    rec = reading(1, "Both.", before=held, after=held)
+    text = prime_text([act(1, f"woke: x | concerns +0 -0 kept 2 | move take_on {a}: 'yes' | move take_on {b} not before 18:00: 'later' | move curiosity_focus 'What moved?'"),
+                       act(2, "faded: held 2 hours with no decision", verb="predict", ref=f"prime_concern:{b}", minutes=5),
+                       act(3, "faded: held 2 hours and what I chose for it was refused", verb="predict", ref=f"prime_concern:{a}", minutes=6)], [rec])
+    assert text.count("no record of this day shows it started") == 2 and "I asked my curiosity a question." in text
+    assert 'I held "the lamp" and did not decide on it in time.' in text and "fade" not in text
+    assert 'I decided about "why the garden sensor went quiet", and what I chose was refused' in text
+
+
+ASKED = {"investigate": "I asked for one of my threads to be investigated.", "request_review": "I asked my replicant to review a finding."}
+
+
+@pytest.mark.parametrize("kind", ASKED)
+@pytest.mark.parametrize("answered, end, told", [
+    (True, None, True),                                                     # accepted, and it is under way
+    (True, "no producer close within horizon + 120s grace", True),          # accepted, and the ledger closed the act
+    (True, ("failed", "it never started, and it is not tried again"), False),
+    (False, None, False),                                                   # sent, and nobody has said that it started
+    (False, ("failed", "it never started, and it is not tried again"), False),
+    (False, ("refused", "investigations are switched off"), False),
+    (False, ("failed", "2 tries at one step gave no usable answer"), True),     # it was reported later
+    (False, ("done", None), True)])
+def test_work_is_told_as_asked_for_only_when_a_stored_row_shows_that_it_started(kind, answered, end, told):
+    from orion.prime.agenda_acts import work_outcome
+    from orion.prime.state import UNCONFIRMED
+    from orion.schemas.agenda import AgendaWorkV1
+
+    note = end
+    if isinstance(end, tuple):
+        what = {"outcome": "unclear", "words": "nothing shows it"} if end[0] == "done" else {"reason": end[1]}
+        note = work_outcome(AgendaWorkV1(request_id="w1", ask="investigate" if kind == "investigate" else "review", thread_id="t", question="q", finding_ids=["f"],
+                                         thought_id="1", asked_at=AT, ended_at=AT, state=end[0], **what))[1]
+    thought = act(1, f"woke: x | concerns +0 -0 kept 1 | move {kind}{'' if answered else UNCONFIRMED} thread t: 'why?'")
+    asked = {**act(2, note, verb="look", ref="prime_request:w1", minutes=1), "parent_act_id": "act_1"}
+    text = prime_text([thought, asked, {**asked, "act_id": "act_3", "parent_act_id": "act_9", "outcome_note": None}])     # and another thought's
+    assert (ASKED[kind] in text) is told and "took on" not in text and "act:act_2" not in text
+    if not told:
+        assert "changed something this record cannot show" in text
+    # A look the same thought asked for says nothing about the work, whichever of the two rows comes first (Orion's first review of PR #5927, 4).
+    look = {**asked, "act_id": "act_4", "object_ref": "prime_request:l1", "outcome_note": "the look from thing:1 found nothing"}
+    for rows in ([asked, look], [look, asked]):
+        assert (ASKED[kind] in prime_text([thought, *rows])) is told
+
+
 def test_a_held_back_thoughts_words_reach_no_other_line():
     """Orion's third review, 1: what a held-back thought took up was quoted by its own move and by a later closing."""
     cid = "cccccccccccc3333"
@@ -323,16 +370,25 @@ def test_the_refusals_of_an_attention_win_reach_the_letter_in_words():
     stuck = it.finish(ended, ended.open[0].model_copy(update={"event_ref": "dream_day:2026-12-18#new0"}), outcome="let_go", note="x",
                       now=now, cancel_until=now + timedelta(hours=1))
     ended = it.finish(ended, ended.open[0], outcome="let_go", note="x", now=now)
-    for reason, words in ((it.take_on_refusal("d" * 16, state, busy, now, enabled=True), "following up something else I held"),
+    # A second general take-on waits for its turn since 2026-12-24, so nothing about it is refused. Two about the same thing are.
+    alone = state.model_copy(update={"concerns": [own2]})
+    assert it.take_on_refusal("d" * 16, state, busy, now, enabled=True) is None
+    assert it.take_on_refusal("d" * 16, alone, stuck, now, enabled=True) is None
+    same = own2.model_copy(update={"concern_id": "9" * 16})
+    for reason, words in ((it.take_on_refusal("9" * 16, state.model_copy(update={"concerns": [own2, same]}),
+                                              it.take_on(it.PrimeIntentionsStateV1(), own2, why="w", thought_id="t", act=act, horizon_sec=3600,
+                                                         not_before=None, now=now), now, enabled=True), "carrying something about the same thing"),
                           (it.take_on_refusal("e" * 16, state, busy, now, enabled=True), "already doing something I took on"),
-                          (it.take_on_refusal("d" * 16, state.model_copy(update={"concerns": [own2]}), ended, now, enabled=True),
+                          (it.take_on_refusal("d" * 16, alone, ended, now, enabled=True),
                            "the same thing a short while before"),
-                          (it.take_on_refusal("d" * 16, state.model_copy(update={"concerns": [own2]}), stuck, now, enabled=True),
-                           "was not known to have stopped yet"),
                           (NO_WORDS_LEFT, "no words left")):
         assert words in ws.refused_words(reason), reason
     # Older days' records still read.
+    assert "following up something else I held" in ws.refused_words("I am already carrying something I chose to follow up (concern x)")
+    assert "was not known to have stopped yet" in ws.refused_words("the run was told to stop and that is not confirmed yet")
     assert "not a kind of concern" in ws.refused_words("nothing can carry that concern out: ...")
+    assert "none could be asked for" in ws.refused_words("a curiosity run now is not open: curiosity is switched off. The question can still be queued")
+    assert "could be taken back" in ws.refused_words("Hub did not say whether my waiting question could be taken back")
 
 
 def test_closings_with_no_line_are_counted_but_never_a_test_questions():

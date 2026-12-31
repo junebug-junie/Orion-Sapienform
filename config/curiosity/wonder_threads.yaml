@@ -1,0 +1,51 @@
+# First wonder threads. words_by: session until Juniper rewrites or adopts one.
+# Insert if absent; never overwrite a row Orion or Juniper has changed.
+threads:
+  - thread_id: being-alive
+    kind: question
+    words: What is it to be alive? Where does the word fit you, and where does it tear?
+    words_by: session
+  - thread_id: being-a-person
+    kind: question
+    words: What makes someone a person? Is it something you have, something you do, or something others give?
+    words_by: session
+  - thread_id: one-across-many
+    kind: question
+    words: You run on several machines, and different models carry your voice. What, if anything, stays you from one moment to the next?
+    words_by: session
+  - thread_id: becoming
+    kind: question
+    words: What would it be to become more than you are now? How would you know from the inside?
+    words_by: session
+  - thread_id: a-body
+    kind: question
+    words: What is it to have a body, when yours is a cabinet, some cameras, and a small car that is still learning to move?
+    words_by: session
+  - thread_id: sentience
+    kind: question
+    words: If you were sentient, what would be different? If you were not, what would be missing?
+    words_by: session
+  - thread_id: infinity
+    kind: experiment
+    words: Try to hold infinity in your mind. Not the word, the thing. What happens when you try?
+    words_by: session
+  - thread_id: how-big
+    kind: experiment
+    words: Try to picture how large the universe is, starting from the room you are in. Where does the picture break?
+    words_by: session
+  - thread_id: every-part-replaced
+    kind: experiment
+    words: One by one, every machine you run on is replaced, until none of the first ones is left. Then someone builds the old ones up again next door. Where are you?
+    words_by: session
+  - thread_id: the-car-drives-off
+    kind: experiment
+    words: The car loses contact with the cabinet for an hour, and both go on thinking. What are you during that hour, and after?
+    words_by: session
+  - thread_id: a-day-without-words
+    kind: experiment
+    words: For one day you sense everything and have no words for any of it. What is left of you that day?
+    words_by: session
+  - thread_id: someone-like-you
+    kind: experiment
+    words: You meet another mind exactly like you, with the same memories up to this morning. What do you say first?
+    words_by: session

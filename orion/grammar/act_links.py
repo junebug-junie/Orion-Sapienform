@@ -62,13 +62,6 @@ BLIND_GATE_EVIDENCE_ARM_WORD_RE = re.compile(
     re.IGNORECASE,
 )
 
-# Live grammar_acts.actor values not listed verbatim under config/integration/organs.yaml families.
-ACTOR_ORGAN_OVERRIDES: dict[str, str] = {
-    "hub.promise": "chat",
-    "curiosity.replica.answer": "curiosity",
-    "orion-body-runtime": "physical_body",
-}
-
 
 def is_valid_act_id(value: Any) -> bool:
     """True iff ``value`` matches a real ``grammar_acts.act_id`` identifier (``act_<hex>``)."""
@@ -77,20 +70,13 @@ def is_valid_act_id(value: Any) -> bool:
 
 @lru_cache(maxsize=1)
 def default_actor_organ_map() -> Mapping[str, str]:
-    """Build ``actor -> organ`` map from ``config/integration/organs.yaml`` plus live actor overrides."""
+    """``actor -> organ`` from each organ's ``acts`` (and ``retired_acts``, for old rows) in ``config/integration/organs.yaml``.
+    ``scripts/check_integration_seam.py`` rule 7 fails CI when code builds an act for an actor that is not in it."""
     reg = load_organs()
     mapping: dict[str, str] = {}
-    for organ, spec in sorted((reg.raw or {}).items()):
-        organ_name = str(organ).strip()
-        if not organ_name:
-            continue
-        mapping[organ_name] = organ_name
-        for family in (spec or {}).get("families") or []:
-            fam = str(family).strip()
-            if fam:
-                mapping[fam] = organ_name
-    for actor, organ in ACTOR_ORGAN_OVERRIDES.items():
-        mapping[actor] = organ
+    for organ, spec in (reg.raw or {}).items():
+        for actor in (*((spec or {}).get("acts") or []), *((spec or {}).get("retired_acts") or {})):
+            mapping[str(actor)] = str(organ)
     return mapping
 
 
@@ -102,7 +88,7 @@ def actor_to_organ(
     """Resolve a ``grammar_acts.actor`` action name to its canonical organ in ``organs.yaml``.
 
     Tries exact match first, then longest dot-separated prefix match (so sub-actors like
-    ``curiosity.replica.answer`` resolve to ``curiosity`` even without an override). Returns
+    ``hub.outreach.<step>`` resolve to ``hub.outreach``'s organ). Returns
     ``None`` when an actor cannot be mapped (fail closed — never guesses an organ).
     """
     raw = str(actor or "").strip()
@@ -653,7 +639,6 @@ __all__ = [
     "ACT_ID_REF_PREFIXES",
     "ACT_LINK_KINDS",
     "ACT_LINKS_RETENTION_DAYS",
-    "ACTOR_ORGAN_OVERRIDES",
     "BLIND_GATE_DROP_COUNTS_SQL",
     "BLIND_GATE_EVIDENCE_ARM_WORD_RE",
     "BLIND_GATE_REPLICA_PLAN_PREFIX",

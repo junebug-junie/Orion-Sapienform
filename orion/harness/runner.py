@@ -7,6 +7,7 @@ import os
 import time
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any, AsyncIterator, Awaitable, Callable
 
 from orion.cockpit.markers import COCKPIT_MOTOR_BOOT_MARKER, COCKPIT_WORKING_NOTES_MARKER
@@ -54,6 +55,7 @@ from orion.gpu_pool.placement import (
 from orion.harness.grammar_publish import publish_harness_step_grammar
 from orion.harness.cut_short import TEXT_TOOL_CALL_CODE, TurnFindings, build_cut_short_draft, is_cut_short_code
 from orion.harness.last_tool_fetch_cache import publish_last_tool_fetch, read_last_tool_fetch
+from orion.harness.last_turn_refs import TurnRefs, publish_last_turn_refs, read_last_turn_refs
 from orion.person_model.person import own_pronouns_line, own_pronouns_report
 from orion.substrate.relational.adapters.self_definition_ctx import (
     definition_read_status_from_capsule,
@@ -66,6 +68,8 @@ from orion.harness.reading_receipts import (
     enforce_reading_receipt_grounding,
 )
 from orion.harness.repair import map_repair_pressure_contract
+from orion.schemas.orion_pr_fix_run import ORION_PR_FIX_TAG, ORION_PR_FIX_WORKFLOW
+from orion.schemas.orion_pursuit import PURSUIT_TURN_MARKED_TAG
 from orion.schemas.session_roundup_run import SESSION_ROUNDUP_TAG, SESSION_ROUNDUP_WORKFLOW
 from orion.harness.step_stream import publish_harness_run_step
 from orion.harness.stop_reason import turn_stop_reason
@@ -102,6 +106,10 @@ class HarnessMotorResult:
     # Why the motor stopped (orion/harness/stop_reason.py): ``cancel:<reason>`` when a
     # harness cancel killed it, else the motor's error code, else None.
     stop_reason: str | None = None
+    # What outside content this turn took in (OutsideContent.reasons()); [] none, None unknown.
+    outside_content: list[str] | None = None
+    # Second-hand marks (OutsideContent.second_hand()); [] none, None unknown.
+    second_hand: list[str] | None = None
     draft_molecule: HarnessDraftMoleculeV1 | None = None
     grammar_collector: HarnessGrammarCollector | None = None
     # Wall time for the FCC leg ALONE -- the motor loop, not the turn. This is
@@ -184,6 +192,8 @@ class HarnessMotorResult:
     # Shape: session_resume.continuation_record. None when this drive had no
     # resume key. Chat has none, including a chat reply that resumes a held final.
     session_continuation: dict[str, Any] | None = None
+    # The cap one reply ran under on a turn with its own output cap (the day letter). None on every other turn.
+    reply_cap: dict[str, Any] | None = None
 
 
 def _default_harness_node_name() -> str:
@@ -203,6 +213,12 @@ def _served_model_from_metadata(meta: object) -> str | None:
         return None
     raw = raw.strip()
     return raw or None
+
+
+def _started_fresh(meta: object) -> bool:
+    """True when the motor says this drive neither reloaded an earlier attempt's session nor was handed a digest of one."""
+    plan = meta.get("session_resume") if isinstance(meta, dict) else None
+    return isinstance(plan, dict) and plan.get("resumed") is False and not plan.get("carry_chars")
 
 
 def _session_continuation_from_metadata(meta: object) -> dict[str, Any] | None:
@@ -249,7 +265,7 @@ def is_chat_reply_request(request: Any) -> bool:
 
 
 def is_gh_read_only_request(request: Any) -> bool:
-    """True for a session round-up turn.
+    """True for a session round-up turn, and for a pursuit turn that starts from a marked trail.
 
     The harness workflow is Hub's source tag ``session_roundup:<roundup_id>``
     (``_session_roundup_step``). A durable re-send (#4127) uses that same tag.
@@ -262,9 +278,39 @@ def is_gh_read_only_request(request: Any) -> bool:
     workflow = str(getattr(request, "workflow", None) or "").strip()
     if not workflow:
         return False
+    # A pursuit turn whose trail was written after outside content (services/orion-durable-runs/app/pursuit_turns.py): GitHub is public.
+    if workflow.startswith(PURSUIT_TURN_MARKED_TAG + ":"):
+        return True
     if workflow == SESSION_ROUNDUP_TAG or workflow.startswith(SESSION_ROUNDUP_TAG + ":"):
         return True
     return workflow == SESSION_ROUNDUP_WORKFLOW or workflow.startswith(SESSION_ROUNDUP_WORKFLOW + ":")
+
+
+def turn_workflow_label(request: Any) -> str | None:
+    """The kind of turn, for ``ORION_TURN_WORKFLOW`` in its shell: Hub's source tag without its id. The map reminder hook
+    decides by it, and refuses a kind it does not know (orion/ways/spot.py is_hook_turn_allowed)."""
+    if is_chat_reply_request(request):
+        return "chat"
+    return str(getattr(request, "workflow", None) or "").strip().split(":", 1)[0] or None
+
+
+def is_gh_no_merge_request(request: Any) -> bool:
+    """True for Orion's fix turn on their own pull request (source tag ``orion_pr_fix:<run_id>``): it may push and
+    comment, and the gh shim refuses to merge (Orion, PR #6041 r2 Q2). Only Juniper merges."""
+    workflow = str(getattr(request, "workflow", None) or "").strip()
+    return any(workflow == tag or workflow.startswith(tag + ":") for tag in (ORION_PR_FIX_TAG, ORION_PR_FIX_WORKFLOW))
+
+
+# One reply's cap, thinking included, for a turn whose reply is long prose. At the default 16,384 the day letter of
+# 2026-12-22 and 12-23 was four replies of pure thinking and no letter (deep.thinker.v1), and 12-21's was cut in half.
+LONG_REPLY_MAX_OUTPUT_TOKENS = 32_768
+DAY_LETTER_WORKFLOW = "orion_day_letter"
+
+
+def max_output_tokens_for(request: Any) -> int | None:
+    """The turn's own output cap, or None for the container's HARNESS_FCC_MAX_OUTPUT_TOKENS."""
+    workflow = str(getattr(request, "workflow", None) or "").strip()
+    return LONG_REPLY_MAX_OUTPUT_TOKENS if workflow == DAY_LETTER_WORKFLOW else None
 
 
 def stance_contract_artifact_fields(request: Any) -> dict[str, Any]:
@@ -337,12 +383,17 @@ async def default_fcc_runner(
     timeout_sec: float = 120.0,
     reading_binding: Any = None,
     reading_only: bool = False,
+    wonder_binding: dict[str, Any] | None = None,
     gpu_lease: dict[str, Any] | None = None,
     pool_state: dict[str, Any] | None = None,
     chat_reply: bool = False,
+    turn_workflow: str | None = None,
     resume_key: str | None = None,
     task_anchor: str | None = None,
     gh_read_only: bool = False,
+    gh_no_merge: bool = False,
+    max_output_tokens: int | None = None,
+    reply_cap: dict[str, Any] | None = None,
     workspace: str | None = None,
     **_: Any,
 ) -> AsyncIterator[dict[str, Any]]:
@@ -355,13 +406,18 @@ async def default_fcc_runner(
     fcc_workspace = chosen if chosen is not None else os.environ.get("HARNESS_FCC_WORKSPACE", os.getcwd())
     async for event in run_fcc_turn(
         chat_reply=chat_reply,
+        turn_workflow=turn_workflow,
         gpu_lease=gpu_lease,
         pool_state=pool_state,
         resume_key=resume_key,
         task_anchor=task_anchor,
         gh_read_only=gh_read_only,
+        gh_no_merge=gh_no_merge,
+        max_output_tokens=max_output_tokens,
+        reply_cap=reply_cap,
         reading_binding=reading_binding,
         reading_only=reading_only,
+        wonder_binding=wonder_binding,
         prompt=prompt,
         correlation_id=correlation_id,
         fcc_model_label=fcc_model_label,
@@ -417,6 +473,7 @@ class HarnessRunner:
         notes_file: Any,
         carried_in: str,
         outside_content: list[str],
+        second_hand: list[str] | None = None,
     ) -> None:
         """End of a chat turn, success or failure: harvest the notes file, update the
         carry for the next turn, and record a working_notes cockpit stage. Never raises."""
@@ -443,7 +500,9 @@ class HarnessRunner:
                     await working_notes.write_carry(
                         self.bus,
                         session_id=session_id,
-                        carry=working_notes.fold_batch(carry, notes, correlation_id=correlation_id),
+                        carry=working_notes.fold_batch(
+                            carry, notes, correlation_id=correlation_id, second_hand=second_hand
+                        ),
                     )
         except Exception:
             logger.warning("fcc_working_notes_settle_failed corr=%s", correlation_id, exc_info=True)
@@ -568,7 +627,9 @@ class HarnessRunner:
             if notes_session
             else None
         )
-        outside_content = working_notes.OutsideContent()
+        outside_content = working_notes.OutsideContent(turn_id=str(request.correlation_id or ""))
+        if notes_carry:
+            outside_content.observe_carry(notes_carry)
 
         # Refuse a project folder outside the projects root before the prompt or the motor.
         fcc_workspace = resolve_fcc_workspace(getattr(request, "workspace", None))
@@ -581,21 +642,49 @@ class HarnessRunner:
             list(getattr(request, "attachments", None) or []),
             correlation_id=str(getattr(request, "correlation_id", "") or ""),
         )
+        wonder_binding = getattr(request, "wonder_binding", None)
+        wonder_pointer = (
+            f"wonder_turn:{wonder_binding.get('sitting_id') or ''}:{wonder_binding.get('turn_n') or 1}"
+            if isinstance(wonder_binding, dict)
+            else None
+        )
+        map_reminder_block: str | None = None
+        held_way_offers: list[dict[str, Any]] = []
+        refs_session = notes_session if wonder_binding is None else None  # chat replies only
+        turn_refs = TurnRefs()
+        if refs_session:
+            try:
+                from orion.ways.chat_start import build_chat_start_reminder, chat_start_refs
+                chat_refs = chat_start_refs(
+                    attachments=governor_attachments,
+                    last_turn_refs=await read_last_turn_refs(self.bus, session_id=refs_session),
+                )
+                map_reminder_block = build_chat_start_reminder(
+                    refs=chat_refs,
+                    turn_id=str(request.correlation_id or ""),
+                    held_offers=held_way_offers,
+                )
+            except Exception:  # noqa: BLE001 -- chat-start reminder is fail-open
+                logger.warning("chat_start_map_reminder_failed corr=%s", request.correlation_id, exc_info=True)
         prompt = build_harness_prompt(
             thought=thought,
             user_message=request.user_message,
             repair_overlay=overlay,
             answer_contract=request.answer_contract,
             workspace=fcc_workspace if fcc_workspace is not None else os.environ.get("HARNESS_FCC_WORKSPACE"),
-            prior_tool_fetch_names=prior_tool_fetch_names,
-            attachments=governor_attachments,
-            serving_placement=serving_placement,
-            recent_turns=list(getattr(request, "recent_turns", None) or []),
-            situation_prompt_fragment=getattr(request, "situation_prompt_fragment", None),
-            reading_binding=getattr(request, "reading_binding", None),
-            reading_only=getattr(request, "reading_only", False),
-            working_notes_block=working_notes_block,
-            prime_block=getattr(request, "prime_block", None),
+            prior_tool_fetch_names=None if wonder_binding is not None else prior_tool_fetch_names,
+            attachments=[] if wonder_binding is not None else governor_attachments,
+            serving_placement=None if wonder_binding is not None else serving_placement,
+            recent_turns=[] if wonder_binding is not None else list(getattr(request, "recent_turns", None) or []),
+            situation_prompt_fragment=None if wonder_binding is not None else getattr(request, "situation_prompt_fragment", None),
+            reading_binding=None if wonder_binding is not None else getattr(request, "reading_binding", None),
+            reading_only=False if wonder_binding is not None else getattr(request, "reading_only", False),
+            wonder_binding=wonder_binding,
+            working_notes_block=None if wonder_binding is not None else working_notes_block,
+            map_reminder_block=None if wonder_binding is not None else map_reminder_block,
+            prime_block=None if wonder_binding is not None else getattr(request, "prime_block", None),
+            first_reply=None if wonder_binding is not None else getattr(request, "first_reply", None),
+            earlier_lines=[] if wonder_binding is not None else list(getattr(request, "earlier_lines", None) or []),
         )
 
         lived_block: dict[str, Any] | None = None
@@ -631,15 +720,25 @@ class HarnessRunner:
                            request.correlation_id, self_definition_status, self_definition_read_error)
 
         try:
+            boot_step = (
+                {
+                    "_cockpit": COCKPIT_MOTOR_BOOT_MARKER,
+                    "prompt": wonder_pointer,
+                    "wonder_turn_ref": wonder_pointer,
+                    "prompt_char_len": len(prompt),
+                }
+                if wonder_pointer
+                else {
+                    "_cockpit": COCKPIT_MOTOR_BOOT_MARKER,
+                    "prompt": prompt,
+                    "prompt_char_len": len(prompt),
+                }
+            )
             await publish_harness_run_step(
                 self.bus,
                 correlation_id=request.correlation_id,
                 step_index=-1,
-                step={
-                    "_cockpit": COCKPIT_MOTOR_BOOT_MARKER,
-                    "prompt": prompt,
-                    "prompt_char_len": len(prompt),
-                },
+                step=boot_step,
                 channel=self.step_channel,
             )
         except Exception:
@@ -670,6 +769,7 @@ class HarnessRunner:
         stop_reason: str | None = None
         fcc_served_model: str | None = None
         session_continuation: dict[str, Any] | None = None
+        reply_cap: dict[str, Any] = {}   # filled by the motor on a turn with its own output cap
         compliance_verdict = "completed"
         grounding_status = "grounded"
         motor_failed = False
@@ -709,29 +809,45 @@ class HarnessRunner:
         turn_findings = TurnFindings()
         cut_short_reason: str | None = None
 
+        # Every durable run has a resume key, also on its first attempt. The motor's last frame says whether a session was
+        # really resumed; a chat reply never resumes one.
+        started_fresh = is_chat_reply_request(request)
         if getattr(request, "resume_key", None):
             # A resumed CLI session may already hold outside text the step stream never shows.
             outside_content.add("resume")
+        outside_content.observe_prompt(prompt)
         try:
+            if held_way_offers:
+                # Only now does the motor start. A turn that died before this offered nothing.
+                try:
+                    from orion.ways.chat_start import record_held_offers
+                    record_held_offers(held_way_offers)
+                except Exception:  # noqa: BLE001 -- the record is fail-open
+                    logger.warning("chat_start_way_offer_not_recorded corr=%s", request.correlation_id, exc_info=True)
             async for event in self.fcc_runner(
                 **({"gpu_lease": request.gpu_lease.model_dump(mode="json")}
                    if getattr(request, "gpu_lease", None) is not None else {}),
                 **({"pool_state": turn_pool_state} if isinstance(turn_pool_state, dict) else {}),
                 **({"resume_key": request.resume_key} if getattr(request, "resume_key", None) else {}),
-                **({"task_anchor": anchor} if (anchor := compose_task_anchor(
+                **({"task_anchor": anchor} if (wonder_binding is None and (anchor := compose_task_anchor(
                     build_task_anchor(
                         request.user_message, reading_only=bool(getattr(request, "reading_only", False)),
                         utterance_origin=getattr(request, "utterance_origin", None)),
                     # A curiosity run that took a focus: the focus and its disposition instruction.
                     build_focus_anchor(getattr(request, "curiosity_focus", None)),
-                )) else {}),
-                **({"reading_binding": request.reading_binding} if getattr(request, "reading_binding", None) else {}),
-                **({"reading_only": True} if getattr(request, "reading_only", False) else {}),
+                ))) else {}),
+                **({"reading_binding": request.reading_binding} if (wonder_binding is None and getattr(request, "reading_binding", None)) else {}),
+                **({"reading_only": True} if (wonder_binding is None and getattr(request, "reading_only", False)) else {}),
+                **({"wonder_binding": wonder_binding} if wonder_binding is not None else {}),
                 # Only a Juniper-originated Hub chat reply. Passed only when true so
                 # custom fcc_runner callables that predate it keep working.
                 **({"chat_reply": True} if is_chat_reply_request(request) else {}),
+                **({"turn_workflow": label} if (label := turn_workflow_label(request)) else {}),
                 # Round-up turns are read-only on GitHub. Passed only when true, as above.
                 **({"gh_read_only": True} if is_gh_read_only_request(request) else {}),
+                **({"gh_no_merge": True} if is_gh_no_merge_request(request) else {}),
+                # The day letter's larger output cap. Passed only when set, as above.
+                **({"max_output_tokens": cap, "reply_cap": reply_cap} if (cap := max_output_tokens_for(request)) else {}),
                 # Project-step cwd. Passed only when set, so older custom runners keep working.
                 **({"workspace": fcc_workspace} if fcc_workspace else {}),
                 prompt=prompt,
@@ -745,8 +861,8 @@ class HarnessRunner:
                     if not isinstance(step, dict):
                         continue
                     reading_tracker.observe(step)
-                    if notes_file is not None:
-                        outside_content.observe(step)
+                    turn_refs.observe(step)
+                    outside_content.observe(step)  # every turn, not only one with a notes file: the turn record says what was seen
                     # Heartbeat frames stay in the live stream, receipts and step_count (unchanged)
                     # but are not grammar-recorded work: kept out of the collector atoms AND out
                     # of step_char_sum/max so avg_step_chars (= sum / completed atoms) keeps a
@@ -765,7 +881,7 @@ class HarnessRunner:
                             tool_failure_streak = 1
                             _last_tool_failure_kind = kind
                         tool_failure_streak_max = max(tool_failure_streak_max, tool_failure_streak)
-                    summary = summarize_harness_step(step, index=step_count)
+                    summary = wonder_pointer if wonder_pointer else summarize_harness_step(step, index=step_count)
                     if not progress_frame:
                         last_recorded_step_order = step_count + 1
                         collector.record_step_started(order=step_count + 1, summary=summary)
@@ -792,11 +908,20 @@ class HarnessRunner:
                     if not progress_frame:
                         collector.record_step_completed(order=step_count)
                     try:
-                        # Stamp summary the door/sql mirrors already look for (A2).
-                        step_for_record = dict(step) if isinstance(step, dict) else {"raw": step}
-                        step_for_record.setdefault("summary", summary)
-                        if tool_name and "type" not in step_for_record:
-                            step_for_record["type"] = tool_name
+                        if wonder_pointer:
+                            # Section 9: cockpit_turn_sighting and step bus messages carry only the pointer.
+                            step_for_record = {
+                                "type": tool_name or "step",
+                                "wonder_turn_ref": wonder_pointer,
+                                "summary": wonder_pointer,
+                                "redacted": True,
+                            }
+                        else:
+                            # Stamp summary the door/sql mirrors already look for (A2).
+                            step_for_record = dict(step) if isinstance(step, dict) else {"raw": step}
+                            step_for_record.setdefault("summary", summary)
+                            if tool_name and "type" not in step_for_record:
+                                step_for_record["type"] = tool_name
                         await publish_harness_run_step(
                             self.bus,
                             correlation_id=request.correlation_id,
@@ -823,6 +948,7 @@ class HarnessRunner:
                     seen_served_model = _served_model_from_metadata(meta)
                     if seen_served_model:
                         fcc_served_model = seen_served_model
+                    started_fresh = started_fresh or _started_fresh(meta)
                     seen_continuation = _session_continuation_from_metadata(meta)
                     if seen_continuation is not None:
                         session_continuation = seen_continuation
@@ -873,6 +999,7 @@ class HarnessRunner:
                     seen_served_model = _served_model_from_metadata(err_meta)
                     if seen_served_model:
                         fcc_served_model = seen_served_model
+                    started_fresh = started_fresh or _started_fresh(err_meta)
                     seen_continuation = _session_continuation_from_metadata(err_meta)
                     if seen_continuation is not None:
                         session_continuation = seen_continuation
@@ -946,6 +1073,37 @@ class HarnessRunner:
                     )
                     break
         finally:
+            outside_content.observe_digs(str(request.correlation_id or ""))
+            outside_seen = [r for r in outside_content.reasons() if not (r == "resume" and started_fresh)]
+            second_hand_seen = outside_content.second_hand()
+            try:
+                from orion.ways.record import finalize_turn_offers, is_map_quiet, map_reminder_enabled, ways_enabled
+                could_answer = bool(
+                    draft_text
+                    and not motor_failed
+                    and compliance_verdict == "completed"
+                    # An overflow can arrive as a clean final: Orion never got to answer.
+                    and not is_context_overflow_text(draft_text)
+                )
+                lane, closed = "off", 0
+                if ways_enabled():
+                    wiki_dir = Path(os.environ.get("ORION_DIG_HOME") or "/mnt/orion-fcc") / "wiki"
+                    lane = "read" if wiki_dir.is_dir() else "no_wiki"
+                    if lane == "read":
+                        closed = len(finalize_turn_offers(
+                            wiki_dir, turn_id=str(request.correlation_id or ""), completed=could_answer,
+                        ))
+                reminder = "on" if map_reminder_enabled() else "off"
+                if reminder == "on" and lane == "read" and is_map_quiet(wiki_dir):
+                    reminder = "quiet"  # Orion's own `wiki map quiet`, not a switch
+                # One line per turn, so "nothing to close" and "never ran" do not look the same.
+                # `checked` is how many tool calls the reminder hook looked at; a kind off its list has 0.
+                from orion.fcc.map_reminder_hook import take_turn_checks
+                logger.info("ways_turn_end corr=%s lane=%s reminder=%s could_answer=%s closed=%s kind=%s checked=%s",
+                            request.correlation_id, lane, reminder, str(could_answer).lower(), closed,
+                            turn_workflow_label(request) or "none", take_turn_checks(str(request.correlation_id or "")))
+            except Exception:  # noqa: BLE001 -- never break turn finalization
+                logger.warning("ways_finalize_turn_offers_failed corr=%s", request.correlation_id, exc_info=True)
             if notes_on:
                 # Success, error event, or an exception/cancel out of the loop: always harvest.
                 await asyncio.shield(self._settle_working_notes(
@@ -953,8 +1111,11 @@ class HarnessRunner:
                     session_id=notes_session,
                     notes_file=notes_file,
                     carried_in=working_notes_block or "",
-                    outside_content=outside_content.reasons(),
+                    outside_content=outside_seen,
+                    second_hand=second_hand_seen,
                 ))
+            # After the notes: a second cancel here must not cost them.
+            await publish_last_turn_refs(self.bus, session_id=refs_session, refs=turn_refs.refs())
 
         reading_receipts = reading_tracker.outcomes()
         grounded_draft = enforce_reading_receipt_grounding(draft_text, reading_receipts)
@@ -1048,6 +1209,8 @@ class HarnessRunner:
                 step_count=step_count,
                 exit_code=exit_code,
                 stop_reason=stop_reason,
+                outside_content=outside_seen,
+                second_hand=second_hand_seen,
                 compliance_verdict=compliance_verdict if compliance_verdict != "completed" else "failed",
                 grounding_status=grounding_status if grounding_status != "grounded" else "empty_draft",
                 grammar_collector=collector,
@@ -1070,6 +1233,7 @@ class HarnessRunner:
                 self_definition_status=self_definition_status,
                 self_definition_read_error=self_definition_read_error,
                 session_continuation=session_continuation,
+                reply_cap=reply_cap or None,
             )
 
         await _publish_motor_lifecycle(
@@ -1118,6 +1282,8 @@ class HarnessRunner:
             step_count=step_count,
             exit_code=exit_code,
             stop_reason=stop_reason,
+            outside_content=outside_seen,
+            second_hand=second_hand_seen,
             compliance_verdict=compliance_verdict,
             grounding_status=grounding_status,
             cut_short_reason=cut_short_reason,
@@ -1144,4 +1310,5 @@ class HarnessRunner:
             self_definition_status=self_definition_status,
             self_definition_read_error=self_definition_read_error,
             session_continuation=session_continuation,
+            reply_cap=reply_cap or None,
         )

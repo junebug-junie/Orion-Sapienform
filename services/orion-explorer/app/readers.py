@@ -20,12 +20,14 @@ from typing import Any, Iterable, Optional, Sequence, get_args
 from uuid import UUID
 
 from orion.exploration.labels import LABELS_SQL
+from orion.exploration.words import FindingWords, Words, read_finding_words, read_words
 from orion.dig import project as dig_project
 from orion.dig import wants as dig_wants
 from orion.exploration.domains import DOMAIN_OF, domain_of
 from orion.exploration.rules import Start
 from orion.exploration.trail import Opened, StoredLink
 from orion.refs import canonical_ref, ref_kind
+from orion.schemas.exploration import ExplorationFindingV1
 from orion.schemas.temporal_self import TemporalSourceKind
 
 NEIGHBOURS = 100
@@ -36,15 +38,17 @@ HISTORY = timedelta(days=28)
 # (orion/dig/organs.py BLIND_KINDS). exploration_finding: what the explorers themselves found (issue #5158). They never start from it and
 # never count it as evidence, or they would follow their own output. The others are readings taken every few seconds, not something
 # that happened.
-# feeling_transition: Patch 1 shadow-only (excluded from explorers and Prime's agenda until Patch 2 after test 2026-12-c).
-# integration_measure: shadow-only while the test in config/attention_win_test.json is open (issue #3296).
+# look_back_day: that Orion looked back at an act of theirs. It names the act and is no news about it.
+# feeling_noticed: what Orion said of a feeling is not a thing to look into.
+# understanding_version: what Orion made of events, not a thing that happened. Its claims cite the events themselves.
 SKIP_KINDS = frozenset({"dream_hypothesis", "attention_row", "metacog_observation", "field_dominance_run", "hub_browse",
-                        "exploration_finding", "feeling_transition", "integration_measure"})
+                        "exploration_finding", "understanding_version", "wonder_sitting", "look_back_day",
+                        "feeling_noticed"})
 # A thing Prime's answer rules out comes back when a newer record names it. Prime's own next thought about it is not news, and nor is a finding.
 NO_NEWS = SKIP_KINDS | {"prime_thought"}
 CHRONICLE_KINDS = frozenset(get_args(TemporalSourceKind)) - SKIP_KINDS
 THING_KINDS = frozenset({"referent", "want", "project", "prior", "reading_concept", "act", "organ", "energy_hour", "scout_look",
-                         "graph_node"})
+                         "graph_node", "pursuit"})
 OPENABLE = CHRONICLE_KINDS | THING_KINDS
 SAME_REF = {"promise": "act", "temporal_self_event": None}   # None: the id is itself a ref
 
@@ -505,6 +509,21 @@ class Readers:
         """ref -> its kind and its own words. A ref with no words is left out: a model could not judge it."""
         rows = await self.rows(LABELS_SQL, refs=sorted(set(refs)))
         return {r["ref"]: (str(r["kind"]), words) for r in rows if (words := " ".join(str(r["label"] or "").split())[:300])}
+
+    async def words(self, refs: Iterable[str], *, limit_sec: float) -> dict[str, Words]:
+        """Every ref with its words, or why it has none (orion/exploration/words.py). Its statements share ``limit_sec``; raises when that is over."""
+        was = self._limit_sec
+        self.limit(limit_sec)
+        try:
+            async with asyncio.timeout(self._limit_sec):
+                return await read_words(lambda sql, params: self.rows(sql, **params), refs)
+        finally:
+            self._limit_sec = was
+
+    async def finding_words(self, found: Iterable[ExplorationFindingV1]) -> dict[str, FindingWords]:
+        """finding_id -> what it found. For an HTTP answer: what was said in a chat, and what a memory says, stay in the database."""
+        self.limit(3.0)         # each statement: a page does not wait on a slow database
+        return await read_finding_words(lambda sql, params: self.rows(sql, **params), [f.model_dump() for f in found], private=False)
 
     async def degrees(self, refs: Iterable[str]) -> dict[str, int]:
         refs = sorted(set(refs))

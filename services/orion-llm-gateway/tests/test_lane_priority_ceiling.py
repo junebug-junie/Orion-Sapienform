@@ -6,6 +6,7 @@ metacognition drafts ran at system. Planned here against the repo's real config/
 live lane-routing settings, for every route and every lane."""
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import pytest
@@ -63,6 +64,17 @@ def test_the_background_lane_stays_background(route):
 def test_the_background_lane_with_no_route_is_background():
     plan = _plan(None, llm_lane="background")
     assert (plan.route, plan.priority) == ("metacog_background", "background")
+
+
+def test_orions_sight_keeps_perception_priority_through_cortex():
+    """PR #5966: on the background lane the gateway moved this call to metacog_background, which
+    the heat reflex sheds (25,430 refusals in a week before the perception route existed)."""
+    options = json.loads((Path(__file__).resolve().parents[3] / "orion/cognition/tests/fixtures"
+                          / "vision_council_cortex_request_options.json").read_text())
+    plan = _plan(options["llm_route"], **options)
+    assert (plan.route, plan.priority) == ("metacog_perception", "perception")
+    moved = _plan(options["llm_route"], **{**options, "llm_lane": "background"})
+    assert moved.route == "metacog_background"
 
 
 def test_juniper_turn_routes_are_untouched():

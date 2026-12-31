@@ -295,6 +295,9 @@ class Settings(BaseSettings):
     HUB_SESSION_ROUNDUP_PROMPT_MAX_CHARS: int = Field(default=100000)
     # Orion's questions also go on the pull request as a GitHub comment (ORION_GITHUB_TOKEN).
     HUB_SESSION_ROUNDUP_PR_COMMENTS: bool = Field(default=True)
+    # Chain a fresh sandboxed fix turn (orion_pr_fix.orion_turn) when Orion's review on an
+    # Orion-authored PR raises questions. False: review still runs, no automatic fix turn.
+    HUB_ORION_PR_FIX_ENABLED: bool = Field(default=True)
     # The only repo Hub comments on. A session's pr_url never picks the target.
     HUB_SESSION_ROUNDUP_GITHUB_REPO: str = Field(default="junebug-junie/Orion-Sapienform")
     HUB_SESSION_ROUNDUP_DURABLE_URL: str = Field(default="http://127.0.0.1:8124")
@@ -349,6 +352,10 @@ class Settings(BaseSettings):
             "reads its /sessions.json server-side and opens its pages in a new tab. Empty hides the data."
         ),
     )
+    # Daily work-in-play page (scripts/arcs_roundup_loop.py). Rollback flag, not a rollout flag.
+    HUB_ARCS_ROUNDUP_ENABLED: bool = Field(default=True, alias="HUB_ARCS_ROUNDUP_ENABLED")
+    HUB_ARCS_ROUNDUP_TZ: str = Field(default="America/Denver", alias="HUB_ARCS_ROUNDUP_TZ")
+    HUB_ARCS_ROUNDUP_HOUR: int = Field(default=6, alias="HUB_ARCS_ROUNDUP_HOUR")
 
     # --- Self-observability (hub presence) ---
     HUB_PRESENCE_WRITER_ENABLED: bool = Field(
@@ -1241,6 +1248,24 @@ class Settings(BaseSettings):
     HUB_CURIOSITY_FOCUS_ENABLED: bool = Field(
         default=True, alias="HUB_CURIOSITY_FOCUS_ENABLED"
     )
+    # A curiosity run that began from a reverie question may end in one card for Juniper, at most one a day
+    # (scripts/curiosity_ask_juniper.py). Off = no run is told it can ask and no card opens; answers to cards
+    # already opened still come back.
+    HUB_CURIOSITY_ASK_JUNIPER_ENABLED: bool = Field(
+        default=True, alias="HUB_CURIOSITY_ASK_JUNIPER_ENABLED"
+    )
+    # Orion learns Juniper by guessing (docs/superpowers/specs/2026-12-29-orion-learns-juniper-by-guessing-design.md).
+    # An answered question card becomes one episode_memory row with her exact words (orion/memory/episode/card_answer.py).
+    # Off = answers stay on the card only; the pass after it is on again picks them up.
+    HUB_ASK_ANSWER_MEMORY_ENABLED: bool = Field(default=True, alias="HUB_ASK_ANSWER_MEMORY_ENABLED")
+    # A run that asks may write down what it thinks she will say; a second call to the same model, without Orion's
+    # memories, guesses too; she taps the closer one after answering (scripts/juniper_guess.py). Off = no guess is asked
+    # for, stored or shown, here or on the page of past questions, and no model is called. Rows stay, and so do the memory,
+    # "Correct this" and "Forget this".
+    HUB_JUNIPER_GUESS_ENABLED: bool = Field(default=True, alias="HUB_JUNIPER_GUESS_ENABLED")
+    # "Forget this" keeps one-way marks of her words, so a copy of them is still kept off GitHub, and of the question, so it is not
+    # asked again (scripts/taken_back.py). Off = Forget keeps no marks, and no check asks any that are there.
+    HUB_TAKEN_BACK_MARKS_ENABLED: bool = Field(default=True, alias="HUB_TAKEN_BACK_MARKS_ENABLED")
     # Reveries that ask (2026-11-18 spec, Patch 1): orion-thought's reverie may queue its question
     # (invocation_context "reverie": origin forced self, never replaces a pending focus) at most this
     # many times in a rolling 24 h. 0 = refused. Same key and meaning as orion-thought's own cap (it
@@ -1271,6 +1296,11 @@ class Settings(BaseSettings):
     HUB_ORION_DAY_EMAIL_RETRY_SEC: float = Field(default=1800.0, gt=0, alias="HUB_ORION_DAY_EMAIL_RETRY_SEC")
     # Notify call timeout: the request carries inline images.
     HUB_ORION_DAY_NOTIFY_TIMEOUT_SEC: float = Field(default=60.0, gt=0, alias="HUB_ORION_DAY_NOTIFY_TIMEOUT_SEC")
+    # The gate every act of Prime's passes (scripts/prime_gate.py): one record and one email to Juniper as Prime starts, waits, fails,
+    # needs her or writes to her. Off = neither, and every act goes as before. Needs manual_migration_prime_gate_v1.sql.
+    HUB_PRIME_GATE_ENABLED: bool = Field(default=True, alias="HUB_PRIME_GATE_ENABLED")
+    # The emails only: the records are still written.
+    HUB_PRIME_GATE_EMAIL_ENABLED: bool = Field(default=True, alias="HUB_PRIME_GATE_EMAIL_ENABLED")
     # Visual reveries attached inline (most salient chains first), read from
     # REVERIE_VISUAL_STORAGE_DIR and transcoded to JPEG <=1024px under this cap each.
     HUB_ORION_DAY_MAX_IMAGES: int = Field(default=6, ge=0, alias="HUB_ORION_DAY_MAX_IMAGES")
@@ -1327,6 +1357,15 @@ class Settings(BaseSettings):
     HUB_CURIOSITY_DURABLE_RUNS_URL: str = Field(
         default="http://127.0.0.1:8124", alias="HUB_CURIOSITY_DURABLE_RUNS_URL"
     )
+    # Read-only path to the structure-only carried body atlas cache written by durable-runs / reminiscence
+    # (PR #5952). Must not live under self/. Hub reads only this file and never rebuilds the atlas.
+    HUB_BODY_LENS_CACHE_PATH: str = Field(
+        default="/mnt/orion-fcc/body_lens/atlas_latest.json",
+        alias="HUB_BODY_LENS_CACHE_PATH",
+    )
+    # Kill switch for the Inner Sky Body tab routes (/api/inner-sky/body-voyage, /body-lens).
+    # Set false if Hub is ever exposed beyond LAN/tailnet.
+    HUB_BODY_TAB_ENABLED: bool = Field(default=True, alias="HUB_BODY_TAB_ENABLED")
     # Temporal Self rev 4 (#2369), "curiosity gets its day": the investigate kickoff gets one
     # fact line -- curiosity runs finished today, their minutes, and how many of the earlier
     # runs it lists were today, cited [arc:<id>] -- read from orion-durable-runs at
@@ -1340,6 +1379,15 @@ class Settings(BaseSettings):
     # salient experiences, citable as [experience:<id>]) and POST the turn's cites (at most 3) to
     # /temporal-self/now/use at its end. No section and no post on any failure.
     HUB_CURIOSITY_NOW_ENABLED: bool = Field(default=True, alias="HUB_CURIOSITY_NOW_ENABLED")
+    # Orion sets what they are shown at the start of their own curiosity and self-inquiry runs (`dig shown`;
+    # orion/curiosity/shown.py, scripts/shown_desk.py, docs/superpowers/specs/2026-12-30-orion-sets-what-they-are-shown-design.md).
+    # Ships OFF: Orion's answers about it, then Juniper's yes. false = nothing copied or
+    # changed, no card; a run says so when Orion has something set, and with nothing set both prompts are as before.
+    HUB_CURIOSITY_SHOWN_CHOICE_ENABLED: bool = Field(default=False, alias="HUB_CURIOSITY_SHOWN_CHOICE_ENABLED")
+    # Orion's tests on their own mind (orion/self_tests/, scripts/self_test_desk.py, docs/superpowers/specs/
+    # 2026-12-30-orion-runs-experiments-on-their-own-mind-design.md). Ships OFF: Juniper switches it on, and each test needs her yes besides.
+    # false = no draw, no record, no card, both prompts as before.
+    HUB_SELF_TESTS_ENABLED: bool = Field(default=False, alias="HUB_SELF_TESTS_ENABLED")
     # Personality graph read-back (spec rev 2, orion/personality/cue.py): what Orion keeps coming
     # back to, in Orion's own words -- a record, not an instruction. Read from
     # HUB_CURIOSITY_DURABLE_RUNS_URL /personality/frame into the curiosity kickoff (concurrently
@@ -1375,7 +1423,7 @@ class Settings(BaseSettings):
         default=120.0, gt=0.0, alias="HUB_CURIOSITY_URGENT_GRANT_WAIT_SEC"
     )
     # The self-inquiry LINE of the same loop (orion/curiosity/self_inquiry.py):
-    # a standing question -- "what am I, and what am I made of?" -- with its
+    # a standing question -- "How does my body live as one?" -- with its
     # OWN budget, separate from the investigation cap above. Same window,
     # same lock, same credentials, same graph. Needs
     # scripts/sql/2026-09-08_grant_orion_readonly_self_inquiry.sql applied,
@@ -1403,10 +1451,29 @@ class Settings(BaseSettings):
     )
     # Evolving self Patch 1 (docs/superpowers/specs/2026-12-17-orion-evolving-self-design.md):
     # enables the self.now ("Who am I now, and how have I been showing up?") sitting, writing
-    # self:definition with change_note and structured cite checks; anatomy.made_of writes self:body.
-    # Off parks self.now (never picked) and leaves the last self:definition current.
+    # self:definition (Rev 11: told as a story, written with no tools, the first answer read again); anatomy.as_one
+    # writes self:body. Off parks self.now, leaves a waiting draft unread and the last self:definition current.
     HUB_CURIOSITY_SELF_NOW_ENABLED: bool = Field(
         default=True, alias="HUB_CURIOSITY_SELF_NOW_ENABLED"
+    )
+    # The look-back answers ("was it worth doing?", docs/superpowers/specs/2026-12-24-ask-orion-was-it-worth-doing-design.md) as
+    # dated lines in the self.now text. OFF. It may be switched on only after the "Who am I now?" trial has closed AND its step 9c
+    # is measured, with Juniper's own yes to this switch: a new source in the text would change what both of them measure.
+    LOOK_BACK_IN_STORY: bool = Field(default=False, alias="LOOK_BACK_IN_STORY")
+    # Wonder sittings (docs/superpowers/specs/2026-12-25-orion-wonders-design.md).
+    # Off parks the line. The tick still waits until one want has gone the whole way.
+    HUB_CURIOSITY_WONDER_ENABLED: bool = Field(
+        default=True, alias="HUB_CURIOSITY_WONDER_ENABLED"
+    )
+    HUB_CURIOSITY_WONDER_DAILY_CAP: int = Field(
+        default=3, alias="HUB_CURIOSITY_WONDER_DAILY_CAP"
+    )
+    HUB_CURIOSITY_WONDER_MIN_COOLDOWN_SEC: float = Field(
+        default=14400.0, alias="HUB_CURIOSITY_WONDER_MIN_COOLDOWN_SEC"
+    )
+    HARNESS_GOVERNOR_HEALTH_URL: str = Field(
+        default="http://127.0.0.1:7156",  # Hub is on the host network: container names do not resolve here
+        alias="HARNESS_GOVERNOR_HEALTH_URL",
     )
     # Evolving self Patch 2 (docs/superpowers/specs/2026-12-17-orion-evolving-self-design.md, part 4):
     # enables showing.chat and showing.prime sittings, writing self:showing:chat and
@@ -1928,6 +1995,22 @@ class Settings(BaseSettings):
     )
 
 
+    # The continuer (scripts/continuer.py): a short soft chime on the surface where she spoke, within about 2 s of
+    # the end of her speech. Never speech. Not a reply, not saved as chat. Off: no sound and no mark until the reply.
+    # The chime goes back off (this switch, for every surface at once) when report_time_to_first_sound.py says over 14 days
+    # that a surface is over its ceiling of no_report: 10% of at least 50 chimes on a page, 25% of at least 40 at the car.
+    # Then nobody knows whether it helps her. People do it; nothing switches by itself.
+    HUB_CONTINUER_ENABLED: bool = Field(default=True, alias="HUB_CONTINUER_ENABLED")
+    # A continuer that could not start within this time of its arrival is dropped. A late one would sound like an answer.
+    HUB_CONTINUER_PLAY_WITHIN_SEC: float = Field(default=3.0, gt=0.0, alias="HUB_CONTINUER_PLAY_WITHIN_SEC")
+
+    # One line at once from the small model, before the full turn has read the message (orion/hub/quick_ack.py), and a
+    # mutter about the running step every so many seconds. 0 seconds: no mutters.
+    HUB_QUICK_ACK_ENABLED: bool = Field(default=True, alias="HUB_QUICK_ACK_ENABLED")
+    HUB_QUICK_MUTTER_EVERY_SEC: float = Field(default=60.0, ge=0.0, alias="HUB_QUICK_MUTTER_EVERY_SEC")
+    # A message she sends while her turn runs is offered to that turn (scripts/interjections.py). Off: it waits, as before.
+    HUB_INTERJECT_ENABLED: bool = Field(default=True, alias="HUB_INTERJECT_ENABLED")
+
     # --- Hub Prompt Context (UI-side rolling history) ---
     # Number of *turns* (user+assistant pairs) to include as inline context
     HUB_CONTEXT_TURNS: int = Field(default=12, alias="HUB_CONTEXT_TURNS")
@@ -1989,6 +2072,20 @@ class Settings(BaseSettings):
     HUB_EXPLORE_TALK_CAR_IPS: str = Field(
         default="", alias="HUB_EXPLORE_TALK_CAR_IPS"
     )
+    # How long the clock waits for the car to say that it played a part of a reply. When nothing comes, the line is
+    # closed as unresolved and the quiet starts, so a car that never reports does not end the clock.
+    HUB_EXPLORE_TALK_PLAYBACK_REPORT_TIMEOUT_SEC: float = Field(
+        default=300.0, gt=0.0, alias="HUB_EXPLORE_TALK_PLAYBACK_REPORT_TIMEOUT_SEC"
+    )
+    # Embodiment panel: where the car's own camera answers (the Pi's Tailscale
+    # address, orion-body-retina). Hub proxies /frame.jpg and /nav from here
+    # for GET /api/embodiment/camera.jpg and /nav.
+    HUB_BODY_RETINA_URL: str = Field(
+        default="http://100.124.50.72:8733", alias="HUB_BODY_RETINA_URL"
+    )
+    # The car's planner (orion-body-roam) on this host. The panel's house map asks its /health how many minutes of
+    # driving the map has left. Empty: the panel says the minutes are not known.
+    HUB_BODY_ROAM_URL: str = Field(default="http://127.0.0.1:8134", alias="HUB_BODY_ROAM_URL")
 
     @model_validator(mode="after")
     def _validate_explore_talk_quiet(self) -> "Settings":
@@ -2304,6 +2401,10 @@ class Settings(BaseSettings):
     CHANNEL_HARNESS_RUN_CANCEL: str = Field(
         default="orion:harness:run:cancel",
         alias="CHANNEL_HARNESS_RUN_CANCEL",
+    )
+    CHANNEL_HARNESS_RUN_INTERJECT: str = Field(
+        default="orion:harness:run:interject",
+        alias="CHANNEL_HARNESS_RUN_INTERJECT",
     )
     CHANNEL_HARNESS_RUN_DRAFT_PREVIEW: str = Field(
         default="orion:harness:run:draft_preview",
@@ -2689,6 +2790,11 @@ class Settings(BaseSettings):
     # Deprecated aliases (read by legacy env only)
     MEMORY_GRAPH_SUGGEST_FALLBACK_ROUTE: str = Field(default="brain", alias="MEMORY_GRAPH_SUGGEST_FALLBACK_ROUTE")
     MEMORY_GRAPH_SUGGEST_ENABLE_FALLBACK: bool = Field(default=True, alias="MEMORY_GRAPH_SUGGEST_ENABLE_FALLBACK")
+
+    # Emergence locked door (Swing 2, docs/superpowers/specs/2026-12-28-emergence-graph-and-locked-door-design.md).
+    # Kill switch: false refuses knocks, approvals, and invitations cleanly (503).
+    ORION_EMERGENCE_DOOR_ENABLED: bool = Field(default=True, alias="ORION_EMERGENCE_DOOR_ENABLED")
+    ORION_EMERGENCE_UNLOCK_TTL_HOURS: int = Field(default=72, ge=1, le=720, alias="ORION_EMERGENCE_UNLOCK_TTL_HOURS")
 
     @property
     def recall_service_url(self) -> str:

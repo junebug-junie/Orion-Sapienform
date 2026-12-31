@@ -1,9 +1,40 @@
 name: schedule-browser-smoke
 
+# Three browsers for about ten minutes of runner time, so a pull request runs it only when it changes something
+# these pages are built from: Hub, or the event graph's story page and what that imports. Every push to main runs it.
 on:
   pull_request:
+    paths:
+      - "services/orion-hub/**"
+      - "orion/emergence/**"
+      - "orion/memory/__init__.py"
+      - "orion/memory/episode/**"
+      - "orion/memory/events/**"
+      - "orion/person_model/**"
+      - "orion/schemas/memory_episode.py"
+      - "orion/schemas/memory_event.py"
+      - "orion/schemas/orion_pursuit.py"
+      - "orion/schemas/orion_want.py"
+      - "orion/curiosity/shown.py"
+      - "config/curiosity/shown_settings.yaml"
+      - "orion/self_tests/**"
+      - "orion/schemas/person_model.py"
+      - "orion/__init__.py"
+      - "orion/schemas/__init__.py"
+      - "orion/cognition/prompts/memory_event_build.j2"
+      - "config/llm_profiles.yaml"
+      - "services/orion-llamacpp-host/docker-compose.atlas-workers.yml"
+      - "services/orion-llamacpp-host/strata/*.json"
+      - ".github/actions/**"
+      - ".github/workflows/schedule-browser-smoke.yml"
   push:
     branches: [main]
+
+# A newer push to the same PR makes the older run pointless: cancel it.
+# Pushes to main are never cancelled, so every main commit keeps its result.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   hub-schedule-browser-smoke:
@@ -92,6 +123,11 @@ jobs:
           set -o pipefail
           pytest -q -rs services/orion-hub/tests/test_consult_fold_browser_smoke.py | tee consult_fold_smoke.out
           if grep -q "SKIPPED" consult_fold_smoke.out; then echo "consult fold smoke skipped -- playwright missing" >&2; exit 1; fi
+      - name: Run live harness card browser smoke (open a step, Agent children, lost steps, Harness button)
+        run: |
+          set -o pipefail
+          pytest -q -rs services/orion-hub/tests/test_harness_trace_browser_smoke.py | tee harness_trace_smoke.out
+          if grep -q "SKIPPED" harness_trace_smoke.out; then echo "harness card smoke skipped -- playwright missing" >&2; exit 1; fi
       - name: Run the event graph's story page in a browser (360 px, invented stories)
         run: PYTHONPATH=. python -m orion.memory.events.evals.story_page_browser
       - name: Run Personality tab browser smoke (choices, tendencies, Yes / No)
@@ -99,6 +135,11 @@ jobs:
           set -o pipefail
           pytest -q -rs services/orion-hub/tests/test_personality_panel_browser_smoke.py | tee personality_smoke.out
           if grep -q "SKIPPED" personality_smoke.out; then echo "personality tab smoke skipped -- playwright missing" >&2; exit 1; fi
+      - name: Run Moments page browser smoke (/emergence)
+        run: |
+          set -o pipefail
+          pytest -q -rs services/orion-hub/tests/test_emergence_moments_browser_smoke.py | tee moments_smoke.out
+          if grep -q "SKIPPED" moments_smoke.out; then echo "moments page smoke skipped -- playwright missing" >&2; exit 1; fi
       - name: Run Hub home browser smoke (pop-ups, unknown counts, World Pulse ticker, tall questions, 360 px)
         run: |
           set -o pipefail
@@ -120,8 +161,8 @@ jobs:
           python-version: "3.12"
           cache: "on"
           cache-dependency-path: .github/workflows/schedule-browser-smoke.yml
-      - name: Install Playwright
-        run: python -m pip install playwright==1.66.0   # pinned: a new build can scroll differently
+      - name: Install Playwright and pytest
+        run: python -m pip install playwright==1.66.0 pytest pydantic pyyaml   # playwright pinned: a new build can scroll differently
       - uses: ./.github/actions/save-orion-pip-cache
         if: github.event_name != 'pull_request'
         with:
@@ -135,3 +176,35 @@ jobs:
           CHAT_SCROLL_BROWSER: ${{ matrix.browser }}
         # A virtual screen: Firefox has a scrollbar with a width only in a real window.
         run: xvfb-run -a python -u services/orion-hub/evals/consult_fold_browser.py
+      - name: GPU pool panel's debug lanes in ${{ matrix.browser }}
+        env:
+          GPU_POOL_BROWSER: ${{ matrix.browser }}
+        run: |
+          set -o pipefail
+          pytest -q -rs services/orion-hub/tests/test_gpu_pool_panel_browser_smoke.py -k debug_lanes | tee debug_lanes.out
+          if grep -q "SKIPPED" debug_lanes.out; then echo "debug lanes smoke skipped -- playwright missing" >&2; exit 1; fi
+      - name: The sealed guess and "Questions between us" in ${{ matrix.browser }} (no guess before her answer)
+        run: |
+          set -o pipefail
+          pytest -q -rs services/orion-hub/tests/test_questions_between_us_browser_smoke.py -k ${{ matrix.browser }} | tee between_us_smoke.out
+          if grep -q "SKIPPED" between_us_smoke.out; then echo "between us smoke skipped -- playwright missing" >&2; exit 1; fi
+      - name: Orion's pursuits card in ${{ matrix.browser }} (words stay text, a stop is never claimed)
+        run: |
+          set -o pipefail
+          pytest -q -rs services/orion-hub/tests/test_pursuits_panel_browser_smoke.py -k ${{ matrix.browser }} | tee pursuits_smoke.out
+          if grep -q "SKIPPED" pursuits_smoke.out; then echo "pursuits smoke skipped -- playwright missing" >&2; exit 1; fi
+      - name: What Orion is shown in ${{ matrix.browser }} (read-only, words stay text)
+        run: |
+          set -o pipefail
+          pytest -q -rs services/orion-hub/tests/test_shown_panel_browser_smoke.py -k ${{ matrix.browser }} | tee shown_smoke.out
+          if grep -q "SKIPPED" shown_smoke.out; then echo "shown smoke skipped -- playwright missing" >&2; exit 1; fi
+      - name: Tests on Orion's mind in ${{ matrix.browser }} (a yes and a stop ask once more)
+        run: |
+          set -o pipefail
+          pytest -q -rs services/orion-hub/tests/test_self_tests_panel_browser_smoke.py -k ${{ matrix.browser }} | tee self_tests_smoke.out
+          if grep -q "SKIPPED" self_tests_smoke.out; then echo "self tests smoke skipped -- playwright missing" >&2; exit 1; fi
+      - name: The sitting page in ${{ matrix.browser }} (a card with several people, "Who is this?", look again)
+        run: |
+          set -o pipefail
+          pytest -q -rs services/orion-hub/tests/test_sitting_browser_smoke.py -k ${{ matrix.browser }} | tee sitting_smoke.out
+          if grep -q "SKIPPED" sitting_smoke.out; then echo "sitting smoke skipped -- playwright missing" >&2; exit 1; fi

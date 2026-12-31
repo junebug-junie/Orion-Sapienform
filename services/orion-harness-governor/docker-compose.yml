@@ -86,6 +86,8 @@ services:
       # /mnt/scripts/Orion-Sapienform. The only path back to the real repo is git
       # push to a non-main branch, gated by GitHub branch protection.
       - ${HARNESS_ORION_FCC_SANDBOX_HOST:-/mnt/orion-fcc}:/mnt/orion-fcc
+      # Juniper's one-click wiki clears (orion/ways/record.py): Hub writes here; governor reads :ro so Orion cannot self-clear.
+      - ${HUB_WIKI_CLEARS_HOST:-/mnt/storage-warm/orion-wiki-clears}:/var/lib/orion/wiki-clears:ro
       # Camera frames the retinas save every 0.5 s (kept 5 min), read-only, for `dig look`
       # (orion/dig/look.py; design docs/superpowers/specs/2026-11-13-camera-look-design.md).
       # Remove this line to take camera sight away from turns.
@@ -106,6 +108,20 @@ services:
       - DOCKER_HOST=tcp://orion-athena-docker-door:2375
       # Swing B slice 1: `dig project` (orion/dig/project.py). false = open/close refuse.
       - ORION_DIG_PROJECT_ENABLED=${ORION_DIG_PROJECT_ENABLED:-true}
+      # Scratch wiki (orion/dig/wiki.py). 0 = every wiki form refuses. Files stay.
+      - ORION_DIG_WIKI_ENABLED=${ORION_DIG_WIKI_ENABLED:-true}
+      - ORION_WAYS_ENABLED=${ORION_WAYS_ENABLED:-true}
+      - ORION_MAP_REMINDER_ENABLED=${ORION_MAP_REMINDER_ENABLED:-true}
+      # A feeling that won Orion's attention reaches the run or chat they are in (app/feeling_offers.py), in chat not in Hub's quiet hours.
+      - FEELING_NOTICED_ENABLED=${FEELING_NOTICED_ENABLED:-true}
+      - HUB_ENDOGENOUS_OUTREACH_QUIET_START_HOUR=${HUB_ENDOGENOUS_OUTREACH_QUIET_START_HOUR:-23}
+      - HUB_ENDOGENOUS_OUTREACH_QUIET_END_HOUR=${HUB_ENDOGENOUS_OUTREACH_QUIET_END_HOUR:-8}
+      - HUB_ENDOGENOUS_OUTREACH_TZ=${HUB_ENDOGENOUS_OUTREACH_TZ:-America/Denver}
+      - ORION_WIKI_CLEARS_FILE=${ORION_WIKI_CLEARS_FILE:-/var/lib/orion/wiki-clears/clears.jsonl}
+      # Scratch wiki daily archive pass (Swing 3, app/wiki_archive_loop.py). Ships false until Swing 1 has live opens.
+      - ORION_WIKI_ARCHIVE_ENABLED=${ORION_WIKI_ARCHIVE_ENABLED:-false}
+      - ORION_WIKI_ARCHIVE_DAYS=${ORION_WIKI_ARCHIVE_DAYS:-30}
+      - ORION_WIKI_ARCHIVE_INTERVAL_SEC=${ORION_WIKI_ARCHIVE_INTERVAL_SEC:-86400}
       # Sandbox git sync now runs here (app/sandbox_sync_loop.py). 0 = off.
       - HARNESS_FCC_SANDBOX_SYNC_INTERVAL_SEC=${HARNESS_FCC_SANDBOX_SYNC_INTERVAL_SEC:-1800}
       # Orion's own GitHub identity (sandbox push auth reads it from env;
@@ -139,6 +155,7 @@ services:
       - CHANNEL_HARNESS_RUN_STEP=${CHANNEL_HARNESS_RUN_STEP:-orion:harness:run:step}
       - CHANNEL_HARNESS_RUN_DRAFT_PREVIEW=${CHANNEL_HARNESS_RUN_DRAFT_PREVIEW:-orion:harness:run:draft_preview}
       - CHANNEL_HARNESS_RUN_CANCEL=${CHANNEL_HARNESS_RUN_CANCEL:-orion:harness:run:cancel}
+      - CHANNEL_HARNESS_RUN_INTERJECT=${CHANNEL_HARNESS_RUN_INTERJECT:-orion:harness:run:interject}
       - CHANNEL_GRAMMAR_EVENT=${CHANNEL_GRAMMAR_EVENT:-orion:grammar:event}
       - CHANNEL_CORTEX_EXEC_REQUEST=${CHANNEL_CORTEX_EXEC_REQUEST:-orion:cortex:exec:request:background}
       - CHANNEL_CORTEX_EXEC_RESULT_PREFIX=${CHANNEL_CORTEX_EXEC_RESULT_PREFIX:-orion:exec:result}

@@ -24,11 +24,13 @@ Over the last ``--days`` (default 28) it reports:
 * expected vs observed: the firm promises the frozen baseline rate predicts for the judged browser turns
   (``judged x 0.080``) beside the count seen, and how likely a count that low is by chance;
 * the browser window: Juniper's browser turns since the finder went live and the last one (its correlation
-  id and age). Hub reads the promise view only on those turns (#3641), so a stretch with no browser turn
+  id and age). Hub reads the promise view only on those turns (#3641) and on her words at the car, so a stretch with neither
   logs no ``promise_view``/``promise_ledger`` line by design: the report prints the gap so it is not read
   as "the ledger was quiet";
 * the lane split: every turn whose reflection stored promise items since the finder went live, by lane
-  (Juniper's browser turns vs each other session), because only the browser lane can open a ledger act;
+  (Juniper's browser turns vs each other session). Her browser turns and her words at the car (since PR #6001) can open a
+  ledger act. The car names no surface, so its turns are in the session lanes here and not in the guard, whose frozen
+  baseline knows browser turns only;
 * Prime by exact key: for each of those turns, Prime's concern for it (``turn_concern_id(corr)``: open,
   closed, or refused by a loop-guard bound) and the ``intention.carry`` replies keyed on the same concern
   id. Prime state is Redis (``orion:prime:state``/``orion:prime:turns``): read with the ``redis`` package
@@ -72,8 +74,9 @@ from orion.grammar.promise_acts import (  # noqa: E402
     promise_void_kind,
 )
 from orion.harness.promise_gate import normalize_for_quote_match  # noqa: E402
-from orion.regulation.juniper_turns import JUNIPER_INGRESS_PREDICATE, JUNIPER_TURN_PREDICATE  # noqa: E402
+from orion.regulation.juniper_turns import JUNIPER_INGRESS_PREDICATE, JUNIPER_TURN_PREDICATE, juniper_turn_predicate  # noqa: E402
 from orion.schemas.promise_horizon import PROMISE_HORIZON_SEC  # noqa: E402
+from orion.schemas.said import words_are_junipers_sql  # noqa: E402
 from orion.schemas.harness_finalize import (  # noqa: E402
     PROMISE_DONE_WHEN_MIN_CHARS,
     PROMISE_FORCE_COMMITS,
@@ -150,8 +153,6 @@ def qualify(predicate: str, alias: str, columns: Sequence[str]) -> str:
     return "".join(parts)
 
 
-_JUNIPER_C = qualify(JUNIPER_TURN_PREDICATE, "c", ("prompt", "client_meta"))
-_JUNIPER_P = qualify(JUNIPER_TURN_PREDICATE, "p", ("prompt", "client_meta"))
 _INGRESS_K = qualify(JUNIPER_INGRESS_PREDICATE, "k", ("stage", "seq", "raw"))
 # prev_correlation_id / prev_is_juniper: the session's previous chat_history_log row of ANY kind, the
 # Hub's own rule for which reply's offers the judge is shown (orion/grammar/promise_view.py PREVIOUS_TURN_SQL).
@@ -161,7 +162,7 @@ SELECT DISTINCT ON (t.correlation_id) t.correlation_id, c.correlation_id AS chat
        t.run_artifact -> 'reflection' -> 'promises_made' AS made,
        t.run_artifact -> 'reflection' -> 'offers_accepted' AS accepted,
        t.run_artifact ->> 'final_text' AS final_text,
-       c.session_id, c.prompt AS juniper_said,
+       c.session_id, CASE WHEN {words_are_junipers_sql("c")} THEN c.prompt END AS juniper_said,
        EXISTS (SELECT 1 FROM cockpit_turn_sighting k
                 WHERE k.correlation_id IN (t.correlation_id, c.correlation_id) AND {_INGRESS_K}) AS from_browser,
        pv.prev_correlation_id, pv.prev_is_juniper
@@ -170,12 +171,12 @@ SELECT DISTINCT ON (t.correlation_id) t.correlation_id, c.correlation_id AS chat
   JOIN chat_history_log c ON c.correlation_id = coalesce(t.chat_correlation_id, t.correlation_id)
    AND (t.chat_correlation_id IS NULL OR c.reply_turn_id = t.correlation_id)
   LEFT JOIN LATERAL (
-       SELECT p.correlation_id AS prev_correlation_id, ({_JUNIPER_P}) AS prev_is_juniper
+       SELECT p.correlation_id AS prev_correlation_id, ({juniper_turn_predicate("p")}) AS prev_is_juniper
          FROM chat_history_log p
         WHERE p.session_id = c.session_id AND p.correlation_id IS DISTINCT FROM c.correlation_id
           AND p.created_at < c.created_at
         ORDER BY p.created_at DESC LIMIT 1) pv ON true
- WHERE t.created_at >= %(since)s AND {_JUNIPER_C}
+ WHERE t.created_at >= %(since)s AND {juniper_turn_predicate("c")}
  ORDER BY t.correlation_id
 """
 # Every turn (any lane) whose reflection stored promise items, with its ingress session and whether a Hub
@@ -535,7 +536,7 @@ def _accepted(raw: Any) -> list[str]:
 
 
 def lane_of(row: Mapping[str, Any]) -> str:
-    """``juniper_browser`` for a turn a Hub browser surface sent (the only lane that can open a ledger act),
+    """``juniper_browser`` for a turn a Hub browser surface sent (beside her words at the car, the only lane that can open a ledger act),
     else its ingress session (round-ups folded into one), else its workflow."""
     if row.get("from_browser"):
         return "juniper_browser"
@@ -848,14 +849,14 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     if bw["last_at"]:
         print(f"browser window: {bw['browser_turns']} Juniper browser turns since {start:%Y-%m-%d %H:%MZ} "
               f"({bw['judged']} judged); last {bw['last_at']} ({bw['last_corr']}), {bw['hours_since_last']} h "
-              "before this report. Hub reads the promise view only on browser turns, so no promise_view/"
-              "promise_ledger line is expected in that gap")
+              "before this report. Hub reads the promise view only on browser turns and on what she says at the car, so "
+              "without a car turn no promise_view/promise_ledger line is expected in that gap")
     else:
         print(f"browser window: 0 Juniper browser turns since {start:%Y-%m-%d %H:%MZ}: no promise_view/"
-              "promise_ledger line is expected")
+              "promise_ledger line is expected, unless she spoke at the car")
     ln = out["lanes"]
     print(f"stored promise items since {start:%Y-%m-%d %H:%MZ}: {ln['items']} on {ln['turns']} turns, "
-          f"{ln['browser_turns']} of them Juniper browser turns (the only lane that opens a ledger act); by lane: "
+          f"{ln['browser_turns']} of them Juniper browser turns (they open ledger acts, and so do her words at the car, counted below); by lane: "
           + (", ".join(f"{k} {v['turns']}t/{v['items']}i/{v['firm']}f" for k, v in ln["by_lane"].items()) or "-"))
     pr = out["prime"]
     print(f"Prime by exact key (turn_concern_id) on {pr['turns']} item-bearing turns with a non-offer promise "

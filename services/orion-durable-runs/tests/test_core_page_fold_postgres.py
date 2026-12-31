@@ -32,7 +32,7 @@ CREATE TABLE person_fact (fact_id text PRIMARY KEY, person_id text NOT NULL, cat
   value_text text NOT NULL, voice text NOT NULL, source_ref text, created_at timestamptz NOT NULL DEFAULT now(),
   removed_at timestamptz);
 CREATE TABLE episode_memory (memory_id uuid PRIMARY KEY, purpose text NOT NULL, statement text NOT NULL,
-  occurred_at timestamptz, confirmation_state text NOT NULL, status text NOT NULL DEFAULT 'active',
+  voice text NOT NULL DEFAULT 'juniper_said', occurred_at timestamptz, confirmation_state text NOT NULL, status text NOT NULL DEFAULT 'active',
   created_at timestamptz NOT NULL DEFAULT now(), updated_at timestamptz NOT NULL DEFAULT now());
 CREATE TABLE self_concept_history (entry_id varchar PRIMARY KEY, created_at timestamptz NOT NULL DEFAULT now(),
   concept_id varchar NOT NULL, version integer NOT NULL, content text NOT NULL, evidence_refs json,
@@ -77,6 +77,9 @@ async def _fill(pool, schema: str) -> None:
                 "INSERT INTO episode_memory (memory_id, purpose, statement, occurred_at, confirmation_state, status, "
                 "created_at, updated_at) VALUES (%s, %s, %s, %s, %s, %s, %s, %s)",
                 (uuid.uuid4(), purpose, statement, OLD, state, status, OLD, OLD))
+        # What somebody else said is never a source for who she is, whatever it names.
+        await conn.execute("INSERT INTO episode_memory (memory_id, voice, purpose, statement, confirmation_state) VALUES "
+                           "(gen_random_uuid(), 'someone_said', 'happened', 'Someone told me Juniper keeps bees.', 'auto')")
         await conn.execute(
             "INSERT INTO self_concept_history VALUES ('e1', %s, 'page:juniper', 1, 'Old page [person_fact:f1].', "
             "'[\"person_fact:f1\"]', 'core_page_fold')", (OLD + timedelta(hours=1),))
@@ -128,7 +131,7 @@ def test_change_signal_uses_the_read_filter_and_the_prompt_drops_dead_rows():
             prompt = prompts[-1]
             assert "Millbrook, not Boston" in prompt and "she/her" in prompt
             for dead in ("Biscuit is a cat", "she lives in Boston.", "Boston\n", "Biscuit is a dog",
-                         "office was loud", "cabinet ran hot"):
+                         "office was loud", "cabinet ran hot", "keeps bees"):
                 assert dead not in prompt, dead
             async with pool.connection() as conn:
                 # A removed fact is a change too (fresh process: no attempts spent).

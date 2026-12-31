@@ -1,0 +1,163 @@
+{
+  "exec_timeout": {
+    "error": {
+      "message": "LLMGatewayService: RPC timeout"
+    },
+    "final_text": null,
+    "ok": false,
+    "status": "fail",
+    "steps": [
+      {
+        "error": "LLMGatewayService: RPC timeout",
+        "result": {},
+        "status": "fail",
+        "step_name": "llm_vision_council_interpret"
+      }
+    ],
+    "verb": "vision_council_interpret"
+  },
+  "orch_exec_silent": {
+    "error": {
+      "category": "timeout",
+      "message": "RPC timeout",
+      "terminalized": true,
+      "type": "TimeoutError"
+    },
+    "final_text": null,
+    "ok": false,
+    "status": "fail",
+    "steps": [],
+    "verb": "vision_council_interpret"
+  },
+  "orch_unknown_verb": {
+    "error": {
+      "message": "inactive_verb:vision_council_interpret",
+      "node": "athena",
+      "verb": "vision_council_interpret"
+    },
+    "final_text": "Verb 'vision_council_interpret' is inactive on node athena.",
+    "ok": false,
+    "status": "fail",
+    "steps": [],
+    "verb": "vision_council_interpret"
+  },
+  "served": {
+    "error": null,
+    "final_text": "{\"scene_summary\": \"a desk\"}",
+    "ok": true,
+    "status": "success",
+    "steps": [
+      {
+        "error": null,
+        "result": {
+          "LLMGatewayService": {
+            "content": "{\"scene_summary\": \"a desk\"}",
+            "inline_think_content": null,
+            "meta": null,
+            "model_used": "/models/gguf/served-model.gguf",
+            "raw": {
+              "choices": [
+                {
+                  "finish_reason": "stop",
+                  "message": {
+                    "content": "{\"scene_summary\": \"a desk\"}"
+                  }
+                }
+              ],
+              "model": "/models/gguf/served-model.gguf"
+            },
+            "reasoning_content": null,
+            "reasoning_trace": null,
+            "spark_meta": null,
+            "spark_vector": null,
+            "thinking_source": null,
+            "usage": {}
+          }
+        },
+        "status": "success",
+        "step_name": "llm_vision_council_interpret"
+      }
+    ],
+    "verb": "vision_council_interpret"
+  },
+  "shed": {
+    "error": {
+      "message": "gpu_pool_unavailable:shed:cabinet_hot"
+    },
+    "final_text": null,
+    "ok": false,
+    "status": "fail",
+    "steps": [
+      {
+        "error": "gpu_pool_unavailable:shed:cabinet_hot",
+        "result": {
+          "LLMGatewayService": {
+            "content": "",
+            "inline_think_content": null,
+            "meta": null,
+            "model_used": null,
+            "raw": {
+              "details": {
+                "reason": "shed:cabinet_hot",
+                "retry_after_sec": 45.0
+              },
+              "error": "gpu_pool_unavailable"
+            },
+            "reasoning_content": null,
+            "reasoning_trace": null,
+            "spark_meta": null,
+            "spark_vector": null,
+            "thinking_source": null,
+            "usage": {}
+          },
+          "error": {
+            "message": "gpu_pool_unavailable:shed:cabinet_hot",
+            "service": "LLMGatewayService"
+          }
+        },
+        "status": "fail",
+        "step_name": "llm_vision_council_interpret"
+      }
+    ],
+    "verb": "vision_council_interpret"
+  },
+  "truncated": {
+    "error": null,
+    "final_text": "{\"scene_summary\": \"a de\u2026",
+    "ok": true,
+    "status": "success",
+    "steps": [
+      {
+        "error": null,
+        "result": {
+          "LLMGatewayService": {
+            "content": "{\"scene_summary\": \"a de",
+            "inline_think_content": null,
+            "meta": null,
+            "model_used": "/models/gguf/served-model.gguf",
+            "raw": {
+              "choices": [
+                {
+                  "finish_reason": "length",
+                  "message": {
+                    "content": "{\"scene_summary\": \"a de"
+                  }
+                }
+              ],
+              "model": "/models/gguf/served-model.gguf"
+            },
+            "reasoning_content": null,
+            "reasoning_trace": null,
+            "spark_meta": null,
+            "spark_vector": null,
+            "thinking_source": null,
+            "usage": {}
+          }
+        },
+        "status": "success",
+        "step_name": "llm_vision_council_interpret"
+      }
+    ],
+    "verb": "vision_council_interpret"
+  }
+}

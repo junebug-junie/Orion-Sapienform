@@ -39,6 +39,19 @@ on:
       - "services/orion-hub/scripts/ask_routes.py"
       - "services/orion-hub/tests/test_ask_resolve_pg.py"
       - "services/orion-hub/tests/test_ask_names_pg.py"
+      - "services/orion-hub/scripts/curiosity_ask_juniper.py"
+      - "services/orion-hub/tests/test_curiosity_ask_juniper_pg.py"
+      - "services/orion-hub/scripts/juniper_guess*.py"
+      - "services/orion-hub/tests/test_juniper_*_pg.py"
+      - "orion/curiosity/ask_juniper.py"
+      - "orion/curiosity/guess_seen.py"
+      - "orion/curiosity/tests/test_guess_seen.py"
+      - "orion/living_memory/sql.py"
+      - "scripts/sql/2026-12-29_grant_orion_readonly_juniper_guess.sql"
+      - "services/orion-thought/app/store.py"
+      - "services/orion-thought/app/reverie_dice.py"
+      - "services/orion-thought/tests/test_reverie_store_pg.py"
+      - "scripts/sql/2026-12-11_create_role_orion_thought.sql"
       - "services/orion-hub/scripts/motion_story_routes.py"
       - "services/orion-hub/tests/test_motion_story_routes.py"
       - "services/orion-hub/static/js/walkway-stories.js"
@@ -53,6 +66,9 @@ on:
       - "services/orion-hub/static/js/people.js"
       - "services/orion-hub/static/js/saved-pictures.js"
       - "services/orion-hub/tests/test_people_routes.py"
+      - "services/orion-hub/scripts/sitting_routes.py"
+      - "services/orion-hub/tests/test_sitting_routes.py"
+      - "orion/vision/belief_gate.py"
       - "services/orion-hub/tests/test_saved_pictures_routes.py"
       - "services/orion-sql-db/manual_migration_person_*.sql"
       - "orion/person_model/**"
@@ -90,6 +106,19 @@ on:
       - "services/orion-hub/scripts/ask_routes.py"
       - "services/orion-hub/tests/test_ask_resolve_pg.py"
       - "services/orion-hub/tests/test_ask_names_pg.py"
+      - "services/orion-hub/scripts/curiosity_ask_juniper.py"
+      - "services/orion-hub/tests/test_curiosity_ask_juniper_pg.py"
+      - "services/orion-hub/scripts/juniper_guess*.py"
+      - "services/orion-hub/tests/test_juniper_*_pg.py"
+      - "orion/curiosity/ask_juniper.py"
+      - "orion/curiosity/guess_seen.py"
+      - "orion/curiosity/tests/test_guess_seen.py"
+      - "orion/living_memory/sql.py"
+      - "scripts/sql/2026-12-29_grant_orion_readonly_juniper_guess.sql"
+      - "services/orion-thought/app/store.py"
+      - "services/orion-thought/app/reverie_dice.py"
+      - "services/orion-thought/tests/test_reverie_store_pg.py"
+      - "scripts/sql/2026-12-11_create_role_orion_thought.sql"
       - "services/orion-hub/scripts/motion_story_routes.py"
       - "services/orion-hub/tests/test_motion_story_routes.py"
       - "services/orion-hub/static/js/walkway-stories.js"
@@ -104,6 +133,9 @@ on:
       - "services/orion-hub/static/js/people.js"
       - "services/orion-hub/static/js/saved-pictures.js"
       - "services/orion-hub/tests/test_people_routes.py"
+      - "services/orion-hub/scripts/sitting_routes.py"
+      - "services/orion-hub/tests/test_sitting_routes.py"
+      - "orion/vision/belief_gate.py"
       - "services/orion-hub/tests/test_saved_pictures_routes.py"
       - "services/orion-sql-db/manual_migration_person_*.sql"
       - "orion/person_model/**"
@@ -118,6 +150,12 @@ on:
       - "services/orion-sql-db/manual_migration_curiosity_focus_request_v1.sql"
       - "services/orion-sql-db/manual_migration_curiosity_focus_request_refused_v1.sql"
       - ".github/workflows/orion-memory-episode-tests.yml"
+
+# A newer push to the same PR makes the older run pointless: cancel it.
+# Pushes to main are never cancelled, so every main commit keeps its result.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   memory-episode:
@@ -188,7 +226,10 @@ jobs:
             orion/memory/episode/tests \
             orion/memory/referents/tests \
             orion/memory/events/tests \
+            orion/memory/tests/test_mesh_edge_card_words.py \
             orion/curiosity/tests/test_focus_lifecycle.py \
+            orion/curiosity/tests/test_guess_seen.py \
+            orion/curiosity/tests/test_juniper_guess.py \
             services/orion-memory-consolidation/tests \
             services/orion-memory-consolidation/evals \
             | tee pytest.out
@@ -197,13 +238,25 @@ jobs:
             services/orion-durable-runs/tests/test_episode_distill_graph.py \
             services/orion-durable-runs/tests/test_episode_distill_referent_policy.py \
             | tee -a pytest.out
-          # Third process: the Hub's resolve bridge end to end (its `scripts` package shadows the repo's).
+          # orion-thought's package is named `app` too.
+          PYTHONPATH=.:services/orion-thought python -m pytest -q -rs -p no:cacheprovider \
+            services/orion-thought/tests/test_reverie_store_pg.py \
+            | tee -a pytest.out
+          # Its own process: the Hub's resolve bridge end to end (its `scripts` package shadows the repo's).
           PYTHONPATH=. python -m pytest -q -rs -p no:cacheprovider \
             services/orion-hub/tests/test_ask_resolve_pg.py \
             services/orion-hub/tests/test_ask_names_pg.py \
+            services/orion-hub/tests/test_curiosity_ask_juniper_pg.py \
+            services/orion-hub/tests/test_juniper_card_memory_pg.py \
+            services/orion-hub/tests/test_juniper_guess_pg.py \
+            services/orion-hub/tests/test_juniper_guess_routes_pg.py \
+            services/orion-hub/tests/test_juniper_taken_back_pg.py \
+            services/orion-hub/tests/test_juniper_guess_counts_pg.py \
+            services/orion-hub/tests/test_juniper_forgotten_readers_pg.py \
             services/orion-hub/tests/test_motion_story_routes.py \
             services/orion-hub/tests/test_walkway_stories_js.py \
             services/orion-hub/tests/test_people_routes.py \
+            services/orion-hub/tests/test_sitting_routes.py \
             services/orion-hub/tests/test_saved_pictures_routes.py \
             | tee -a pytest.out
           if grep -q "SKIPPED" pytest.out; then

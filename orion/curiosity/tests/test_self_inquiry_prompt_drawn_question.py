@@ -20,7 +20,7 @@ def _lived_question() -> SelfQuestion:
 
 def _anatomy_question() -> SelfQuestion:
     return SelfQuestion(
-        question_id="anatomy.standing",
+        question_id="anatomy.as_one",
         text=STANDING_QUESTION,
         family="anatomy",
         pinned=False,

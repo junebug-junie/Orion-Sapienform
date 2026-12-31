@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import contextvars
 import functools
+import hashlib
 import json
 import logging
 import os
@@ -32,6 +33,7 @@ from orion.autonomy.repository import (
 from orion.core.schemas.reasoning_io import ReasoningWriteContextV1, ReasoningWriteRequestV1
 from orion.core.schemas.reasoning_summary import ReasoningSummaryRequestV1, ReasoningSummaryV1
 from orion.reasoning import InMemoryReasoningRepository, ReasoningSummaryCompiler
+from orion.schemas.attention_frame import AttentionFrameV1
 from orion.schemas.chat_stance import ChatStanceBrief
 from orion.thought.stance_quality import EMERGENCE_HAZARD, EMERGENCE_PRIORITY
 from orion.schemas.thought import coerce_needs_self_model_check, coerce_stance_flag
@@ -426,11 +428,11 @@ async def _publish_chat_stance_belief(ctx: Dict[str, Any], beliefs: UnifiedRelat
         appraisal = _extract_turn_change_appraisal(ctx) or {}
         await asyncio.to_thread(
             publish_chat_stance_belief_log_sync,
+            ctx=ctx,
             anchors=beliefs.anchors,
             degraded_producers=beliefs.degraded_producers,
             lineage=beliefs.lineage,
             shift_kind=appraisal.get("shift_kind"),
-            ctx=ctx,
         )
     except Exception as exc:
         logger.debug("chat_stance_belief_log_publish_skip error=%s", exc)
@@ -514,11 +516,11 @@ async def publish_chat_stance_classification(
     try:
         await asyncio.to_thread(
             publish_chat_stance_belief_log_sync,
+            ctx=ctx,
             anchors=None,
             degraded_producers=None,
             lineage=None,
             shift_kind=None,
-            ctx=ctx,
             interaction_regime=effective_regime,
             task_mode=effective_mode,
             raw_interaction_regime=raw_regime,
@@ -909,6 +911,22 @@ LIVED_TRACE_CTX_KEY = "orion_lived_trace"
 LIVED_FULL_CTX_KEY = "orion_lived_full"
 
 
+def _positions(ctx: Dict[str, Any]) -> Dict[str, Any]:
+    """This turn's positions that are *mine*, or {} while they may not leave the sittings (orion/curiosity/wonder_mine.py)."""
+    from orion.curiosity.wonder_mine import positions_open
+    from orion.curiosity.wonder_shown import POSITIONS_CTX_KEY, read_failed_payload
+
+    if not positions_open():
+        return {}
+    if not isinstance(ctx.get(POSITIONS_CTX_KEY), dict):
+        from app.substrate_felt_state_reader import hydrate_felt_state_ctx
+
+        hydrate_felt_state_ctx(ctx, lanes=(POSITIONS_CTX_KEY,))
+        if not isinstance(ctx.get(POSITIONS_CTX_KEY), dict):  # the reader is off, or has no database
+            ctx[POSITIONS_CTX_KEY] = read_failed_payload("not_read")
+    return ctx[POSITIONS_CTX_KEY]
+
+
 def _strip_lived_answer_lines(lines: list[str]) -> list[str]:
     return [line for line in lines if not str(line).startswith(LIVED_MARKER_PREFIX)]
 
@@ -1002,6 +1020,11 @@ def apply_lived_self_to_ctx(ctx: Dict[str, Any]) -> bool:
             ctx[LIVED_ANSWERS_CTX_KEY] = []
     raw = ctx.get(LIVED_ANSWERS_CTX_KEY)
     answers = [row for row in raw if isinstance(row, dict)] if isinstance(raw, list) else []
+    positions = _positions(ctx)
+    if positions.get("stepped_back"):
+        # Out of ctx too, so the relevance pick can not bring one back as the full answer. The stored rows stay.
+        answers = [a for a in answers if a.get("question_id") not in positions["stepped_back"]]
+        ctx[LIVED_ANSWERS_CTX_KEY] = answers
     current = ctx.get("orion_identity_summary")
     if isinstance(current, list):
         stripped = _strip_lived_answer_lines([str(v) for v in current])
@@ -1048,6 +1071,10 @@ def apply_lived_self_to_ctx(ctx: Dict[str, Any]) -> bool:
     }
     if reason == "read_failed":
         ctx[LIVED_TRACE_CTX_KEY]["read_error"] = str(ctx.get(LIVED_ANSWERS_READ_ERROR_KEY) or "unknown")
+    if positions:
+        from orion.curiosity.wonder_shown import positions_trace
+
+        ctx[LIVED_TRACE_CTX_KEY]["positions"] = positions_trace(positions)
     return bool(gists)
 
 
@@ -1584,8 +1611,15 @@ def _project_concept_from_beliefs(
     if beliefs is None:
         return None
 
-    buckets: dict[str, list[str]] = {"self": [], "relationship": [], "growth": [], "tension": []}
-    any_concepts = False
+    buckets = _concept_buckets(beliefs)
+    if not any(buckets.values()):
+        return None
+    return {k: _unique((label for label, _ in v), limit=6) for k, v in buckets.items()}
+
+
+def _concept_buckets(beliefs: UnifiedRelationalBeliefSetV1) -> dict[str, list[tuple[str, str]]]:
+    """(label, node id) of every concept in the belief set, in the order the stance's summary takes them."""
+    buckets: dict[str, list[tuple[str, str]]] = {"self": [], "relationship": [], "growth": [], "tension": []}
 
     for anchor_key, anchor_slice in beliefs.anchors.items():
         for node in anchor_slice.concepts:
@@ -1594,20 +1628,50 @@ def _project_concept_from_beliefs(
             label = _compact(getattr(node, "label", "") or "", limit=80)
             if not label:
                 continue
-            any_concepts = True
+            entry = (label, str(getattr(node, "node_id", "") or ""))    # only the log line needs the id
             ctype = str((node.metadata or {}).get("concept_type") or "").lower()
             if ctype in {"tension", "conflict"}:
-                buckets["tension"].append(label)
+                buckets["tension"].append(entry)
             elif ctype in {"growth", "development", "emergence", "goal"}:
-                buckets["growth"].append(label)
+                buckets["growth"].append(entry)
             elif anchor_key == "relationship" or ctype in {"relationship", "social"}:
-                buckets["relationship"].append(label)
+                buckets["relationship"].append(entry)
             else:
-                buckets["self"].append(label)
+                buckets["self"].append(entry)
+    return buckets
 
-    if not any_concepts:
-        return None
-    return {k: _unique(v, limit=6) for k, v in buckets.items()}
+
+def _log_shown_concepts(ctx: Dict[str, Any], beliefs: UnifiedRelationalBeliefSetV1 | None, concept: dict[str, list[str]] | None) -> None:
+    """One line per build with the ids of the concepts this turn was given, never their words, so two turns can be compared.
+
+    ``source``: where the summary came from. ``graph``: the belief set. ``profile``: the concept-induction profiles, which
+    ``_concept_summary_from_store`` reads when the graph gave no concept; those have no node id, so their labels are shown as hashes.
+    ``none``: the turn was given no concept. ``stance``: the summary the attention frame reads (at most six per bucket, the oldest
+    first). ``projection``: the ranked list for Mind (orion/cognition/projection.py). An id that is no plain token is shown as a hash."""
+    try:
+        def hashed(text: str) -> str:
+            return "h-" + hashlib.sha256(text.encode()).hexdigest()[:12]
+
+        def plain(node_id: Any) -> str:
+            text = str(node_id)
+            return text if re.fullmatch(r"[A-Za-z0-9_.:-]{1,96}", text) else hashed(text)
+
+        from_graph = _concept_buckets(beliefs) if beliefs is not None else {}
+        source = "graph" if any(from_graph.values()) else "profile" if any((concept or {}).values()) else "none"
+        stance: dict[str, list[str]] = {}
+        for bucket, labels in (concept or {}).items():
+            first: dict[str, str] = {}
+            for label, node_id in from_graph.get(bucket) or []:
+                first.setdefault(label, node_id)
+            stance[bucket] = [plain(first[label]) if label in first else hashed(label) for label in labels or []]
+        anchors = (ctx.get("chat_cognitive_projection") or {}).get("anchors") or {}
+        projection = {name: [plain(item.get("node_id")) for item in part.get("items") or [] if item.get("bucket") == "concept"]
+                      for name, part in anchors.items()}
+        line = lambda part: ";".join(f"{k}:{','.join(ids)}" for k, ids in part.items() if ids) or "none"  # noqa: E731
+        logger.info("stance_shown_concepts corr=%s source=%s stance=%s projection=%s", ctx.get("correlation_id") or ctx.get("trace_id"),
+                    source, line(stance), line(projection))
+    except Exception as exc:  # noqa: BLE001 -- a log line never costs the turn its context
+        logger.warning("stance_shown_concepts_failed err=%s", type(exc).__name__)
 
 
 def _project_autonomy_from_beliefs(
@@ -2739,6 +2803,18 @@ def _inject_prior_stance_to_inputs(ctx: Dict[str, Any], inputs: Dict[str, Any]) 
 
 
 
+async def _write_attention(frame: AttentionFrameV1, leg: str | None) -> None:
+    """What this turn attended to, on both surfaces. Each has its own guard: one that fails does not stop the other."""
+    try:
+        await persist_chat_attention_salience_trace(frame)
+    except Exception as exc:
+        logger.warning("chat_attention_salience_trace_call_failed error=%s", exc)
+    try:
+        await publish_attention_schema(frame, leg=leg)
+    except Exception as exc:
+        logger.warning("attention_schema_publish_call_failed error=%s", exc)
+
+
 async def build_chat_stance_inputs(ctx: Dict[str, Any]) -> Dict[str, Any]:
     # Single unified beliefs call replaces independent producer fan-outs for
     # identity, orionmem, recall, and social lanes. Off the event loop (L2).
@@ -2747,6 +2823,7 @@ async def build_chat_stance_inputs(ctx: Dict[str, Any]) -> Dict[str, Any]:
     identity = _project_identity_from_beliefs(beliefs, ctx)
     ctx.update(identity)
     concept = _project_concept_from_beliefs(beliefs, ctx) or _concept_summary_from_store(ctx)
+    _log_shown_concepts(ctx, beliefs, concept)
     social, social_bridge = _project_social_from_beliefs(beliefs, ctx)
     social["social_posture"] = _unique((social.get("social_posture") or []) + (social_bridge.get("posture") or []), limit=8)
     social["hazards"] = _unique((social.get("hazards") or []) + (social_bridge.get("hazards") or []), limit=8)
@@ -2846,7 +2923,8 @@ async def build_chat_stance_inputs(ctx: Dict[str, Any]) -> Dict[str, Any]:
         # Orion's 7 short lived answers, the same lines WHO YOU ARE shows; stance_react.j2 renders
         # them as their own block. Never the full answer: the relevance pick runs after the stance
         # step (spec 2026-12-02, section 5, Juniper's answer to missing question 4).
-        "lived_gists": lived_gist_lines(ctx.get(LIVED_GISTS_CTX_KEY) or []),
+        # Then the positions Orion holds as theirs, when those may be shown here.
+        "lived_gists": lived_gist_lines(ctx.get(LIVED_GISTS_CTX_KEY) or []) + list(_positions(ctx).get("lines") or []),
     }
     # memory_graph disposition hints (inputs["memory_graph"]) removed
     # 2026-07-22: both producers (fetch_chat_stance_memory_graph_hints's
@@ -2941,25 +3019,10 @@ async def build_chat_stance_inputs(ctx: Dict[str, Any]) -> Dict[str, Any]:
             ctx.pop("chat_attention_frame", None)
             ctx.pop("chat_attention_frame_debug", None)
         else:
-            # Own try/except, deliberately separate from the frame-build block
-            # above: persist_chat_attention_salience_trace() is fail-open by
-            # contract and never raises, but keeping this in its own guard
-            # means a future bug in the trace writer can never fall through to
-            # the except above and wrongly pop the (already-successful)
-            # chat_attention_frame/_debug ctx keys.
-            try:
-                await persist_chat_attention_salience_trace(attention_frame)
-            except Exception as exc:
-                logger.warning("chat_attention_salience_trace_call_failed error=%s", exc)
-            # Attention schema surface: cortex is a producer, every real
-            # chat turn (app/attention_schema_publish.py). Own guard, same
-            # reasoning as the trace writer above.
-            try:
-                await publish_attention_schema(
-                    attention_frame, leg=str(ctx.get("verb") or "").strip() or None
-                )
-            except Exception as exc:
-                logger.warning("attention_schema_publish_call_failed error=%s", exc)
+            # Outside the frame-build block above: a bug in a writer must not
+            # pop the (already-successful) chat_attention_frame/_debug ctx keys.
+            leg = str(ctx.get("verb") or "").strip() or None
+            await _write_attention(attention_frame, leg)
 
     _inject_prior_stance_to_inputs(ctx, inputs)
     continuity_digest = ctx.get("continuity_digest")

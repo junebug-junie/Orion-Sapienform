@@ -382,6 +382,44 @@ def test_the_last_step_with_the_verb_wins():
     assert (skill["status"], where) == ("completed", "step2")
 
 
+def test_a_turn_from_the_car_can_not_move_it_and_is_told_the_true_reason(client, monkeypatch):
+    """Speech from the car reaches Orion's full turn, whose sandbox can ask. It brings no right over the car, not even to stop it."""
+    from scripts import body_roam_routes as roam
+
+    tc, holder = client
+    monkeypatch.setattr(roam, "_cortex_client", lambda: holder["cortex"])
+    app = FastAPI()
+    app.include_router(roam.router)
+    sandbox = _client_from(app, "172.18.0.7")
+    with live_turns.opened("turn-1", browser_turn_outside_docker=False, at_the_car=True, origin="juniper"):
+        said = [_post(tc)] + [sandbox.post("/api/body/roam", json={"turn_id": "turn-1", "op": op, "why": "to see", **more}).json()
+                              for op, more in (("start", {"intent": "look"}), ("set_intent", {"intent": "look"}))]
+    for answer in said:
+        assert (answer["status"], answer["reason"], answer["why_code"]) == ("refused", "origin_not_allowed", "said_at_the_car")
+        assert "came from the car" in answer["detail"] and "game turn" not in answer["detail"]
+    assert holder["cortex"].calls == []
+
+
+@pytest.mark.parametrize("origin,mark", [("juniper", "juniper"), ("", "orion")])
+def test_a_turn_from_the_car_can_stop_a_roam(monkeypatch, origin, mark):
+    """A stop sets nothing moving. A clock line ("" here) is Orion's own turn at the car."""
+    from scripts import body_roam_routes as roam
+
+    asked: list = []
+
+    async def chat(request, correlation_id=None, *, rpc_timeout_sec=None):
+        asked.append(request)
+        return SimpleNamespace(cortex_result=None)
+    monkeypatch.setattr(roam, "_cortex_client", lambda: SimpleNamespace(chat=chat))
+    app = FastAPI()
+    app.include_router(roam.router)
+    with live_turns.opened("turn-1", browser_turn_outside_docker=False, at_the_car=True, origin=origin):
+        said = _client_from(app, "172.18.0.7").post("/api/body/roam", json={"turn_id": "turn-1", "op": "stop"}).json()
+    assert said["sent"] is True
+    [request] = asked
+    assert request.metadata["skill_args"] == {"op": "stop"} and request.metadata["utterance_origin"] == mark
+
+
 def test_unknown_outcomes_are_logged(client, caplog):
     tc, holder = client
     holder["cortex"] = FakeCortex(skill_result=None)

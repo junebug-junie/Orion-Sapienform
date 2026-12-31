@@ -14,5 +14,5 @@ def test_the_laptop_never_becomes_a_rhythm_subject():
             rows = people if "FROM vision_individual " in str(stmt) else []
             return SimpleNamespace(fetchall=lambda: rows)
 
-    got = _load_subjects(Conn(), datetime.now(timezone.utc), RhythmConfig(labels=()))
+    got = _load_subjects(Conn(), datetime.now(timezone.utc), RhythmConfig())
     assert [s.stream_id for s in got] == ["cam0"]

@@ -49,6 +49,13 @@ def _chat_candidate(value: float, *, age_s: float = 30.0, history=None):
                           history_values=[v for _, v in hist])
 
 
+def test_the_street_node_cannot_leave_shadow_without_a_calm_rule() -> None:
+    """About 105 writes a week: under the 200-reading floor it would be live and never attended."""
+    from orion.schemas.attention_candidate import SHADOW_NODE_IDS, STREET_RHYTHM_NODE_ID
+
+    assert STREET_RHYTHM_NODE_ID in SHADOW_NODE_IDS or cb.ATTENTION_BAND_RULE_BY_NODE_ID.get(STREET_RHYTHM_NODE_ID) in cb.CALM_RULES
+
+
 def test_ten_a_day_is_below_the_old_floor() -> None:
     assert len(_sparse_week()) + 1 < DEFAULT_MIN_READINGS
 

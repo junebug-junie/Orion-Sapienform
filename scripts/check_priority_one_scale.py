@@ -349,18 +349,21 @@ def _scan_file(path: Path, repo_root: Path) -> list[str]:
         tree = ast.parse(source)
     except SyntaxError as exc:
         return [f"{label}: does not parse: {exc}"]
+    suspects = [
+        (node, words)
+        for node in ast.walk(tree)
+        if isinstance(node, (ast.Tuple, ast.List, ast.Set)) and len(words := _priority_words(node)) >= 2
+    ]
+    if not suspects:
+        return []
+    # The parent map costs as much as the parse, and almost no file has a suspect.
     parents: dict[int, ast.AST] = {}
     for parent in ast.walk(tree):
         for child in ast.iter_child_nodes(parent):
             parents[id(child)] = parent
     errors: list[str] = []
-    for node in ast.walk(tree):
-        if not isinstance(node, (ast.Tuple, ast.List, ast.Set)):
-            continue
+    for node, words in suspects:
         if _under_literal_subscript(node, parents):
-            continue
-        words = _priority_words(node)
-        if len(words) < 2:
             continue
         kind = {ast.Tuple: "tuple", ast.List: "list", ast.Set: "set"}[type(node)]
         errors.append(

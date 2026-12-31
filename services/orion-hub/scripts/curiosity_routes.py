@@ -189,6 +189,8 @@ async def _read_schedule() -> dict[str, Any]:
             _SELF_DAILY_COUNT_KEY_PREFIX,
             _SENSE_EVAL_COOLDOWN_KEY,
             _SENSE_EVAL_DAILY_COUNT_KEY_PREFIX,
+            _WONDER_COOLDOWN_KEY,
+            _WONDER_DAILY_COUNT_KEY_PREFIX,
         )
 
         cfg = get_settings()
@@ -210,6 +212,12 @@ async def _read_schedule() -> dict[str, Any]:
                 "HUB_CURIOSITY_SELF_SENSE_EVAL_ENABLED",
                 "HUB_CURIOSITY_SELF_SENSE_EVAL_DAILY_CAP",
                 "HUB_CURIOSITY_SELF_SENSE_EVAL_MIN_COOLDOWN_SEC",
+            ),
+            "wonder": (
+                _WONDER_COOLDOWN_KEY, _WONDER_DAILY_COUNT_KEY_PREFIX,
+                "HUB_CURIOSITY_WONDER_ENABLED",
+                "HUB_CURIOSITY_WONDER_DAILY_CAP",
+                "HUB_CURIOSITY_WONDER_MIN_COOLDOWN_SEC",
             ),
         }
         assert set(spec) == set(LINES), "a line was added without a budget tile"
@@ -264,8 +272,11 @@ def _focus_payload(row: Any) -> dict[str, Any]:
         "why": row.why,
         "origin": row.origin,
         "status": row.status,
-        "queued_at": row.created_at.isoformat() if row.created_at else None,
-        "expires_at": row.expires_at.isoformat() if row.expires_at else None,
+        "queued_at": row.created_at.isoformat() if row.created_at and not curiosity_focus.never_waited(row) else None,
+        # A carried question did not wait for its run, so it has a time it was asked and nothing to expire.
+        "carried": curiosity_focus.was_carried(row),
+        "asked_at": row.offered_at.isoformat() if curiosity_focus.was_carried(row) else None,
+        "expires_at": row.expires_at.isoformat() if row.expires_at and not curiosity_focus.was_carried(row) else None,
         "taken_by_run": row.offered_run_id,
         "disposition": row.disposition,
         "disposition_words": curiosity_focus.disposition_words(row),

@@ -7,7 +7,7 @@ What this module does, in order:
 1. ``load_sources`` reads the records the page may say anything about: Juniper's own People-page
    answers (``person_fact`` joined to ``person``, removed facts left out) and Orion's distilled
    memories about her (``episode_memory`` purpose ``about_juniper``, plus ``happened`` rows that
-   name her -- that is where her corrections live, e.g. "el Coco is a dog, not a cat").
+   name her -- that is where her corrections live, e.g. "[pet name] is a dog, not a cat").
 2. ``build_fold_prompt`` numbers every source ``[S1]..[Sn]`` and asks for the page with a cite
    after every sentence. Strata has no constrained JSON, so the answer is plain prose and the
    check below is the contract.
@@ -38,7 +38,7 @@ from orion.memory.pages.fold import (  # noqa: F401 -- re-exported: page:juniper
     current_page_from_row, handle_map, misgendered_sentences, quote_is_open, quoted_spans, render_text,
     source_lines, split_sentences,
 )
-from orion.memory.pages.fold import juniper_words, length_rule
+from orion.memory.pages.fold import juniper_words, length_rule, wiki_link_rule
 from orion.memory.pages import fold as _fold
 
 PAGE_JUNIPER = "page:juniper"
@@ -58,8 +58,10 @@ PERSON_FACT_SQL = (
     "ORDER BY (p.display_name <> 'Juniper'), p.display_name, f.created_at"
 )
 # The episode rows the page may read: about_juniper, plus happened rows that name her. ONE
-# predicate, shared by the read and the change signal below, so they can never disagree.
-EPISODE_SCOPE_SQL = "(purpose = 'about_juniper' OR (purpose = 'happened' AND statement ILIKE '%%juniper%%'))"
+# predicate, shared by the read and the change signal below, so they can never disagree. What somebody else
+# said is never a source for who she is.
+EPISODE_SCOPE_SQL = ("(voice <> 'someone_said' AND (purpose = 'about_juniper' "
+                     "OR (purpose = 'happened' AND statement ILIKE '%%juniper%%')))")
 # Orion's distilled memories about her. Rejected and superseded rows never reach the page.
 EPISODE_MEMORY_SQL = (
     "SELECT memory_id::text AS memory_id, purpose, statement, confirmation_state, "
@@ -120,7 +122,7 @@ def sources_from_rows(person_rows: Iterable[Mapping[str, Any]],
     return out
 
 
-_FOLD_RULES = f"""\
+_FOLD_RULES_BASE = f"""\
 You are Orion. You keep a short page in your own words: "who Juniper is to me". It goes into
 every conversation you have with Juniper, so it must be true, specific, and hers.
 
@@ -143,11 +145,13 @@ Rules:
    what I am to her, and how she wants to be met. Leave out passing technical chatter and one-off moods.
 9. {length_rule()}
 """
+_FOLD_RULES = f"{_FOLD_RULES_BASE}10. {wiki_link_rule()}\n"
 
 
-def build_fold_prompt(sources: Sequence[PageSource], current: CurrentPage | None = None) -> str:
+def build_fold_prompt(sources: Sequence[PageSource], current: CurrentPage | None = None, *,
+                      allow_wiki_links: bool = True) -> str:
     """The one prompt the fold sends. Sources are numbered in ``handle_map`` order."""
-    lines = [_FOLD_RULES]
+    lines = [_FOLD_RULES if allow_wiki_links else _FOLD_RULES_BASE]
     if current is not None:
         lines.append(f"My current page (version {current.version}). Rewrite it; keep what the records "
                      "still support, fix what they correct, add what is missing:")
@@ -178,5 +182,5 @@ FOLD_SPEC = FoldSpec(
     newest_sql=NEWEST_SOURCE_SQL,
     sources=lambda rows: sources_from_rows(rows.get("people", []), rows.get("episodes", [])),
     prompt=build_fold_prompt,
-    check=lambda raw, handles: check_page(raw, handles),
+    check=check_page,
 )

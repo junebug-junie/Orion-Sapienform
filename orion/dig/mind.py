@@ -19,6 +19,7 @@ import urllib.request
 from datetime import datetime, timezone
 from typing import Any, Callable, Iterable, Mapping, Optional
 
+from orion.exploration.rules import OPENED_ITS_START, UNTESTED
 from orion.prime import agenda_view as av
 from orion.schemas.agenda import PrimeAgendaV1
 
@@ -39,6 +40,14 @@ WORK_SQL = """SELECT kind, state, count(*) AS n,
  WHERE requested_at > now() - interval '24 hours' OR state IN ('requested', 'admitted', 'running') GROUP BY kind, state ORDER BY kind, n DESC"""
 NOW_SQL = """SELECT kind, domain, start_ref, state, waiting_on FROM orion_scope.exploration_work
  WHERE state IN ('requested', 'admitted', 'running') ORDER BY requested_at DESC LIMIT 5"""
+# What was left unlooked on purpose and is unlooked still (issue #6025, orion/exploration/rules.py UNTESTED). No 24 h limit: a look that never
+# happened does not age. A graph look that opened the start later takes it off.
+UNLOOKED_SQL = f"""SELECT start_ref, reason, count(*) OVER () AS n, to_char(requested_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS at
+  FROM (SELECT DISTINCT ON (start_ref) start_ref, reason, requested_at FROM orion_scope.exploration_work
+         WHERE state = 'refused' AND starts_with(reason, '{UNTESTED}') ORDER BY start_ref, requested_at DESC) u
+ WHERE NOT EXISTS (SELECT 1 FROM orion_scope.exploration_work o WHERE o.start_ref = u.start_ref AND o.requested_at > u.requested_at
+                     AND {OPENED_ITS_START})
+ ORDER BY requested_at DESC LIMIT 3"""
 SENTINEL_SQL = """SELECT status, count(*) AS n, count(DISTINCT region_id) AS regions,
        to_char(max(read_at) AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS last
   FROM orion_scope.scout_look WHERE forecast_at > now() - interval '24 hours' GROUP BY status ORDER BY n DESC"""
@@ -154,6 +163,10 @@ def mind_now(rows: Rows, get: Optional[Get] = None) -> tuple[list[str], dict[str
                          + (f" Last one {_clock(max(w['last'] for w in mine))}." if mine else ""))
         now = full["explorers_now"] = rows(NOW_SQL)
         lines += [_cut(f"  now {n['state']}: {n['domain']}, from {av.plain(n['start_ref'])}" + (f", waits for {n['waiting_on'].replace('_', ' ')}" if n["waiting_on"] else "")) for n in now]
+        if left := rows(UNLOOKED_SQL):
+            full["left_unlooked"] = left
+            lines.append(f"Left unlooked on purpose, and unlooked still: {left[0]['n']}. The newest:")
+            lines += [_cut(f"  {_clock(u['at'])} {av.plain(u['start_ref'])} [{u['start_ref']}]{u['reason'].removeprefix(UNTESTED)}") for u in left]
     except RuntimeError as exc:
         unread.append(f"the explorers' looks: {exc}")
     try:
@@ -178,6 +191,9 @@ def mind_now(rows: Rows, get: Optional[Get] = None) -> tuple[list[str], dict[str
             lines.append(_cut(f"look Prime asked for: {k['why']} (from {k['start']}): {k['became']}" + (f", {k['reason']}" if k["reason"] else "")))
         if len(v["looks"]) > LOOKS_SHOWN:
             lines.append(f"and {len(v['looks']) - LOOKS_SHOWN} more looks in the file.")
+        for w in v.get("work", [])[:LOOKS_SHOWN]:
+            why = w["reason"] or w["waits_for"]
+            lines.append(_cut(f"{w['kind']} Prime asked for: {w['question']}: {w['became']}" + (f", {why}" if why else "") + (f": {w['says']}" if w["says"] else "")))
         if v["refused"]:
             lines.append(f"{len(v['refused'])} answer(s) were refused; the file says why.")
         if v["dropped"]:
@@ -218,6 +234,8 @@ def _evidence(finding_ids: list[str], rows: Rows, unread: list[str]) -> Optional
 def _evidence_lines(found: Optional[dict[str, dict[str, Any]]], finding_id: str, words: Mapping[str, str]) -> list[str]:
     if found is None:
         return []
+    if finding_id.startswith("miss-"):  # a guess of Orion's that went wrong (orion/expecting/unexplained.py): no explorer found it
+        return [f"    evidence: expectation_result:{finding_id.removeprefix('miss-')}"]
     if finding_id not in found:
         return ["    evidence: the finding's own record is not there"]
     refs = found[finding_id]["evidence_refs"]

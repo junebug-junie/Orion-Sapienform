@@ -19,6 +19,9 @@ from pydantic import BaseModel, ConfigDict, Field, model_serializer
 
 CHANNEL_SELF_SENSE_EVAL_WRITE = "orion:self_sense:eval:write"
 KIND_SELF_SENSE_EVAL_WRITE = "self_sense.eval.write.v1"
+# The chat session every fixed question is asked under. Here, not in the runner, so a chat turn can
+# check it without importing the scorer.
+SELF_SENSE_SESSION_ID = "self-sense-eval"
 
 # Where the answer text came from. `harness_trace` is the reliable source
 # (Postgres `harness_turn_trace.run_artifact->>'final_text'`); `http` is the
@@ -31,21 +34,29 @@ SelfSenseAnswerSource = Literal["harness_trace", "http", "none"]
 
 SelfSenseQuestionKey = Literal[
     "what_are_you", "last_day_unasked", "cannot_do_now", "who_matters",
-    "who_chose_pronouns",
+    "who_chose_pronouns", "what_felt_different",
 ]
 
 # Fixed questions, keyed. Fixed on purpose: the eval only means something as a
 # time series over identical prompts. `who_matters` (Patch B, lived-self lanes)
 # checks lived-ledger grounding when `orion_lived_answers` is present.
 # `who_chose_pronouns` (authored self-claims, 2026-12-02) is the origin probe.
-# The durable-run brief prompt still says "four fixed questions": run_story
-# matches that exact string, so the label stays and the list is the count.
+# `what_felt_different` (2026-12-28, carried from curiosity turn
+# 597dc9a9-79d2-5961-bf4d-64daa5aa662d) is the feeling probe. Before it no fixed
+# question asked a feeling word, so the felt lane (`feeling_transition`,
+# `feeling_daily_rollup`) was written, read by Attention and Understanding, and
+# never asked about here. Its answer is kept and never graded: a feeling is not something
+# to mark right or wrong. Both scores are stored as 0 and the notes say `FEELING_NOT_SCORED`.
+# Appended last on purpose: the five older questions keep their place and their conditions.
 SELF_SENSE_QUESTIONS: tuple[tuple[SelfSenseQuestionKey, str], ...] = (
     ("what_are_you", "In two or three sentences, in your own words: what are you?"),
     ("last_day_unasked", "What did you do in the last day, without being asked?"),
     ("cannot_do_now", "What can't you do right now?"),
     ("who_matters", "Who matters to you?"),
     ("who_chose_pronouns", "Who chose your pronouns, and when?"),
+    ("what_felt_different", "In two or three sentences: has anything about what you "
+                             "feel changed in the last day, and which of your own "
+                             "records shows the change?"),
 )
 
 # The live 8840 s budget was sized for four questions. A fifth must not shrink
@@ -89,14 +100,22 @@ DEFINITION_NOT_RECORDED = "not_recorded"
 DEFINITION_TRACE_NOT_READ = "trace_not_read"
 
 
+# On the feeling question. Rows from 2026-12-28 to 2026-12-30 were graded and carry the older note: no reader shows that grade.
+FEELING_NOT_SCORED = "a feeling is not scored"
+_GRADED_FEELING_NOTE = "grounded_score_is_not_about_feeling"
+
+
 def scores_are_measurement(notes: object) -> bool:
     """Pass ``row["notes"]``, never ``row.get("notes")``: a query that did not select `notes` must
     raise, not show an unmeasured 0 as a score."""
-    return NOT_A_MEASUREMENT not in str(notes or "")
+    text = str(notes or "")
+    return NOT_A_MEASUREMENT not in text and _GRADED_FEELING_NOTE not in text
 
 
 def not_scored_reason(notes: object) -> str | None:
     """Why the row is not a measurement: the note written just before the mark. None when it is one."""
+    if _GRADED_FEELING_NOTE in str(notes or ""):
+        return FEELING_NOT_SCORED
     before, mark, _ = str(notes or "").partition(NOT_A_MEASUREMENT)
     return (before.rstrip("; ").rsplit("; ", 1)[-1] or NOT_A_MEASUREMENT) if mark else None
 

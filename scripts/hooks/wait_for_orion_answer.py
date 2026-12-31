@@ -161,7 +161,8 @@ def main() -> int:
                 lib.log(f"answer_wait already_shown thread={thread_id}")
                 return 0
             lib.log(f"answer_wait woke thread={thread_id}")
-            sys.stderr.write("Orion answered (session-thread round-up). " + lib.pending_text(claimed, woke=True))
+            sys.stderr.write("Orion answered (session-thread round-up). " + lib.pending_text(
+                claimed, woke=True, keepup_off=lib.keepup_is_off()))
             sys.stderr.flush()
             return 2
         time.sleep(poll)

@@ -125,6 +125,18 @@ def test_gpu0_refused_to_borrowers_unless_lent():
     assert grants(run(held + [q], crds=lent))["a"] == "chat"
 
 
+def test_a_wonder_sitting_uses_chats_card_only_while_lent_and_never_another_models_seat():
+    # Live 2026-12-30: sittings waited 96, 254 and 175 minutes for gpu1 alone.
+    held = [lease("memory_distill", "granted", "agent", kind="hold")]
+    q = lease("wonder", lease_id="w", priority="background", kind="hold")
+    lent = cards(gpu0=CardLive("gpu0", lent=True))
+    assert "w" not in grants(run(held + [q])), "gpu2 and hecate are free here, and may run another model"
+    assert grants(run(held + [q], crds=lent))["w"] == "chat"
+    assert grants(run([q], crds=lent))["w"] == "agent", "its own card first"
+    juniper = lease("chat", lease_id="j", priority="interactive")
+    assert grants(run(held + [q, juniper], crds=lent)) == {"j": "chat"}, "Juniper's turn goes first"
+
+
 def test_chat_owner_recalls_lent_gpu0_borrower_then_aborts_after_grace():
     borrower = lease("agent", "granted", "chat", lease_id="b", granted_at=T0)
     owner = lease("chat", lease_id="c", priority="interactive")

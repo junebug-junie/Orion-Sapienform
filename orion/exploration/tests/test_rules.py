@@ -33,16 +33,28 @@ def ask(ref="memory_episode:b", kind="explorer"):
     return ExplorationRequestV1(start_ref=ref, kind=kind, why="x")
 
 
-def test_database_time_is_released_evenly_carries_over_and_never_passes_a_day():
+def test_database_time_is_released_evenly_carries_over_one_hour_and_never_passes_a_day():
+    hours = lambda n: timedelta(hours=n)      # noqa: E731
     assert db_time_left([], NOW, per_day=600) == 25
     assert db_time_left([], NOW, per_day=600, first=30) == 30                # one look can always be the first
-    one = [(NOW - timedelta(hours=4), 5.0)]
-    assert db_time_left(one, NOW, per_day=600) == pytest.approx(25 - 5 + 4 * 25)
-    assert db_time_left([(NOW - timedelta(days=9), 1.0)], NOW, per_day=600) == 600  # unused time stops at one day's worth
-    # A full purse spent at once leaves what came back since, and 24 h never hold more than 600 s.
-    spent = [(NOW - timedelta(days=9), 1.0), (NOW - timedelta(hours=2), 600.0)]
-    assert db_time_left(spent, NOW, per_day=600) == 0
-    assert db_time_left(spent, NOW + timedelta(hours=23), per_day=600) == pytest.approx(575 + 50 - 25)
+    assert db_time_left([(NOW - hours(0.5), 20.0, 0.0)], NOW, per_day=600) == pytest.approx(25 - 20 + 12.5)
+    # Unused time stops at one hour's worth, or at what the looks at one time may take. So a restart, a quiet night or a raised budget starts no flood.
+    for per_day, first, most in ((600, 30, 30), (1200, 30, 50), (1200, 120, 120)):
+        for quiet in (hours(4), timedelta(days=9)):
+            assert db_time_left([(NOW - quiet, 1.0, 0.0)], NOW, per_day=per_day, first=first) == most
+    # What a look read beyond the purse is paid back by waiting, and 24 h never hold more than 600 s.
+    assert db_time_left([(NOW - hours(2), 75.0, 0.0)], NOW, per_day=600) == pytest.approx(25 - 75 + 50)
+    assert db_time_left([(NOW - hours(20), 590.0, 0.0)], NOW + hours(3), per_day=600) == pytest.approx(10)
+
+
+def test_the_bill_for_a_quiet_stretch_is_paid_by_that_stretch():
+    """Passes that start nothing are billed to the next look in one sum. 10 quiet hours at 24 s an hour released 500 s, so they leave no debt."""
+    before = (NOW - timedelta(hours=10), 0.1, 0.0)
+    assert db_time_left([before], NOW, per_day=1200, first=30, unbilled=240) == 50
+    assert db_time_left([before, (NOW, 0.1, 240.0)], NOW, per_day=1200, first=30) == pytest.approx(49.9)
+    # More than was released is a debt, before it is billed and after.
+    assert db_time_left([before], NOW, per_day=1200, first=30, unbilled=560) == pytest.approx(49.9 + 500 - 560)
+    assert db_time_left([before, (NOW, 0.0, 560.0)], NOW, per_day=1200, first=30) == pytest.approx(49.9 + 500 - 560)
 
 
 def test_context_led_is_refused_until_the_replay_passes():
@@ -122,7 +134,7 @@ def test_the_limits_refuse_with_a_reason():
     recent = [("memory_episode:b", "explorer", NOW - timedelta(hours=23))]
     assert why_refused(ask(), None, [], recent, NOW).startswith("repeat")
     assert why_refused(ask(), None, [], recent, NOW + timedelta(hours=1)) is None
-    assert why_refused(ask(kind="investigator"), None, [], [], NOW) == "investigations_are_not_built"
+    assert why_refused(ask(kind="investigator"), None, [], [], NOW) == rules.ONLY_PRIME_INVESTIGATES
 
 
 def test_the_hidden_fields_are_left_out_only_while_the_comparison_runs():

@@ -29,9 +29,9 @@ MAX_CHARS = 11_000
 # scripts/backfill_episode_memory_jul_sep.py RUN_PREFIX (a test keeps them equal). That backfill set created_at
 # to the time of the chat; the true write time of its rows is memory_episode_shadow.created_at.
 BACKFILL_RUN_PREFIX = "backfill3537-"
-VOICES = ("orion_thought", "orion_self_knowledge", "orion_read", "worked_out_together", "juniper_said")
+VOICES = ("orion_thought", "orion_self_knowledge", "orion_read", "worked_out_together", "juniper_said", "someone_said")
 # the left-out counts, always printed, also when 0
-LEFT_OUT = ("rejected", "corrected", "replaced")
+LEFT_OUT = ("rejected", "corrected", "replaced", "taken back")
 UUID_RE = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
 SHOWN_STANDINGS = frozenset({"active", "changed"})
 
@@ -97,6 +97,8 @@ def standing(status: str, confirmation_state: str | None, invalid_reason: str | 
     it was never true (orion/memory/episode/confirmation.py leaves invalid_reason empty on those)."""
     if status in ("active", "rejected"):
         return status, ""
+    if status == "retired" and invalid_reason == "forgotten":
+        return "taken back", ""      # Juniper's "Forget this" on a question card (orion/memory/episode/card_answer.py)
     if status != "superseded":
         return "unknown", status or "(empty)"
     if confirmation_state == "corrected" or invalid_reason == "correction":
@@ -116,7 +118,7 @@ class Memory:
     channel: str
     high_stakes: bool
     statement: str
-    standing: str  # active | changed | corrected | replaced | rejected | unknown
+    standing: str  # active | changed | corrected | replaced | rejected | taken back | unknown
     standing_value: str = ""  # the status or invalid_reason this code does not know
     changed_day: str | None = None
     replaced_by: str | None = None
@@ -153,6 +155,7 @@ def fact(m: Memory) -> MemoryFact:
         "replaced": (f"replaced, reason not known ({m.standing_value[:40]}){newer}" if m.standing_value
                      else f"replaced, reason not recorded{newer}"),
         "rejected": "rejected, it was judged not true",
+        "taken back": "Juniper took it back; the words are gone",
         "unknown": f"status not known ({m.standing_value[:40]})",
     }[m.standing]
     return MemoryFact(day=_day(m.day), written=_day(m.written), stands=m.standing in SHOWN_STANDINGS, why=why,
@@ -231,7 +234,7 @@ def render(r: MemoriesRead, path: str) -> str:
             "[memory episode_memory:<id>], never as [lived_record]; the chat:<id> on its line is a lived_record."]
     out = r.left_out
     gone = [f"left out: rejected {out['rejected']}, corrected {out['corrected']}, replaced for a reason not recorded or "
-            f"not known {out['replaced']}. Over every memory: about a day before {LIVED_RECORDS_FROM} {r.before_records}, "
+            f"not known {out['replaced']}, taken back by Juniper {out['taken back']}. Over every memory: about a day before {LIVED_RECORDS_FROM} {r.before_records}, "
             f"with no day at all {r.no_day}"]
     if r.unknown:
         names = ", ".join(f"{k} {n}" for k, n in list(r.unknown.items())[:5])

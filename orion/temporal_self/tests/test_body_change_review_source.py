@@ -36,7 +36,7 @@ def test_a_brief_with_impact_is_labelled_with_its_words_and_cites_the_brief():
     assert e.label == "Reviewed body change on PR #4781: [pr_diff] design only, nothing runs yet."
     assert e.verdict == "impact"
     assert e.related_refs == ["pr:4781", "session_thread:e65b214e0661", "rb:4781:1919c71bcf"]
-    assert e.subject_ref is None and e.correlation_id == "corr-1"
+    assert e.subject_ref == "pr:4781" and e.correlation_id == "corr-1"
     assert e.payload["flags"]["unverifiable"] is True and e.payload["flags"]["empty_shell_risk"] is True
     assert "not_a_flag_we_read" not in e.payload["flags"]
     assert e.payload["organ_ids"] == ["organ:aaaaaaaaaa"] and e.payload["has_impact"] is True
@@ -107,6 +107,6 @@ def test_flags_and_organs_as_json_text_parse():
 def test_the_kind_is_registered_experience_only_and_owned_by_memory():
     assert "body_change_review" in get_args(TemporalSourceKind)
     assert S.ADAPTERS["body_change_review"] is S.body_change_review
-    assert "body_change_review" in S.EXPERIENCE_ONLY_KINDS
-    assert "body_change_review_event" in S.EXPERIENCE_ONLY_TABLES
+    assert "body_change_review" not in S.EXPERIENCE_ONLY_KINDS
+    assert "body_change_review_event" not in S.EXPERIENCE_ONLY_TABLES
     assert load_organs(REPO / "config" / "integration" / "organs.yaml").organ_of["body_change_review"] == "memory"

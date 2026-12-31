@@ -146,6 +146,13 @@
 
   /* ---------------------------------------------------------------- modal */
 
+  /* The turn's name, linked to the Hub page about it when it has one. Only a path on this Hub is ever a link. */
+  function turnName(t) {
+    const name = escapeHtml(t.label || t.source || 'chat');
+    const url = String(t.label_url || '');
+    return /^\/[A-Za-z0-9]/.test(url) ? '<a href="' + escapeHtml(url) + '" target="_blank" rel="noopener">' + name + '</a>' : name;
+  }
+
   function turnRows(turns, snapshotAtMs, nowMs, opts) {
     const showLane = opts && opts.showLane;
     if (!turns || !turns.length) return '<div class="ra-empty">none</div>';
@@ -159,7 +166,7 @@
         ? (t.ok ? (t.compliance_verdict || 'ok') + (t.fcc_elapsed_sec != null ? ' · fcc ' + formatDuration(t.fcc_elapsed_sec) : '') : 'failed: ' + (t.error || 'unknown'))
         : (t.phase === 'queued' ? 'waiting for the governor · ' + formatDuration(t.queued_sec) : 'step ' + (t.step_count || 0));
       return '<div class="ra-row ra-row--' + escapeHtml(t.phase) + '">' +
-        '<div class="ra-row-main"><span class="ra-tag">' + escapeHtml(t.label || t.source || 'chat') + '</span>' +
+        '<div class="ra-row-main"><span class="ra-tag">' + turnName(t) + '</span>' +
         (showLane ? '<span class="ra-tag ra-tag--lane">' + escapeHtml(seat.lane || t.lane) + '</span>' : '') +
         (seat.asked ? '<span class="ra-dim">asked ' + escapeHtml(seat.asked) + '</span>' : '') +
         '<span class="ra-tag">' + escapeHtml(t.mode || 'orion') + '</span>' +

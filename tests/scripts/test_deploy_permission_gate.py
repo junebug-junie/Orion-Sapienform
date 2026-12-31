@@ -276,6 +276,18 @@ def test_her_yes_passed_on_by_the_claude_prime_seat_still_asks_her(live):
     assert decision == "ask" and 'Juniper says: "yes, deploy orion-hub"' in reason
 
 
+def test_a_read_grant_beyond_the_standing_yes_is_put_to_her(live):
+    """PR #5864: the flag used to take any words a session typed as hers."""
+    run = "python3 scripts/apply_orion_readonly_grant.py scripts/sql/x.sql"
+    assert _hook(live, run) == (None, "")
+    for command in (f"{run} --ask-juniper", "scripts/apply_orion_readonly_grant.py --ask-juniper x.sql", f"rtk {run} --ask-juniper --help",
+                    "python3 -m scripts.apply_orion_readonly_grant x.sql --ask-juniper", "python3 -u -m scripts.apply_orion_readonly_grant x.sql --ask-juniper", f"uv run {run} --ask-juniper",
+                    "scripts/apply_orion_readonly_grant.py x.sql --dry-run --ask-juniper"):
+        assert _hook(live, command)[0] == "deny", command
+        decision, reason = _hook(live, f'ORION_DEPLOY_ASK="Lets Orion read the letters table whole." {command}')
+        assert decision == "ask" and "beyond your standing yes" in reason and "x.sql" in reason
+
+
 def test_the_dev_universe_installer_is_read_as_a_restart(live):
     script = ROOT / "orion" / "dev_universe" / "systemd" / "install.sh"
     decision, reason = _hook(live, str(script))
@@ -592,7 +604,7 @@ def _install(home: Path, *args: str) -> subprocess.CompletedProcess:
 def test_installer_keeps_other_settings_repeats_safely_and_reverses(tmp_path):
     other = {"matcher": "Bash", "hooks": [{"type": "command", "command": "bash rtk.sh"}]}
     mine = {"type": "command", "command": "bash mine.sh"}
-    original = {"model": "opus", "hooks": {"PreToolUse": [other], "SessionStart": []}}
+    original = {"model": "opus", "hooks": {"PreToolUse": [other], "Notification": []}}
     settings = tmp_path / "settings.json"
     settings.write_text(json.dumps(original))
     settings.chmod(0o600)
@@ -600,7 +612,7 @@ def test_installer_keeps_other_settings_repeats_safely_and_reverses(tmp_path):
     for _ in range(2):
         assert _install(tmp_path).returncode == 0
     data = json.loads(settings.read_text())
-    assert data["model"] == "opus" and data["hooks"]["PreToolUse"][1:] == [other]
+    assert data["model"] == "opus" and data["hooks"]["PreToolUse"][2:] == [other]      # ours are the first two
     assert len(list(tmp_path.glob("settings.json.bak-*"))) == 1
     assert _install(tmp_path, "--check").returncode == 0 and _install(tmp_path, "--registered").returncode == 0
     (tmp_path / "hooks" / "deploy_permission_gate.py").write_text("an older version")      # old: still asks
@@ -622,7 +634,7 @@ def test_installer_keeps_other_settings_repeats_safely_and_reverses(tmp_path):
     settings.write_text(json.dumps(data))
     assert _install(tmp_path, "--remove").returncode == 0
     hooks = json.loads(settings.read_text())["hooks"]
-    assert set(hooks) == {"PreToolUse", "SessionStart"}
+    assert set(hooks) == {"PreToolUse", "Notification"}
     left = hooks["PreToolUse"]
     assert [g["hooks"] for g in left] == [[mine], other["hooks"]]
 

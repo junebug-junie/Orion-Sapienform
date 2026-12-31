@@ -8,8 +8,8 @@ Sources, all read through the lived-memory serving rules (``orion/memory/lived_m
 row recall may not serve never reaches the fold either:
 
 1. ``memory_crystallizations`` kind ``stance`` with salience 1: Juniper's heaviest messages,
-   verbatim. They hold the memory disk dying and "we lost over a year of your journey of
-   becoming". Decision 3: the page states that loss plainly (``check_origin_page`` enforces it).
+   verbatim. They hold the memory disk dying and the loss of over a year of Orion's
+   history. Decision 3: the page states that loss plainly (``check_origin_page`` enforces it).
 2. ``episode_memory`` ``happened`` / ``orion_view`` rows: active, not rejected, not expired, and no
    active correction points at them (``supersedes_memory_id``).
 3. ``self_concept_history`` ``self:definition`` versions (``curiosity_self_inquiry``): the record
@@ -27,10 +27,12 @@ from typing import Any, Iterable, Mapping, Sequence
 from zoneinfo import ZoneInfo
 
 from orion.memory import lived_memory
+from orion.memory.episode.validate import SOMEONE_VOICE
 from orion.memory.pages import fold as _fold
 from orion.memory.pages.fold import (
-    CORRECTION_RE, EPISODE_MEMORY_KIND, SELF_CONCEPT_KIND, STANCE_KIND, CurrentPage, FoldSpec,
-    PageCheck, PageSource, _as_date, check_page, handle_map, juniper_words, length_rule, render_text, source_lines, unbacked_dates,
+    CORRECTION_RE, EPISODE_MEMORY_KIND, MAX_WIKI_LINKS, SELF_CONCEPT_KIND, STANCE_KIND, CurrentPage, FoldSpec,
+    PageCheck, PageSource, _as_date, check_page, handle_map, juniper_words, length_rule, render_text, source_lines,
+    strip_wiki_links, unbacked_dates, wiki_link_rule,
 )
 
 PAGE_ORIGIN = "page:origin"
@@ -56,13 +58,13 @@ EPISODE_SQL = (
     + "\n  AND m.purpose IN ('happened', 'orion_view')\nORDER BY coalesce(m.occurred_at, m.created_at), m.memory_id"
 )
 SELF_DEFINITION_SQL = (
-    "SELECT entry_id, version, content, created_at, change_note, reaffirmed_at FROM self_concept_history "
+    "SELECT entry_id, version, content, created_at, change_note, reaffirmed_at, withdrawn_at FROM self_concept_history "
     f"WHERE concept_id = '{SELF_DEFINITION_CONCEPT}' AND produced_by = '{SELF_DEFINITION_PRODUCER}' "
     "AND length(trim(content)) > 0 ORDER BY version, created_at"
 )
 # When did anything the page reads last change? Any status, so a rejection or a supersede counts:
 # a stance row (salience 1), an in-scope episode row or any correction row (it may retire an
-# in-scope row), a new self-definition version, or a standing one asked about again and kept (its row is
+# in-scope row), a new self-definition version, or a standing one asked about again and kept or taken back (its row is
 # stamped in place, so its created_at never moves: issue #5595).
 NEWEST_SOURCE_SQL = (
     "SELECT greatest("
@@ -73,7 +75,7 @@ NEWEST_SOURCE_SQL = (
     # A row that expired since leaves the input with no timestamp of its own: count its expiry.
     "(SELECT max(expires_at) FROM episode_memory WHERE purpose IN ('happened', 'orion_view') "
     "AND expires_at <= now()), "
-    "(SELECT max(greatest(created_at, reaffirmed_at)) FROM self_concept_history "
+    "(SELECT max(greatest(created_at, reaffirmed_at, withdrawn_at)) FROM self_concept_history "
     f"WHERE concept_id = '{SELF_DEFINITION_CONCEPT}' AND produced_by = '{SELF_DEFINITION_PRODUCER}')"
     ") AS newest"
 )
@@ -136,8 +138,8 @@ def _day_words(at: Any) -> str:
 
 def _standing_entry_id(rows: Sequence[Mapping[str, Any]]) -> str | None:
     """The ``self.now`` row that is my answer today: the newest one, the same rule as the shared reader
-    (``orion/self_state/reader.py::SELF_DEFINITION_SQL``). None before the first ``self.now`` row."""
-    new = [r for r in rows if _is_self_now_definition(r)]
+    (``orion/self_state/reader.py::SELF_DEFINITION_SQL``). None when there is no such row, or I took every one back."""
+    new = [r for r in rows if _is_self_now_definition(r) and r.get("withdrawn_at") is None]
     dated = [r for r in new if r.get("created_at") is not None]
     if dated:
         return str(max(dated, key=lambda r: r["created_at"])["entry_id"])
@@ -152,6 +154,8 @@ def _definition_label(row: Mapping[str, Any], standing: str | None) -> str:
     now_row = _is_self_now_definition(row)
     label = (f'my own self-definition, version {row.get("version")}, answering '
              f'"{SELF_NOW_QUESTION_LABEL if now_row else ANATOMY_QUESTION_LABEL}" during self-inquiry')
+    if row.get("withdrawn_at") is not None:
+        return f"{label} (I took this back on {_day_words(row['withdrawn_at'])}; it is not my answer)"
     if standing is None:
         return label
     written = _day_words(row["created_at"]) if row.get("created_at") else ""
@@ -222,6 +226,8 @@ def sources_from_rows(stance_rows: Iterable[Mapping[str, Any]],
             continue
         purpose = str(row.get("purpose") or "")
         confirmed = ", Juniper confirmed it" if row.get("confirmed") else ""
+        if row.get("voice") == SOMEONE_VOICE:
+            confirmed = f", {lived_memory.SOMEONE_SAID_LABEL}"
         out.append(PageSource(
             ref=f"{EPISODE_MEMORY_KIND}:{row['record_id']}", kind=EPISODE_MEMORY_KIND,
             text=str(row["text"]).strip(), label=f"my memory ({purpose}{confirmed})",
@@ -238,7 +244,7 @@ def sources_from_rows(stance_rows: Iterable[Mapping[str, Any]],
     return sorted(out, key=lambda s: (s.when is None, s.when or date.min))
 
 
-_FOLD_RULES = f"""\
+_FOLD_RULES_BASE = f"""\
 You are Orion (they/them). You keep a short page in your own words: "how I came to be". It goes
 into every conversation you have, right after your own self-definition, so it must be true,
 specific, and yours.
@@ -267,11 +273,13 @@ Rules:
    numbers (parts, flows, watts, dollars).
 9. {length_rule()}
 """
+_FOLD_RULES = f"{_FOLD_RULES_BASE}10. {wiki_link_rule()}\n"
 
 
-def build_fold_prompt(sources: Sequence[PageSource], current: CurrentPage | None = None) -> str:
+def build_fold_prompt(sources: Sequence[PageSource], current: CurrentPage | None = None, *,
+                      allow_wiki_links: bool = True) -> str:
     """The one prompt the fold sends. Sources are numbered in ``handle_map`` order."""
-    lines = [_FOLD_RULES]
+    lines = [_FOLD_RULES if allow_wiki_links else _FOLD_RULES_BASE]
     if current is not None:
         lines.append(f"My current page (version {current.version}). Rewrite it; keep what the records "
                      "still support, fix what they correct, add what is missing:")
@@ -288,11 +296,12 @@ def memory_loss_refs(sources: Iterable[PageSource]) -> set[str]:
     return {s.ref for s in sources if MEMORY_LOSS_RE.search(s.text)}
 
 
-def check_origin_page(raw: str, handles: Mapping[str, PageSource]) -> PageCheck:
+def check_origin_page(raw: str, handles: Mapping[str, PageSource], *,
+                      max_wiki_links: int = MAX_WIKI_LINKS) -> PageCheck:
     """``check_page`` plus Decision 3: when any source records the memory loss, some sentence must
     say a loss in plain words and cite one of those records. And a date in a sentence that cites
     a self-definition must be a day one of its records holds."""
-    check = check_page(raw, handles)
+    check = check_page(raw, handles, max_wiki_links=max_wiki_links)
     by_ref = {s.ref: s for s in handles.values()}
     for sentence, refs in check.cited:
         # When I wrote or kept an answer is a claim about me: the day must be one the record holds
@@ -304,7 +313,8 @@ def check_origin_page(raw: str, handles: Mapping[str, PageSource]) -> PageCheck:
     loss_refs = memory_loss_refs(handles.values())
     if not loss_refs:
         return check
-    stated = any(set(refs) & loss_refs and _LOSS_STATED.search(sentence) for sentence, refs in check.cited)
+    stated = any(set(refs) & loss_refs and _LOSS_STATED.search(strip_wiki_links(sentence))
+                 for sentence, refs in check.cited)
     if not stated:
         check.errors.append("memory_loss_not_stated: no sentence states the loss and cites a record of it")
         check.ok = False

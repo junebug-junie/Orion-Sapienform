@@ -17,7 +17,9 @@ from scripts.backup.orion_backup_databases import (
     RunOutcome,
     Target,
     _terminate_stale_pg_dump_backends,
+    ORION_FILES_OPTIONAL,
     ORION_FILES_REQUIRED,
+    capture_falkordb,
     capture_orion_files,
     capture_orion_memory,
     capture_postgres,
@@ -450,6 +452,29 @@ def test_run_backup_lock_prevents_concurrent_runs(tmp_path: Path) -> None:
             )
     finally:
         handle.close()
+
+
+@pytest.mark.parametrize("fault", [None, "missing", "hangs"])
+def test_capture_falkordb_takes_the_logins_too(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fault: str | None) -> None:
+    has_logins = fault is None
+
+    def fake_run(cmd: list[str], capture_output: bool, timeout: int) -> subprocess.CompletedProcess:
+        if cmd[1] == "cp":
+            if cmd[2].endswith("users.acl") and fault == "hangs":
+                raise subprocess.TimeoutExpired(cmd, timeout)
+            if cmd[2].endswith("users.acl") and fault == "missing":
+                return subprocess.CompletedProcess(cmd, 1, b"", b"no such file")
+            Path(cmd[3]).write_bytes(b"x")
+            Path(cmd[3]).chmod(0o644)
+        return subprocess.CompletedProcess(cmd, 0, b"rdb_bgsave_in_progress:0\r\nrdb_last_bgsave_status:ok\r\n".replace(b"\r", b""), b"")
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    log: list[str] = []
+    capture_falkordb(tmp_path / "snap", container="c", data_dir_in_container="/d", log=log)
+    assert (tmp_path / "snap" / "dump.rdb").exists()
+    if has_logins:
+        assert (tmp_path / "snap" / "users.acl").stat().st_mode & 0o777 == 0o600
+    assert any(line.startswith("WARNING") for line in log) is not has_logins
 
 
 def test_capture_stopped_container_tree_copies_and_restarts(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1101,3 +1126,48 @@ def test_a_torn_count_file_never_costs_the_copy(tmp_path: Path, torn: str) -> No
     assert any("could not read the file counts" in line for line in log)
     # The older good count is still used.
     assert any("look/ has 1 files; a recent copy had 9" in line for line in log)
+
+
+def test_wiki_is_optional_and_required_list_does_not_include_it() -> None:
+    assert "wiki" in ORION_FILES_OPTIONAL
+    assert "wiki" not in ORION_FILES_REQUIRED
+
+
+def test_orion_files_backup_copies_wiki_and_opens_log(tmp_path: Path) -> None:
+    root = tmp_path / "orion-fcc"
+    (root / "projects").mkdir(parents=True)
+    (root / "wiki").mkdir()
+    (root / "wiki" / "cats.md").write_text("wiki:cats v1\nCats\nThe office cat sat.\n")
+    (root / "wiki" / ".opens.jsonl").write_text('{"slug":"cats"}\n')
+    log: list[str] = []
+    capture_orion_files(
+        tmp_path / "snap", root=root, required=("projects",), optional=("wiki",),
+        require_mount=False, log=log,
+    )
+    assert any("copied:" in line and "wiki" in line for line in log)
+    out = tmp_path / "restored"
+    out.mkdir()
+    subprocess.run(["tar", "-C", str(out), "-xzpf", str(tmp_path / "snap" / "orion-files.tar.gz")], check=True)
+    assert (out / "wiki" / "cats.md").exists()
+    assert (out / "wiki" / ".opens.jsonl").read_text() == '{"slug":"cats"}\n'
+
+
+def test_orion_files_backup_skips_missing_optional_wiki(tmp_path: Path) -> None:
+    root = tmp_path / "orion-fcc"
+    (root / "projects").mkdir(parents=True)
+    log: list[str] = []
+    capture_orion_files(
+        tmp_path / "snap", root=root, required=("projects",), optional=("wiki",),
+        require_mount=False, log=log,
+    )
+    assert any("wiki" in line and "not present, skipped" in line for line in log)
+
+
+def test_orion_files_backup_fails_when_required_wiki_is_gone(tmp_path: Path) -> None:
+    root = tmp_path / "orion-fcc"
+    (root / "projects").mkdir(parents=True)
+    with pytest.raises(RuntimeError, match="wiki"):
+        capture_orion_files(
+            tmp_path / "snap", root=root, required=("projects", "wiki"), optional=(),
+            require_mount=False, log=[],
+        )

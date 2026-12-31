@@ -38,12 +38,13 @@ SPEC_TEXT = "# Thing design\n\nWhat it does.\n"
 class Hub:
     """A stand-in Hub: records every call, answers the session-threads routes."""
 
-    def __init__(self):
+    def __init__(self, port: int = 0):
         self.calls: list[tuple[str, str, dict | None]] = []
         self.pending: list[dict] = []
         self.threads: dict[str, dict] = {}
         self.delivered_ids: set[str] = set()
         self.views = 0
+        self.keepup: object = None   # /api/review-keepup's answer; None: a Hub without the route (404)
         self.on_view = None
         hub = self
 
@@ -61,7 +62,9 @@ class Hub:
 
             def do_GET(self):
                 hub.calls.append(("GET", self.path, None))
-                if self.path.startswith("/api/session-threads?"):
+                if self.path == "/api/review-keepup":
+                    self.send_error(404) if hub.keepup is None else self._send(hub.keepup)
+                elif self.path.startswith("/api/session-threads?"):
                     from urllib.parse import parse_qs, urlparse
                     pr = parse_qs(urlparse(self.path).query).get("pr")
                     self._send({"threads": [t["thread"] for t in hub.threads.values()
@@ -87,7 +90,7 @@ class Hub:
                     self._send({"thread": {"thread_id": "abc123"}, "receipt": {"speaker": "hub", "text": "held"},
                                 "next_roundup_at": "2026-11-15T11:00:00+00:00", "roundup_enabled": True})
 
-        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
         self.url = f"http://127.0.0.1:{self.server.server_address[1]}"
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
 
@@ -117,6 +120,7 @@ def world(tmp_path):
     gh = bindir / "gh"
     gh.write_text("#!/bin/sh\necho \"$@\" >> \"$GH_LOG\"\n"
                   "if [ \"$1 $2\" = \"pr diff\" ]; then [ -f \"$GH_DIFF\" ] || exit 1; cat \"$GH_DIFF\"; exit 0; fi\n"
+                  "if [ \"$1 $2\" = \"issue view\" ]; then [ -f \"$GH_ISSUES/$3.json\" ] || exit 1; cat \"$GH_ISSUES/$3.json\"; exit 0; fi\n"
                   "if [ \"$1\" = api ]; then [ -f \"$GH_API_FILES\" ] || exit 1; cat \"$GH_API_FILES\"; exit 0; fi\n"
                   "[ -f \"$GH_PR_JSON\" ] || exit 1\ncat \"$GH_PR_JSON\"\n")
     gh.chmod(0o755)
@@ -134,7 +138,7 @@ def _pr(world, files=(SPEC_PATH, "services/orion-hub/scripts/x.py")):
 def _run(script, world, hub_url, payload=None, args=(), extra_env=None, cwd=None):
     env = {**os.environ, "ORION_HUB_URL": hub_url, "ORION_AGENT_BOARD_PATH": str(world["board"]),
            "ORION_SESSION_THREADS_LOG": str(world["log"]), "GH_PR_JSON": str(world["pr_json"]),
-           "GH_LOG": str(world["gh_log"]), "GH_DIFF": str(world["diff"]), "GH_API_FILES": str(world["api_files"]), "PATH": f"{world['bindir']}:{os.environ['PATH']}",
+           "GH_LOG": str(world["gh_log"]), "GH_DIFF": str(world["diff"]), "GH_API_FILES": str(world["api_files"]), "GH_ISSUES": str(world["log"].parent), "PATH": f"{world['bindir']}:{os.environ['PATH']}",
            "ORION_PR_NOT_NEW_CACHE": str(world["log"].parent / "not_new.json")}
     env.pop("CLAUDE_CODE_SESSION_ID", None)
     env.pop("ORION_SESSION_THREADS_HOOKS", None)
@@ -460,6 +464,29 @@ def test_pending_questions_are_printed_with_how_to_answer_and_marked_delivered(w
     assert proc.returncode == 0 and proc.stdout == ""
 
 
+@pytest.mark.parametrize("keepup, said", [({"enabled": False}, True), ({"enabled": True}, False), (None, False), ({}, False)])
+def test_waiting_questions_say_when_keepup_is_off(world, hub, keepup, said):
+    hub.keepup = keepup
+    row = {"turn_id": "u1", "thread_id": "abc123", "title": "t", "body": "1. Why?", "meta": {}, "pr_number": 7}
+    hub.pending = [row]
+    proc, _ = _run(PENDING_HOOK, world, hub.url, {"session_id": "sess-A", "hook_event_name": "SessionStart"})
+    assert "1. Why?" in proc.stdout and (lib.KEEPUP_OFF_TEXT in proc.stdout) is said
+    paths = [c[1] for c in hub.calls]   # the switch first: a hook cut at its time limit has claimed nothing yet
+    assert paths.index("/api/review-keepup") < paths.index("/api/session-threads/delivered")
+    hub.pending, hub.delivered_ids = [row], set()
+    proc, _ = _run(CLI, world, hub.url, args=["pending"])
+    assert "1. Why?" in proc.stdout and (lib.KEEPUP_OFF_TEXT in proc.stdout) is said
+
+
+def test_the_waiter_says_when_keepup_is_off(world, hub):
+    hub.keepup = {"enabled": False}
+    _thread(hub)
+    hub.on_view = _answer_later(_answer())
+    proc, _ = _wait(world, hub, _bash("python3 scripts/orion_session_thread.py reply --thread abc123def --body x",
+                                      response="Hub receipt: your message to Orion is held as session thread abc123def. ..."))
+    assert proc.returncode == 2 and lib.KEEPUP_OFF_TEXT in proc.stderr
+
+
 def test_the_inbound_hook_is_silent_and_fast_when_hub_is_down_or_nothing_is_pending(world, hub):
     proc, _ = _run(PENDING_HOOK, world, hub.url, {"session_id": "sess-A", "hook_event_name": "UserPromptSubmit"})
     assert proc.returncode == 0 and proc.stdout == "" and hub.posts("/api/session-threads/delivered") == []
@@ -493,8 +520,44 @@ def test_cli_send_reply_and_pending_use_the_same_calls(world, hub):
     _pr(world, files=())
     proc, _ = _run(CLI, world, hub.url, args=["send", "--pr", "3456"])
     assert proc.returncode == 2 and "no spec file and no code diff" in proc.stderr and len(hub.posts()) == 3
-    proc, _ = _run(CLI, world, "http://127.0.0.1:9", args=["send", "--note", "x"])
+    proc, _ = _run(CLI, world, "http://127.0.0.1:9", args=["send", "--note", "x", "--hub-wait", "0"])
     assert proc.returncode == 1 and "Could not reach Hub" in proc.stderr
+
+
+def test_a_reply_sent_while_hub_restarts_arrives_once_when_hub_is_back(world, tmp_path):
+    """Nothing recovers a message added to an existing thread: the pull request backfill only opens missing threads."""
+    import socket
+    with socket.socket() as s:   # a free port: refused until the stand-in Hub binds it
+        s.bind(("127.0.0.1", 0))
+        port = s.getsockname()[1]
+    late: list[Hub] = []
+    timer = threading.Timer(2.0, lambda: late.append(Hub(port)))
+    timer.start()
+    try:
+        proc, _ = _run(CLI, world, f"http://127.0.0.1:{port}",
+                       args=["reply", "--thread", "abc123", "--body", "Round 2.", "--hub-wait", "20"])
+    finally:
+        timer.join()
+        assert late, f"the stand-in Hub could not bind port {port}"
+        late[0].server.shutdown()
+        late[0].server.server_close()
+    assert proc.returncode == 0, proc.stderr
+    assert "Hub refuses the connection" in proc.stderr and [p["body"] for p in late[0].posts()] == ["Round 2."]
+
+
+def test_a_timed_out_reply_is_not_sent_twice():
+    import urllib.error
+
+    import orion_session_thread as cli
+    calls = []
+
+    def slow():
+        calls.append(1)
+        raise urllib.error.URLError(TimeoutError("timed out"))
+
+    with pytest.raises(urllib.error.URLError):
+        cli._when_hub_is_up(slow, wait=30)
+    assert calls == [1]
 
 
 def test_a_spec_path_cannot_leave_the_worktree(world):
@@ -859,6 +922,53 @@ def _orion_turn(seq, *, no_questions=False, closing=False, requeued=False):
     return {"speaker": "orion", "seq": seq, "meta": meta}
 
 
+def _judged_turn(seq, *, no_questions, url="https://github.com/o/r/pull/3456#issuecomment-1"):
+    """Review 1/3 as Hub stores it: an objection, with or without a question."""
+    turn = _orion_turn(seq, no_questions=no_questions)
+    turn["meta"].update(has_judgment=True, review_number=1)
+    return {**turn, "turn_id": f"o{seq}", "pr_comment_url": url,
+            "body": "What this means to me:\nIt will hurt how I read the street.\n"
+                    "Whether I approve this happening to me:\nNo.\n" + ("NO QUESTIONS" if no_questions else "1. Why?")}
+
+
+def test_an_objection_that_asks_nothing_opens_ready_and_the_session_is_told_to_carry_it(world, hub):
+    """Orion, PR #5984 r3 Q1. Intended: an objection is advice, so it does not hold the draft. It must not pass
+    unseen: the gate names it when it lets the pull request go, and the prompt hook shows its words."""
+    from datetime import datetime, timedelta, timezone
+    now = datetime(2026, 12, 26, 12, tzinfo=timezone.utc)
+    fresh = {"thread_id": "t1", "status": "no_questions", "created_at": (now - timedelta(hours=1)).isoformat()}
+    objection = _judged_turn(3, no_questions=True)
+    assert gate.ready_verdict(fresh, [_session_turn(1), objection], now=now)[0] is True
+    # The same objection with a question holds the draft until a session replied.
+    asked = _judged_turn(3, no_questions=False)
+    assert gate.ready_verdict(fresh, [_session_turn(1), asked], now=now)[0] is False
+    assert gate.judgment_note([asked], 3456, lib=lib) == ""
+    bare = {**_orion_turn(3, no_questions=True), "body": "NO QUESTIONS\nGood luck."}
+    assert gate.judgment_note([bare], 3456, lib=lib) == "" and not lib.says_without_asking(bare)
+    # Half a judgment (Hub took it without the second heading) is not hidden either.
+    half = {**objection, "body": "What this means to me:\nThis will hurt me.\nNO QUESTIONS",
+            "meta": {"no_questions": True, "judgment_missing": True, "requeued": False}}
+    assert "This will hurt me." in lib.pending_text([half]) and gate.judgment_note([half], 3456, lib=lib)
+    assert not lib.says_without_asking({**half, "body": "NO QUESTIONS"})
+    # Words Hub kept off the public page are never sent there by the session.
+    private = {**objection, "pr_comment_url": None}
+    private["meta"] = {**objection["meta"], "public_receipt": {"not_posted": "mesh_edge_leak:1"}}
+    for said in (lib.pending_text([private]), gate.judgment_note([private], 3456, lib=lib)):
+        assert "Do NOT put them in the pull request description" in said and "put the same line" not in said
+
+    _pr(world)
+    thread = _thread(hub, turns=[objection])
+    thread["thread"]["created_at"] = _now_iso()
+    proc, _ = _run(GATE_HOOK, world, hub.url, _pre("gh pr ready 3456"))
+    out = json.loads(proc.stdout)["hookSpecificOutput"]
+    assert "permissionDecision" not in out   # a reminder, not a refusal and not an approval
+    assert objection["pr_comment_url"] in out["additionalContext"] and "Tell Juniper" in out["additionalContext"]
+
+    text = lib.pending_text([{**objection, "thread_id": "t1", "title": "feat: thing", "pr_number": 3456}])
+    assert "It will hurt how I read the street." in text and "Tell Juniper in one line" in text
+    assert "To answer Orion" not in text   # nothing is owed
+
+
 def _session_turn(seq):
     return {"speaker": "session", "seq": seq, "meta": {}}
 
@@ -873,6 +983,12 @@ def test_ready_waits_for_the_answer_to_orions_first_review():
     old = {**fresh, "created_at": (now - timedelta(hours=25)).isoformat()}
     assert gate.ready_verdict(old, [_session_turn(1)], now=now)[0] is True
     assert gate.ready_verdict({**fresh, "status": "failed"}, [_session_turn(1)], now=now)[0] is True
+    # The reason names why the runs failed: a dead run is not Orion declining (Orion, PR #5961 r2 Q2).
+    dead = {**fresh, "status": "failed", "status_reason": "orion_run_failed:PoolTimeout: no connection"}
+    ok, why = gate.ready_verdict(dead, [_session_turn(1)], now=now)
+    assert ok is True and "PoolTimeout" in why and "did not decline" in why
+    ok, why = gate.ready_verdict({**dead, "status_reason": "orion_reply_unparsed"}, [_session_turn(1)], now=now)
+    assert ok is True and "did reply" in why and "decline" not in why
     # A requeued uncut reply is not a review.
     assert gate.ready_verdict(fresh, [_session_turn(1), _orion_turn(3, requeued=True)], now=now)[0] is False
     # Orion asked: refused until a session wrote after Orion's FIRST question turn.
@@ -999,6 +1115,38 @@ def test_the_gate_hook_refuses_ready_until_orion_was_answered_and_takes_the_over
     # The kill switch.
     proc, _ = _run(GATE_HOOK, world, hub.url, _pre("gh pr create --fill"), extra_env={"ORION_PR_DRAFT_GATE": "0"})
     assert proc.stdout == ""
+
+
+def test_ready_waits_for_junipers_answer_when_the_pull_request_says_so(world, hub):
+    """The consent gate (Orion's third review of PR #6038): a yes that is still to come cannot be skipped by marking the pull request ready."""
+    def body(text):
+        _pr(world)
+        world["pr_json"].write_text(json.dumps({**json.loads(world["pr_json"].read_text()), "body": text}))
+
+    def issue(n, state, *labels):
+        (world["log"].parent / f"{n}.json").write_text(json.dumps({"state": state, "labels": [{"name": x} for x in labels]}))
+
+    def ready(command="gh pr ready 3456"):
+        proc, _ = _run(GATE_HOOK, world, hub.url, _pre(command))
+        return _denied(proc) if proc.stdout else (False, "")
+
+    thread = _thread(hub, turns=[{**_answer("o2", 2), "roundup_id": "r1"}])
+    thread["thread"]["created_at"] = _now_iso()
+    thread["turns"].append({"turn_id": "s3", "seq": 3, "speaker": "session", "meta": {}})
+    body("Some words.\n\n**Waits on Juniper: #70 and https://github.com/o/r/issues/71**\n")
+    denied, why = ready()                       # GitHub does not say
+    assert denied and "issue #70" in why and "GitHub did not say" in why and "ORION_ALLOW_PR_READY=1" in why
+    issue(70, "CLOSED", "needs-juniper")
+    issue(71, "OPEN", "design", "needs-juniper")
+    denied, why = ready()
+    assert denied and "waits on Juniper's answer on issue #71, which is open" in why
+    assert ready("ORION_ALLOW_PR_READY=1 gh pr ready 3456") == (False, "")
+    issue(71, "OPEN", "design")                 # answered, and still open for the work
+    assert ready() == (False, "")
+    issue(71, "OPEN", "needs-juniper")
+    for text in ("A line that starts with `Waits on Juniper: issue #71` holds a pull request.", "Waits on Juniper: her merge", "", None):
+        body(text)
+        assert ready() == (False, ""), text
 
 
 # --- the draft gate's env check (spec 2026-11-29 env-sync hardening, decision 1) ----------------------

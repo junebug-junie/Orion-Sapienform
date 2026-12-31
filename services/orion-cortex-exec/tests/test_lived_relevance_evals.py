@@ -351,8 +351,9 @@ def test_summarize_reply_lengths_shape_for_generation_report() -> None:
     assert lengths["C_gists_full"] == {}
 
 
-def test_main_defaults_days_by_mode() -> None:
-    """Generation defaults to 180 days; dry-run keeps the spec's 30."""
+def test_main_defaults_days_by_mode(tmp_path) -> None:
+    """Generation defaults to 180 days; dry-run keeps the spec's 30. The evidence copy goes to tmp_path: written into
+    the real checkout, it stopped a 38-service deploy on 2026-12-24."""
     from unittest.mock import patch
 
     captured: list[int] = []
@@ -365,11 +366,13 @@ def test_main_defaults_days_by_mode() -> None:
         captured.append(args.days)
         return {"dry_run": False, "days": args.days, "check_14_status": "MEASURED"}
 
-    with patch.object(replay, "dry_run", new=fake_dry), patch.object(replay, "generate", new=fake_gen), patch("builtins.print"):
+    with patch.object(replay, "REPO", tmp_path), patch.object(replay, "dry_run", new=fake_dry), \
+            patch.object(replay, "generate", new=fake_gen), patch("builtins.print"):
         assert replay.main(["--dry-run"]) == 0
         assert replay.main([]) == 0
         assert replay.main(["--days", "90"]) == 0
     assert captured == [30, 180, 90]
+    assert [p.name for p in tmp_path.rglob("*.json")] == ["2026-12-06-lived-block-replay-motor.json"]
 
 
 def test_main_exits_2_when_check_14_not_measured() -> None:

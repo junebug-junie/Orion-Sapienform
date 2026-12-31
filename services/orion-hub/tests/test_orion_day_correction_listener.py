@@ -447,8 +447,9 @@ def test_both_turn_end_paths_stamp_and_only_investigate_takes():
     ended = src.count("await self._spend_turn_ended(")
     # Three turn-end scorers: the investigation's direct turn, the durable turn (both stamp), and the
     # self-inquiry direct turn (since 2026-11-12 self-inquiry is measured too; it takes no corrections,
-    # so it has nothing to stamp). The durable turn stamps only when the turn is an investigation.
-    assert ended == 3 and src.count("await self._stamp_corrections(") == 2
+    # so it has nothing to stamp). The durable turn stamps only when the turn is an investigation. A fourth is the
+    # "Who am I now?" sitting inside the durable turn: also self-inquiry, so also nothing to stamp.
+    assert ended == 4 and src.count("await self._stamp_corrections(") == 2
     unstamped = set()
     for fn in ast.walk(tree):
         if isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)) and fn.name != "_turn_result_for":
@@ -477,6 +478,10 @@ def test_durable_brief_omits_empty_corrections_for_an_older_durable_runs():
 
     empty = payload(material)
     assert "corrections" not in empty["brief"]["material"]
+    # The same for a day with no change on Orion's map: an older durable-runs would refuse even a null.
+    assert material.ways is None and "ways" not in empty["brief"]["material"]
+    way = {"moments": [{"slug": "a-way", "verdict": "rested", "at": material.window_start}]}
+    assert payload(type(material).model_validate({**material.model_dump(), "ways": way}))["brief"]["material"]["ways"]["moments"]
     with_rows = payload(asyncio.run(fx.gather.gather_orion_day(
         fx.FakeConn(corrections=fx.CORRECTIONS), fx.LETTER_DATE, now=datetime(2026, 9, 30, 14, 30, tzinfo=timezone.utc))))
     assert with_rows["brief"]["material"]["corrections"][0]["correction_id"] == fx.CORRECTION_ID

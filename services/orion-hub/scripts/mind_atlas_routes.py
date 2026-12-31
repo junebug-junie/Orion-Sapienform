@@ -522,7 +522,7 @@ def _engine():
     return hub_engine()
 
 
-def _rows(sql: str, params: Mapping[str, Any]) -> list[dict[str, Any]]:
+def _rows(sql: str, params: Mapping[str, Any], timeout_ms: Optional[int] = None) -> list[dict[str, Any]]:
     engine = _engine()
     if engine is None:
         raise HTTPException(503, "postgres_uri_not_configured")
@@ -530,6 +530,8 @@ def _rows(sql: str, params: Mapping[str, Any]) -> list[dict[str, Any]]:
 
     try:
         with engine.connect() as conn:
+            if timeout_ms is not None:
+                conn.execute(text(f"SET LOCAL statement_timeout = {int(timeout_ms)}"))
             found = conn.execute(text(sql), dict(params)).mappings().all()
     except HTTPException:
         raise

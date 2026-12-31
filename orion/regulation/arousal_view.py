@@ -16,7 +16,8 @@ explorer's model pick (``pick_refusal`` in ``orion/exploration/rules.py``, issue
 
 **One direction only** (spec R3, risk 10): a reader may use a level only to be *more*
 conservative -- hold optional work while ``strained``, avoid self-occupation while
-``engaged``. No level ever loosens a gate, and no safety, courtesy, or spend gate reads it
+``engaged``. A person's request may skip a hold: the operator's run-now buttons skip both, and Juniper's
+"reflect on yourself" skips ``engaged`` only (2026-12-24). No level ever loosens a gate, and no safety, courtesy, or spend gate reads it
 (enforced at branch level by ``tests/test_regulation_must_not_readers.py``).
 """
 

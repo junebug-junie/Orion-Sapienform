@@ -36,7 +36,7 @@ LEGACY_FCC_CONTEXT_CEILING_ERROR_CODE = "fcc_draft_length_ceiling_exceeded"
 # are not cut-short turns -- nothing (or nothing trustworthy) ran.
 # fcc_turn_end_review_ceiling is absent on purpose. That cut keeps the answer
 # written before the review. Adding it here would replace that answer with a
-# findings dump (issue #4968).
+# findings dump (issue #4968). fcc_late_message_cut (orion/fcc/interject.py) is absent for the same reason.
 CUT_SHORT_CODES = frozenset(
     {
         FCC_CONTEXT_CEILING_ERROR_CODE,
@@ -113,6 +113,11 @@ DEFAULT_FINDINGS_CHAR_BUDGET = 8000
 
 def is_cut_short_code(code: str | None) -> bool:
     return str(code or "").strip() in CUT_SHORT_CODES
+
+
+def is_cut_short_reply(text: str | None, grounding_status: str | None = None) -> bool:
+    """A finished turn whose reply is the cut-short draft (its code, or the marker in any case or dash): no answer."""
+    return is_cut_short_code(grounding_status) or _MARKER_RE.match(str(text or "")) is not None
 
 
 def _raw(step: dict[str, Any]) -> dict[str, Any]:

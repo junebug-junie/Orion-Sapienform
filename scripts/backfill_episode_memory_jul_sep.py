@@ -62,6 +62,8 @@ REPO = Path(__file__).resolve().parents[1]
 if str(REPO) not in sys.path:
     sys.path.insert(0, str(REPO))
 
+from orion.schemas.said import CAR_CLOCK_ORIGIN, SPEAKER_ORION, speaker_is_juniper  # noqa: E402
+
 OUT = Path("/tmp/memory-backfill-jul-sep")
 ISSUE = "3537"
 RUN_PREFIX = f"backfill{ISSUE}-"
@@ -93,7 +95,7 @@ SELF_KEYS = frozenset({"person:juniper", "person:orion"})   # orion.memory.refer
 SMOKE_SESSION = re.compile(r"smoke|deploy-check", re.IGNORECASE)
 
 TARGETS_SQL = """
-SELECT id, correlation_id, source, session_id, prompt, response, created_at, client_meta, spark_meta
+SELECT id, correlation_id, source, session_id, prompt, response, created_at, client_meta, spark_meta, turn_origin, speaker
 FROM chat_history_log
 WHERE created_at < %(cutoff)s
 ORDER BY created_at, correlation_id
@@ -210,9 +212,11 @@ def _utc(value: Any) -> Optional[datetime]:
 
 # ----------------------------------------------------------------------------------- live rules
 
-def memory_turn_initiator(prompt: Any, client_meta: Any) -> Optional[str]:
+def memory_turn_initiator(
+    prompt: Any, client_meta: Any, turn_origin: Any = None, speaker: Optional[str] = None
+) -> Optional[str]:
     """sql-writer ``_memory_turn_initiator`` (services/orion-sql-writer/app/worker.py), the rule that
-    decides which chat rows become memory turns. Kept equal by test_backfill_jul_sep_script."""
+    decides which chat rows become memory turns. Kept equal by test_who_spoke_scripts."""
     meta = client_meta
     if isinstance(meta, str):
         try:
@@ -221,9 +225,13 @@ def memory_turn_initiator(prompt: Any, client_meta: Any) -> Optional[str]:
             meta = None
     if isinstance(meta, dict) and meta.get("room_claude"):
         return None
+    if str(turn_origin or "").strip() == CAR_CLOCK_ORIGIN:
+        return "orion"
     if str(prompt or "").strip():
-        return "juniper"
-    # Live checks the RAW value here, not the parsed one: a JSON-string client_meta is never outreach.
+        if speaker_is_juniper(speaker):
+            return "juniper"
+        return "orion" if speaker == SPEAKER_ORION else "someone_else"
+    # The raw value, not the parsed one: a JSON-string client_meta is never outreach.
     if isinstance(client_meta, dict) and client_meta.get("unsolicited") is True:
         return "orion"
     return None
@@ -254,7 +262,7 @@ def select_targets(rows: Iterable[dict[str, Any]], tracked_ids: set[str]) -> tup
     seen: set[str] = set()
     for r in rows:
         cid = str(r.get("correlation_id") or "")
-        initiator = memory_turn_initiator(r.get("prompt"), r.get("client_meta"))
+        initiator = memory_turn_initiator(r.get("prompt"), r.get("client_meta"), r.get("turn_origin"), r.get("speaker"))
         if not cid:
             skip("no_correlation_id")
         elif initiator is None:
@@ -325,11 +333,11 @@ def boundary_score(spark_meta: Any) -> Optional[float]:
 
 
 def session_clocks(rows: Iterable[dict[str, Any]]) -> dict[str, list[datetime]]:
-    """session -> sorted times of every Juniper prompt (any row with a prompt). The live session
+    """session -> sorted times of every Juniper prompt (any row with a prompt that names no other speaker). The live session
     clock (session_turn_state.last_user_turn_at) moves on each of them, kept as memory or not."""
     out: dict[str, list[datetime]] = {}
     for r in rows:
-        if str(r.get("prompt") or "").strip():
+        if str(r.get("prompt") or "").strip() and speaker_is_juniper(r.get("speaker")):
             out.setdefault(str(r.get("session_id") or "global"), []).append(_utc(r["created_at"]))
     for v in out.values():
         v.sort()
@@ -721,6 +729,7 @@ async def cmd_plan(args: argparse.Namespace) -> int:
         "cutoff": str(cutoff), "chat_rows_before_cutoff": len(rows), "targets": len(targets),
         "targets_juniper": sum(1 for t in targets if t["initiated_by"] == "juniper"),
         "targets_orion": sum(1 for t in targets if t["initiated_by"] == "orion"),
+        "targets_someone_else": sum(1 for t in targets if t["initiated_by"] == "someone_else"),
         "targets_before_oct": sum(1 for t in targets if _utc(t["created_at"]) < datetime(2026, 10, 1, tzinfo=timezone.utc)),
         "targets_with_boundary_score": sum(1 for t in targets if boundary_score(t.get("spark_meta")) is not None),
         "skipped": skipped, "episodes": len(episodes), "episodes_by_status": by_status,

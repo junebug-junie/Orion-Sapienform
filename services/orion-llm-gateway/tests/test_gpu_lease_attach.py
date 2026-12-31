@@ -191,3 +191,29 @@ async def test_malformed_header_is_409_before_any_pool_call(held, monkeypatch):
     assert response.status_code == 409
     assert b"malformed_gpu_lease" in response.body
     assert held.calls == []
+
+
+# ── a gated debug lane (orion/gpu_pool/debug_lane.py) ─────────────────────────────────────
+
+
+@pytest.mark.asyncio
+async def test_a_debug_lanes_proof_reaches_the_pool_and_its_test_engine_sets_the_protocol(held, monkeypatch):
+    """The agent role is Strata in config/gpu_pool.yaml; the grant says a llama.cpp test engine runs there now."""
+    ref, seen = REF.model_copy(update={"debug_proof": "a" * 64}), []
+    held.holds[ref.lease_id] = ref
+    grant = held.grant
+    monkeypatch.setattr(held, "grant", lambda role, n: grant(role, n).model_copy(update={"backend": "llamacpp"}))
+    monkeypatch.setattr(gateway, "run_llm_chat",
+                        lambda body, plan: seen.append(plan.route_target.backend) or _ok(body, plan))
+    result = await gateway._dispatch_chat(_body(gpu_lease=ref.model_dump(mode="json")), correlation_id="c")
+    assert result["text"] == "hello" and held.calls[0]["hold"].debug_proof == "a" * 64
+    assert seen == ["llamacpp"] and pool_placement.pool_config().roles["agent"].backend == "strata"
+
+
+def test_the_attach_request_carries_the_refs_proof_and_a_plain_one_carries_none():
+    from orion.gpu_pool.client import build_lease_request
+
+    for proof in ("a" * 64, None):
+        req = build_lease_request(work_class="agent", holder="gw", deadline_at=None,
+                                  hold=REF.model_copy(update={"debug_proof": proof}))
+        assert req.verb == "attach" and req.model_dump(mode="json").get("debug_proof") == proof

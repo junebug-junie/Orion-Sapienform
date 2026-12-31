@@ -95,6 +95,9 @@ class StepPickV1(_Row):
     reason: Optional[str] = Field(default=None, max_length=300)
     served_by: Optional[str] = None
     overridden: Optional[str] = Field(default=None, max_length=300)     # why the look did not do what the model answered
+    # With EXPLORER_WORDS_ENABLED: each ref of the question (the start too) that had no words -> why, never any text. A tied option in
+    # neither list had words, and came after the first PICK_OPTIONS_MAX.
+    withheld: dict[str, str] = Field(default_factory=dict)
 
 
 class ExplorationStepV1(_Row):
@@ -143,7 +146,7 @@ class ExplorationWorkV1(_Row):
     mode: Mode
     depth: int = Field(ge=1)                    # the first work of a chain is 1
     why: str = Field(min_length=1, max_length=300)
-    asked_by: Optional[str] = None              # finding:<id>, scout_look:<id>, link_candidate:<id>, prime_request:<id> or agenda_direction:<id>
+    asked_by: Optional[str] = None              # finding:<id>, scout_look:<id>, link_candidate:<id>, prime_request:<id>, agenda_direction:<id> or graph_debt:<start>
     limits_json: dict[str, Any]
     state: WorkState
     reason: Optional[str] = Field(default=None, max_length=300)  # why it was refused, failed or stopped

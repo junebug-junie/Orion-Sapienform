@@ -131,7 +131,8 @@ def _recall_selected_ids(bundle: Any) -> Tuple[List[str], str]:
 
 
 def _stamp_continuity_block(
-    bundle: Any, *, lived_rendered: bool, lived_lines: int, thread_text: str = "", lived_chars: int = 0
+    bundle: Any, *, lived_rendered: bool, lived_lines: int, thread_text: str = "", lived_chars: int = 0,
+    self_ledger_lines: int = 0,
 ) -> Dict[str, Any] | None:
     """Make sure the continuity render carries the continuity_authorship stamp and name what the
     block holds (issue #4792). Fusion's bound stamps the chat thread; with no chat line selected
@@ -152,7 +153,7 @@ def _stamp_continuity_block(
             bound_enabled=settings.RECALL_CONTINUITY_SELF_ECHO_BOUND_ENABLED,
         )
     stamp_block_holds(stamp, lived_rendered=lived_rendered, lived_lines=lived_lines, not_measured=not_measured,
-                      lived_chars=lived_chars)
+                      lived_chars=lived_chars, self_ledger_lines=self_ledger_lines)
     diag["continuity_authorship"] = stamp
     stats.diagnostic = diag
     return stamp
@@ -295,6 +296,48 @@ async def _lived_fallback(query_text: str, *, reason: str, corr_id: str) -> Any:
     except Exception as exc:  # noqa: BLE001 -- the fallback must never fail the recall either
         logger.warning("lived_memory_fallback_failed corr_id=%s error=%s", corr_id, type(exc).__name__)
         return None
+
+
+async def _add_self_ledger_cites(
+    bundle: MemoryBundleV1, *, query_text: str, corr_id: str, remaining_s: float | None = None
+) -> Dict[str, Any]:
+    """Append query-matched self-ledger cites (issue #4546). Never writes a ledger. Debug holds
+    ids and counts, never the line text. The file read runs in a thread so a half-second load
+    does not hold recall's event loop, and stops waiting at the query's deadline."""
+    if remaining_s is not None and remaining_s <= 0:
+        return {"skipped": "deadline"}
+    try:
+        # Inside the try: this file is bind-mounted and the ledger models are image-baked, so an
+        # import can fail on an old image, and that must not cost the turn its recall.
+        from .self_ledger import SOURCE, items_for, recall_cites
+
+        found = await asyncio.wait_for(
+            asyncio.to_thread(
+                recall_cites,
+                query_text,
+                self_dir=settings.RECALL_SELF_LEDGER_DIR,
+                max_lines=int(settings.RECALL_SELF_LEDGER_MAX_LINES),
+            ),
+            timeout=remaining_s,
+        )
+    except Exception as exc:  # noqa: BLE001 -- never fail chat recall over a ledger read
+        logger.warning("self_ledger_failed corr_id=%s error=%s", corr_id, type(exc).__name__)
+        return {"skipped": f"error:{type(exc).__name__}"}
+    debug = dict(found.debug)
+    debug.pop("query_tokens", None)
+    skipped_lines = debug.get("skipped_lines") or {}
+    if any(int(v or 0) > 0 for v in skipped_lines.values()):
+        logger.warning("self_ledger_skipped_lines corr_id=%s skipped=%s", corr_id, skipped_lines)
+    if found.rendered:
+        bundle.rendered = (bundle.rendered + "\n\n" + found.rendered).strip() if bundle.rendered else found.rendered
+    if found.chosen:
+        bundle.items = list(bundle.items) + [MemoryItemV1(**kw) for kw in items_for(found.chosen)]
+        bundle.stats.backend_counts[SOURCE] = len(found.chosen)
+    logger.info(
+        "self_ledger_injected corr_id=%s count=%s ids=%s skipped=%s",
+        corr_id, len(found.chosen), [c.record_id for c in found.chosen], debug.get("skipped"),
+    )
+    return debug
 
 
 RECALL_REQUEST_KIND = "recall.query.v1"
@@ -2886,6 +2929,7 @@ async def process_recall(
         )
 
     lived_debug: Dict[str, Any] = {}
+    self_ledger_debug: Dict[str, Any] = {}
     pcr_started = time.perf_counter()
     if settings.RECALL_PCR_ENABLED and recall_phase == "purposeful":
         pcr_cands, pcr_counts, pcr_elapsed, pcr_deadline_hit = await _run_pcr_collectors(
@@ -2952,12 +2996,25 @@ async def process_recall(
         # Issue #4792: every continuity render carries the stamp. Fusion stamps only a chat
         # thread; a block of lived memories alone (consult turns, PR round-ups: no chat rows in
         # the window) got none, and the harness-governor logged continuity_authorship_missing.
+        lived_rendered = (bundle.rendered or "") != rendered_before_lived
+        # Self-ledger cites land after lived memories and before the stamp, so the
+        # continuity stamp sees the block the turn will actually carry (issue #4546).
+        if not context_only:
+            self_ledger_started = time.perf_counter()
+            self_ledger_debug = await _add_self_ledger_cites(
+                bundle, query_text=str(q.fragment or query_fragment or ""), corr_id=corr_id,
+                remaining_s=_remaining_s(),
+            )
+            timings_ms["self_ledger"] = int((time.perf_counter() - self_ledger_started) * 1000)
+            if self_ledger_debug.get("injected"):
+                backend_counts_total["self_ledger"] = int(self_ledger_debug["injected"])
         _stamp_continuity_block(
             bundle,
-            lived_rendered=(bundle.rendered or "") != rendered_before_lived,
+            lived_rendered=lived_rendered,
             lived_lines=lived_count,
             thread_text=rendered_before_lived,
             lived_chars=int(lived_debug.get("line_chars") or 0) if lived_task is not None else 0,
+            self_ledger_lines=int(self_ledger_debug.get("injected") or 0),
         )
     elif settings.RECALL_PCR_ENABLED and recall_phase == "purposeful":
         belief_budget = q.belief_digest_max_tokens or settings.RECALL_BELIEF_RENDER_BUDGET
@@ -3044,6 +3101,18 @@ async def process_recall(
     timing_breakdown_ms["fusion"] = int((time.time() - fuse_started) * 1000)
     timings_ms["fusion"] = timing_breakdown_ms["fusion"]
     timing_breakdown_ms["total"] = latency_ms
+    # Once per chat turn, like lived memories: a turn runs a continuity query and then a purposeful
+    # one on the same words, and cortex-exec joins both digests, so citing in both would put the
+    # same block in the prompt twice.
+    if recall_phase not in {"continuity", "purposeful"} and not context_only:
+        self_ledger_started = time.perf_counter()
+        self_ledger_debug = await _add_self_ledger_cites(
+            bundle, query_text=str(q.fragment or query_fragment or ""), corr_id=corr_id,
+            remaining_s=_remaining_s(),
+        )
+        timings_ms["self_ledger"] = int((time.perf_counter() - self_ledger_started) * 1000)
+        if self_ledger_debug.get("injected"):
+            backend_counts_total["self_ledger"] = int(self_ledger_debug["injected"])
     eligible_belief_count = 0
     eligible_started = time.perf_counter()
     if settings.RECALL_PCR_ENABLED and recall_phase in {"continuity", "purposeful"} and _recall_pg_pool is not None:
@@ -3144,6 +3213,7 @@ async def process_recall(
                 **({"eligible_belief_count": eligible_belief_count} if settings.RECALL_PCR_ENABLED and recall_phase in {"continuity", "purposeful"} else {}),
                 **({"pcr": pcr_debug} if pcr_debug else {}),
                 **({"lived_memory": lived_debug} if lived_debug else {}),
+                **({"self_ledger": self_ledger_debug} if self_ledger_debug else {}),
             }
             if diagnostic
             else (
@@ -3153,6 +3223,7 @@ async def process_recall(
                     # Small; rides the stamp-only bus reply so live turns show which backends ran.
                     "source_gating": source_gating,
                     **({"lived_memory": lived_debug} if lived_debug else {}),
+                    **({"self_ledger": self_ledger_debug} if self_ledger_debug else {}),
                     **({"eligible_belief_count": eligible_belief_count} if settings.RECALL_PCR_ENABLED and recall_phase in {"continuity", "purposeful"} else {}),
                     **({"pcr": pcr_debug} if pcr_debug else {}),
                 }
@@ -3168,9 +3239,10 @@ async def process_recall(
     # running this inline diagnostic (extra Postgres + RDF round trips before
     # the reply) on every anchor-bearing query (code review, PR #2416).
     # Lived memories are matched by meaning, not keywords: the keyword-based pressure heuristics
-    # and the empty-bundle shadow trigger judge only what the other backends returned.
+    # and the empty-bundle shadow trigger judge only what the other backends returned. Self-ledger
+    # cites are left out too: one shared word there must not hide a miss.
     core_bundle = bundle.model_copy(
-        update={"items": [i for i in bundle.items if str(i.source or "") != "lived_memory"]}
+        update={"items": [i for i in bundle.items if str(i.source or "") not in {"lived_memory", "self_ledger"}]}
     )
     should_shadow_compare = bool(
         not context_only

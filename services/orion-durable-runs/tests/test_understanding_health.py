@@ -78,7 +78,7 @@ def test_every_reason_has_its_own_line_and_the_models_errors_are_apart():
                          dropped=gone("not_returned", 2) + gone("superseded", 1, merged=True), concern_restatements=4)])
     assert r["refused_claims_by_reason"]["too_long"] == 2 and r["refused_claims_by_reason"]["bad_handle"] == 0
     assert r["refused_without_carried_by_reason"]["evidence_expired"] == 1
-    assert r["refused_drops_by_reason"] == {"no_reason": 1, "bad_reason": 0}
+    assert r["refused_drops_by_reason"] == {"no_reason": 1, "bad_reason": 0, "no_event": 0}
     assert (r["dropped_by_reason"]["not_returned"], r["dropped_by_reason"]["superseded"], r["dropped_because_merged"]) == (2, 0, 1)
     assert r["concern_restatements"] == 4
 

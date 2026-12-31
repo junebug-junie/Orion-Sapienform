@@ -44,6 +44,8 @@ def test_atlas_firmware_expected_matches_the_v2_sketch_version():
 
 
 def test_firmware_drift_reason():
+    assert body_state.firmware_drift("v2.1", "v2.1") is None
+    assert body_state.firmware_drift("v2.0", "v2.1") == "firmware v2.0 differs from expected v2.1"
     assert body_state.firmware_drift("v2.0", "v2.0") is None
     assert body_state.firmware_drift(None, "v2.0") is None
     assert body_state.firmware_drift("v1.2", None) is None
@@ -115,5 +117,12 @@ def test_phase6_env_keys_are_in_every_config_surface_with_the_code_defaults():
         assert example.get(key) == default, key
         assert f"{key}: ${{{key}:-{default}}}" in compose, key
         assert key in readme, key
+    # Free roam ships on, in every surface.
+    from app.roam import RoamConfig
+
+    assert example.get("ORION_BODY_ROAM_ENABLED") == "1"
+    assert "ORION_BODY_ROAM_ENABLED: ${ORION_BODY_ROAM_ENABLED:-1}" in compose
+    assert "ORION_BODY_ROAM_ENABLED" in readme
+    assert RoamConfig.from_env(example).enabled is True and RoamConfig().enabled is True
     assert SessionConfig.from_env(example, log=lambda m: None) == SessionConfig()
     assert SessionConfig() == SessionConfig(enabled=True, max_minutes=30, max_moves=20, idle_s=600.0, rc_fresh_s=600.0)

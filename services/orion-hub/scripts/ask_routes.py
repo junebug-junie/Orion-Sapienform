@@ -77,6 +77,7 @@ from fastapi import APIRouter, HTTPException, Query, Request, Response
 from pydantic import BaseModel, Field
 
 from orion.core.bus.bus_schemas import BaseEnvelope, ServiceRef
+from orion.memory.episode.card_answer import CARD_KINDS
 from orion.memory.episode.confirmation import (
     MAX_NOTE_CHARS,
     RESOLUTION_ASK_STATUS,
@@ -90,6 +91,8 @@ from orion.memory.episode.confirmation import (
 from orion.schemas.ask import OrionAskAnsweredV1
 from orion.schemas.attention_salience import AttentionLoopOutcomeV1
 from scripts import eval_label_review as elr
+from scripts import juniper_guess
+from scripts.curiosity_ask_juniper import remember_card_answers
 
 try:
     from asyncpg.exceptions import (
@@ -118,6 +121,10 @@ CHANNEL_ASK_ANSWERED = "orion:ask:answered"
 ASK_ANSWERED_KIND = "orion.ask.answered.v1"
 CHANNEL_LOOP_OUTCOME = "orion:attention:loop_outcome"
 MAX_ANSWER_CHARS = 500
+# "Orion wants to know" (scripts/curiosity_ask_juniper.py), from a curiosity run or a wonder sitting: a real answer needs
+# room, and Orion is shown her exact words, so line breaks and capitals are kept. Her answer becomes a memory.
+OWN_QUESTION_KINDS = CARD_KINDS
+MAX_LONG_ANSWER_CHARS = 2000
 MAX_LIST = 50
 
 DEFAULT_CROP_THUMB_DIR = "/mnt/telemetry/orion-vision-host/crop_thumbs"
@@ -153,15 +160,18 @@ WHY_MAX_CHARS = 1000
 WHY_KINDS = (WHO_IS_THIS_KIND, PERSON_CONFIRM_KIND)
 # Closed only via POST /api/asks/{id}/eval-label-review (spot-check modal).
 EVAL_LABEL_REVIEW_KIND = elr.EVAL_LABEL_REVIEW_KIND
+# Closed only via POST /api/asks/{id}/emergence-approve|decline (locked door Swing 2).
+EMERGENCE_UNLOCK_ASK_KIND = "emergence_unlock"
 # Kinds that /answer and /dismiss must not close.
-ANSWER_BLOCKED_KINDS = tuple(RESOLVABLE_KINDS) + (EVAL_LABEL_REVIEW_KIND,)
+ANSWER_BLOCKED_KINDS = tuple(RESOLVABLE_KINDS) + (EVAL_LABEL_REVIEW_KIND, EMERGENCE_UNLOCK_ASK_KIND)
 
 
 # Explicit ::text casts: Postgres cannot infer $3's type from "$3 IS NULL"
 # (AmbiguousParameterError) -- caught in review, pinned by a real-Postgres test.
 CLOSE_ASK_SQL = """
 UPDATE orion_ask
-SET status = $2, answer = $3::text, answered_at = now(), answer_detail = $7::jsonb
+SET status = $2, answer = $3::text, answered_at = now(),
+    answer_detail = CASE WHEN source_kind IN ('curiosity_question', 'wonder_question') THEN answer_detail ELSE $7::jsonb END
 WHERE ask_id = $1
   AND status = 'open'
   AND (expires_at IS NULL OR expires_at > now())
@@ -197,7 +207,8 @@ class AskDismissBody(BaseModel):
 
 
 class AskAnswerBody(BaseModel):
-    answer: str = Field(min_length=1, max_length=MAX_ANSWER_CHARS)
+    # Over MAX_ANSWER_CHARS only on an "Orion wants to know" card (checked against the card).
+    answer: str = Field(min_length=1, max_length=MAX_LONG_ANSWER_CHARS)
     # "Same person?" cards only: individual_id -> name (empty names are dropped).
     names: dict[str, Annotated[str, Field(max_length=MAX_ANSWER_CHARS)]] = Field(default_factory=dict)
     # Multi-picture "who is this?" cards only: one entry per picture.
@@ -437,18 +448,76 @@ async def list_asks(
                 FROM orion_ask
                 WHERE status = $1
                   AND ($1 <> 'open' OR expires_at IS NULL OR expires_at > now())
-                ORDER BY created_at DESC
+                ORDER BY (source_kind IN ('curiosity_question', 'wonder_question')) DESC, created_at DESC
                 LIMIT $2
                 """,
                 status,
                 limit,
             )
             asks = [_row_dict(r) for r in rows]
+            await _attach_curiosity_question(conn, asks)
             await _attach_memory_statements(conn, asks)
             await _attach_eval_label_review(conn, asks)
+            await _attach_emergence_unlock(conn, asks)
     except Exception as exc:
         _raise_store_http(exc)
     return {"ok": True, "status": status, "asks": asks}
+
+
+async def _attach_curiosity_question(conn: Any, asks: list[dict[str, Any]]) -> None:
+    """Why it matters to Orion and what they already found, on "Orion wants to know" cards. ``has_guess`` is all a page is
+    ever told of a guess here: its words leave Hub only with the answer (scripts/juniper_guess.py)."""
+    mine = {a["ask_id"]: a for a in asks if a.get("source_kind") in OWN_QUESTION_KINDS}
+    if not mine:
+        return
+    rows = await conn.fetch(
+        "SELECT ask_id, answer_detail ->> 'why' AS why, answer_detail ->> 'found' AS found FROM orion_ask "
+        "WHERE ask_id = ANY($1::text[])", list(mine))
+    for r in rows:
+        mine[r["ask_id"]]["why"], mine[r["ask_id"]]["found"] = r["why"] or "", r["found"] or ""
+        mine[r["ask_id"]]["has_guess"] = False
+    if not juniper_guess.enabled():
+        return
+    try:
+        async with conn.transaction():
+            guessed = await juniper_guess.cards_with_a_guess(conn, list(mine))
+    except Exception as exc:  # noqa: BLE001 -- the card is there without it
+        logger.warning("ask_guess_lookup_failed error=%s", type(exc).__name__)
+        return
+    for ask_id in guessed:
+        mine[ask_id]["has_guess"] = True
+
+
+async def _open_guesses(pool: Any, ask_id: str) -> Optional[dict[str, Any]]:
+    """Both guesses, without names, once her answer is stored. Never raises: she can still tap on the page of past questions."""
+    if not juniper_guess.enabled():
+        return None
+    try:
+        return await juniper_guess.open_envelope(pool, ask_id)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("ask_guess_open_failed ask_id=%s error=%s", ask_id, type(exc).__name__)
+        return None
+
+
+async def _attach_emergence_unlock(conn: Any, asks: list[dict[str, Any]]) -> None:
+    """Attach sanitized locked-door request metadata on 'emergence_unlock' cards for Juniper."""
+    mine = {a["ask_id"]: a for a in asks if a.get("source_kind") == EMERGENCE_UNLOCK_ASK_KIND}
+    if not mine:
+        return
+    rows = await conn.fetch(
+        "SELECT ask_id, answer_detail FROM orion_ask WHERE ask_id = ANY($1::text[])",
+        list(mine),
+    )
+    for r in rows:
+        raw = r["answer_detail"]
+        detail = json.loads(raw) if isinstance(raw, str) else (dict(raw) if isinstance(raw, dict) else {})
+        mine[r["ask_id"]]["emergence_unlock"] = {
+            "unlock_id": str(detail.get("unlock_id") or ""),
+            "seed_ref": str(detail.get("seed_ref") or mine[r["ask_id"]].get("source_ref") or ""),
+            "max_hops": int(detail.get("max_hops") or 2),
+            "because": str(detail.get("because") or ""),
+            "pursuit_id": detail.get("pursuit_id") or None,
+        }
 
 
 async def _attach_eval_label_review(conn: Any, asks: list[dict[str, Any]]) -> None:
@@ -569,7 +638,9 @@ async def _close_ask(
     pictures: Optional[list[PictureAnswer]] = None,
     dont_know: bool = False,
     why: str = "",
+    exact_answer: Optional[str] = None,
 ) -> dict[str, Any]:
+    """``exact_answer``: her words as typed, stored instead of ``answer`` on an "Orion wants to know" card."""
     pool = _pool(request)
     row: Any = None
     existing: Any = None
@@ -578,6 +649,12 @@ async def _close_ask(
     try:
         async with pool.acquire() as conn:
             async with conn.transaction():
+                if exact_answer is not None and (exact_answer != answer or len(exact_answer) > MAX_ANSWER_CHARS):
+                    kind = await conn.fetchval("SELECT source_kind FROM orion_ask WHERE ask_id = $1", ask_id)
+                    if kind in OWN_QUESTION_KINDS:
+                        answer = exact_answer
+                    elif answer is not None and len(answer) > MAX_ANSWER_CHARS:
+                        raise HTTPException(status_code=422, detail="answer_too_long")
                 detail = await _answer_detail(conn, ask_id, answer, names or {}, pictures or [], dont_know, why)
                 row = await conn.fetchrow(
                     CLOSE_ASK_SQL,
@@ -620,6 +697,10 @@ async def _close_ask(
 
     event = _event_from_row(row, (detail or {}).get("names"))
     published = await _publish_answered(event)
+    guesses = None
+    if new_status == "answered" and row["source_kind"] in OWN_QUESTION_KINDS:
+        await remember_card_answers(pool)  # never raises: her answer is stored, and the next pass finds it again
+        guesses = await _open_guesses(pool, row["ask_id"])
     logger.info(
         "ask_closed ask_id=%s status=%s source_kind=%s source_ref=%s names=%d pictures=%d dont_know=%s "
         "why_chars=%d published=%s",
@@ -640,7 +721,8 @@ async def _close_ask(
         closed_ids.append(closed_event.ask_id)
         logger.info("ask_closed_by_pair ask_id=%s pair_ask_id=%s individual_id=%s published=%s",
                     closed_event.ask_id, event.ask_id, closed_event.source_ref, closed_published)
-    return {"ok": True, "ask": event.model_dump(mode="json"), "published": published, "closed_asks": closed_ids}
+    return {"ok": True, "ask": event.model_dump(mode="json"), "published": published, "closed_asks": closed_ids,
+            **({"guesses": guesses} if guesses else {})}
 
 
 @router.post("/api/asks/{ask_id}/answer")
@@ -653,7 +735,8 @@ async def answer_ask(request: Request, ask_id: str, body: AskAnswerBody) -> dict
     if len(body.names) > 2:
         raise HTTPException(status_code=422, detail="name_for_unknown_individual")
     return await _close_ask(request, ask_id, new_status="answered", answer=answer,
-                            names=body.names, pictures=body.pictures, why=clean_why(body.why))
+                            names=body.names, pictures=body.pictures, why=clean_why(body.why),
+                            exact_answer=body.answer.replace("\x00", "").strip())
 
 
 @router.post("/api/asks/{ask_id}/dismiss")

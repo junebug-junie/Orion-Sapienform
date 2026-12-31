@@ -444,15 +444,16 @@ test("coverage says nothing about an unavailable payload", () => {
 // --- ambiguity must be shown, never guessed --------------------------------
 
 test("candidate hint lists the real alternatives", () => {
-  // "Hospital" prefix-matches three distinct concepts live; drilling into
+  // The "Garden" labels in these tests are made up. The real label is redacted; the count is as measured.
+  // "[topic]" prefix-matches three distinct concepts live; drilling into
   // whichever came back first would answer a different question than asked.
   const hint = candidateHint({
     available: false,
     reason: "node_ambiguous",
-    candidates: [{ label: "Hospital and family chaos" }, { label: "Hospital and medical concerns" }],
+    candidates: [{ label: "Garden and summer chaos" }, { label: "Garden and watering plans" }],
   });
-  assert.match(hint, /Hospital and family chaos/);
-  assert.match(hint, /Hospital and medical concerns/);
+  assert.match(hint, /Garden and summer chaos/);
+  assert.match(hint, /Garden and watering plans/);
 });
 
 test("candidate hint distinguishes not-found from ambiguous", () => {
@@ -504,9 +505,9 @@ test("candidate hint ignores an empty list rather than stopping on it", () => {
     available: false,
     reason: "endpoint_not_resolved",
     from_candidates: [],
-    to_candidates: [{ label: "Hospital and family chaos" }, { label: "Hospital and medical concerns" }],
+    to_candidates: [{ label: "Garden and summer chaos" }, { label: "Garden and watering plans" }],
   });
-  assert.match(hint, /Hospital and family chaos/);
+  assert.match(hint, /Garden and summer chaos/);
   assert.doesNotMatch(hint, /Orion/);
 });
 

@@ -12,6 +12,8 @@ from __future__ import annotations
 import asyncio
 from types import SimpleNamespace
 
+import pytest
+
 from orion.curiosity.kickoff_prompt import (
     build_kickoff_prompt,
     build_prior_drift_preamble,
@@ -25,7 +27,7 @@ from orion.curiosity.self_inquiry import (
 )
 from orion.curiosity.study_material import StudyMaterial
 from orion.curiosity.value import PriorState
-from orion.curiosity.worldview import Prior, WorldviewReader, WorldviewSnapshot
+from orion.curiosity.worldview import Prior, WorldviewReader, WorldviewSnapshot, WorldviewUnavailable
 from orion.schemas.durable_run import CuriosityTurnRequestV1
 from scripts.curiosity_investigation import (
     QUEUE_BACKLOG_BLOCK_REASON,
@@ -297,6 +299,21 @@ def test_previous_lived_reads_the_graph_newest_for_revises():
     assert prev.run_id == "e511d15b9534" and prev.content == "newer draft"
 
 
+@pytest.mark.parametrize("graph_up", [True, False])
+def test_previous_lived_says_never_written_only_when_the_graph_answered(graph_up):
+    def rows(_cypher):
+        if not graph_up:
+            raise WorldviewUnavailable("down")
+        return []
+
+    async def _mirror(_qid):
+        return None  # it skips answers without evidence, so this is not proof
+
+    stub = SimpleNamespace(_reader=_Reader(rows=rows), _read_previous_lived_mirror=_mirror)
+    prev = asyncio.run(CuriosityInvestigation._read_previous_lived(stub, "lived.her_team_unnamed", run_id=RUN))
+    assert (prev is None) if graph_up else prev.unreadable
+
+
 def test_kickoff_offers_open_lived_questions_with_prefilled_revises():
     q = OpenLivedQuestion(
         question_id="lived.her_team_unnamed", text="Who is on her team?",
@@ -370,7 +387,7 @@ def test_invalid_graph_run_id_is_not_spliced_into_revises():
     assert "bad'id\"" not in text.split("to revise it:")[1]
 
 
-def test_redelivered_completion_does_not_republish_mirrored_answers():
+def test_redelivered_completion_does_not_republish_mirrored_answers(monkeypatch):
     published: list = []
     answer = LivedAnswer(RUN, "lived.a", "lived", "x", ["journal:1"], "", 1)
 
@@ -383,12 +400,19 @@ def test_redelivered_completion_does_not_republish_mirrored_answers():
 
     stub = SimpleNamespace(
         _reader=_Reader(rows=[]), _self_concept_entry_exists=exists, _mirror_lived_answer=mirror,
+        _pool_provider=lambda: None,
     )
-    import scripts.curiosity_investigation as ci
-    orig = ci.read_lived_answers_for_run
-    ci.read_lived_answers_for_run = lambda reader, run_id: [answer]
-    try:
-        n = asyncio.run(CuriosityInvestigation._mirror_investigation_lived_answers(stub, RUN, "c"))
-    finally:
-        ci.read_lived_answers_for_run = orig
+    checked: list = []
+
+    async def store(pool, reader, *, run_id, question_id, written_at_ms):
+        checked.append((run_id, question_id, written_at_ms))
+
+    # The method's own globals: in the full suite another test re-imports the module, and a patch on
+    # `scripts.curiosity_investigation` would then land on a copy this method does not use.
+    method = CuriosityInvestigation._mirror_investigation_lived_answers
+    monkeypatch.setitem(method.__globals__, "read_lived_answers_for_run", lambda reader, run_id: [answer])
+    monkeypatch.setitem(method.__globals__, "store_answer_checks", store)
+    n = asyncio.run(method(stub, RUN, "c"))
     assert n == 0 and published == []
+    # A stop between the two writes can leave the answer's checks unstored; the redelivery stores them.
+    assert checked == [(RUN, "lived.a", 1)]

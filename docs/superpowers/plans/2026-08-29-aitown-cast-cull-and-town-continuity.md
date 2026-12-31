@@ -17,7 +17,7 @@
 - Live NPCs only: Mara Vale, Nico Sable, Sofia Bell, Cam Lin. Dead (archived, not deleted): Juno Park, Tessa Quinn, Vale Moreno, Dr. Elian Cross.
 - Room key is `platform=aitown`, `room_id=aitown-town`. Pair thread is `thread_id="{slug_a}--{slug_b}"` with slugs sorted ascending.
 - Participant slugs are the explicit map in `orion/town_cast.py`, never `name.lower().replace(" ", "-")`.
-- Slug values: `mara-vale`, `nico-sable`, `sofia-bell`, `cam-lin`, `juniper-feld`, `orion`.
+- Slug values: `mara-vale`, `nico-sable`, `sofia-bell`, `cam-lin`, `juniper-[last name]`, `orion`.
 - `compose_identity` emits role, conversation_style, `Today: {daily_loop[0]}`, public_description, one-sentence private_pressure, one-sentence orion_dynamic. It does not emit deeper_bio or signature_line.
 - Live identity strings must not contain `lighting`, `glow`, `shadows`, or `echoes`.
 - Nico’s lighting signature is gone from the live card.
@@ -63,7 +63,7 @@ def test_slug_map_is_explicit_six_rows():
         "Nico Sable": "nico-sable",
         "Sofia Bell": "sofia-bell",
         "Cam Lin": "cam-lin",
-        "Juniper Feld": "juniper-feld",
+        "Juniper [last name]": "juniper-[last name]",
         "Orion": "orion",
     }
     assert ORION_DISPLAY_NAME == "Orion"
@@ -162,7 +162,7 @@ TOWN_PARTICIPANT_SLUGS: dict[str, str] = {
     "Nico Sable": "nico-sable",
     "Sofia Bell": "sofia-bell",
     "Cam Lin": "cam-lin",
-    "Juniper Feld": "juniper-feld",
+    "Juniper [last name]": "juniper-[last name]",
     "Orion": "orion",
 }
 
@@ -421,7 +421,7 @@ const TOWN_PARTICIPANT_SLUGS: Record<string, string> = {
   'Nico Sable': 'nico-sable',
   'Sofia Bell': 'sofia-bell',
   'Cam Lin': 'cam-lin',
-  'Juniper Feld': 'juniper-feld',
+  'Juniper [last name]': 'juniper-[last name]',
   'Orion': 'orion',
 };
 

@@ -1,0 +1,40 @@
+name: self_now_turn
+label: Who am I now, one turn
+description: >
+  One turn of the "Who am I now?" sitting: Orion answers, or chooses, marks or rereads their own answer.
+  Orion's Hub sends the whole turn as the user message (options.caller_messages_verbatim), so nothing is added to it: no
+  identity block, no recall, no earlier answer. A verb step has no tools, so none can be used while writing.
+
+category: Generative
+priority: normal
+
+requires_gpu: true
+requires_memory: false
+recall_enabled: false
+
+timeout_ms: 600000
+max_recursion_depth: 0
+
+services:
+  - LLMGatewayService
+
+prompt_template: self_now_turn.j2
+
+plan:
+  - name: llm_self_now_turn
+    description: One completion. The message comes from orion/curiosity/self_now.py.
+    order: 0
+    prompt_template: self_now_turn.j2
+    services:
+      - LLMGatewayService
+    requires_gpu: true
+    requires_memory: false
+
+safety_rules: []
+
+# Runs inside the self-inquiry run, on that run's GPU seat.
+physiology:
+  tier: 2
+  family: durable.self_inquiry
+  lanes: [agent, agent-gpu2, agent-deep]
+  deferrable_window_s: 21600

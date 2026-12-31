@@ -113,6 +113,20 @@ ADDED_LATER: dict[str, str] = {
     "chore": "began 2026-12-22, after the parts were frozen; left out on 2026-12-23 for too little history",
     "letter_chore": "began 2026-12-23, after the parts were frozen; left out on 2026-12-23 for too little history",
     "camera_switch": "added 2026-12-24, after the parts were frozen; left out on 2026-12-24 for having no history yet",
+    "camera_answer": "added 2026-12-25, after the parts were frozen; left out on 2026-12-25 for having no history yet",
+    "choice_sitting": "added 2026-12-24, after the parts were frozen; left out because a reading, a curiosity run or a message already counts",
+    "expectation_result": "added 2026-12-25, after the parts were frozen; left out because it is computed from what other parts did",
+    "name_told": "added 2026-12-25, after the parts were frozen; left out for having no history yet",
+    "name_correction": "added 2026-12-25, after the parts were frozen; left out for having no history yet",
+    "who_told": "added 2026-12-29, after the parts were frozen; left out for having no history yet",
+    "autopilot_turn": "added 2026-12-30, after the parts were frozen; left out because the chat turn it stands beside already counts",
+    "embodied_roam": "added 2026-12-25, after the parts were frozen; left out on 2026-12-25 for having no history yet",
+    "pursuit_moment": "added 2026-12-26, after the parts were frozen; left out on 2026-12-26 for having no history yet",
+    "way_moment": "added 2026-12-29, after the parts were frozen; left out on 2026-12-29 for having no history yet",
+    "wonder_sitting": "added 2026-12-27, after the parts were frozen; left out on 2026-12-27 for having no history yet",
+    "look_back_day": "added 2026-12-29, after the parts were frozen; left out on 2026-12-29 for having no history yet",
+    "feeling_noticed": "added 2026-12-30, after the parts were frozen; left out on 2026-12-30 for having no history yet",
+    "understanding_version": "added 2026-12-24, after the parts were frozen; left out because the events a version is made of already count",
 }
 
 

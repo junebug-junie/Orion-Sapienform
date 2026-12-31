@@ -24,6 +24,7 @@ from app.settings import settings
 from app.worker import publish_closed_episodes
 from orion.situational.conversation_clock import classify_conversation_phase
 from orion.schemas.memory_consolidation import MemoryTurnPersistedV1
+from orion.schemas.said import SPEAKER_ORION, speaker_is_juniper, speaker_is_juniper_sql
 
 logger = logging.getLogger(__name__)
 
@@ -41,12 +42,12 @@ _seen_missing: set[str] = set()
 # last_turn_at only keeps the NOT EXISTS off old episodes; a day of slack is more than enough.
 # created_at is naive UTC. prior_prompt_at is the live phase clock: Juniper's last message before
 # this one in the session (session_turn_state.last_user_turn_at).
-MISSED_TURNS_SQL = """
-SELECT c.correlation_id, c.prompt, c.response, c.spark_meta, c.client_meta, c.turn_origin,
+MISSED_TURNS_SQL = f"""
+SELECT c.correlation_id, c.prompt, c.response, c.spark_meta, c.client_meta, c.turn_origin, c.speaker,
        c.session_id, c.created_at,
        (SELECT max(p.created_at) FROM chat_history_log p
         WHERE p.session_id = c.session_id AND p.created_at < c.created_at
-          AND coalesce(trim(p.prompt), '') <> '') AS prior_prompt_at
+          AND coalesce(trim(p.prompt), '') <> '' AND {speaker_is_juniper_sql("p")}) AS prior_prompt_at
 FROM chat_history_log c
 WHERE coalesce(trim(c.response), '') <> ''
   AND c.correlation_id IS NOT NULL
@@ -71,7 +72,9 @@ def _decoded(raw: Any) -> Any:
     return raw
 
 
-def memory_turn_initiator(prompt: str, client_meta: Any, turn_origin: str | None) -> str | None:
+def memory_turn_initiator(
+    prompt: str, client_meta: Any, turn_origin: str | None, speaker: str | None = None
+) -> str | None:
     """orion-sql-writer's ``_memory_turn_initiator``: which saved turns are memory, and who opened
     them. tests/test_missed_turns.py runs both on the same cases so they cannot drift."""
     meta = _decoded(client_meta)
@@ -79,8 +82,11 @@ def memory_turn_initiator(prompt: str, client_meta: Any, turn_origin: str | None
         return None
     if str(turn_origin or "").strip() == "car_clock":
         return "orion"
-    if prompt:
+    if prompt and speaker_is_juniper(speaker):
         return "juniper"
+    if prompt:
+        return "orion" if speaker == SPEAKER_ORION else "someone_else"
+    # The raw value, not the parsed one: a JSON-string client_meta is never outreach.
     if isinstance(client_meta, dict) and client_meta.get("unsolicited") is True:
         return "orion"
     return None
@@ -100,7 +106,7 @@ def turn_from_row(row: Any) -> tuple[MemoryTurnPersistedV1, dict[str, Any]] | No
     """(turn, its saved scores), or None when the live path would not have sent this row."""
     prompt = str(row["prompt"] or "").strip()
     client_meta = _decoded(row["client_meta"])
-    initiated_by = memory_turn_initiator(prompt, client_meta, row["turn_origin"])
+    initiated_by = memory_turn_initiator(prompt, client_meta, row["turn_origin"], row["speaker"])
     platform = _source_platform(client_meta)
     response = str(row["response"] or "").strip()
     if not response or initiated_by is None or (platform and platform in settings.discard_platforms):

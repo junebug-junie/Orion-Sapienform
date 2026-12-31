@@ -18,7 +18,9 @@ from typing import Dict, List, Literal, Optional
 
 from pydantic import BaseModel, ConfigDict, Field
 
-AskStatus = Literal["open", "answered", "dismissed", "expired"]
+# "withdrawn": never shown to her. "taken_back": she answered one of Orion's own question cards and then pressed "Forget this";
+# the row keeps its id and dates and no words (services/orion-hub/scripts/juniper_guess.py).
+AskStatus = Literal["open", "answered", "dismissed", "expired", "withdrawn", "taken_back"]
 
 
 class OrionAskV1(BaseModel):
@@ -60,6 +62,12 @@ class OrionAskV1(BaseModel):
     # source_kind="eval_label_review", source_ref="<producer>:<batch_id>" (2026-12-06,
     # voice_mirror:<sample_sha256>): Juniper spot-checks blind habit labels in Hub; answered
     # only through POST /api/asks/{id}/eval-label-review (not /answer or /dismiss).
+    # source_kind="curiosity_question", source_ref="curiosity_run:<run_id>" (2026-12-25, Hub
+    # scripts/curiosity_ask_juniper.py): what a curiosity run wants to know from Juniper. Free text up to 2,000
+    # characters, kept as typed; Hub shows it to a later run once and sets applied_at. status "withdrawn" =
+    # never shown to her, with the reason in answer_detail.not_asked. source_kind="wonder_question",
+    # source_ref="wonder_sitting:<sitting_id>": the same from a sitting. An answer to either becomes one episode_memory row
+    # (orion/memory/episode/card_answer.py).
     source_kind: str
     source_ref: str
 

@@ -52,6 +52,9 @@ BINDING_PRODUCERS = frozenset({
     # An explorer's tied next step (explore.step, issue #5619), services/orion-durable-runs/app/exploration_pick.py. A call runs on
     # ``funded`` only; every other answer keeps code's step (a look does not wait, and a lane full by the hourly line takes none).
     "orion-durable-runs.exploration_pick.binding",
+    # One model call of an investigation or a review Prime asked for (explore.investigation, issue #5159 step 7b),
+    # services/orion-durable-runs/app/commission_calls.py. A call runs on ``funded`` only; on every other answer the run waits and bids again.
+    "orion-durable-runs.exploration_commission.binding",
 })
 # The market could not decide: these are "no answer", not deferrals.
 NO_ANSWER_REASONS = frozenset({"physiology_unavailable", "unknown_family", "family_never_bids"})

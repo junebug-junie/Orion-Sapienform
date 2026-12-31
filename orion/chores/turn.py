@@ -157,11 +157,12 @@ def dropped_without_take_on(state: Any, intentions: Any, answer: Any) -> Iterato
     open_ids = {getattr(op, "concern_id", None) for group in ("open", "done")
                 for op in (getattr(intentions, group, None) or [])}
     move = getattr(answer, "move", None)
-    taking = getattr(move, "concern_id", None) if getattr(move, "kind", None) == "take_on" else None
+    taking = {getattr(m, "concern_id", None) for m in (move, *(getattr(answer, "take_on", None) or ()))
+              if getattr(m, "kind", None) == "take_on"}
     for concern in getattr(state, "concerns", None) or []:
         if getattr(concern, "concern_id", None) not in drop_ids:
             continue
-        if getattr(concern, "concern_id", None) in open_ids or getattr(concern, "concern_id", None) == taking:
+        if getattr(concern, "concern_id", None) in open_ids or getattr(concern, "concern_id", None) in taking:
             continue
         yield concern
 

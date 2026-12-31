@@ -91,13 +91,16 @@ def enforce_thought_stance_quality(
             sl.response_hazards = _unique([EMERGENCE_HAZARD] + list(sl.response_hazards), limit=8)
             changed = True
 
+    # A chosen refuse stays a refuse: these two gates only stop a turn that would go ahead.
     if not enriched.imperative.strip():
-        enriched.disposition = "defer"
+        if enriched.disposition != "refuse":
+            enriched.disposition = "defer"
         enriched.disposition_reasons = list(enriched.disposition_reasons) + ["empty_imperative"]
         changed = True
 
     if not enriched.evidence_refs:
-        enriched.disposition = "defer"
+        if enriched.disposition != "refuse":
+            enriched.disposition = "defer"
         enriched.disposition_reasons = list(enriched.disposition_reasons) + ["missing_evidence_refs"]
         changed = True
 

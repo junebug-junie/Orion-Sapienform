@@ -11,7 +11,9 @@ the pool). "Before" = every arrival is one pool attempt (what gpu_pool_events sh
 
 ``--from-db`` reads the live gpu_pool_events table (read-only) through
 ``docker exec orion-athena-sql-db psql``: every 'admitted' row of a holder that was shed is one
-arrival in the old world.
+arrival in the old world. A shed is counted per holder and priority: Orion's sight comes in under
+cortex-exec's name since PR #5966, and is told apart by its own priority, perception. Heat never
+sheds that priority, so with ``--from-db`` it appears only if the pool shed it for another reason.
 """
 from __future__ import annotations
 
@@ -26,7 +28,7 @@ from orion.gpu_pool.shed_backoff import ShedBackoff
 HOT = "shed:cabinet_hot"
 # Callers that run their own caller-side ShedBackoff in front of the gateway (this patch).
 CALLER_GATED = frozenset({"vision-council", "orion-topic-foundry"})
-PRIORITY = {"vision-council": "background"}   # everything else seen shedding was system priority
+PRIORITY = {"vision-council": "perception"}   # everything else seen shedding was system priority
 
 
 @dataclass(frozen=True)
@@ -111,9 +113,14 @@ def synthetic(hours: float) -> list[Arrival]:
     return out
 
 
+def caller_of(holder: str, priority: str) -> str:
+    """Who asked. A call that went through cortex carries cortex-exec's name at the pool."""
+    return "vision-council" if priority == PRIORITY["vision-council"] else holder
+
+
 def from_db(hours: int) -> list[Arrival]:
-    sql = ("select extract(epoch from created_at), split_part(holder,':',1) from gpu_pool_events "
-           "where event='admitted' and holder in (select distinct holder from gpu_pool_events "
+    sql = ("select extract(epoch from created_at), split_part(holder,':',1), priority from gpu_pool_events "
+           "where event='admitted' and (holder, priority) in (select distinct holder, priority from gpu_pool_events "
            f"where event='unavailable' and reason like 'shed:%' and created_at > now()-interval '{int(hours)} hours') "
            f"and created_at > now()-interval '{int(hours)} hours' order by 1")
     rows = subprocess.run(["docker", "exec", "orion-athena-sql-db", "psql", "-U", "postgres", "-d", "conjourney",
@@ -122,7 +129,7 @@ def from_db(hours: int) -> list[Arrival]:
     if not pts:
         return []
     t0 = float(pts[0][0])
-    return [Arrival(float(ts) - t0, holder) for ts, holder in pts]
+    return [Arrival(float(ts) - t0, caller_of(holder, priority)) for ts, holder, priority in pts]
 
 
 def main() -> None:

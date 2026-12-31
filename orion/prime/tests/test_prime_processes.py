@@ -77,6 +77,14 @@ def test_looks_are_told_by_what_they_do():
     assert next_.count("memory explorer") == 1
 
 
+def test_a_look_that_an_answer_opened_says_so_and_goes_first():
+    """Orion asked (PR #5853) for a place to read what their steering did. The look a direction opened is marked on its own line."""
+    got, _ = text(looks=[row("w1", "done"), row("w2", "done", by_direction=True, start_ref="want:charger")])
+    lines = [ln for ln in got.splitlines() if "explorer: from" in ln]
+    assert "opened because an answer said to look somewhere first" in lines[0] and "opened because" not in lines[1]
+    assert "opened because" not in text(looks=[row("w1", "done", by_direction=False)])[0]
+
+
 def test_a_look_prime_asked_for_carries_its_request_id_in_every_state():
     a, _ = ag.commission(admit(finding("a")), look(), T0)
     got, shown = text(agenda=a, looks=[])

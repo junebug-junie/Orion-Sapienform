@@ -9,8 +9,9 @@ and, later, Prime's end-of-day turn both call it. Deterministic; no model call.
 
 What changed from ``budget.build_llm_view`` (the pile the letter was written from until now), and why:
 
-* **The day itself opens the record** (2026-12-17, ``whole_self.py``): Prime's day in Orion's own words, the day's
-  reminiscence and self-description, then what was built, each pull request with Orion's review of it.
+* **The day itself opens the record** (2026-12-17, ``whole_self.py``): Prime's day in Orion's own words, what Orion went after on
+  purpose (``pursuit_day.py``), the day's
+  reminiscence and self-description, then the reviews Orion did (how many, and every pull request) and what else was built.
 * **Juniper's conversations get a protected share.** Every turn where Juniper wrote is shown in
   full and is never clipped: it is laid out before any other section takes budget. Orion's
   unsolicited messages to her are listed after, each trimmed (``OUTREACH_CHARS``): she had not
@@ -61,7 +62,9 @@ from orion.orion_day.budget import (
     reading_change_lines,
 )
 from orion.orion_day.gather import DEFAULT_GITHUB_REPO, gather_orion_day
-from orion.orion_day.whole_self import built_section, prime_section, was_and_is_section
+from orion.orion_day.pursuit_day import pursuits_section
+from orion.orion_day.ways_day import ways_section
+from orion.orion_day.whole_self import built_section, prime_section, reviews_section, was_and_is_section
 from orion.schemas.orion_day import (
     OrionDayCondensationV1,
     OrionDayLlmViewV1,
@@ -87,7 +90,7 @@ TAIL_ITEM_CHARS = 280
 VISUAL_TAIL_ITEMS = 6
 
 # Source names in source_chars / source_shares, in digest order. "frame" = header, headings, joins.
-SOURCES = ("frame", "prime_day", "was_and_is", "built", "chronology", "temporal_core", "juniper", "corrections", "dream_day", "roundup", "curiosity", "self_sense", "reveries",
+SOURCES = ("frame", "prime_day", "pursuits", "ways", "was_and_is", "reviews", "built", "chronology", "temporal_core", "juniper", "corrections", "dream_day", "roundup", "curiosity", "self_sense", "reveries",
            "walkway", "world_pulse", "dreams", "visual_reveries", "readings")
 
 
@@ -128,8 +131,10 @@ def _local(at: datetime | None, tz: ZoneInfo) -> str:
 
 
 def _juniper_section(material: OrionDayMaterialV1, tz: ZoneInfo) -> str:
-    talks = [t for t in material.juniper_chat if t.prompt]
-    outreach = [t for t in material.juniper_chat if not t.prompt and t.response]
+    hers = [t for t in material.juniper_chat if t.asker == "Juniper"]
+    car = [t for t in material.juniper_chat if t.asker != "Juniper"]
+    talks = [t for t in hers if t.prompt]
+    outreach = [t for t in hers if not t.prompt and t.response]
     out: list[str] = []
     if talks or outreach or material.chat_compactor is not None:
         out.append(f"## Conversations with Juniper ({len(talks)} turns where she wrote; shown in full)")
@@ -139,7 +144,7 @@ def _juniper_section(material: OrionDayMaterialV1, tz: ZoneInfo) -> str:
             out.append(f"Juniper: {_no_refs(t.prompt)}")
             out.append(f"Me: {_no_refs(t.response) or '(no reply recorded)'}")
     elif outreach or material.chat_compactor is not None:
-        out.append("Juniper did not write to me this day.")
+        out.append("No message this day is known to be Juniper's." if car else "Juniper did not write to me this day.")
     if outreach:
         out.append(f"### Messages I sent Juniper unprompted ({len(outreach)}; she had not written first; "
                    f"each trimmed to {OUTREACH_CHARS} characters)")
@@ -149,6 +154,12 @@ def _juniper_section(material: OrionDayMaterialV1, tz: ZoneInfo) -> str:
         c = material.chat_compactor
         out.append(f"### [chat_compactor:{c.entry_id}] {c.title or 'Chat digest'}")
         out.append(_Body(c.body).render(None))
+    if car:
+        out.append(f"## Talk at the car ({len(car)} turns; who spoke is not known, so none of these words are known to be Juniper's)")
+        for t in car:
+            out.append(f"### [juniper_chat:{juniper_chat_ref(t.turn_id)}] {_local(t.at, tz)}")
+            out.append(f"{t.asker}: {_no_refs(t.prompt)}" if t.prompt else "(I spoke first)")
+            out.append(f"Me: {_no_refs(t.response) or '(no reply recorded)'}")
     return "\n\n".join(out)
 
 
@@ -387,7 +398,10 @@ def render_day_input(
         header += "\n\nSources that could not be read (their sections are missing, not empty): " + "; ".join(gaps)
     parts.append(("frame", header))
     for source, text in (("prime_day", prime_section(material.prime_day, tz)),
+                         ("pursuits", pursuits_section(material.pursuits)),
+                         ("ways", ways_section(material.ways)),
                          ("was_and_is", was_and_is_section(material.reminiscence, material.self_description)),
+                         ("reviews", reviews_section(material.built, material)),
                          ("built", built_section(material.built, material))):
         if text:
             parts.append((source, text))

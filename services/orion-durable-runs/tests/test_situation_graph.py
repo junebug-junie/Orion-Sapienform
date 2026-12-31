@@ -1,6 +1,6 @@
 """situation.update (spec 2026-10-07-situation-graph-design.md, step 2, shadow).
 
-Rows here are synthetic; the trip mirrors the live 10-05 incident: "in Chicago until Wednesday"
+Rows here are synthetic; the trip has the shape of the live 10-05 incident: "in [trip city] until [a weekday]"
 was a `happened` memory with a place referent in the location role and, before the v5 writer
 fix, no end date.
 """
@@ -45,8 +45,8 @@ TTL = timedelta(hours=48)
 def trip(**kw):
     row = {"memory_id": "m-trip", "purpose": "happened", "occurred_at": T0, "created_at": T0 + timedelta(hours=1),
            "expires_at": None, "voice": "juniper_said", "confirmation_state": "auto",
-           "statement": "Juniper is in Chicago for a team meeting and will be there until Wednesday.",
-           "referents": [{"key": "person:juniper", "role": "subject"}, {"key": "place:chicago", "role": "location"}]}
+           "statement": "Juniper is in Tulsa for a quilt fair and will be there until Friday.",
+           "referents": [{"key": "person:juniper", "role": "subject"}, {"key": "place:tulsa", "role": "location"}]}
     row.update(kw)
     return row
 
@@ -54,8 +54,8 @@ def trip(**kw):
 def follow_up(**kw):
     row = {"memory_id": "m-fu", "purpose": "follow_up", "occurred_at": T0, "created_at": T0,
            "expires_at": T0 + timedelta(days=5), "voice": "orion_thought", "confirmation_state": "auto",
-           "statement": "I want to ask Juniper how the Chicago training simulation went.",
-           "referents": [{"key": "event:training-simulation-2026-10", "role": "about"}]}
+           "statement": "I want to ask Juniper how the Tulsa quilt fair went.",
+           "referents": [{"key": "event:quilt-fair-2026-10", "role": "about"}]}
     row.update(kw)
     return row
 
@@ -64,7 +64,7 @@ def follow_up(**kw):
 
 
 def test_trip_without_end_date_is_only_recent_never_whereabouts():
-    """Live check 2026-10-07: "sang karaoke at the Thistle bar during the Austin trip" (told on
+    """Live check 2026-10-07: "[something she did] at the [place] during the [trip city] trip" (private detail redacted; told on
     10-05, happened a week earlier) became whereabouts under a newest-place rule. Without
     Juniper's own end date a place memory is recent, not where she is."""
     f = facts_from_rows([trip()], T0 + timedelta(hours=44), TTL)
@@ -82,7 +82,7 @@ def test_trip_with_juniper_end_date_holds_until_it_and_no_longer():
 
 
 def test_follow_up_is_waiting_on_and_long_term_facts_are_not_situation():
-    about = trip(memory_id="m-home", purpose="about_juniper", statement="Juniper told me we live in Millbrook, Utah.",
+    about = trip(memory_id="m-home", purpose="about_juniper", statement="Juniper told me our house is in Millbrook, Ohio.",
                  referents=[{"key": "place:millbrook", "role": "location"}])
     f = facts_from_rows([follow_up(), about], T0 + timedelta(hours=2), TTL)
     assert [x["memory_id"] for x in f["waiting_on"]] == ["m-fu"]
@@ -92,7 +92,7 @@ def test_follow_up_is_waiting_on_and_long_term_facts_are_not_situation():
 def test_newest_place_wins_whereabouts_and_older_place_stays_doing():
     end = T0 + timedelta(days=3)
     hotel = trip(memory_id="m-hotel", occurred_at=T0 + timedelta(hours=1), expires_at=end,
-                 statement="Juniper is staying at the Larkspur, a hotel on the lake in Chicago.",
+                 statement="Juniper is staying at the Larkspur, an inn by the old mill in Tulsa.",
                  referents=[{"key": "place:the-larkspur", "role": "location"}])
     f = facts_from_rows([trip(expires_at=end), hotel], T0 + timedelta(hours=3), TTL)
     assert f["whereabouts"]["memory_id"] == "m-hotel"
@@ -122,28 +122,28 @@ def test_fact_pushed_out_of_a_full_slot_is_not_lapsed():
 def test_cues_come_from_facts_and_names_in_the_turn_never_participants():
     facts = facts_from_rows([trip()], T0 + timedelta(hours=1), TTL)
     cues = cues_for(facts, "just chilling, thinking about Hecate", ["project:hecate", "person:juniper", "place:millbrook"])
-    assert cues == ["place:chicago", "project:hecate"]
+    assert cues == ["place:tulsa", "project:hecate"]
 
 
 def test_rank_primed_orders_by_decayed_strength_and_names_the_cue():
     now = T0
     rows = [
-        {"memory_id": "old", "statement": "Juniper and Bram sang karaoke in Austin.", "strength": 0.8,
-         "half_life_days": 14.0, "last_reinforced_at": now - timedelta(days=28), "referent_keys": ["place:chicago"]},
-        {"memory_id": "new", "statement": "Juniper sent me photos of the Chicago skyline.", "strength": 0.8,
-         "half_life_days": 14.0, "last_reinforced_at": now - timedelta(days=1), "referent_keys": ["place:chicago"]},
+        {"memory_id": "old", "statement": "Juniper and Bram baked pies in Dayton.", "strength": 0.8,
+         "half_life_days": 14.0, "last_reinforced_at": now - timedelta(days=28), "referent_keys": ["place:tulsa"]},
+        {"memory_id": "new", "statement": "Juniper sent me photos of the Tulsa quilt tents.", "strength": 0.8,
+         "half_life_days": 14.0, "last_reinforced_at": now - timedelta(days=1), "referent_keys": ["place:tulsa"]},
         {"memory_id": "off", "statement": "Unrelated memory with no shared referent.", "strength": 1.0,
          "half_life_days": None, "last_reinforced_at": now, "referent_keys": ["place:millbrook"]},
     ]
-    out = rank_primed(rows, ["place:chicago"], now)
+    out = rank_primed(rows, ["place:tulsa"], now)
     assert [p["memory_id"] for p in out] == ["new", "old"]
-    assert out[0]["why"] == "place:chicago" and out[0]["score"] > out[1]["score"]
+    assert out[0]["why"] == "place:tulsa" and out[0]["score"] > out[1]["score"]
 
 
 # --- the graph on a real checkpointer -----------------------------------------------------------
 
 
-END = T0 + timedelta(days=3, hours=20)   # "till Wednesday", grounded by her own words (writer v5)
+END = T0 + timedelta(days=3, hours=20)   # "till Friday", grounded by her own words (writer v5)
 
 
 def stated_trip(**kw):
@@ -156,14 +156,14 @@ class World:
         self.now = T0 + timedelta(hours=2)
         self.projected: list[SituationStateV1] = []
         self.prime_calls: list[list] = []
-        self.prime_rows = [{"memory_id": "m-skyline", "statement": "Juniper sent me photos of the Chicago skyline.",
+        self.prime_rows = [{"memory_id": "m-tents", "statement": "Juniper sent me photos of the Tulsa quilt tents.",
                             "strength": 0.8, "half_life_days": 14.0, "last_reinforced_at": T0,
-                            "referent_keys": ["place:chicago"]}]
+                            "referent_keys": ["place:tulsa"]}]
         self.prime_delay = 0.0
         self.states = []
 
     async def load_facts(self, now):
-        return {"rows": list(self.rows), "known_keys": ["place:chicago", "project:hecate", "person:juniper"]}
+        return {"rows": list(self.rows), "known_keys": ["place:tulsa", "project:hecate", "person:juniper"]}
 
     async def prime(self, cues, exclude, limit):
         self.prime_calls.append(list(cues))
@@ -199,8 +199,8 @@ def test_first_step_projects_revision_one_with_whereabouts_and_primed_memory():
         (model,) = w.projected
         assert model.revision == 1 and model.thread_id == thread_for(w.now)
         assert model.juniper.whereabouts.memory_id == "m-trip"
-        assert model.recall.cues == ["place:chicago"]
-        assert [p.memory_id for p in model.recall.primed] == ["m-skyline"]
+        assert model.recall.cues == ["place:tulsa"]
+        assert [p.memory_id for p in model.recall.primed] == ["m-tents"]
         assert model.recall.primed_revision == 1
         assert out["workflow"] == SITUATION_WORKFLOW
         (row,) = w.states
@@ -243,9 +243,9 @@ def test_turn_naming_a_new_referent_reprimes_and_bumps_revision():
                              "referent_keys": ["project:hecate"]})
         await d.step(ev("chat_turn", 2, "flashing Hecate again tonight"))
         model = w.projected[-1]
-        assert model.revision == 2 and model.recall.cues == ["place:chicago", "project:hecate"]
+        assert model.revision == 2 and model.recall.cues == ["place:tulsa", "project:hecate"]
         assert "m-hecate" in [p.memory_id for p in model.recall.primed]
-        assert w.prime_calls[-1] == ["place:chicago", "project:hecate"]
+        assert w.prime_calls[-1] == ["place:tulsa", "project:hecate"]
 
     asyncio.run(run())
 
@@ -276,7 +276,7 @@ def test_slow_priming_keeps_last_set_and_still_projects_the_facts():
         model = w.projected[-1]
         assert out["prime_error"] == "TimeoutError"
         assert w.states[-1].detail["prime_error"] == "TimeoutError"
-        assert [p.memory_id for p in model.recall.primed] == ["m-skyline"]   # kept
+        assert [p.memory_id for p in model.recall.primed] == ["m-tents"]   # kept
         assert model.recall.primed_revision == 1 < model.revision            # visibly behind
         assert [f.memory_id for f in model.juniper.waiting_on] == ["m-fu"]   # facts still moved
 
@@ -312,8 +312,8 @@ def test_only_finished_episode_distills_are_situation_events():
 
 
 def test_chat_turn_event_carries_the_prompt():
-    e = event_from_chat_turn({"correlation_id": "c-9", "source": "hub_ws", "prompt": "in Chicago till Wed", "response": "ok"})
-    assert e == {"event_id": "chat:c-9", "kind": "chat_turn", "correlation_id": "c-9", "text": "in Chicago till Wed"}
+    e = event_from_chat_turn({"correlation_id": "c-9", "source": "hub_ws", "prompt": "in Tulsa till Wed", "response": "ok"})
+    assert e == {"event_id": "chat:c-9", "kind": "chat_turn", "correlation_id": "c-9", "text": "in Tulsa till Wed"}
     assert event_from_chat_turn({"nope": 1}) is None
 
 
@@ -352,14 +352,14 @@ def test_failed_priming_is_retried_on_the_next_step():
         await d.step(ev("boot", 1))
         w.prime_delay = 1.0
         await d.step(ev("chat_turn", 2, "about Hecate"))
-        assert w.projected[-1].recall.primed_cues == ["place:chicago"]       # built from the old cues
+        assert w.projected[-1].recall.primed_cues == ["place:tulsa"]       # built from the old cues
         w.prime_delay = 0.0
         w.prime_rows.append({"memory_id": "m-hecate", "statement": "Juniper named the new GPU server Hecate.",
                              "strength": 0.9, "half_life_days": 14.0, "last_reinforced_at": T0,
                              "referent_keys": ["project:hecate"]})
         await d.step(ev("chat_turn", 3, "about Hecate"))
         model = w.projected[-1]
-        assert model.recall.primed_cues == ["place:chicago", "project:hecate"]
+        assert model.recall.primed_cues == ["place:tulsa", "project:hecate"]
         assert "m-hecate" in [p.memory_id for p in model.recall.primed]
         assert model.recall.primed_revision == model.revision
 

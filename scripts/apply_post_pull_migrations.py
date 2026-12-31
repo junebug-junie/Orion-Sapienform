@@ -533,7 +533,8 @@ def checkout_problem(repo: Path, env=os.environ) -> str:
     status = _git(repo, "status", "--porcelain")
     if status is None:
         return "git status failed"
-    if status:
+    # A new, untracked file under docs/superpowers/ does not count: the same rule as safe_docker_build.sh.
+    if any(not line.startswith(("?? docs/superpowers/", '?? "docs/superpowers/')) for line in status.splitlines()):
         return "the checkout has uncommitted changes"
     head, origin = _git(repo, "rev-parse", "HEAD"), _git(repo, "rev-parse", "--verify", "origin/main")
     if not origin:

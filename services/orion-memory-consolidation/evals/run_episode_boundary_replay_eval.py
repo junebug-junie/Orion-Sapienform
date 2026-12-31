@@ -8,7 +8,7 @@
 
 Spec: docs/superpowers/specs/2026-09-30-memory-episode-redesign-design.md,
 Stage 1 acceptance check 1 (episodes per day, turns per episode, close_lag
-p50/p95, the Austin day as one episode).
+p50/p95, the worked example as one episode).
 
 Inputs per turn and where they come from (all read-only):
   * time               -- chat_history_log.created_at (UTC)
@@ -25,7 +25,7 @@ Inputs per turn and where they come from (all read-only):
         only to be below 0.85 (it did not close an "unknown phase" window), so
         it is below Rule 3's 0.92 too -- Rule 3 decisions are still exact.
       - ``chat_log``: the score persisted in chat_history_log, i.e. the second,
-        self-comparing pass. This is the score the spec's Austin replay used.
+        self-comparing pass. This is the score the spec's replay used.
   * command turn       -- the response starts with the workflow runtime header.
 
 Rules replayed:
@@ -74,9 +74,9 @@ FALLBACK_GAP_SEC = 5400
 REORIENT = {"long_gap", "next_day", "stale_thread"}
 ACTIVE = {"same_breath", "short_pause"}
 
-# The Austin morning (spec worked example 1), UTC.
-AUSTIN_START = datetime(2026, 9, 28, 6, 0, tzinfo=timezone.utc)
-AUSTIN_END = datetime(2026, 9, 28, 10, 30, tzinfo=timezone.utc)
+# The morning of spec worked example 1, UTC.
+EXAMPLE_START = datetime(2026, 9, 28, 6, 0, tzinfo=timezone.utc)
+EXAMPLE_END = datetime(2026, 9, 28, 10, 30, tzinfo=timezone.utc)
 
 _CAPTURE_SQL = r"""
 WITH turns AS (
@@ -238,11 +238,11 @@ def _reason(t: dict[str, Any]) -> str:
     return t["phase"]
 
 
-def _austin(groups: list[dict[str, Any]]) -> list[dict[str, Any]]:
+def _worked_example(groups: list[dict[str, Any]]) -> list[dict[str, Any]]:
     out = []
     for g in groups:
         ts = [t["at_dt"] for t in g["turns"]]
-        if any(AUSTIN_START <= x <= AUSTIN_END for x in ts):
+        if any(EXAMPLE_START <= x <= EXAMPLE_END for x in ts):
             closer = g["closed_by"]
             out.append(
                 {
@@ -296,14 +296,14 @@ def replay(fixture: dict[str, Any]) -> dict[str, Any]:
         "legacy_with_phase_lost_high": summarize(lw_hi),
         "v2_first_pass": summarize(v2_fp),
         "v2_chat_log": summarize(v2_cl),
-        "austin": {
+        "worked_example": {
             "legacy_actual_windows": sum(
                 1
                 for w in legacy_actual
-                if any(AUSTIN_START <= _ts(t["at"]) <= AUSTIN_END for t in fixture["turns"] if t["correlation_id"] in set(w["turn_ids"]))
+                if any(EXAMPLE_START <= _ts(t["at"]) <= EXAMPLE_END for t in fixture["turns"] if t["correlation_id"] in set(w["turn_ids"]))
             ),
-            "v2_first_pass": _austin(v2_fp),
-            "v2_chat_log": _austin(v2_cl),
+            "v2_first_pass": _worked_example(v2_fp),
+            "v2_chat_log": _worked_example(v2_cl),
         },
     }
 
@@ -353,15 +353,15 @@ def to_markdown(r: dict[str, Any]) -> str:
         f"resumed_thread turns: {r['resumed_thread_turns']}; split by Rule 3 with real scores: "
         f"{r['resumed_thread_split_first_pass']}; with artifact scores: {r['resumed_thread_split_chat_log']}.",
         "",
-        "## The Austin morning (2026-09-28)",
+        "## The worked example (2026-09-28)",
         "",
-        f"Live windows that morning: {r['austin']['legacy_actual_windows']}.",
+        f"Live windows that morning: {r['worked_example']['legacy_actual_windows']}.",
         "",
     ]
     for key, label in [("v2_first_pass", "Rule 3, real judge scores"), ("v2_chat_log", "Rule 3, artifact scores")]:
         lines.append(f"**{label}:**")
         lines.append("")
-        for e in r["austin"][key]:
+        for e in r["worked_example"][key]:
             lines.append(
                 f"- {e['start_utc']}-{e['end_utc']} UTC ({e['start_mdt']}-{e['end_mdt']} MDT), {e['turns']} turns; "
                 f"closed by the {e['closed_by_utc']} turn ({e['closed_by_phase']}, judge {e['closed_by_first_pass']}, "

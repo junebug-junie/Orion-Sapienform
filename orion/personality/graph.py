@@ -84,6 +84,7 @@ DECLINE_LABEL = {
     "reading": "Turns down every link in a reading",
     "curiosity": "Passes on every question offered",
     "chat": "Brings up no open thread",
+    "wonder": "Passes on every wonder offered",
 }
 DECLINE_LABEL_DEFAULT = "Declines every option"
 # Words kept from an option's text in a label. Six reads as a phrase; seven read as a sentence cut

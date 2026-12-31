@@ -306,6 +306,20 @@
       return card;
     }
 
+    // An investigation of a thread, or a replicant's review of a finding. None is ever on the list while both are switched off.
+    function work(w) {
+      const card = make('article', 'space-y-1 rounded-lg border border-gray-700 bg-gray-900/60 px-3 py-2');
+      const why = w.reason || w.waits_for;
+      card.append(make('div', 'text-xs text-gray-200', w.question),
+        small(`${w.kind === 'review' ? "A replicant's review" : 'Investigation'}. Asked ${ago(w.asked_at, Date.now())}. Now: ${w.became}${why ? ` (${why})` : ''}.`));
+      if (w.says) card.append(small(`It says: ${w.says}`, 'text-gray-300'));
+      [['Rests on', w.rests_on], ['Speaks against it', w.against], ['Still open', w.still_open]].forEach(([what, rows]) => {
+        if (rows.length) card.append(small(`${what}: ${rows.join('; ')}`));
+      });
+      if (w.false_if) card.append(small(`It looked for what would make it false: ${w.false_if}`));
+      return card;
+    }
+
     function setPill(text, title) {
       pill.textContent = text;
       pill.hidden = !text;
@@ -336,6 +350,8 @@
       const looks = section('Looks Prime asked for', 'Prime can send an explorer to look at something.');
       if (!s.looks.length) looks.append(small('Prime has not asked for any.'));
       list(looks, s.looks, ROWS_SHOWN, look, 'looks');
+      const asked = s.work && s.work.length ? section('Investigations and reviews Prime asked for') : null;
+      if (asked) list(asked, s.work, ROWS_SHOWN, work, 'work');
       const over = section('Closed in the last 48 hours');
       if (!s.over.length) over.append(small('None.'));
       list(over, s.over, FINDINGS_SHOWN, (f) => {
@@ -349,7 +365,7 @@
       list(refused, s.refused, FINDINGS_SHOWN, (r) => small(`${r.by}, ${ago(r.at, Date.now())}: ${r.said}${r.about ? ` (the thread with ${r.about})` : ''}. Refused: ${r.why}.`, 'text-gray-300'), 'refused');
       const dropped = section('Dropped because the list was full');
       dropped.append(small(s.dropped.length ? `${s.dropped.map((d) => `${d.n} ${d.what}`).join(', ')}, since this list began.` : 'Nothing, since this list began.'));
-      body.append(threads, looks, over, refused, dropped);
+      body.append(threads, looks, ...(asked ? [asked] : []), over, refused, dropped);
       body.querySelectorAll('details').forEach((d) => { d.open = unfolded.has(d.dataset.more); });
       body.parentElement.scrollTop = scrolled;
     }

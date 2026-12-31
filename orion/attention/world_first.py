@@ -90,12 +90,14 @@ from orion.schemas.attention_candidate import (
     ROOM_JOINT_NODE_ID,
     STREET_RHYTHM_NODE_ID,
     WORLD_CHAT_SOURCE_ID,
+    REACTION_SOURCE_ID,
     WORLD_PLAY_SOURCE_ID,
     WORLD_READING_SOURCE_ID,
     AttentionCandidateV1,
     is_world_source_id,
 )
 from orion.schemas.attention_frame import PredictionErrorMagnitudeV1
+from orion.schemas.said import speaker_is_juniper_sql, words_are_junipers_sql
 from orion.substrate.calm_band import calm_percentiles
 from orion.substrate.prediction_error_freshness import PE_STALENESS_HORIZON_SEC
 from orion.substrate.prediction_error_magnitude import (
@@ -645,7 +647,8 @@ def rank_candidates(
 
 # World sources that step aside while Juniper is talking: Orion's own reading, and a game someone plays
 # on Orion (game company patch 4: "yields to Juniper", spec section 7). Juniper's chat never yields.
-YIELDS_TO_CHAT: tuple[str, ...] = (WORLD_READING_SOURCE_ID, WORLD_PLAY_SOURCE_ID)
+# So does what Orion's own organs made of an earlier winner (thought:reaction).
+YIELDS_TO_CHAT: tuple[str, ...] = (WORLD_READING_SOURCE_ID, WORLD_PLAY_SOURCE_ID, REACTION_SOURCE_ID)
 
 
 def yield_reading_to_chat(ranking: WorldFirstRanking) -> WorldFirstRanking:
@@ -1358,14 +1361,15 @@ def reading_candidate(
 _CHAT_TURN_WHERE = (
     "WHERE created_at >= :since AND source LIKE 'hub%' "
     "AND coalesce(prompt, '') <> '' "
+    f"AND {speaker_is_juniper_sql()} "
 )
 CHAT_TURN_TIMES_SQL = "SELECT created_at FROM chat_history_log " + _CHAT_TURN_WHERE + "ORDER BY created_at"
 # Juniper's newest turn, same definition as the count above (shared WHERE), for
-# the world:chat evidence. Bounded text: the excerpt is cut to 200 chars anyway.
+# the world:chat evidence, when the words are known to be hers. Bounded text: the excerpt is cut to 200 chars anyway.
 CHAT_LATEST_TURN_SQL = (
     "SELECT id, created_at, left(prompt, 2000) FROM chat_history_log "
     + _CHAT_TURN_WHERE
-    + "ORDER BY created_at DESC LIMIT 1"
+    + f"AND {words_are_junipers_sql()} ORDER BY created_at DESC LIMIT 1"
 )
 
 

@@ -108,6 +108,7 @@ GATEWAY_CALLERS: dict[str, str] = {
     ),
     "services/orion-hub/evals/run_reading_message_rewrite_eval.py": "--llm-url is orion-llm-gateway (:8210/v1) by route",
     "orion/thought/evals/stance_task_boundary.py": "posts to --gateway-url (orion-llm-gateway) by route",
+    "scripts/analysis/answer_first_test.py": "posts to orion-llm-gateway (:8210) by route, one call at a time while the card is free",
     "scripts/analysis/eval_personality_naming_grounding.py": "posts to orion-llm-gateway (:8210) by route",
     "scripts/core_page_dry_run.py": "posts to orion-llm-gateway (--gateway, :8210) by route",
     "scripts/memory_supersede_eval.py": "posts to orion-llm-gateway (--gateway, :8210) by route",
@@ -119,6 +120,8 @@ GATEWAY_CALLERS: dict[str, str] = {
     "services/orion-fcc/evals/compaction_replay.py": "posts to llm-gateway:8210/v1/messages by route",
     "services/orion-hub/evals/run_reading_link_targets_replay.py": "--llm-url is the gateway (:8210) by route",
     "services/orion-hub/evals/run_reading_resonance_eval.py": "--judge-url is orion-llm-gateway (:8210) by route",
+    "services/orion-lapilli-host/evals/claude_requests.py": "talks to Lapilli's server code with a scripted model; no model is called",
+    "services/orion-lapilli-host/evals/lane_requests.py": "builds request bodies in process; run_lane_replay.py sends them, leased",
     "services/orion-vllm-host/evals/check_deep_protocol.py": "calls the deep-budget handler in process; no HTTP",
 }
 

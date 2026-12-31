@@ -37,6 +37,17 @@ from pathlib import Path
 from typing import Callable
 
 GRANT_FILE = Path(__file__).resolve().parent / "sql/2026-11-30_grant_orion_readonly_sky_trail_hops.sql"
+# The same view as it stands since the daily look-back: the same columns, with an act's marks covered while Orion is asked about it. Where
+# its table is live, a repair runs this file too, or the repair itself would take the cover off in silence.
+COVER_FILE = Path(__file__).resolve().parent / "sql/2026-12-29_orion_scope_marks_covered_while_looking_back.sql"
+COVER_LIVE_SQL = "SELECT to_regclass('public.look_back_open') IS NOT NULL"
+# The file above sets a second view, temporal_self_event, and this one replaced it (the run of a concern is covered too). It needed Juniper's
+# own yes, so a repair runs it only where it was live before.
+COVER_RUN_FILE = Path(__file__).resolve().parent / "sql/2026-12-30_orion_scope_cover_the_run_of_a_concern.sql"
+# It is known by the sentence it puts in the place of the label, which no other SQL file has. A kind's name alone would also match a later view
+# that only mentions it.
+COVER_RUN_SAYS = "how code says this closed is covered while Orion looks back at it; it comes back after the answer is saved"
+COVER_RUN_LIVE_SQL = f"SELECT coalesce(strpos(pg_get_viewdef(to_regclass('orion_scope.temporal_self_event')), '{COVER_RUN_SAYS}') > 0, false)"
 VIEW_RE = re.compile(r"CREATE OR REPLACE VIEW orion_scope\.substrate_action_outcomes AS\s+SELECT (.+?)\s+"
                      r"FROM public\.substrate_action_outcomes;", re.S)
 LIVE_SQL = ("SELECT column_name FROM information_schema.columns "
@@ -52,7 +63,7 @@ def file_columns(sql: str) -> list[str]:
     m = VIEW_RE.search(body)
     if not m:
         raise SystemExit("view orion_scope.substrate_action_outcomes not found in the grant file")
-    return [c.strip() for c in m.group(1).split(",")]
+    return [c.split()[-1] for c in m.group(1).split(",")]  # "CASE ... END AS name" is name
 
 
 ROLE = "orion_readonly"
@@ -97,15 +108,21 @@ def unlisted(want: list[str], have: set[str]) -> list[str]:
 
 
 # Columns the view must never show live (the blind-arm rule; see the grant file's header).
+# What it must blank on the cooling act's rows only is not visible in names: the blind check reads the rows (row_mark).
 NEVER = ("arm",)
 
 
 def apply_grant_file() -> None:
-    """Re-apply the grant file. It is one BEGIN ... COMMIT, so a failure (say, its migration is not applied yet and
-    the view names a column the table lacks) changes nothing."""
-    with GRANT_FILE.open() as fh:
-        subprocess.run([*psql_cmd(stdin=True), "-q", "-v", "ON_ERROR_STOP=1"], stdin=fh,
-                       capture_output=True, text=True, check=True, timeout=120)
+    """Re-apply the grant file, then each covering file that was live before. Each is one BEGIN ... COMMIT, so a failure (say, its
+    migration is not applied yet and the view names a column the table lacks) changes nothing."""
+    def live(sql: str) -> bool:
+        return subprocess.run([*psql_cmd(), "-Atc", sql], capture_output=True, text=True, check=True, timeout=60).stdout.strip() == "t"
+
+    covers = [path for path, sql in ((COVER_FILE, COVER_LIVE_SQL), (COVER_RUN_FILE, COVER_RUN_LIVE_SQL)) if live(sql)]
+    for path in (GRANT_FILE, *covers):
+        with path.open() as fh:
+            subprocess.run([*psql_cmd(stdin=True), "-q", "-v", "ON_ERROR_STOP=1"], stdin=fh,
+                           capture_output=True, text=True, check=True, timeout=120)
 
 
 def _why(exc: BaseException) -> str:

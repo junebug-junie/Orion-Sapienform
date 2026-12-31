@@ -13,6 +13,7 @@ from datetime import datetime, timedelta
 from typing import Any, Awaitable, Callable, Iterable, Optional
 
 from orion.exploration.labels import LABELS_SQL
+from orion.exploration.rules import DIRECTION_REF
 from orion.prime.processes import WARM_SHOWN, WINDOW_HOURS, ProcessInputs, refs_to_open
 
 CONNECT_TIMEOUT_SEC = 3
@@ -23,9 +24,10 @@ WARM_ASKED = 2 * WARM_SHOWN     # some of them may not open
 LOOKS_SQL = """
 SELECT work_id, domain, start_ref, state, reason, CASE WHEN jsonb_typeof(steps_json) = 'array' THEN jsonb_array_length(steps_json) ELSE 0 END AS steps,
        (limits_json->>'steps')::int AS steps_max,
-       CASE WHEN jsonb_typeof(result_json->'findings') = 'array' THEN jsonb_array_length(result_json->'findings') END AS found
+       CASE WHEN jsonb_typeof(result_json->'findings') = 'array' THEN jsonb_array_length(result_json->'findings') END AS found,
+       starts_with(coalesce(asked_by, ''), %(direction)s) AS by_direction    -- opened because an answer said to look somewhere first
 FROM exploration_work
-WHERE state IN ('requested', 'admitted', 'running') OR finished_at > %(since)s
+WHERE kind = 'explorer' AND (state IN ('requested', 'admitted', 'running') OR finished_at > %(since)s)     -- an investigation is on the agenda itself
 ORDER BY coalesce(finished_at, requested_at) DESC
 """
 # One row a series seen in 7 days. ``rows`` 0: nothing came in the window, so it is missing, not calm.
@@ -73,7 +75,7 @@ async def read_processes(inputs: ProcessInputs, *, now: datetime, last_thought_a
         return await read(f"{prediction_url.rstrip('/')}{path}") if prediction_url.strip() else (None, "there is no address for the sentinels")
 
     looks, body, census, regions = await asyncio.gather(
-        sql(LOOKS_SQL, {"since": last_thought_at or now - timedelta(hours=24)}), sql(BODY_SQL, {"now": now}),
+        sql(LOOKS_SQL, {"since": last_thought_at or now - timedelta(hours=24), "direction": DIRECTION_REF}), sql(BODY_SQL, {"now": now}),
         scouts(f"/scouts/census?hours={WINDOW_HOURS}"), scouts("/scouts/regions"))
     (inputs.looks, inputs.looks_error), (inputs.body, inputs.body_error), (inputs.census, inputs.census_error) = looks, body, census
     if isinstance((regions[0] or {}).get("regions"), list):
@@ -83,7 +85,7 @@ async def read_processes(inputs: ProcessInputs, *, now: datetime, last_thought_a
         inputs.regions_error = regions[1] or "no list of regions in the answer"
     inputs.warm = list(inputs.warm[:WARM_ASKED]) if inputs.warm is not None else None
     refs = _unique([*(inputs.warm or []), *(str(r["start_ref"]) for r in inputs.looks or []), *(k.start_ref for k in (inputs.agenda.looks if inputs.agenda else [])),
-                    *(refs_to_open(inputs.agenda) if inputs.agenda else [])])
+                    *(refs_to_open(inputs.agenda, inputs.woke_thread) if inputs.agenda else [])])
     found, inputs.labels_error = await sql(LABELS_SQL, {"refs": refs}) if refs else ([], None)
     inputs.labels = {r["ref"]: _words(r) for r in found or []}
     inputs.wordless = {r["ref"] for r in found or [] if not str(r["label"] or "").strip()}

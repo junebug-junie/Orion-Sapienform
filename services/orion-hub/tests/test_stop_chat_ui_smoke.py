@@ -38,7 +38,7 @@ def test_app_js_shows_stop_button_on_every_turn_kind_send():
     """
     js = (_HUB_ROOT / "static" / "js" / "app.js").read_text()
     for payload in ("payload", "audioPayload"):
-        send = js.index("socket.send(JSON.stringify({ ..." + payload + ", client_turn_id: turn.id }));")
+        send = js.index("socket.send(JSON.stringify({ ...forThisHub(" + payload + "), client_turn_id: turn.id }));")
         assert "const turn = startTurn('ws'" in js[send - 120:send]
     assert "socket.send(JSON.stringify(payload))" not in js
     assert "socket.send(JSON.stringify(audioPayload))" not in js

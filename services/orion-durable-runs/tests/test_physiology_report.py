@@ -885,6 +885,13 @@ def test_hosts_holder_read_failure_keeps_the_machines():
     assert any(r.startswith("read failed (hosts_holders)") for r in _reasons(rep, "hosts"))
 
 
+def test_named_http_callers_stay_visible_in_the_words():
+    assert pr.holder_label("http:anthropic") == "harness turns"
+    assert pr.holder_label("http:anthropic/fcc") == "harness turns (fcc)"
+    assert pr.holder_label("http:openai/ai-town") == "AI Town (ai-town)"
+    assert pr.holder_label("http:openai/expecting-replay") == "http:openai/expecting-replay"
+
+
 def test_fold_holder_twin_and_census_names():
     assert pr.fold_holder("durable-runs:reading-ad8cac98-4dee-56fd-be1b-a7c1636534a5") == "durable-runs:reading"
     assert pr.fold_holder("durable-runs:d590a9d48af2") == "durable-runs:run"

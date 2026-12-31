@@ -316,14 +316,14 @@ def test_a_chat_with_juniper_promise_is_still_offered_and_passes():
     assert "you can take this on" in build_frame(state, FrameInputs(now=now, take_on=True))
 
 
-def test_the_hand_back_text_names_every_kind_of_turn_and_only_a_carry_turns_promise_is_refused():
+def test_the_hand_back_text_names_every_kind_of_turn_and_only_a_promise_that_opens_no_concern_is_refused():
     from orion.prime import handback as hb
 
     for who, words in hb.WHO_WORDS.items():
         text = f"{hb.PROMISE_CONCERN_LEAD}{words} (1 promise, harness_turn_trace:x#promises_made[0])"
         assert hb.promise_concern_who(text) == who
         c = PrimeConcernV1(concern_id="c", text=text, event_ref="turn:x", opened_at=T0, last_evidence_at=T0)
-        assert (turn_promise.take_on_refusal(c) is None) == (who != turn_promise.CARRY_WHO)
+        assert (turn_promise.take_on_refusal(c) is None) == (who not in hb.NO_THREAD_WHO)
     # Older wording (before 11-12) is not read: it passes here and Hub's adapt still decides.
     assert hb.promise_concern_who("a thread I opened in a chat with Juniper") is None
     assert turn_promise.take_on_refusal(turn_concern()) is None
@@ -347,7 +347,7 @@ def test_a_reworded_text_with_the_turn_kind_field_is_judged_by_the_field():
         c = PrimeConcernV1(concern_id="c", text="something Orion said it would do (reworded)", event_ref="turn:x",
                            opened_at=T0, last_evidence_at=T0, turn_who=who)
         assert hb.promise_concern_who(c.text) is None
-        assert (turn_promise.take_on_refusal(c) is None) == (who != turn_promise.CARRY_WHO)
+        assert (turn_promise.take_on_refusal(c) is None) == (who not in hb.NO_THREAD_WHO)
     # The field wins over the text: a chat-worded text whose field says carry turn is refused.
     lying = PrimeConcernV1(concern_id="c", text=f"{hb.PROMISE_CONCERN_LEAD}{hb.WHO_WORDS['chat_juniper']} (1 promise)",
                            event_ref="turn:x", opened_at=T0, last_evidence_at=T0, turn_who="intention")
@@ -416,3 +416,12 @@ def test_the_frame_says_why_a_taken_on_run_could_not_be_closed():
     assert "\n" not in line and len(line) < 450
     sent = op.model_copy(update={"deliver_status": "published", "deliver_detail": "40 chars; Juniper was told"})
     assert "Juniper was told" not in it.frame_lines(it.PrimeIntentionsStateV1(open=[sent]), T0)[0]
+
+
+def test_a_promise_made_to_somebody_else_is_not_told_as_made_to_juniper():
+    prompt = lambda **said: turn_promise.adapt(f"turn:{CORR}", row(**said), why="w").prompt  # noqa: E731
+    assert prompt() == prompt(speaker="juniper", speaker_basis="assumed", door="hub")
+    assert "something I told Juniper I would do" in prompt() and "Juniper: have a look at the PRs" in prompt()
+    car = prompt(speaker="unknown", speaker_basis="none", door="car")
+    assert "something I said I would do" in car and "Someone at the car: have a look at the PRs" in car
+    assert "told Juniper" not in car and "Juniper: have" not in car

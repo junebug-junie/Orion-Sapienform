@@ -13,6 +13,7 @@ from typing import Any, Callable, Iterable
 from orion.memory.episode.distill import is_workflow_command_reply
 from orion.memory.episode.validate import MIN_NAME_CHARS, _contains_word, fold_text, referent_name
 from orion.memory.events.store import Pool
+from orion.schemas.said import SPEAKER_ORION, words_are_junipers_sql
 from orion.schemas.memory_event import (
     DETAIL_PREFIX,
     THING_PREFIX,
@@ -26,9 +27,9 @@ Fetch = Callable[[str], list[dict[str, Any]]]
 # What makes two conversations "share a person or place" (spec section 3). An ``event:`` key is a hint too.
 SHARED_KINDS = ("person", "place", "animal", "event")
 
-# Closed chats with Juniper herself (no outside room), with the memories still in use. Days and counts are
-# integers this module formats itself.
-CONVERSATIONS_SQL = """
+# Closed chats with Juniper herself (no outside room, and nobody else spoke in it), with the memories still in use.
+# Days and counts are integers this module formats itself.
+CONVERSATIONS_SQL = f"""
 SELECT e.episode_id,
        (SELECT json_agg(json_build_object('memory_id', m.memory_id, 'statement', m.statement, 'voice', m.voice,
                'keys', (SELECT coalesce(json_agg(DISTINCT r.referent_key), '[]'::json)
@@ -36,15 +37,19 @@ SELECT e.episode_id,
                ORDER BY m.created_at, m.memory_id)
         FROM episode_memory m WHERE m.episode_id = e.episode_id AND m.status = 'active') AS details,
        (SELECT json_agg(t ORDER BY t.created_at, t.turn_id)
-        FROM (SELECT DISTINCT ON (h.correlation_id) h.correlation_id AS turn_id, coalesce(h.prompt, '') AS prompt,
+        FROM (SELECT DISTINCT ON (h.correlation_id) h.correlation_id AS turn_id,
+                     CASE WHEN h.speaker = '{SPEAKER_ORION}' THEN '' ELSE coalesce(h.prompt, '') END AS prompt,
                      coalesce(h.response, '') AS response, h.created_at AT TIME ZONE 'UTC' AS created_at
               FROM chat_history_log h
               WHERE h.correlation_id IN (SELECT x->>'correlation_id' FROM jsonb_array_elements(e.turns) x)
               ORDER BY h.correlation_id, h.created_at) t) AS turns
 FROM memory_episode_shadow e
 WHERE e.status = 'closed' AND e.episode_status = 'closed' AND e.source_platform IS NULL
-  AND e.started_at > now() - make_interval(days => {days})
-  AND (SELECT count(*) FROM episode_memory m WHERE m.episode_id = e.episode_id AND m.status = 'active') >= {min_details}
+  AND e.started_at > now() - make_interval(days => {{days}})
+  AND NOT EXISTS (SELECT 1 FROM chat_history_log s
+                  WHERE s.correlation_id IN (SELECT x->>'correlation_id' FROM jsonb_array_elements(e.turns) x)
+                    AND s.speaker IS DISTINCT FROM '{SPEAKER_ORION}' AND NOT {words_are_junipers_sql('s')})
+  AND (SELECT count(*) FROM episode_memory m WHERE m.episode_id = e.episode_id AND m.status = 'active') >= {{min_details}}
 ORDER BY e.started_at
 """
 PEOPLE_SQL = """

@@ -144,7 +144,7 @@ async def gpu_lease(
     bus: Any, *, work_class: str, holder: str, priority: str = "system", kind: str = "request",
     deadline_sec: float = 60.0, min_ctx_tokens: int = 0, turn_correlation_id: str | None = None,
     request_id: str | None = None, heartbeat_sec: float | None = None, retryable: bool = False,
-    hold: GpuLeaseRefV1 | None = None, route: str | None = None,
+    hold: GpuLeaseRefV1 | None = None, route: str | None = None, debug: tuple[str, str] | None = None,
 ) -> AsyncIterator[Lease]:
     """``hold`` set -> ``attach`` under that hold instead of ``acquire`` (stage 4): the pool makes a
     child request lease on the hold's role, which jumps that role's queue, so a call made under a
@@ -158,7 +158,7 @@ async def gpu_lease(
     req = build_lease_request(work_class=work_class, holder=holder, priority=priority, kind=kind,
                               deadline_at=deadline, min_ctx_tokens=min_ctx_tokens,
                               turn_correlation_id=turn_correlation_id, request_id=request_id,
-                              retryable=retryable, hold=hold, route=route)
+                              retryable=retryable, hold=hold, route=route, debug=debug)
     # Shed backoff (orion/gpu_pool/shed_backoff.py): only a one-shot request can be refused with
     # "shed:<name>" (scheduler D3); holds, attach children and retryable leases wait in the pool
     # instead, so they are never gated here.
@@ -235,6 +235,7 @@ def build_lease_request(
     *, work_class: str, holder: str, deadline_at: datetime, priority: str = "system", kind: str = "request",
     min_ctx_tokens: int = 0, turn_correlation_id: str | None = None, request_id: str | None = None,
     retryable: bool = False, hold: GpuLeaseRefV1 | None = None, route: str | None = None,
+    debug: tuple[str, str] | None = None,
 ) -> GpuLeaseRequestV1:
     """The one place a call's acquire/attach request is built, from ``gpu_lease``'s own arguments.
     Test stand-ins for ``gpu_lease`` (services/orion-durable-runs/tests/pool_fixture.py) build through
@@ -248,16 +249,21 @@ def build_lease_request(
       priority (#4217); ``attach`` never checks the judge's turn-cap exemption, which only ``acquire``
       reads (#4265). So a route on an attach would change nothing. A judge that needs the exemption
       leaves the hold and acquires on class judge (services/orion-durable-runs/tests/
-      test_durable_acceptance.py, gpu2 cases)."""
+      test_durable_acceptance.py, gpu2 cases).
+
+    ``debug``: (session id, proof) for a hold in an open debug lane (orion/gpu_pool/debug_lane.py). A call under such a
+    hold carries the proof its ``hold`` ref brought."""
     rid = request_id or uuid.uuid4().hex
     if hold is not None:
         return GpuLeaseRequestV1(verb="attach", request_id=rid, holder=holder, work_class=work_class,
                                  priority=priority, kind="request", min_ctx_tokens=min_ctx_tokens,
                                  deadline_at=deadline_at, turn_correlation_id=turn_correlation_id,
-                                 hold_lease_id=hold.lease_id, hold_generation=hold.generation)
+                                 hold_lease_id=hold.lease_id, hold_generation=hold.generation,
+                                 debug_proof=hold.debug_proof)
     return GpuLeaseRequestV1(verb="acquire", request_id=rid, holder=holder, work_class=work_class,
                              priority=priority, kind=kind, min_ctx_tokens=min_ctx_tokens, deadline_at=deadline_at,
-                             turn_correlation_id=turn_correlation_id, retryable=retryable, route=route or None)
+                             turn_correlation_id=turn_correlation_id, retryable=retryable, route=route or None,
+                             debug_session=debug[0] if debug else None, debug_proof=debug[1] if debug else None)
 
 
 def _route_refused(reason: str | None) -> bool:

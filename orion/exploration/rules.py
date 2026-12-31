@@ -36,9 +36,32 @@ PICK_BODIES: frozenset[ArousalLevel] = frozenset({"engaged", "idle"})
 # must also store the closing time of the comparison of modes before the first context-led look.
 REPLAY_PASSED = False
 CONTEXT_LED_WAITS = "context_led_waits_for_the_replay"
+ONLY_PRIME_INVESTIGATES = "only_prime_asks_for_an_investigation"
 # A closing time stored before the first context-led look, by a trial, that leaves less than the whole comparison: its arms would be
 # readable while it runs. Only the database's owner can remove the row. A second comparison needs its own window name, here and in both views.
 MODE_TEST_TOO_SHORT = "mode_test_window_closes_too_early"
+
+# --- a graph look that died with the graph login still owes one (issue #6025) --------------------------------------
+# While the explorers' graph login was gone (issue #5267) every graph look failed. That happened twice: 2026-12-19 20:33Z to 12-22 20:33Z,
+# and 12-24 03:32Z to 12-29 03:33Z. 200 looks failed, from 84 starts. A look that failed leaves its start unvisited (orion-explorer coordinator._finish), so ``due`` and ``coverage`` can draw
+# it again, and nothing makes sure of it. This is the making sure. A start stops owing in one of two ways, and both are a stored row: its
+# graph record was opened, or it was written off by reason. Nothing stops owing because time went by. Each login failure is its own debt:
+# only what came after a start's newest one can pay it, count as a try, or write it off.
+GRAPH_DEBT_REF = "graph_debt:"          # asked_by of a look that pays back one lost to the outage, then the start's own ref
+DEBT_TRIES = 3                         # looks that did not open it, all after its newest login failure; then it is written off
+DEBT_OVER = timedelta(days=21)         # a start the agenda rules out is written off this long after its failure and the newest answer about it, by that reason
+DEBT_SPACING = timedelta(hours=2)      # between two looks of this repair, and between two write-offs: at most 12 a day of each
+UNTESTED = "untested_on_purpose"       # how a written-off start says so, at the front of its row's reason. orion/dig/mind.py reads it
+# A row ``o`` of the ledger is a graph look that opened its start. The debt (orion-explorer store.GRAPH_DEBT) and mind-now both go by this one.
+# It leaves ``mode`` out, because mind-now never asks how a look was picked. The debt adds that a check pays nothing. For mind-now a check that
+# opened the start did look there.
+OPENED_ITS_START = ("(o.kind = 'explorer' AND o.domain = 'graph' "
+                    "AND (o.state = 'done' OR (o.state IN ('stopped', 'failed') AND o.start_ref = ANY(o.opened_refs))))")
+# The failures this debt is made of: the read never happened because the login was gone (issue #5267). A graph look that failed for any
+# other reason is not debt: the ordinary rules already try an unread start again the next day. The first is redis' own name for a login that
+# is gone or has a wrong password. The second is a service that was started without the login's settings. A test holds both to what the reader
+# stores, and /health counts the graph looks that failed for another reason, so a login failure in new words does not pass for "nothing owed".
+OUTAGE_REASONS: tuple[str, ...] = ("AuthenticationError", "the read-only graph user is not set")
 
 
 @dataclass(frozen=True)
@@ -59,23 +82,41 @@ class Start:
     period_sec: Optional[float] = None
 
 
-# --- 600 s of database time a day, released evenly --------------------------------------------------------------------
+@dataclass(frozen=True)
+class DebtStart:
+    """A start that still owes the graph look that failed while the login was gone (issue #6025).
+
+    ``last_fail_at``: its newest login failure. ``tries``: looks this repair made after that which did not open it, ``last_reason``: what
+    the newest of them said. ``last_ask_at``: when this repair last asked for it, a refused ask included: that is what spaces the tries.
+    """
+
+    ref: str
+    tries: int
+    last_fail_at: datetime
+    last_ask_at: Optional[datetime] = None
+    last_reason: Optional[str] = None
 
 
-def db_time_left(spent: Iterable[tuple[datetime, float]], now: datetime, *, per_day: float, first: float = 0.0) -> float:
-    """Seconds that may be used now. Time is released at ``per_day / 24`` an hour and what is not used carries over, up to one
-    day's worth. The last 24 h never hold more than ``per_day``. With nothing stored yet there is one hour's release, or ``first``
-    if that is more: what one look may take. Less than that and the first look would never start."""
+# --- database time a day (EXPLORER_DB_SECONDS_PER_DAY), released evenly --------------------------------------------------------------------
+
+
+def db_time_left(spent: Iterable[tuple[datetime, float, float]], now: datetime, *, per_day: float, first: float = 0.0, unbilled: float = 0.0) -> float:
+    """Seconds that may be used now. ``spent``: when a look started, what it read, and what choosing it cost. Choosing is billed to the look
+    in one sum, but it was spent since the look before, so what was released since then pays for it first. ``unbilled``: choosing that no
+    look has been billed for yet. Time is released at ``per_day / 24`` an hour and what is not used carries over, up to one
+    hour's release, or ``first`` if that is more: what the looks at one time may take. Less than that and no look would ever start. With
+    nothing stored yet there is as much. More saved time would only be spent at once: at a day's worth, a restart that raised the budget
+    could start about 1,900 looks in its first hour, and then none until that bill was 24 h old. The last 24 h never hold more than ``per_day``."""
     per_sec, begin = per_day / 86400.0, min(per_day, max(per_day / 24.0, first))
-    rows = sorted((at, float(sec)) for at, sec in spent if at <= now)
+    rows = sorted((at, float(read), float(chose)) for at, read, chose in spent if at <= now)
     if not rows:
-        return begin
+        return begin - unbilled
     left, last = begin, rows[0][0]
-    for at, sec in rows:
-        left = min(per_day, left + (at - last).total_seconds() * per_sec) - sec
+    for at, read, chose in rows:
+        left = min(begin, left + (at - last).total_seconds() * per_sec - chose) - read
         last = at
-    left = min(per_day, left + (now - last).total_seconds() * per_sec)
-    return min(left, per_day - sum(sec for at, sec in rows if at > now - timedelta(days=1)))
+    left = min(begin, left + (now - last).total_seconds() * per_sec - unbilled)
+    return min(left, per_day - unbilled - sum(read + chose for at, read, chose in rows if at > now - timedelta(days=1)))
 
 
 # --- the draw ---------------------------------------------------------------------------------------------------------
@@ -149,6 +190,30 @@ def full_pass_days(starts: int, looks_per_day: float) -> Optional[float]:
     return round(starts / looks_per_day, 1) if looks_per_day > 0 else None
 
 
+def debt_plan(owing: Iterable[DebtStart], now: datetime, *, ruled_out: Mapping[str, datetime] = {}) -> tuple[list[DebtStart], list[tuple[DebtStart, str]]]:
+    """``(look, write_off)``: of the starts that owe a graph look, which may get one now, and which end here with the reason to store.
+
+    The oldest failure goes first. ``ruled_out``: the starts an answer on the agenda keeps the graph looks away from, and when the newest
+    answer about each was given. They are not looked at. They go on owing, so a lifted answer brings the look back, and are written off once
+    DEBT_OVER has passed since the failure and since that answer, so a new answer never ends a debt at once. A start this repair asked
+    for inside REPEAT_WINDOW waits its turn: asking again would only store a ``repeat:`` row."""
+    look, off = [], []
+    for d in sorted(owing, key=lambda d: d.last_fail_at):
+        failed = f"{d.last_fail_at:%Y-%m-%d}"
+        if d.ref in ruled_out:
+            said = ruled_out[d.ref]
+            if now - max(d.last_fail_at, said) >= DEBT_OVER:
+                off.append((d, f"{UNTESTED}: the answer of {said:%Y-%m-%d %H:%M}Z on the agenda rules it out, and so it stood for {DEBT_OVER.days} days, "
+                               f"after the login failure of {failed} (#6025)"))
+        elif d.last_ask_at is not None and now - d.last_ask_at < REPEAT_WINDOW:
+            continue
+        elif d.tries >= DEBT_TRIES:
+            off.append((d, f"{UNTESTED}: {d.tries} looks after the login failure of {failed} did not open it, the last: {(d.last_reason or 'no reason')[:120]} (#6025)"))
+        else:
+            look.append(d)
+    return look, off
+
+
 # --- a model's choice between tied steps ---------------------------------------------------------------------------------
 
 
@@ -177,7 +242,8 @@ def why_refused(request: ExplorationRequestV1, parent: Optional[ExplorationWorkV
     if mode == "context_led" and not replay_passed:
         return CONTEXT_LED_WAITS
     if request.kind == "investigator":
-        return "investigations_are_not_built"
+        # An explorer can not start one. Prime asks for it, and orion-explorer's app/investigations.py keeps its row without asking here.
+        return ONLY_PRIME_INVESTIGATES
     admitted = [w for w in chain if w.state != "refused"]
     if parent is not None:
         if parent.depth + 1 > limits.depth:
@@ -199,6 +265,6 @@ def public_work(work: Mapping[str, Any], hidden: Iterable[str], *, hide: bool) -
 
 
 __all__ = [
-    "ASKED_FOR", "CONTEXT_LED_WAITS", "ChainLimits", "DIRECTION_REF", "DOMAINS", "MODE_TEST_TOO_SHORT", "PICK_ACTIVATIONS", "PICK_BODIES", "REPLAY_PASSED", "Start", "db_time_left", "draw_mode", "due_domains",
+    "ASKED_FOR", "CONTEXT_LED_WAITS", "ChainLimits", "DEBT_OVER", "DEBT_SPACING", "DEBT_TRIES", "DIRECTION_REF", "DOMAINS", "MODE_TEST_TOO_SHORT", "DebtStart", "GRAPH_DEBT_REF", "ONLY_PRIME_INVESTIGATES", "OPENED_ITS_START", "OUTAGE_REASONS", "PICK_ACTIVATIONS", "PICK_BODIES", "REPLAY_PASSED", "Start", "UNTESTED", "db_time_left", "debt_plan", "draw_mode", "due_domains",
     "full_pass_days", "held_down", "mode_shares", "pick_refusal", "pick_start", "public_work", "waited", "why_refused",
 ]

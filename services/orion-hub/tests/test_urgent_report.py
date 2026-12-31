@@ -132,6 +132,32 @@ def test_failed_report_names_the_reason_and_attaches_the_bundle() -> None:
            "Why is athena at 88C?")
 
 
+def test_a_refused_run_is_reported_as_orions_no_with_the_evidence() -> None:
+    req = compose_urgent_report(_incident(), kind="failed",
+                                reason="deterministic: HarnessTurnDeclined: turn_refused:I do not want to look at this.")
+    _common(req, "failed")
+    assert req.title == "URGENT: Orion said no — athena"
+    assert "failed" not in req.body_text and "HarnessTurnDeclined" not in req.body_text
+    _order(req.body_text, "Orion said no: I do not want to look at this.", '"temp_c_max": 88.0', "Why is athena at 88C?")
+    assert req.context["declined"] is True
+
+
+def test_a_refusal_without_words_says_so() -> None:
+    req = compose_urgent_report(_incident(), kind="failed", reason="turn_refused:refuse")
+    assert "Orion said no, and gave no reason." in req.body_text
+
+
+def test_a_trust_check_is_never_reported_as_orions_no() -> None:
+    req = compose_urgent_report(_incident(), kind="failed", reason="deterministic: HarnessTurnDeclined: turn_refused:trust_rupture")
+    assert "trust check" in req.title and "Orion said no" not in req.title + req.body_text
+    assert "declined" not in req.context
+
+
+def test_an_error_that_only_quotes_the_mark_is_still_a_failure() -> None:
+    req = compose_urgent_report(_incident(), kind="failed", reason="bad_reply:could not read 'turn_refused:x'")
+    assert req.title.startswith("Urgent investigation failed") and "declined" not in req.context
+
+
 def test_timeout_report_is_incomplete_with_evidence() -> None:
     req = compose_urgent_report(_incident(), kind="timeout", reason="no result after 1200 s")
     _common(req, "timeout")

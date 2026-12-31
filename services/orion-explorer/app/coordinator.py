@@ -10,13 +10,14 @@ saved agenda, which is read again before every step (issue #5158). What an answe
 from __future__ import annotations
 
 import asyncio
+from collections import Counter
 import logging
 import random
 import re
 import time
 from dataclasses import asdict, dataclass, replace
 from datetime import datetime, timedelta, timezone
-from typing import Any, Awaitable, Callable, Iterable, Mapping, Optional
+from typing import Any, Awaitable, Callable, Iterable, Mapping, Optional, Sequence
 from uuid import uuid4
 
 from app.agenda_page import check_readable
@@ -30,8 +31,9 @@ from orion.exploration.direction import (AgendaRead, Direction, allowed_options,
 from orion.exploration.findings import Draft, EvidenceNotOpened, Touch
 from orion.exploration.rules import ChainLimits, Start
 from orion.exploration.trail import HUB_OVER, Trail
+from orion.exploration.words import WORDS_MAX, clip
 from orion.refs import ref_kind
-from orion.schemas.agenda import REASON_CAP, REQUEST_REF
+from orion.schemas.agenda import REASON_CAP, REQUEST_REF, AgendaDirectionV1, PrimeAgendaV1
 from orion.schemas.exploration import HIDDEN_WORK_FIELDS as HIDDEN
 from orion.schemas.exploration import (ExplorationFindingV1, ExplorationLimitsV1, ExplorationOptionV1, ExplorationPickAnswerV1, ExplorationPickRequestV1,
                                        ExplorationRequestV1, ExplorationStepV1, ExplorationWorkV1, PICK_OPTIONS_MAX, PickThingV1, StepPickV1,
@@ -50,11 +52,18 @@ LOOKS_FOLLOWED = 5
 THINGS_CHECKED = 3
 TELL_SEC = 2.0
 NAMED_KEPT = timedelta(minutes=5)   # how long "no newer record names it" is believed before it is read again, in database time
+DEBT_EVERY = timedelta(hours=1)     # how often the list of starts that owe a graph look is read (issue #6025): as often as the starts
 NUL = re.compile(r"(?<!\\)((?:\\\\)*)\\u0000")    # the one character a text column can not hold, as JSON writes it
 PRESENCE_OFF, DATABASE_TIME, A_WORKER, AGENDA_UNREAD = "presence_off", "database_time", "a_worker", "agenda_unread"
+# What is kept about an answer's preferred thing: "look:<work_id>" while its look is out, then how it was opened ("met:own_look": the look
+# this answer opened got there; "met:another_look": some other look had it first, which proves nothing about this path), or why it was not.
+LOOK_OUT, MET, OWN_LOOK, ANOTHER_LOOK = "look:", "met:", "met:own_look", "met:another_look"
 GRAPH_THINGS = ("referent", "graph_node")
+SLOW_PASSES = 8                     # out of database time, and while Prime is OFF, a pass comes this many times less often. Under 10: a pass ages the line by 10 passes at most
 PICK_WALL_SEC = 150.0               # a look with less wall time left than one model pick may take does not ask for one
 START_WORDLESS = "start_wordless: the start has no words"     # true for the whole look, so the look does not read words again
+LOOK_TIME_SPENT = "look_time_spent: this look had"            # its own database time, not a slow database. Says how much was left
+WORDS_SEC = 5.0         # all the reads of one question together, with EXPLORER_WORDS_ENABLED
 PICK_REST = timedelta(minutes=5)    # after a refusal no tie is asked about for this long: at a share of 0 each one would cost a read and a call
 
 # Presence, activation, why, and why no model may choose a step now (None: it may).
@@ -65,6 +74,14 @@ Tell = Callable[[ExplorationFindingV1], Awaitable[None]]
 Pick = Callable[[ExplorationPickRequestV1], Awaitable[ExplorationPickAnswerV1]]
 
 
+class WordsUnread(RuntimeError):
+    """The words of a record could not be read. ``cause``: the name of the database error."""
+
+    def __init__(self, text: str, cause: str) -> None:
+        super().__init__(text)
+        self.cause = cause
+
+
 @dataclass(frozen=True)
 class Around:
     """What the next step is chosen from."""
@@ -73,6 +90,18 @@ class Around:
     named_at: Mapping[str, datetime]
     opened_at: Mapping[str, datetime]
     too_far: tuple[str, ...]
+
+
+def _direction_name(d: AgendaDirectionV1) -> str:
+    """What a look that an answer opened carries in ``asked_by``."""
+    return rules.DIRECTION_REF + (d.direction_id or d.at.isoformat())
+
+
+def _set_aside_since(d: AgendaDirectionV1, agenda: PrimeAgendaV1) -> bool:
+    """A later answer set the same thread aside. Prime's own, or Juniper's: Prime does not take back a wish of Juniper's."""
+    return any(o.action == "set_aside" and o.at > d.at and o.by in (d.by, "juniper")
+               and (o.thread_id == d.thread_id if o.thread_id and d.thread_id else bool(set(o.applies_to) & set(d.applies_to)))
+               for o in agenda.directions)
 
 
 def in_domain(ref: str, said: Direction) -> str:
@@ -89,10 +118,12 @@ class Coordinator:
         self.s, self.store, self.readers, self.presence, self._agenda_now = settings, store, readers, presence, agenda
         self.agenda = AgendaRead()
         self._named: dict[tuple[frozenset[str], datetime], tuple[datetime, dict[str, datetime]]] = {}
+        self._named_lost: set[tuple[frozenset[str], datetime]] = set()     # the ones of these that could not be read
         self._opened: dict[str, datetime] = {}
         self.tell, self.told, self.tell_error = tell, 0, None
         self.pick, self.picks = pick, {"picked": 0, "stopped": 0, "refused": 0}
         self.pick_refusals: dict[str, int] = {}     # the word before the colon of each reason -> how often, since boot
+        self.pick_unasked: dict[str, int] = {}      # the "unasked" ones by what went wrong: "read_too_slow", or the error's name
         self.pick_held: dict[str, int] = {}         # ties nobody was asked about because of Prime's state: the whole reason -> how often
         self._pick_after: Optional[datetime] = None
         self.proposer = proposer
@@ -103,6 +134,13 @@ class Coordinator:
         self.visited: dict[str, datetime] = {}
         self.cost: dict[str, float] = {}
         self._starts_at: Optional[datetime] = None
+        self._debt: list[rules.DebtStart] = []          # starts that owe a graph look, as of the last read (issue #6025)
+        self._debt_at: Optional[datetime] = None
+        self._debt_share: dict[str, int] = {}
+        self._debt_look_at: Optional[datetime] = None       # the newest look of this repair
+        self._debt_off_at: Optional[datetime] = None        # its newest write-off
+        self.graph_debt: Optional[dict[str, int]] = None    # how the debt stood when a look could last be chosen; None: never read
+        self.graph_debt_error: Optional[str] = None
         self._running: dict[str, tuple[ExplorationWorkV1, asyncio.Task]] = {}
         self._last_pass: Optional[datetime] = None
         self._checked_last = False
@@ -112,6 +150,10 @@ class Coordinator:
         self.last_error: Optional[str] = None
         self.asked_waiting: dict[str, str] = {}     # request_id -> its start, where another look has not ended yet
         self.asked_error: Optional[str] = None      # a look Prime asked for that could not be stored
+        self.direction_held: dict[str, str] = {}    # direction -> why its preferred thing opened no look on the last pass
+        self._direction_asked: dict[str, str] = {}  # direction -> "" (no look yet), "look:<work_id>", "met:…", or why its look never got there
+        self._boot = uuid4().hex[:8]                # on the log lines that are told once a process, so a night of restarts is not counted as new
+        self._directions_named = 0                  # answers on the last pass that name a thing no look can start from
 
     def nudge(self) -> None:
         self._nudge.set()
@@ -154,11 +196,11 @@ class Coordinator:
             await self.proposer.run(now)
         started = 0
         while free > 0 and left >= self.s.look_db_seconds:
-            # What Prime asked for; then what was started goes on; then where an answer says to look first; then a domain past its
-            # 24 h; then what earlier work asked for; then the draw.
+            # What Prime asked for; then what was started goes on; then where an answer says to look first; then, at most every 2 h, the
+            # graph look a start still owes from the outage (#6025); then a domain past its 24 h; then what earlier work asked for; then the draw.
             await self.read_agenda()
             work = (await self.store.next_in_line(prime=True) or await self.store.next_in_line(started=True) or await self._preferred(now)
-                    or await self._due(now) or await self.store.next_in_line() or await self._next_check(now)
+                    or await self._graph_debt(now) or await self._due(now) or await self.store.next_in_line() or await self._next_check(now)
                     or await self._draw(now, activation))
             if work is None:
                 self.last["idle"] = self.last["idle"] or "everything was looked at and has not changed since"
@@ -180,7 +222,8 @@ class Coordinator:
         """Database time that may be used now, less what the running looks may still take."""
         spent = await self.store.spent(now - timedelta(days=3))
         held = sum(max(0.0, self.s.look_db_seconds - w.db_seconds) for w, _ in self._running.values())
-        return rules.db_time_left(spent, now, per_day=self.s.db_seconds_per_day, first=self.s.look_db_seconds) - held
+        return rules.db_time_left(spent, now, per_day=self.s.db_seconds_per_day, first=self.s.look_db_seconds * self.s.workers,
+                                  unbilled=self.store.seconds + self.readers.seconds) - held
 
     async def _start(self, work: ExplorationWorkV1, now: datetime) -> None:
         # The bill for choosing goes on the look that was chosen.
@@ -277,6 +320,7 @@ class Coordinator:
         agenda = self.agenda.agenda
         said = [d for d in (agenda.directions if agenda else ()) if d.prefer_refs]
         if not said:
+            self.direction_held, self._directions_named = {}, 0
             return None
         await self._load_starts(now)
         # The same rule as for a look Prime asked for. One of those that waits for the same start goes before the wish.
@@ -286,22 +330,132 @@ class Coordinator:
         opened = await self._opened_at({s.ref: wished[s.ref] for s in free if s.ref in wished})
         start = preferred_start(agenda, free, opened)
         if start is None:
-            return None
+            return await self._from_the_threads_start(agenda, said, free, now)
         by = [d for d in said if start.ref in d.prefer_refs]
         newest = max(by, key=lambda d: d.at)
         # A named thing is memory's too: without the graph user a graph look would only fail.
         domain = "memory" if start.domain == "graph" and self.readers.graph is None else start.domain
         return await self._open_chain(ExplorationRequestV1(start_ref=start.ref, why=f"{domain}: an answer says to look here first"), now,
                                       root_kind="thing", domain=domain, mode="request",
-                                      asked_by=rules.DIRECTION_REF + (newest.direction_id or newest.at.isoformat()),
+                                      asked_by=_direction_name(newest),
                                       started_by_prime=any(d.by == "prime" for d in by))  # what Prime started never supports itself
 
-    async def _free_starts(self) -> list[Start]:
-        """The starts no answer rules out."""
+    async def _from_the_threads_start(self, agenda: PrimeAgendaV1, said: Sequence[AgendaDirectionV1], free: Sequence[Start],
+                                      now: datetime) -> Optional[ExplorationWorkV1]:
+        """A preferred thing no look can start from (a project step, a chat turn): the look starts from the thread's own start, and its first
+        step goes there, since a look takes what an answer names before anything else. One such look for each answer, newest answer first.
+        Live 2026-12-24: Prime's first direction preferred a project step, no look opened, and nothing said so. Why none opened, or why the
+        one that did never got there, is kept for health and logged when it changes. What was read about an answer is kept, so a pass on
+        which nothing can open reads nothing."""
+        known, at_hand, held, opening = {s.ref for s in self.starts}, {s.ref: s for s in free}, {}, None
+        names = {_direction_name(d): d for d in said}
+        named, out = set(), {w.asked_by for w, _ in self._running.values()}
+        self._direction_asked = {k: v for k, v in self._direction_asked.items() if k in names}
+        for name, d in sorted(names.items(), key=lambda kv: kv[1].at, reverse=True):
+            # Only the form a look stores when it opens a thing: another form (promise: for act:) would be asked for and never found.
+            things = [r for r in d.prefer_refs if r not in known and openable(r) == r]      # a start is ``preferred_start``'s
+            if all(r in known for r in d.prefer_refs):
+                continue
+            named.add(name)
+            if name in out:
+                continue            # a look this answer opened is out, from a preferred start or from the thread's start
+            was = self._direction_asked.get(name)
+            if was is not None and was.startswith(LOOK_OUT):
+                was = self._direction_asked[name] = await self._look_ended(was, things, names)
+            if (was or "").startswith((MET, LOOK_OUT)):
+                continue
+            if was:
+                held[name] = was
+            elif _set_aside_since(d, agenda):
+                held[name] = "set_aside_since"      # the thread was set aside after the wish: no look is spent on it
+            elif not things:
+                held[name] = "not_openable"
+            elif not any(n in known for n in d.applies_to):
+                held[name] = "no_thread_start"
+            else:
+                if was is None:     # read once: the look an earlier process made for it. A look from a preferred start is not this one.
+                    made = await self.store.work("asked_by = %(a)s AND NOT (start_ref = ANY(%(p)s))", {"a": name, "p": list(d.prefer_refs)}, limit=1)
+                    was = self._direction_asked[name] = await self._look_ended(LOOK_OUT + made[0].work_id, things, names) if made else ""
+                    if was:
+                        if not was.startswith((MET, LOOK_OUT)):
+                            held[name] = was
+                        continue
+                if opening is not None:
+                    continue        # one look a pass; this answer's turn is next
+                took = None
+                for s in (at_hand[n] for n in d.applies_to if n in at_hand):
+                    look = direction_for(agenda, look_names(s.ref))
+                    ref = next((r for r in things if r in look.prefer and look.allows(in_domain(r, look))), None)
+                    if ref is not None and look.stop is None and s.ref not in look.avoid and look.allows(s.domain):
+                        took = (s, ref)
+                        break
+                if took is None:
+                    why = "ruled_out" if any(n in at_hand for n in d.applies_to) else "thread_start_not_free"
+                    # Asked when the reason is new, not on every pass: the look from a preferred start may have gone to the thing too.
+                    if self.direction_held.get(name) != why and (got := await self._own_look_reached(name, things)):
+                        self._met(name, OWN_LOOK, got)
+                    else:
+                        held[name] = why
+                elif (at := (await self._opened_at({took[1]: d.at})).get(took[1])) is not None and at > d.at:
+                    got = await self._own_look_reached(name, things)    # by a look of this answer, or by some other look
+                    self._met(name, OWN_LOOK if got else ANOTHER_LOOK, got)
+                else:
+                    opening = (name, d, *took)
+        self._directions_named = len(named)
+        if opening is None:
+            self._tell_held(held)
+            return None
+        name, d, start, ref = opening
+        domain = "memory" if start.domain == "graph" and self.readers.graph is None else start.domain
+        work = await self._open_chain(ExplorationRequestV1(start_ref=start.ref, why=f"{domain}: an answer says to look at {ref} first"[:300]),
+                                      now, root_kind="thing", domain=domain, mode="request", asked_by=name,
+                                      started_by_prime=d.by == "prime")   # what Prime started never supports itself
+        self._direction_asked[name] = LOOK_OUT + work.work_id if work is not None else "look_refused"
+        if work is None:
+            held[name] = "look_refused"
+        self._tell_held(held)
+        return work
+
+    async def _look_ended(self, was: str, things: Sequence[str], names: Mapping[str, AgendaDirectionV1]) -> str:
+        """How the look an answer opened came out: still out, the thing was opened, or why it was not. Read once, when it has ended."""
+        work_id = was.removeprefix(LOOK_OUT)
+        if work_id in self._running:
+            return was
+        rows = await self.store.work("work_id = %(w)s", {"w": work_id}, limit=1)
+        if not rows or rows[0].state in ("requested", "admitted", "running"):
+            return was if rows else "look_failed"
+        work = rows[0]
+        # An older answer on the same thread may have named a thing this look opened too.
+        for other, d in names.items():
+            if not self._direction_asked.get(other) and work.finished_at and work.finished_at > d.at and set(d.prefer_refs) & set(work.opened_refs):
+                self._met(other, ANOTHER_LOOK, work.work_id)
+        if set(things) & set(work.opened_refs):
+            return self._met(work.asked_by or "", OWN_LOOK, work.work_id)
+        return {"refused": "look_refused", "failed": "look_failed"}.get(work.state, "look_ended_without_it")
+
+    async def _own_look_reached(self, name: str, things: Sequence[str]) -> Optional[str]:
+        """The look carrying this answer's id that opened one of its things, if one did: the look from a preferred start counts too."""
+        got = await self.store.work("asked_by = %(a)s AND opened_refs && %(t)s::text[]", {"a": name, "t": list(things)}, limit=1)
+        return got[0].work_id if got else None
+
+    def _met(self, name: str, how: str, work_id: Optional[str]) -> str:
+        """The thing an answer named was opened. Told once: by the look this answer opened, or by another look."""
+        logger.info("direction_met direction=%s by=%s work=%s boot=%s", name, how.removeprefix(MET), work_id or "-", self._boot)
+        self._direction_asked[name] = how
+        return how
+
+    def _tell_held(self, held: dict[str, str]) -> None:
+        for name, why in held.items():
+            if self.direction_held.get(name) != why:
+                logger.info("direction_no_look direction=%s why=%s boot=%s", name, why, self._boot)
+        self.direction_held = held
+
+    async def _free_starts(self, starts: Optional[Sequence[Start]] = None) -> list[Start]:
+        """The starts no answer rules out: of these, or of all."""
         agenda = self.agenda.agenda
         said = [d for d in (agenda.directions if agenda else ()) if d.avoid_refs]
         named = await self._named_at(self.readers, {r for d in said for r in d.avoid_refs}, min(d.at for d in said)) if said else {}
-        return allowed_starts(agenda, self._in_said_domain(), named_at=named)
+        return allowed_starts(agenda, self._in_said_domain() if starts is None else starts, named_at=named)
 
     def _in_said_domain(self) -> list[Start]:
         """A named thing starts in the graph, and belongs to memory too: an answer that allows only memory starts it there."""
@@ -314,12 +468,14 @@ class Coordinator:
         """Kept for NAMED_KEPT, a read that failed too. Until then what an answer rules out stays ruled out."""
         now, key = self.now(), (frozenset(refs), since)
         self._named = {k: v for k, v in self._named.items() if now - v[0] < NAMED_KEPT}
+        self._named_lost &= set(self._named)
         if key not in self._named:
             got: dict[str, datetime] = {}
             try:
                 got = await eyes.named_at(*key)
             except Exception as exc:  # noqa: BLE001
                 logger.warning("newer_records_unread err=%s", type(exc).__name__)
+                self._named_lost.add(key)
             self._named[key] = now, got
         return self._named[key][1]
 
@@ -329,6 +485,78 @@ class Coordinator:
         if ask:
             self._opened |= await self.store.opened_at(ask, min(ask.values()))
         return {r: self._opened[r] for r in wished if r in self._opened}
+
+    # --- a graph look that died with the login (issue #6025) -----------------------------------------------------------------------
+
+    async def _debt_rows(self, now: datetime) -> list[rules.DebtStart]:
+        """The starts that still owe a graph look, and the share this repair took. Read once an hour, like the starts."""
+        if self._debt_at is None or now - self._debt_at >= DEBT_EVERY:
+            got = await self.store.graph_debt(rules.OUTAGE_REASONS, rules.GRAPH_DEBT_REF, rules.UNTESTED)
+            share = await self.store.graph_debt_share(now - DAY, rules.OUTAGE_REASONS, rules.GRAPH_DEBT_REF, rules.UNTESTED)
+            self._debt_look_at, self._debt_off_at = share.pop("last_look"), share.pop("last_write_off")
+            self._debt = [rules.DebtStart(ref=r["start_ref"], tries=int(r["tries"]), last_fail_at=r["last_fail"], last_ask_at=r["last_ask"],
+                                          last_reason=r["last_reason"]) for r in got]
+            self._debt_share, self._debt_at = share, now
+        return self._debt
+
+    async def _graph_ruled_out(self, refs: Sequence[str], now: datetime) -> dict[str, datetime]:
+        """Which of these an answer on the agenda keeps a graph look away from: the rule the daily look and the draw go by, and a stop. With
+        each, when the newest answer about it was given."""
+        free = {s.ref for s in await self._free_starts([Start(r, "graph", now, now) for r in refs])}
+        agenda = self.agenda.agenda
+        out = [r for r in refs if r not in free or direction_for(agenda, look_names(r)).stop]
+        # The agenda can be read again while the starts are: with the answer gone, the start is left alone this time and not written off.
+        said = agenda.directions if agenda else ()
+        return {r: max((d.at for d in said if look_names(r) & set(d.applies_to)), default=now) for r in out}
+
+    async def _graph_debt(self, now: datetime) -> Optional[ExplorationWorkV1]:
+        """A start whose graph look failed while the graph login was gone gets one, or is written off in its own row (issue #6025).
+
+        One look and one write-off every DEBT_SPACING, oldest failure first, never from a start the agenda rules out, and never from one that was looked at or
+        asked for in the last day. Nothing happens while the newest graph read fails: a look would only spend itself on the login. "not read
+        yet" proves no login either, so it waits too, and the daily graph look makes the first read."""
+        if (state := self.readers.graph_state()) != "ok":
+            self.graph_debt_error = f"the graph can not be read: {state}"
+            return None
+        try:
+            rows = await self._debt_rows(now)
+            ruled_out = await self._graph_ruled_out([d.ref for d in rows], now) if rows else {}
+            look, off = rules.debt_plan(rows, now, ruled_out=ruled_out)
+            if self._named_lost:    # ruled out only because a read failed: enough to leave a start alone, not to end its debt
+                off = [(d, why) for d, why in off if d.ref not in ruled_out]
+            look_due = self._debt_look_at is None or now - self._debt_look_at >= rules.DEBT_SPACING
+            off_due = self._debt_off_at is None or now - self._debt_off_at >= rules.DEBT_SPACING
+            # Read only when one of them may go now: between two of them every pass came by here, and paid for both reads. The list is up to an
+            # hour old, and another rule may have looked there since. Until then ``free_now`` counts such a start too.
+            if (look and look_due) or (off and off_due):
+                busy = {ref for ref, kind, _ in await self.store.recent_starts(now - rules.REPEAT_WINDOW) if kind == "explorer"}
+                busy |= await self.store.starts_in_line()
+                look, off = [d for d in look if d.ref not in busy], [(d, why) for d, why in off if d.ref not in busy]
+        except Exception as exc:  # noqa: BLE001 -- a repair that can not be read holds up no other look
+            why = f"{type(exc).__name__}: {str(exc)[:200]}"
+            if why != self.graph_debt_error:
+                logger.warning("graph_debt_not_read boot=%s err=%s", self._boot, why)
+            self.graph_debt_error = why
+            return None
+        self.graph_debt_error = None
+        self.graph_debt = {"owing": len(rows), "free_now": len(look), "ruled_out": len(ruled_out), "to_write_off": len(off), **self._debt_share}
+        if off and off_due:     # it starts nothing, so the pass goes on
+            d, why_not = off[0]
+            self._debt_off_at = now
+            self._debt = [x for x in self._debt if x.ref != d.ref]
+            await self._debt_chain(d, now, why_not)
+        if not look or not look_due:
+            return None
+        d = look[0]
+        self._debt = [replace(x, last_ask_at=now) if x.ref == d.ref else x for x in self._debt]
+        self._debt_look_at = now
+        return await self._debt_chain(d, now)
+
+    async def _debt_chain(self, d: rules.DebtStart, now: datetime, why_not: Optional[str] = None) -> Optional[ExplorationWorkV1]:
+        logger.info("graph_debt boot=%s start=%s tries=%d written_off=%s", self._boot, d.ref, d.tries, why_not or "no")
+        return await self._open_chain(ExplorationRequestV1(start_ref=d.ref, why=f"the graph look owed since {d.last_fail_at:%Y-%m-%d} (#6025)"),
+                                      now, root_kind="thing", domain="graph", mode="request", asked_by=rules.GRAPH_DEBT_REF + d.ref,
+                                      why_not=why_not)
 
     async def _due(self, now: datetime) -> Optional[ExplorationWorkV1]:
         await self._load_starts(now)
@@ -491,9 +719,9 @@ class Coordinator:
             await self.store.save_work(work)
             if (self.pick is not None and step.took and len(tied) > 1 and limits.wall_seconds - work.wall_seconds >= PICK_WALL_SEC
                     and not (self._pick_after and self.now() < self._pick_after)
-                    and not any(s.pick and s.pick.reason == START_WORDLESS for s in work.steps_json) and await self._prime_allows_pick()):
+                    and not any(s.pick and (s.pick.reason or "").startswith(START_WORDLESS) for s in work.steps_json) and await self._prime_allows_pick()):
                 # The step is stored with code's choice first, so a restart while the model is asked loses nothing.
-                step.pick = await self._ask_model(work.start_ref, tied, eyes)
+                step.pick = await self._ask_model(work.start_ref, tied, eyes, words_sec=limits.db_seconds - work.db_seconds)
                 if step.pick.outcome != "refused":
                     ref = step.took = step.pick.model_took
                 if step.pick.outcome == "stopped":
@@ -550,29 +778,58 @@ class Coordinator:
             self.pick_held[why] = self.pick_held.get(why, 0) + 1
         return why is None
 
-    async def _ask_model(self, start: str, tied: list[str], eyes: Readers) -> StepPickV1:
+    async def _things(self, refs: list[str], eyes: Readers, words_sec: float) -> tuple[dict[str, PickThingV1], dict[str, str]]:
+        """What a model may be shown of these, and with the switch on why the others say nothing."""
+        if not self.s.words_enabled:
+            return {r: PickThingV1(ref=r, kind=k, label=w) for r, (k, w) in (await eyes.labels(refs)).items()}, {}
+        words = await eyes.words(refs, limit_sec=min(WORDS_SEC, words_sec))
+        # A read that failed is not a record without words: raised, it is an "unasked" refusal that rests, as a failed label read is.
+        if lost := [w for w in words.values() if (w.why or "").startswith("unread: ")]:
+            worst = next((w for w in lost if w.why == "unread: QueryCanceled"), lost[0])
+            raise WordsUnread(f"{worst.kind} {worst.why}", worst.why.removeprefix("unread: "))
+        return ({r: PickThingV1(ref=r, kind=w.kind, label=clip(f'known only by its name: "{w.text}"', WORDS_MAX) if w.named else w.text)
+                 for r, w in words.items() if w.text},
+                {r: w.why for r, w in words.items() if w.why})
+
+    async def _ask_model(self, start: str, tied: list[str], eyes: Readers, *, words_sec: float) -> StepPickV1:
         """One of several equally good next steps, or stop. Anything that goes wrong is a refusal, and code's step stands."""
         asked = StepPickV1(pick_id=uuid4().hex, options=[], code_took=tied[0], outcome="refused", reason="no_labels: fewer than two have words")
+        reading, words_on = True, self.s.words_enabled
         try:
-            words = await eyes.labels([start, *tied])
-            things = {r: PickThingV1(ref=r, kind=k, label=w) for r, (k, w) in words.items()}
+            things, silent = await self._things([start, *tied], eyes, words_sec) if words_sec > 0 or not words_on else ({}, {})
+            reading = False
             shown = [things[r] for r in tied if r in things][:PICK_OPTIONS_MAX]
-            if start not in things:
-                asked.reason = START_WORDLESS
+            asked.withheld = silent
+            if words_on and words_sec <= 0:
+                asked.reason = f"{LOOK_TIME_SPENT} 0.00 s left, so no words were read"
+            elif start not in things:
+                asked.reason = START_WORDLESS + (f" ({silent[start]})" if start in silent else "")
             elif len(shown) > 1:
                 asked.options = [o.ref for o in shown]
                 got = await self.pick(ExplorationPickRequestV1(pick_id=asked.pick_id, start=things[start], options=shown))
                 if got.outcome == "picked" and got.ref not in asked.options:
                     raise ValueError("the answer names something that was not an option")
                 asked.outcome, asked.model_took, asked.reason, asked.served_by = got.outcome, got.ref, got.reason, got.served_by
+            elif silent:
+                why = Counter(f"{ref_kind(r)} {silent[r].split(':')[0]}" for r in tied if r in silent)
+                asked.reason = f"{asked.reason} ({', '.join(f'{n} {k}' for k, n in sorted(why.items()))})"[:300]
         except Exception as exc:  # noqa: BLE001
             asked.outcome, asked.model_took, asked.reason = "refused", None, f"unasked: {type(exc).__name__}: {str(exc)[:200]}"
+            cause = exc.cause if isinstance(exc, WordsUnread) else type(exc).__name__
+            if reading and (isinstance(exc, TimeoutError) or cause == "QueryCanceled"):     # all the reads together, or one that the server stopped
+                cause = "read_too_slow"
+            if cause == "read_too_slow" and words_on and words_sec < WORDS_SEC:
+                asked.reason = f"{LOOK_TIME_SPENT} {words_sec:.2f} s left, and the words were not read in it"
+            else:
+                self.pick_unasked[cause] = self.pick_unasked.get(cause, 0) + 1
+            # Not "no words": the read or the request failed. No text of a record is in it.
+            logger.warning("explorer_pick_unasked pick_id=%s start=%s reason=%s", asked.pick_id, start, asked.reason)
         # Without words nothing was asked, and the next tie may have them: resting here would cost picks (18.8 a day down to 11.3, replayed
         # on 7 days of looks).
         if asked.outcome == "refused":
             why = str(asked.reason).split(":")[0]
             self.pick_refusals[why] = self.pick_refusals.get(why, 0) + 1
-            if why not in ("no_labels", "start_wordless"):
+            if why not in ("no_labels", "start_wordless", "look_time_spent"):
                 self._pick_after = self.now() + PICK_REST
         self.picks[asked.outcome] += 1
         return asked
@@ -729,6 +986,14 @@ class Coordinator:
 
     # --- the loop, and what it says about itself -------------------------------------------------------------------------------------
 
+    def pause_sec(self) -> float:
+        """Until the next pass. A pass costs about 0.1 s of database time, billed to the next look. Every 15 s that is about what 600 s a day releases,
+        so a coordinator that had run out stayed out. While Prime is OFF nothing can start either, and that waiting is billed too. A nudge
+        still wakes it at once: the normal end of a look is one, and so is Prime coming back. A presence or an agenda that could not be read, and a pass
+        that failed, are tried again as soon as ever: these are usually short, and what a failed pass says about time is from the pass before."""
+        slow = self.last.get("idle") == DATABASE_TIME or (self.last.get("presence") == "off" and not str(self.last.get("why")).startswith("unread"))
+        return self.s.pass_sec * (SLOW_PASSES if slow and not self.last_error else 1)
+
     async def run_forever(self, stop: asyncio.Event) -> None:
         while not stop.is_set():
             self._nudge.clear()
@@ -742,7 +1007,7 @@ class Coordinator:
                 self.last_error = why
             waits = [asyncio.ensure_future(stop.wait()), asyncio.ensure_future(self._nudge.wait())]
             try:
-                await asyncio.wait(waits, timeout=self.s.pass_sec, return_when=asyncio.FIRST_COMPLETED)
+                await asyncio.wait(waits, timeout=self.pause_sec(), return_when=asyncio.FIRST_COMPLETED)
             finally:
                 for w in waits:
                     w.cancel()
@@ -757,16 +1022,24 @@ class Coordinator:
 
     def health(self) -> dict[str, Any]:
         return {**self.last, "running": len(self._running), "starts": len(self.starts), "last_error": self.last_error,
-                "agenda": self._agenda_health(), "model_picks": {**self.picks, "refused_by_reason": dict(self.pick_refusals), "not_asked": dict(self.pick_held)}, "findings_told": self.told, "tell_error": self.tell_error,
+                "agenda": self._agenda_health(), "model_picks": {**self.picks, "refused_by_reason": dict(self.pick_refusals), "unasked_by_cause": dict(self.pick_unasked), "not_asked": dict(self.pick_held)}, "findings_told": self.told, "tell_error": self.tell_error,
                 "asked_look_error": self.asked_error, "asked_looks_waiting": len(self.asked_waiting),
                 "scout_looks": self.store.looks_error or "ok", "scouts_shadow": self.s.scouts_shadow, "starts_unread": self.readers.starts_unread, "graph": self.readers.graph_state(),
+                "graph_debt": self.graph_debt, "graph_debt_error": self.graph_debt_error,      # starts that still owe a graph look (#6025)
                 "possible_links_error": self.proposer.last_error if self.proposer else None}
 
     def _agenda_health(self) -> dict[str, Any]:
         """``error``: why the newest read gave nothing; the looks then go by the last one read, at ``read_at``."""
         a = self.agenda
+        no_look, met = Counter(self.direction_held.values()), Counter(v.removeprefix(MET) for v in self._direction_asked.values() if v.startswith(MET))
         return {"known": a.known, "read_at": a.read_at, "error": a.error, "epoch": a.agenda.epoch if a.agenda else None,
-                "seq": a.agenda.seq if a.agenda else None, "directions": len(a.agenda.directions) if a.agenda else 0}
+                "seq": a.agenda.seq if a.agenda else None, "directions": len(a.agenda.directions) if a.agenda else 0,
+                # Answers that name a thing no look can start from, as of the last pass. no_look: it is not opened, by reason. met: it was
+                # opened, by the look the answer opened or by another one. None: no agenda could be read, so nothing is known (see error).
+                # named: how many such answers the last pass looked at. 0: this path had nothing to do. Each one is in no_look, in met, has
+                # its look out, or opens its look on a coming pass. It is counted on a pass where no preferred start was free to go first.
+                "directions_named": self._directions_named if a.known else None,
+                "directions_no_look": dict(no_look) if a.known else None, "directions_met": dict(met) if a.known else None}
 
     async def report(self, *, hide: bool) -> dict[str, Any]:
         """GET /exploration/now."""
@@ -776,7 +1049,8 @@ class Coordinator:
         things = {d: sum(s.domain == d for s in self.starts) for d in rules.DOMAINS}
         pace = {r["domain"]: r["looks"] / max(1.0, (now - r["since"]) / DAY) for r in cost}
         return {
-            "state": self.health(), "last_24h": await self.store.counts(now - DAY), "sentinel_changes": await self.store.sentinel_changes(), "in_line": [rules.public_work(w.model_dump(mode="json"), HIDDEN, hide=hide) for w in lined],
+            "state": self.health(), "last_24h": await self.store.counts(now - DAY), "direction_looks": await self.store.direction_looks(),
+            "sentinel_changes": await self.store.sentinel_changes(), "in_line": [rules.public_work(w.model_dump(mode="json"), HIDDEN, hide=hide) for w in lined],
             "cost_of_a_look": cost, "things": things,
             # How long one visit to everything takes at the pace measured over the same days.
             "full_pass_days": {d: rules.full_pass_days(n, pace.get(d, 0.0)) for d, n in things.items()}, "db_seconds_per_day": self.s.db_seconds_per_day, "fields_hidden": list(HIDDEN) if hide else [],

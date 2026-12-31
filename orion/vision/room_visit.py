@@ -30,6 +30,10 @@ FRESH = timedelta(minutes=5)
 # "Now" is the last ten minutes, for the writer's ``who.now`` and for the caption quoted beside it. People can
 # change places without the camera ever seeing an empty chair.
 LOOK = timedelta(minutes=10)
+# "(from the face)" may be said on any lead over the next person. To take away Orion's question "is that you?" the lead
+# must be this clear, and the newest minutes must lead too (the longer average can keep her name on a chair she left): on 2026-12-24 the first live chat turns went quiet on leads of 0.005 to 0.048, on a night when
+# somebody else Juniper had labelled was in the room too.
+CLEAR_LEAD = 0.05
 # Before the words on an open day arc: they are about now, the arc's times are about the whole stretch.
 NOW_PREFIX = "now: "
 
@@ -50,11 +54,17 @@ class RoomVisit:
     held: bool = False       # "face" carried over a small dip: said, but no ground to skip a question
     ref: str = ""            # the row and the minute the words came from: "<session_id>@<updated_at>"
 
+    face_fit: str = ""       # basis "face" only: "clear", "near_tie" or "unmeasured" (a number is missing)
     reading: str = ""        # the face numbers behind the words, so a near-tie can be told from a clean fit
 
     @property
     def seen(self) -> bool:
         return self.basis in SEEN_BASES
+
+    @property
+    def near_tie(self) -> bool:
+        """The words rest on a face that is not clearly this person's: said, never a reason not to ask."""
+        return self.face_fit in ("near_tie", "unmeasured")
 
 
 def _aware(value: Any) -> Optional[datetime]:
@@ -117,6 +127,14 @@ def face_reading(face: Any) -> str:
     return " ".join([str(face["verdict"]), *numbers, *(["held"] if face.get("held") else [])])
 
 
+def _face_fit(face: Any) -> str:
+    """"unmeasured" is kept apart from "near_tie" so the two can be counted; both leave the question open."""
+    lead, newest = (face.get("lead"), face.get("newest_lead")) if isinstance(face, Mapping) else (None, None)
+    if not isinstance(lead, (int, float)) or not isinstance(newest, (int, float)):
+        return "unmeasured"
+    return "clear" if lead >= CLEAR_LEAD and newest > 0 else "near_tie"
+
+
 def current_visits(rows: Iterable[Mapping[str, Any]], now: datetime) -> dict[str, RoomVisit]:
     """stream -> the visit going on there now. A row the writer stopped refreshing is left out."""
     out: dict[str, RoomVisit] = {}
@@ -129,7 +147,8 @@ def current_visits(rows: Iterable[Mapping[str, Any]], now: datetime) -> dict[str
             face = _now_part(r.get("who")).get("face")
             held = isinstance(face, Mapping) and bool(face.get("held"))
             out[stream] = RoomVisit(stream, _aware(r.get("started_at")), words, basis, several, held,
-                                    f"{r.get('session_id') or ''}@{updated.isoformat(timespec='seconds')}", face_reading(face))
+                                    f"{r.get('session_id') or ''}@{updated.isoformat(timespec='seconds')}",
+                                    _face_fit(face) if basis == "face" else "", face_reading(face))
     return out
 
 

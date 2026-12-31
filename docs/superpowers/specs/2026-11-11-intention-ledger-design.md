@@ -514,7 +514,8 @@ Built in fix/promise-ledger-orion-review-2:
 
 Built in fix/promise-ledger-orion-review-3:
 
-- **Act-opening uses the guard's rule.** Hub reads the pre-turn view, and so can open promise acts,
+- **Act-opening uses the guard's rule** (since PR #6001 also for her words at the car, by Hub's own `turn_origin`; the guard
+  itself still counts browser turns only). Hub reads the pre-turn view, and so can open promise acts,
   only for Juniper's own turn sent from a Hub browser surface (`_promise_ledger_applies`;
   `is_browser_surface_turn` is `JUNIPER_INGRESS_PREDICATE` on the payload). Before, any
   `utterance_origin="juniper"` turn qualified, which includes every `/api/chat` call: live 11-15, two

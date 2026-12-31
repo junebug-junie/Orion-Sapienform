@@ -14,7 +14,7 @@ import logging
 from contextlib import asynccontextmanager
 import uuid
 from datetime import date, datetime, timedelta, timezone
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 from zoneinfo import ZoneInfo
 
 from fastapi import FastAPI, HTTPException, Query
@@ -29,9 +29,13 @@ from orion.core.bus.bus_service_chassis import ChassisConfig, HeartbeatOnly
 
 from app.action_bets import ActionBets, ConflictError, WorldModelShadow
 from app.turn_self_bets import TurnSelfBets
+from app.answer_checks import AnswerChecks
+from app.mind_expectations import TABLES as MIND_EXPECTATION_TABLES, TICK_SEC as MIND_EXPECTATION_TICK_SEC, MindExpectations, parse_state
 from app.finding_bets import FindingBets
+from app import house_map
 from app.reachable import Reachable
 from app.scouts.schedule import Scouts
+from app.street_bands import TABLES as STREET_BAND_TABLES, StreetBands
 from app.street_rhythm import StreetRhythmLive
 from app.act_chain import ActChain
 from app.bill_forecast import BillForecast
@@ -52,7 +56,10 @@ from app.settings import get_settings
 from app.store import PostgresStore
 from orion.energy.tariff import load_tariff
 from orion.rest_mode.state import RESTABLE_HOSTS
-from orion.schemas.prediction import ActionBetPlaceV1, ActionBetQuoteRequestV1, ActionBetQuoteV1, ActionBetSettleV1, ActionBetV1
+from orion.schemas.expecting import MindExpectationV1
+from orion.schemas.prediction import (ActionBetForgetV1, ActionBetForgottenV1, ActionBetPlaceV1, ActionBetQuoteRequestV1,
+                                      ActionBetQuoteV1, ActionBetSettleV1, ActionBetV1, HouseMapAskedV1, HouseMapCheckV1,
+                                      HouseMapEndV1)
 
 _settings = get_settings()
 logging.basicConfig(level=getattr(logging, _settings.log_level.upper(), logging.INFO))
@@ -65,6 +72,9 @@ turn_self_bets: TurnSelfBets | None = None
 # Curiosity finding bets (app/finding_bets.py): graded in the turn self-bet settle loop, same table.
 finding_bets: FindingBets | None = None
 _last_finding: dict = {"at": None, "ok": None, "error": None}
+# The checks Orion leaves on their lived answers (app/answer_checks.py): read in the same loop, scored by nobody.
+answer_checks: AnswerChecks | None = None
+_last_answer_checks: dict = {"at": None, "ok": None, "error": None}
 reachable: Reachable | None = None
 _last_reachable: dict[str, Any] = {"at": None, "ok": None, "error": None}
 act_chain: ActChain | None = None
@@ -77,9 +87,13 @@ _blas_limit: list[Any] = []   # keeps the process-wide BLAS thread limit object 
 _last_family_a: dict[str, Any] = {"at": None, "ok": None, "error": None}
 street_rhythm: StreetRhythmLive | None = None   # app/street_rhythm.py, read-only
 _last_street_rhythm: dict[str, Any] = {"at": None, "ok": None, "error": None}
+street_bands: StreetBands | None = None   # app/street_bands.py: the walkway by parts of the day
+_last_street_bands: dict[str, Any] = {"at": None, "ok": None, "error": None}
 scouts: Scouts | None = None   # organ sentinels (app/scouts/, issue #5157)
 _last_scout: dict[str, Any] = {"at": None, "ok": None, "error": None, "presence": None, "last_look": None}
 _presence_moved = asyncio.Event()
+mind_expectations: MindExpectations | None = None   # Expecting: the menu, the guesses and their settler (app/mind_expectations.py)
+_last_mind_expectations: dict[str, Any] = {"at": None, "ok": None, "error": None}
 _last_settle: dict[str, Any] = {"at": None, "ok": None, "error": None}
 runner: ExperimentRunner | None = None
 town_hold: TownHoldRunner | None = None   # Family C Experiment 1 (app/town_hold.py)
@@ -197,16 +211,43 @@ async def _publish_street_rhythm() -> int:
     return sent
 
 
+async def _start_street_bands() -> None:
+    """A missing table stops the bands only (logged, in /health), never the service. Tried again every pass."""
+    global street_bands
+    try:
+        await asyncio.to_thread(_store.check_schema, STREET_BAND_TABLES)
+    except Exception as exc:  # noqa: BLE001
+        error = f"not started: {type(exc).__name__}: {exc}"[:300]
+        if _last_street_bands["error"] != error:   # once, not every pass
+            logger.error("street_bands_not_started %s: %s", type(exc).__name__, exc)
+        _last_street_bands.update(at=datetime.now(timezone.utc), ok=False, error=error)
+        return
+    street_bands = StreetBands(_store)
+    if street_rhythm is not None:
+        street_rhythm.bands = True
+
+
 async def _street_rhythm_forever() -> None:
     while not _stop.is_set():
-        try:
-            await asyncio.to_thread(street_rhythm.tick)
-            _last_street_rhythm.update(at=datetime.now(timezone.utc), ok=True, error=None)
-            await _publish_street_rhythm()
-        except Exception as exc:  # noqa: BLE001 -- one bad pass must not stop the loop
-            _last_street_rhythm.update(at=datetime.now(timezone.utc), ok=False,
-                                       error=f"{type(exc).__name__}: {exc}"[:300])
-            logger.exception("street_rhythm_tick_failed")
+        if street_bands is None and _settings.street_bands_enabled:
+            await _start_street_bands()
+        if street_bands is not None:   # first, so a band graded in this pass is published in this pass
+            try:
+                await asyncio.to_thread(street_bands.tick)
+                _last_street_bands.update(at=datetime.now(timezone.utc), ok=True, error=None)
+            except Exception as exc:  # noqa: BLE001 -- never costs the surprise below, nor the reverse
+                _last_street_bands.update(at=datetime.now(timezone.utc), ok=False,
+                                          error=f"{type(exc).__name__}: {exc}"[:300])
+                logger.exception("street_bands_tick_failed")
+        if street_rhythm is not None:
+            try:
+                await asyncio.to_thread(street_rhythm.tick)
+                _last_street_rhythm.update(at=datetime.now(timezone.utc), ok=True, error=None)
+                await _publish_street_rhythm()
+            except Exception as exc:  # noqa: BLE001 -- one bad pass must not stop the loop
+                _last_street_rhythm.update(at=datetime.now(timezone.utc), ok=False,
+                                           error=f"{type(exc).__name__}: {exc}"[:300])
+                logger.exception("street_rhythm_tick_failed")
         try:
             await asyncio.wait_for(_stop.wait(), timeout=_settings.street_rhythm_tick_sec)
         except asyncio.TimeoutError:
@@ -230,6 +271,14 @@ async def _settle_self_bets_forever() -> None:
                 _last_finding.update(at=datetime.now(timezone.utc), ok=False,
                                      error=f"{type(exc).__name__}: {exc}"[:300])
                 logger.exception("finding_bets_settle_failed")
+        if answer_checks is not None:
+            try:
+                await asyncio.to_thread(answer_checks.read_due)
+                _last_answer_checks.update(at=datetime.now(timezone.utc), ok=True, error=None)
+            except Exception as exc:  # noqa: BLE001
+                _last_answer_checks.update(at=datetime.now(timezone.utc), ok=False,
+                                           error=f"{type(exc).__name__}: {exc}"[:300])
+                logger.exception("answer_checks_read_failed")
         try:
             await asyncio.wait_for(_stop.wait(), timeout=_settings.turn_self_bets_settle_sec)
         except asyncio.TimeoutError:
@@ -285,6 +334,20 @@ async def _scouts_forever() -> None:
             logger.exception("scouts_step_failed")
         try:
             await asyncio.wait_for(_presence_moved.wait(), timeout=60.0)
+        except asyncio.TimeoutError:
+            pass
+
+
+async def _mind_expectations_forever() -> None:
+    while not _stop.is_set():
+        try:
+            done = await asyncio.to_thread(mind_expectations.settle_due)
+            _last_mind_expectations.update(at=datetime.now(timezone.utc), ok=done["error"] is None, error=done["error"])
+        except Exception as exc:  # noqa: BLE001 -- one bad pass must not stop the loop
+            _last_mind_expectations.update(at=datetime.now(timezone.utc), ok=False, error=f"{type(exc).__name__}: {exc}"[:300])
+            logger.exception("mind_expectations_settle_failed")
+        try:
+            await asyncio.wait_for(_stop.wait(), timeout=MIND_EXPECTATION_TICK_SEC)
         except asyncio.TimeoutError:
             pass
 
@@ -354,8 +417,8 @@ async def _tick_forever() -> None:
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    global street_rhythm, scouts
-    global finding_bets
+    global street_rhythm, scouts, mind_expectations
+    global finding_bets, answer_checks
     global experiment_queue, _queue_error
     global engine, effects, action_bets, turn_self_bets, reachable, act_chain, bill_forecast, family_a, effect_table, runner, town_hold, _runner_redis, _store, _bus, _rest
     heartbeat = HeartbeatOnly(ChassisConfig(
@@ -395,6 +458,7 @@ async def lifespan(app: FastAPI):
     turn_self_bets = TurnSelfBets(_store, surprise_events_enabled=_settings.turn_surprise_events_enabled,
                                   rested=_rest.llm_rested)
     finding_bets = FindingBets(_store)
+    answer_checks = AnswerChecks(_store)
     reachable = Reachable(_store)
     act_chain = ActChain(_store)
     if _settings.bill_forecast_enabled:
@@ -446,6 +510,12 @@ async def lifespan(app: FastAPI):
         except Exception as exc:  # noqa: BLE001
             _last_scout.update(at=datetime.now(timezone.utc), ok=False, error=f"not started: {type(exc).__name__}: {exc}"[:300])
             logger.error("scouts_not_started %s: %s", type(exc).__name__, exc)
+    try:   # a missing table stops Expecting only (logged, in /health), never the forecasts
+        await asyncio.to_thread(_store.check_schema, MIND_EXPECTATION_TABLES)
+        mind_expectations = MindExpectations(_store)
+    except Exception as exc:  # noqa: BLE001
+        _last_mind_expectations.update(at=datetime.now(timezone.utc), ok=False, error=f"not started: {type(exc).__name__}: {exc}"[:300])
+        logger.error("mind_expectations_not_started %s: %s", type(exc).__name__, exc)
     logger.info("prediction_ready enabled=%s publish=%s targets=%s", _settings.enabled, _settings.publish_enabled,
                 [s.series_id for s in registry.targets()])
     if _settings.experiment_runner_enabled:
@@ -502,8 +572,11 @@ async def lifespan(app: FastAPI):
     if scouts is not None:
         # extend, not "+=": assigning to the name makes it local to this function, and every start then fails
         _tasks.extend([asyncio.create_task(_scouts_forever()), asyncio.create_task(_presence_listen_forever())])
+    if mind_expectations is not None:
+        _tasks.append(asyncio.create_task(_mind_expectations_forever()))
     if _settings.street_rhythm_events_enabled:
         street_rhythm = StreetRhythmLive(_store)
+    if street_rhythm is not None or _settings.street_bands_enabled:
         _tasks.append(asyncio.create_task(_street_rhythm_forever()))
     try:
         yield
@@ -597,7 +670,9 @@ async def health() -> dict[str, Any]:
                                    "counts": dict(turn_self_bets.surprise_counts) if turn_self_bets else {},
                                    "last_error": turn_self_bets.last_surprise_error if turn_self_bets else None},
                                "finding_bets": {**_jsonable(_last_finding),
-                                                "last_pass": _jsonable(finding_bets.last_pass if finding_bets else {})}},
+                                                "last_pass": _jsonable(finding_bets.last_pass if finding_bets else {})},
+                               "answer_checks": {**_jsonable(_last_answer_checks),
+                                                 "last_pass": _jsonable(answer_checks.last_pass if answer_checks else {})}},
             "reachable": {"enabled": _settings.reachable_enabled, **_jsonable(_last_reachable),
                           "last_pass": _jsonable(reachable.last_pass if reachable else {})},
             "act_chain": {"enabled": _settings.act_chain_enabled, **_jsonable(_last_act_chain),
@@ -606,10 +681,15 @@ async def health() -> dict[str, Any]:
                               "last_pass": _jsonable(bill_forecast.last_pass if bill_forecast else {})},
             "family_a": {"enabled": _settings.family_a_enabled, **_jsonable(_last_family_a),
                          **(family_a.health() if family_a else {})},
+            "mind_expectations": {**_jsonable(_last_mind_expectations),
+                                  "last_pass": _jsonable(mind_expectations.last_pass if mind_expectations else {}),
+                                  "summary": _jsonable(mind_expectations.summary if mind_expectations else {})},
             "scouts": {"enabled": _settings.scouts_enabled, "regions_unread": scouts.kinds_error if scouts else None, **_jsonable(_last_scout)},
             "street_rhythm": {"enabled": _settings.street_rhythm_events_enabled, **_jsonable(_last_street_rhythm),
                               "counts": dict(street_rhythm.counts) if street_rhythm else {},
                               "last_pass": street_rhythm.last if street_rhythm else {}},
+            "street_bands": {"enabled": _settings.street_bands_enabled, "running": street_bands is not None,
+                             **_jsonable(_last_street_bands), "last_change": street_bands.last if street_bands else {}},
             "experiment_runner": runner.status() if runner else {"enabled": False},
             "experiment_queue": {"enabled": _settings.experiment_queue_enabled, "error": _queue_error,
                                  **(_jsonable({"last": experiment_queue.last}) if experiment_queue else {})},
@@ -622,6 +702,47 @@ def _scouts_ready() -> Scouts:
     if scouts is None:
         raise HTTPException(503, "sentinels off" if not _settings.scouts_enabled else _last_scout["error"] or "starting")
     return scouts
+
+
+class ExpectationMenuRequest(BaseModel):
+    at: AwareDatetime
+    picture_words: str = Field(default="", max_length=20_000)
+    limit: int = Field(default=8, ge=1, le=8)
+
+
+class ExpectationPlaceRequest(BaseModel):
+    expectations: list[MindExpectationV1] = Field(max_length=16)
+
+
+def _mind_expectations_ready() -> MindExpectations:
+    if mind_expectations is None:
+        raise HTTPException(503, _last_mind_expectations["error"] or "starting")
+    return mind_expectations
+
+
+@app.post("/expectations/menu")
+async def expectations_menu(body: ExpectationMenuRequest) -> dict[str, Any]:
+    """What Orion may guess about now: at most 8 things code can check, each with how often it usually happens."""
+    from orion.prime.block import PRIME_STATE_KEY
+
+    ready = _mind_expectations_ready()
+    try:
+        raw = await asyncio.wait_for(_bus.redis.get(PRIME_STATE_KEY), timeout=2.0)
+    except Exception as exc:  # noqa: BLE001 -- only the words of Prime's concerns are missing then
+        logger.warning("expectations_menu_without_concerns %s: %s", type(exc).__name__, exc)
+        raw = None
+    items = await asyncio.to_thread(ready.menu, body.at, picture_words=body.picture_words, limit=body.limit, prime_state=parse_state(raw))
+    return {"items": [i.model_dump(mode="json") for i in items]}
+
+
+@app.post("/expectations/place")
+async def expectations_place(body: ExpectationPlaceRequest) -> dict[str, Any]:
+    """Store guesses. "expectation_ids": those stored now or before. "refused": how many things were left out, by reason."""
+    ready = _mind_expectations_ready()
+    try:
+        return await asyncio.to_thread(ready.place, body.expectations)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
 
 
 @app.get("/scouts/census")
@@ -1163,9 +1284,9 @@ def _bets() -> ActionBets:
     return action_bets
 
 
-async def _bets_call(fn, *args):
+async def _bets_call(fn, *args, **kwargs):
     try:
-        return await asyncio.to_thread(fn, *args)
+        return await asyncio.to_thread(fn, *args, **kwargs)
     except psycopg.Error as exc:   # DB down: the caller plans without a menu (a missing table stops boot)
         logger.warning("action_bets_store_error %s: %s", type(exc).__name__, exc)
         raise HTTPException(503, "action bet store unavailable") from exc
@@ -1179,7 +1300,7 @@ def _bet_out(row: dict) -> dict[str, Any]:
 async def post_action_bet_quote(body: ActionBetQuoteRequestV1) -> dict[str, Any]:
     """Read-only. Per option: p, p_baseline, interval80, eig_nats, level, counts, model. One grouped query."""
     ab = _bets()
-    out = await _bets_call(ab.quote, body.domain, [o.model_dump() for o in body.options])
+    out = await _bets_call(ab.quote, body.domain, [o.model_dump() for o in body.options], body=body.body)
     return {"domain": body.domain, "body": body.body, "served_model": out["served_model"],
             "quotes": [ActionBetQuoteV1.model_validate(q).model_dump(mode="json") for q in out["quotes"]]}
 
@@ -1195,7 +1316,7 @@ async def post_action_bet(body: ActionBetPlaceV1) -> dict[str, Any]:
 async def post_action_bet_settle(bet_id: str, body: ActionBetSettleV1) -> dict[str, Any]:
     """Open -> settled only. Same result again -> 200 with the stored bet; a conflicting result -> 409."""
     try:
-        row = await _bets_call(_bets().settle, bet_id, body.result, body.outcome, body.detail)
+        row = await _bets_call(_bets().settle, bet_id, body.result, body.outcome, body.detail, settled_by=body.settled_by)
     except ConflictError as exc:
         raise HTTPException(409, {"error": "already_settled", "bet": _bet_out(exc.bet)}) from exc
     if row is None:
@@ -1203,9 +1324,36 @@ async def post_action_bet_settle(bet_id: str, body: ActionBetSettleV1) -> dict[s
     return _bet_out(row)
 
 
+@app.post("/action-bets/forget")
+async def post_action_bets_forget(body: ActionBetForgetV1) -> dict[str, Any]:
+    """Orion forgot a place of the car's house map: count (dry_run) or delete the car's bets on it. No undo."""
+    out = await _bets_call(_bets().forget_car_place, body.domain, body.place_id, dry_run=body.dry_run)
+    return ActionBetForgottenV1.model_validate(out).model_dump(mode="json")
+
+
+@app.post("/house-map/results")
+async def post_house_map_result(body: Annotated[HouseMapCheckV1 | HouseMapEndV1 | HouseMapAskedV1, Field(discriminator="what")]
+                                ) -> dict[str, Any]:
+    """A check or the end of the car's house map, or that Juniper was asked about the end. Stored once; the same again
+    answers with the first row and stored=false."""
+    if _store is None:
+        raise HTTPException(503, "starting")
+    try:
+        got = await asyncio.to_thread(house_map.record, _store, body, datetime.now(timezone.utc))
+    except house_map.NotEnoughDriving as exc:
+        raise HTTPException(409, str(exc)) from exc
+    except LookupError as exc:
+        raise HTTPException(404, "no such end") from exc
+    except psycopg.Error as exc:
+        logger.warning("house_map_store_error %s", type(exc).__name__)
+        raise HTTPException(503, "house map store unavailable") from exc
+    return got.model_dump(mode="json")
+
+
 @app.get("/action-bets/live")
-async def get_action_bets_live(domain: str | None = None, body: str | None = None) -> dict[str, Any]:
-    out = await _bets_call(_bets().live, domain, body)
+async def get_action_bets_live(domain: str | None = None, body: str | None = None,
+                             expire: bool = True) -> dict[str, Any]:
+    out = await _bets_call(_bets().live, domain, body, expire)
     out["last_bets"] = [_bet_out(r) for r in out["last_bets"]]
     return _jsonable(out)
 

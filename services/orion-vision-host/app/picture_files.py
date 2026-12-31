@@ -24,6 +24,7 @@ from orion.schemas.vision import (
     VisionPictureFilesDeleteV1,
 )
 
+from .crop_embeddings import FULL_CROP_DIR
 from .face_frames import _safe
 
 MAX_FAILED_LISTED = 20
@@ -39,7 +40,9 @@ def delete_thumbs(root: Path, refs: Sequence[str]) -> Tuple[int, int, List[str]]
     failed: List[str] = []
     for ref in dict.fromkeys(refs):
         path = root / f"{ref.split(':', 1)[1]}.jpg"
+        full = root / FULL_CROP_DIR / path.name
         try:
+            full.unlink(missing_ok=True)      # first: while it is left, so is the thumbnail that leads to it
             path.unlink()
             deleted += 1
         except FileNotFoundError:
@@ -47,7 +50,7 @@ def delete_thumbs(root: Path, refs: Sequence[str]) -> Tuple[int, int, List[str]]
         except OSError as exc:
             failed.append(f"{ref[:18]}: {type(exc).__name__}")
             continue
-        if path.exists():
+        if path.exists() or full.exists():
             failed.append(f"{ref[:18]}: still on disk")
     return deleted, gone, failed
 

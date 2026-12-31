@@ -33,12 +33,12 @@ NOW = datetime(2026, 11, 15, 8, 30, tzinfo=timezone.utc)
 
 DDL = """
 CREATE TABLE episode_memory (memory_id uuid PRIMARY KEY, purpose text NOT NULL, statement text NOT NULL,
-  occurred_at timestamptz, confirmation_state text NOT NULL, status text NOT NULL DEFAULT 'active',
+  voice text NOT NULL DEFAULT 'juniper_said', occurred_at timestamptz, confirmation_state text NOT NULL, status text NOT NULL DEFAULT 'active',
   stakes text NOT NULL DEFAULT 'low', strength numeric NOT NULL DEFAULT 0.5, supersedes_memory_id uuid,
   expires_at timestamptz, invalid_at timestamptz,
   created_at timestamptz NOT NULL DEFAULT now(), updated_at timestamptz NOT NULL DEFAULT now());
 CREATE TABLE chat_history_log (id varchar PRIMARY KEY, correlation_id varchar, prompt text, response text,
-  created_at timestamp without time zone DEFAULT now());
+  created_at timestamp without time zone DEFAULT now(), speaker text, speaker_basis text, door text);
 CREATE TABLE memory_episode_shadow (episode_id text PRIMARY KEY, turns jsonb NOT NULL DEFAULT '[]'::jsonb,
   last_turn_at timestamptz NOT NULL);
 CREATE TABLE episode_distill_run (episode_id text PRIMARY KEY, run_id text NOT NULL,
@@ -101,7 +101,7 @@ async def _fill(pool, schema: str) -> None:
         now = await _db_now(conn)
         recent, old = now - timedelta(days=3), now - timedelta(days=20)
         await _episode(conn, "happened", "Juniper and I watched the first snow together.", at=recent)
-        await _episode(conn, "about_juniper", "Juniper is flying to see her sister on Friday.", at=recent,
+        await _episode(conn, "about_juniper", "Juniper is driving to see the harbor fair on Friday.", at=recent,
                        stakes="high")
         await _episode(conn, "follow_up", "I owe Juniper an answer about the garden lights.", at=old)
         await _episode(conn, "happened", "DEAD-OLD: a happened row from three weeks ago.", at=old)
@@ -175,7 +175,7 @@ def test_dead_rows_never_reach_the_lately_fold_and_the_change_signal_sees_them()
             result = await _folder(pool, prompts).tick_once(dry_run=True, force=True)
             assert result.decision == "rejected"   # the fake page is too thin
             prompt = prompts[-1]
-            for alive in ("watched the first snow together", "flying to see her sister",
+            for alive in ("watched the first snow together", "driving to see the harbor fair",
                           "an answer about the garden lights", "the cat is called Pebble",
                           "Juniper said: the snow is finally here and I love it"):
                 assert alive in prompt, alive

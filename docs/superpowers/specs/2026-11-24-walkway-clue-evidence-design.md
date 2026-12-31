@@ -133,6 +133,63 @@ For comparison the stroller clue is ~30:1 against a regular per sighting. So
 clothes and hair are NOT wired into guesses. Re-run the eval as albums grow or the
 season changes; a phrase needs a clear per-person lead before it is considered.
 
+### Uniform or street clothes (2026-12-24): works, shipped as a veto
+
+By 2026-12-24 there were 44 saved reasons. The most common clue nobody had measured was a work uniform:
+"wearing amazon delivery outfit", "this guy is in street clothes and not a uniform".
+
+Read the same way as the age band: each stored SigLIP body vector against "a work uniform" and against
+"street clothes". Unit: one album group on one day.
+
+- **It separates.** Uniform wearers against the other named people: AUC 0.97 on the walkway (190 against 621
+  group-days, 130 of the 190 one person), 0.82 at the doorbell (25 against 439). The clothing phrases above
+  never did that.
+- **It cannot tell one uniform from another.** So the wrong name in the nightly check, a delivery person taken for the
+  mail carrier, is not fixed by this.
+- **Who wears one is learned** from the median of each person's own album days. No list of names or jobs.
+- **Replay on her answered "Is this X?" cards** (`evals/run_uniform_veto_replay_eval.py`, 404 answers, 118 yes and
+  286 no): it drops 23, all "no", and loses no right guess. That is the same with every album day and with only album days
+  from before each card. Picking 23 cards at random would do that 3 times in 10,000. It is about 1 in 12 of the wrong questions.
+- **10 of the 11 "no uniform" drops are about one person** (9 of 11 with only earlier days). So that half rests mostly on one uniform wearer.
+- **The rule was changed after seeing replays,** so expect live to be somewhat worse. A rough script without
+  the final guards dropped 32 (31 "no", 1 "yes"). The first version of the shipped code asked for three other
+  uniform wearers. Only two exist besides the person asked about, so that half never spoke. Now two are enough, and what is normal in a
+  person's own album is never held against them.
+- **Held-out groups say it costs a little** (2026-12-25, nightly check with the rule on, 372 groups Juniper named, each guessed
+  as if unnamed): it drops 14 guesses, 11 wrong and 3 right. So it loses about 2 in 100 right questions, not 0. With own days from 5: 405 groups, 12 dropped, 9 wrong and 3 right.
+- **New answers cannot check it.** A question it drops is never asked. So the nightly check counts how often it speaks
+  against the right person on album days from 2026-12-25 on, each judged only by the days before it, per person. It says "costs too
+  much" when anybody with 20 or more is over 5% by more than luck explains. Tried on the days since 2026-12-01: 5 of 273, "ok".
+  The people the rule leans on most are slow to judge: at December's rate 20 days take about 10 days for one uniform wearer,
+  7 weeks for the second and 4 months for the third.
+- **The two lines are not finely tuned** (2026-12-25). Moving either by up to 0.005 gives the same 23 drops, except a wearer line at
+  -0.015, which loses the third wearer and all 11 "no uniform" drops. With only days before 2026-12-01 everybody gets the same kind.
+- **Few pictures are not the problem so far.** The 23 dropped cards had 2 to 20 pictures each. A minimum of 3 would keep 20 drops, 5 would keep 12.
+  No right answer is lost at any of these, so there is no minimum. But 549 of the 1,331 album days are one picture.
+- **Other ways to build it give the same replay** (Orion's review): every reference person with 20 days on the camera drops 22 (19 with only
+  earlier days), a kind per camera 22 (23), only the last 60, 90 or 180 days 23. All drop only "no". The album is 10 weeks old, so no season is tested.
+- **A person near the line goes silent.** Above -0.02 is a uniform wearer, -0.03 or lower is not. One wearer reads -0.017, so
+  without the gap a few odd days would have turned the rule around on them.
+- **What it costs in the album:** held against the right person on 1 to 3% of days for people in street clothes, 2 of 35 for one
+  uniform wearer and 3 of 17 for another. The last had too few days on that camera for the guard, which asked for 20.
+- **Own days now count from 5, not 20** (Orion's third review, 2026-12-25). Whoever the rule can speak about (5 album days) is
+  protected by what they have worn. The 3 of 17 becomes 1 of 17. The replay on 416 answers drops 23 with every album day, as before,
+  and 22 instead of 23 with only earlier days. All "no". Judged forward in time the cost is the same either way: 17 of 1,030.
+- **One picture is a noisier day.** Of those 17, 13 are days of a single picture (13 of 454), against 4 of 576 with more.
+- **Five days can be too few to know what somebody wears.** The third wearer read as street clothes on their first two such
+  days, then went silent, then read as a wearer from day 16. Nothing was held against them in that time. Asking for 10 days costs
+  3 of the 23 good drops, so it stays 5.
+- **The two lines belong to the committed text vectors.** A test fails when those change, and says to measure the lines again.
+- **Guesses standing on 2026-12-24:** it would drop 27 of 754. Nobody has judged those.
+
+Also measured the same day, with today's albums:
+
+- The stroller and dog veto (patch 3) drops **0 of 404** and fails its own gate. In November it dropped 3 of 222. It does
+  nothing now.
+- Jacket, hair and shorts phrases still give no lead as a set.
+- The same outfit on the same day, between groups the live rule had not already joined: at 1 wrong link in 100 it finds
+  5% of the true ones. Weak. This leaves out the easy pairs, which were joined already.
+
 ### Patch 2 (original plan, SUPERSEDED 2026-11-25): a clue list per person, read from pictures
 
 Kept as history; nothing below was built. Superseded by the measurements above:

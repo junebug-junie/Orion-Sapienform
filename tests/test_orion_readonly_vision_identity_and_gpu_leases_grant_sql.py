@@ -124,7 +124,7 @@ def _fake_read_with_readable(gate, readable: list[str], naming_shape: str = "ok"
             return [naming_shape]
         if query in (gate.READING_VIEW_SQL, gate.READING_VALUES_SQL):
             return ["ok"]
-        if "information_schema.columns" in query and "arm_propensities" in query:
+        if "arm_propensities" in query:
             return []
         if "atttypid IN ('json'" in query and "quote_ident" in query:
             return []
@@ -132,7 +132,8 @@ def _fake_read_with_readable(gate, readable: list[str], naming_shape: str = "ok"
             return ["0"]
         if "strip_arm_keys" in query:
             return []
-        if "#scope_ungranted" in query:
+        if "#scope_ungranted" in query or "#open_whole" in query or "#row_marks" in query or "#owner_rights" in query \
+                or "#named_columns" in query:
             return []
         if "#statement_timeout" in query:
             return ["statement_timeout=5min"]

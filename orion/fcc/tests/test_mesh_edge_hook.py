@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 
 from orion.fcc import mesh_edge_hook as hook
-from orion.memory.mesh_edge import MeshEdgeGuard, MeshEdgeUnavailable
+from orion.memory.mesh_edge import ASK_IN_ALL_SEC, MeshEdgeGuard, MeshEdgeUnavailable
 
 SENTENCE = "Robin told me the blue kite got stuck in the old oak tree."
 GUARD = MeshEdgeGuard.from_texts([("page:juniper", SENTENCE)])
@@ -182,7 +182,7 @@ def _fake_psycopg2(monkeypatch, *, denied_table: str):
         def __exit__(self, *exc):
             return False
 
-        def execute(self, sql):
+        def execute(self, sql, args=None):
             if denied_table in sql:
                 raise _PermissionDenied(f"permission denied for table {denied_table}")
             if "self_concept_history" in sql:
@@ -190,7 +190,7 @@ def _fake_psycopg2(monkeypatch, *, denied_table: str):
             elif "display_name AS text FROM person WHERE" in sql:
                 self.rows = [{"text": "Quillon"}]
             else:
-                self.rows = [{"source": "episode_memory:1", "text": "A lived memory sentence with enough words."}]
+                self.rows = [{"source": "episode_memory:1", "text": "A lived memory sentence with enough words.", "hers": True}]
 
         def fetchall(self):
             return self.rows
@@ -231,7 +231,7 @@ def test_fake_driver_control_loads_a_working_guard(monkeypatch):
 
 
 @pytest.mark.parametrize("denied_table", ["self_concept_history", "episode_memory", "memory_crystallizations",
-                                          "person_fact", "person"])
+                                          "person_fact", "person", "juniper_card_words"])
 def test_readonly_role_missing_a_grant_refuses_the_write(monkeypatch, denied_table):
     """Issue #3567: the DSN is now orion_readonly. If any guarded table is not granted to it, the
     guard cannot load and a clean GitHub write is refused (fail closed), never let through."""
@@ -693,6 +693,7 @@ def test_without_the_flag_a_clean_write_still_passes():
 
 def test_hook_entry_carries_the_flag_only_when_asked():
     assert hook.READ_ONLY_FLAG not in hook.hook_entry("python")["hooks"][0]["command"]
+    assert hook.hook_entry("python")["hooks"][0]["timeout"] > 3 * ASK_IN_ALL_SEC      # past it Claude Code runs the command
     assert hook.hook_entry("python", gh_read_only=True)["hooks"][0]["command"].endswith(hook.READ_ONLY_FLAG)
 
 

@@ -13,7 +13,7 @@ Design: personality rev 4 "Move 1" (`docs/superpowers/specs/2026-10-16-orion-dyn
 
 Before: the choice point had two kinds (newest daydream, reads waiting to be told). Live 11-13..14: 3 picks, 2 daydreams. Juniper said the choices should be about people, readings, how Orion thinks about themself, not plumbing.
 
-After: two more kinds reach the same compose call. Live read-only count at 2026-11-15 ~02:00Z: **person 0, chat_thread 2** (both real, non-plumbing: "is it the gameplay or the nostalgia?" about A Link to the Past, and "So what's the plan for 44?"). A 30-day replay of the people rule over live sightings gives 9 distinct visits (~0.3 per day) after the glimpse and ambiguity filters, so the person count of 0 right now is a quiet moment, not a dead source.
+After: two more kinds reach the same compose call. Live read-only count at 2026-11-15 ~02:00Z: **person 0, chat_thread 2** (both real, non-plumbing: "is it the gameplay or the nostalgia?" about A Link to the Past, and "So what's the plan for [a number]?" (private detail redacted)). A 30-day replay of the people rule over live sightings gives 9 distinct visits (~0.3 per day) after the glimpse and ambiguity filters, so the person count of 0 right now is a quiet moment, not a dead source.
 
 ## Current architecture
 
@@ -72,7 +72,7 @@ run_outreach_choice_readout.py --candidates (live, read-only):
   person: 0 candidate(s)
   chat_thread: 2 candidate(s)
     chat_thread:3d2cf3a0-... "...is it the gameplay, which still holds up thirty-odd years on, or the nostalgia?"; the chat went quiet for 13 hours after.
-    chat_thread:a1e54ae9-... "So what's the plan for 44?"; the chat went quiet for 2 hours after.
+    chat_thread:a1e54ae9-... "So what's the plan for [a number]?" (private detail redacted); the chat went quiet for 2 hours after.
 30-day replay of person_topics over live sightings (scratch script): 9 distinct visits, e.g.
   "Exterminator (a camera match for a name Juniper gave) at the front door, ...: the first camera match for Exterminator in 10 days."
   "<name> (a camera match for a name Juniper gave) at the walkway, ...: a time of day <name> had not matched at in 14 earlier visits over 5 days."

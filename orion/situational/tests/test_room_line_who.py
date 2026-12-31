@@ -19,8 +19,9 @@ COUNCIL = "A person wearing clothing is observed in the scene."
 CAPTION = "The person in the image is wearing glasses and a jacket."
 
 
-def visit(words="Juniper (from the face)", basis="face", several=False, held=False):
-    return {"carbon": RoomVisit("carbon", None, words, basis, several, held, "carbon-1@2026-12-23T19:00:00+00:00")}
+def visit(words="Juniper (from the face)", basis="face", several=False, held=False, near_tie=False):
+    return {"carbon": RoomVisit("carbon", None, words, basis, several, held, "carbon-1@2026-12-23T19:00:00+00:00",
+                                ("near_tie" if near_tie else "clear") if basis == "face" else "")}
 
 
 @pytest.fixture
@@ -82,6 +83,70 @@ def test_a_held_face_is_said_but_does_not_silence_an_unmatched_face_now(room):
     line, _, asked = room(visits=visit(held=True))
     assert "In view now: Juniper (from the face)." in line and asked == ["unmatched_face"]
     assert room(visits=visit(held=True), uncertain=False)[2] == []
+
+
+def test_a_near_tie_is_said_but_never_silences_the_question(room):
+    for uncertain in (True, False):          # one slot for both, or a flip between them asks twice in one pause
+        line, text, asked = room(visits=visit(near_tie=True), uncertain=uncertain)
+        assert "In view now: Juniper (from the face)." in line and asked == ["unmatched_face"]
+        assert ("live face check did not recognize" in text) is uncertain
+        assert "fits about as well" in text and "more than one person" not in text
+        assert "does not settle who is there" in text            # and never "no confirmed identity read" beside that line
+        assert "you have no confirmed" not in text and "not a name match" not in text
+    assert "not a name match" in room(visits=visit("Juniper (probably)", "prior"))[1]
+
+
+def test_the_question_names_only_the_reasons_this_turn_measured(room):
+    base = visit()["carbon"]
+    for change, said in ((dict(face_fit="unmeasured"), "no measure of how much better"), (dict(face_fit="near_tie"), "fits about as well"),
+                         (dict(held=True, reading="fits score=0.58 lead=0.06 held"), "a few minutes ago"),
+                         (dict(several=True, words="Juniper (from the face) and someone I don't know"), "more than one person was seen")):
+        text = room(visits={"carbon": replace(base, **change)})[1]
+        sentence = text.split("does not settle who is there")[1].split(" If it ")[0]
+        reasons = sentence.strip(": .").split("; ")
+        assert said in reasons[0] and reasons[1:] == ["the separate live face check did not recognize Juniper"], sentence
+
+
+def test_one_pause_covers_every_way_of_asking_who_is_at_this_camera(room, monkeypatch):
+    taken = set()
+
+    async def slots(key, *, reason, ttl_seconds):
+        fresh = (key, reason) not in taken
+        taken.add((key, reason))
+        return fresh
+
+    monkeypatch.setattr(situation_mod, "try_claim_identity_ask", slots)
+    assert "is it?" in room(visits=visit(near_tie=True), uncertain=False)[1]
+    for kw in (dict(visits=visit("Juniper (probably)", "prior"), uncertain=False), dict(visits=visit(near_tie=True)),
+               dict(visits=visit("someone I don't know", None))):
+        text = room(**kw)[1]
+        assert "is it?" not in text and "is that you" not in text
+    assert "is that you" in room(visits=visit(), row_age=3600)[1]          # a dark camera is another question
+
+
+def test_the_turn_keeps_which_reason_asked(room, monkeypatch):
+    kept, fits = [], []
+    real = situation_mod._resolve_presence_and_identity_ask
+
+    async def spy(cfg, diagnostics, **kw):
+        out = await real(cfg, diagnostics, **kw)
+        kept.append(diagnostics.provider_status["perception_identity_ask"])
+        fits.append(diagnostics.provider_status.get("perception_face_fit"))
+        return out
+
+    monkeypatch.setattr(situation_mod, "_resolve_presence_and_identity_ask", spy)
+    room(visits=visit())
+    room(visits=visit(near_tie=True))
+    room(visits=visit(near_tie=True), uncertain=False)
+
+    async def cooling(_key, *, reason, ttl_seconds):
+        return False
+
+    monkeypatch.setattr(situation_mod, "try_claim_identity_ask", cooling)
+    room(visits=visit(near_tie=True))
+    room(visits=visit("Juniper (probably)", "prior"))
+    assert kept == ["none", "unmatched_face:asked", "identity_unread:asked", "unmatched_face:held_back", "unmatched_face:held_back"]
+    assert fits == ["clear", "near_tie", "near_tie", "near_tie", None]
 
 
 def test_after_they_left_nobody_is_said_to_be_the_one_who_left(room):

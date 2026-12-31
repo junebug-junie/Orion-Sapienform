@@ -18,6 +18,7 @@ Orion (they / them) is a digital mind project: one persistent mind with memory, 
 | run or change a dig | `digs.md` |
 | add, change or judge a metric | `metrics.md` |
 | change a bus channel, a schema, a model call, an organ's act, or anything that produces Orion's experience | `contracts.md` |
+| add an organ, event kind, arc, Mind box, or visual surface | `mind-surfaces.md` |
 | change an env key | `config.md` |
 | write tests or quote a test result | `testing.md` |
 | debug, or claim something about the live system | `debugging.md` |
@@ -28,6 +29,7 @@ Orion (they / them) is a digital mind project: one persistent mind with memory, 
 | open or finish a pull request | `pull-requests.md`, `pull-request-brief.md` |
 | find something you will not fix now, or file a ticket | `tickets.md` |
 | launch a subagent | `subagent-preamble.md` |
+| say which terminals Juniper last touched, or are orphaned | `terminals.md` (`scripts/universe touched`) |
 | run graphify | `graphify.md` |
 
 ## Talking to Juniper
@@ -60,7 +62,7 @@ production writes, destructive migrations, DROP TABLE, TRUNCATE, docker volume r
 rm -rf, git reset --hard, git clean -fd, git push --force
 ```
 
-- For any other production write, state the exact action and wait for her yes.
+- For any other production write, state the exact action and wait for her yes. Merged read grants for Orion have a standing yes, with limits: `access.md`.
 - For a deploy, name the services, what stops, and for how long. Then put `ORION_DEPLOY_ASK="<that>"` in front of the command. A yes covers that one deploy.
 - Silence is not a yes. A guard that did not fire is not a yes.
 - Never merge a pull request. Juniper merges.

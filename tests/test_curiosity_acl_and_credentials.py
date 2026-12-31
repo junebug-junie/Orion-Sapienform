@@ -47,6 +47,12 @@ def test_nothing_else_is_granted() -> None:
     assert not any(a in {"+@all", "~*", "allcommands", "allkeys"} for a in argv)
 
 
+def test_a_changed_password_replaces_the_old_one() -> None:
+    """`>password` alone adds a password. FalkorDB keeps logins on disk now (issue #5267), so the old one would work forever."""
+    argv = _argv()
+    assert argv.index("resetpass") < argv.index(">s3cret")
+
+
 def test_clearselectors_is_present_because_the_other_resets_do_not_cover_selectors() -> None:
     """MEASURED LIVE 2026-08-26 against this FalkorDB, not assumed: replaying
     the argv WITHOUT `clearselectors` appended a second identical

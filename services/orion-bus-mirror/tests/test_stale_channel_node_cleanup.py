@@ -7,6 +7,9 @@ _SCRIPTS_DIR = Path(__file__).resolve().parents[1] / "scripts"
 if str(_SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(_SCRIPTS_DIR))
 
+import pytest
+
+import stale_channel_node_cleanup as cleanup  # type: ignore
 from stale_channel_node_cleanup import _fetch_channel_rows, compute_stale_channel_candidates  # type: ignore
 
 
@@ -86,3 +89,65 @@ def test_fetch_pages_past_the_falkordb_resultset_cap() -> None:
     rows = _fetch_channel_rows(PagingClient(), page_size=5)
 
     assert [r["channel"] for r in rows] == names
+
+
+class _GraphClient:
+    """Three stale reply channels; ``damaged`` maps a channel to its empty edge's id."""
+
+    NAMES = [f"orion:vision:reply:{n}" for n in ("aaaa", "bbbb", "cccc")]
+
+    def __init__(self, damaged: dict[str, int]) -> None:
+        self.damaged = damaged
+        self.deleted: list[str] = []
+
+    def graph_query(self, cypher: str, params: dict | None = None) -> list[dict]:
+        if "DELETE" in cypher:
+            self.deleted += params["names"]
+            return []
+        if "keys(e)" in cypher:
+            # Any edge type, both directions: what DETACH DELETE removes.
+            assert "(ch:Channel {channel: name})-[e]-()" in cypher
+            assert "size(keys(e)) = 0" in cypher
+            return [{"edge_id": self.damaged[n], "channel": n} for n in params["names"] if n in self.damaged]
+        return [{"nid": i, "channel": n, "edge_count": 1} for i, n in enumerate(self.NAMES)]
+
+
+def _run_execute(monkeypatch: pytest.MonkeyPatch, client: _GraphClient) -> None:
+    monkeypatch.setattr(cleanup, "RedisGraphQueryClient", lambda **_: client)
+    monkeypatch.setattr(cleanup, "load_channel_catalog_names", lambda: {"orion:vision:reply:*"})
+    monkeypatch.setattr(sys, "argv", ["cleanup", "--execute", "--batch-size", "2"])
+    cleanup.main()
+
+
+def test_execute_refuses_while_an_edge_is_damaged(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Live 2026-12-24: deleting an edge with no properties segfaulted FalkorDB.
+    # The damaged one sits in the second batch; the first must not be deleted either.
+    client = _GraphClient({"orion:vision:reply:cccc": 118016})
+
+    with pytest.raises(SystemExit, match="REFUSED"):
+        _run_execute(monkeypatch, client)
+
+    assert client.deleted == []
+
+
+def test_execute_deletes_when_no_edge_is_damaged(monkeypatch: pytest.MonkeyPatch) -> None:
+    client = _GraphClient({})
+
+    _run_execute(monkeypatch, client)
+
+    assert client.deleted == client.NAMES
+
+
+def test_a_failed_damage_scan_deletes_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
+    class _ScanTimesOut(_GraphClient):
+        def graph_query(self, cypher: str, params: dict | None = None) -> list[dict]:
+            if "keys(e)" in cypher:
+                raise RuntimeError("Query timed out")
+            return super().graph_query(cypher, params)
+
+    client = _ScanTimesOut({})
+
+    with pytest.raises(RuntimeError, match="timed out"):
+        _run_execute(monkeypatch, client)
+
+    assert client.deleted == []

@@ -1300,7 +1300,7 @@ def api_debug_self_experiments_status(
 
 
 class SelfExperimentsTriggerRequest(BaseModel):
-    action: Literal["pulse", "metacog"] = "pulse"
+    action: Literal["pulse"] = "pulse"
     date: str | None = None
 
 
@@ -1584,12 +1584,8 @@ def api_debug_autonomy_goal_archive(req: AutonomyGoalArchiveRequest) -> Dict[str
 @router.post("/api/debug/self-experiments/trigger-daily")
 async def api_debug_self_experiments_trigger_daily(req: SelfExperimentsTriggerRequest) -> Dict[str, Any]:
     corr_id = str(uuid4())
-    if req.action == "pulse":
-        channel = "orion:actions:trigger:daily_pulse.v1"
-        kind = "orion.actions.trigger.daily_pulse.v1"
-    else:
-        channel = "orion:actions:trigger:daily_metacog.v1"
-        kind = "orion.actions.trigger.daily_metacog.v1"
+    channel = "orion:actions:trigger:daily_pulse.v1"
+    kind = "orion.actions.trigger.daily_pulse.v1"
     env = BaseEnvelope(
         kind=kind,
         source=ServiceRef(name=settings.SERVICE_NAME, version=settings.SERVICE_VERSION, node=settings.NODE_NAME),
@@ -3319,7 +3315,8 @@ async def handle_chat_request(
             correlation_id=corr_id,
             session_id=session_id,
             user_message=user_prompt,
-            payload=payload,
+            # Asked for in the X-Orion-No-Write header alone, it counts for the turn as well.
+            payload={**payload, "no_write": True} if no_write else payload,
             continuity_messages=continuity_messages,
             harness_rpc_bus=rpc_bus or bus,
             harness_step_relay=harness_step_relay,

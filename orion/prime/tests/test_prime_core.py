@@ -270,7 +270,7 @@ def test_a_treated_focus_is_gone_only_when_neither_pending_nor_taken():
 
 # --- concerns as graded acts (Prime step 1) --------------------------------------------------------
 
-from orion.prime.state import MAX_CONCERN_RECORD, close_concern, track_record  # noqa: E402
+from orion.prime.state import CONCERN_RECORD_KEPT, MAX_CONCERN_RECORD, close_concern, track_record  # noqa: E402
 
 ARC = "8d87adeca2ce06a5"
 
@@ -341,14 +341,14 @@ def test_a_concern_held_past_its_horizon_lapses_once_and_stays_held():
     assert pa.lapse_concerns(PrimeStateV1(concerns=[_held(act_opened_at=None)]), late).concern_record == []
 
 
-def test_the_record_keeps_every_unpublished_close_and_the_last_twenty_published():
+def test_the_record_keeps_every_unpublished_close_and_the_last_sixty_published():
     state = PrimeStateV1()
-    for i in range(MAX_CONCERN_RECORD + 5):
+    for i in range(CONCERN_RECORD_KEPT + 5):
         state = close_concern(state, _held(f"c{i}"), end="faded", now=T0, note="")
         state = state.model_copy(update={"concern_record": [r.model_copy(update={"published": True})
                                                             for r in state.concern_record]})
     state = close_concern(state, _held("new"), end="dropped", now=T0, note="")
-    assert len(state.concern_record) == MAX_CONCERN_RECORD + 1 and not state.concern_record[-1].published
+    assert len(state.concern_record) == CONCERN_RECORD_KEPT + 1 and not state.concern_record[-1].published
     assert track_record(state).startswith(f"last {MAX_CONCERN_RECORD} concerns")
 
 

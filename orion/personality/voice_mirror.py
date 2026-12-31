@@ -238,7 +238,7 @@ class VoiceReadout:
     error: Optional[str] = None  # error class when the read failed
     failed_at: Optional[str] = None  # date of this failed read (YYYY-MM-DD)
     last_good_at: Optional[str] = None  # date of the last readout that did not fail
-    has_note: bool = False  # whether Orion has written a voice note before
+    has_note: Optional[bool] = False  # whether Orion has written a voice note before; None = could not be read
     previous_model: Optional[str] = None  # the newest other model in the window, if any
     previous_rates: Optional[dict[str, Any]] = None  # same rates over that model's long replies
 

@@ -55,6 +55,10 @@ Configured via `SQL_WRITER_SUBSCRIBE_CHANNELS` (JSON list).
 
 **One saved reply per message (2026-12-22, issue #5683):** `reply_run_id` and `reply_attempt` on `chat_history_log` and `aitown_chat_history_log` say which durable run wrote `response`, and on which attempt (both NULL = live chat). Before a chat write, `_reply_verdict` in `app/worker.py` reads the saved row under the row lock. It refuses the write when the row already holds a reply from another writer (live chat or another run), or from a later attempt of the same run. A refused reply writes no `chat_message` row and no reasoning trace either; the message path checks again in the transaction that writes `chat_message`. If that check itself fails, a durable reply goes to the fallback log and a live one is written. Log lines: `chat_reply_refused` (nothing written), `chat_reply_replaced` (a run replaced its own earlier text) and `chat_reply_check_failed`. Two saves with the same attempt number may replace each other, so the last event to arrive wins. A replaced reply takes its `thought_process` with it. Live chat over live chat is never refused. Migration: `services/orion-sql-db/manual_migration_chat_turn_path_v1.sql` (apply before deploying; an older sql-writer drops the two fields silently).
 
+**Claude's replies to Orion's help requests (2026-12-24, issue #5685):** they are kept in `chat_message` only, never in `chat_history_log` (`is_help_reply` in `orion/schemas/room_claude.py`, by the room id). Readers of `chat_history_log` take `response` as Orion's words. `metadata->'client_meta'->'room_claude'->>'help_id'` is the id Orion gave the request, the same id as in `curiosity_peer_brief`. Update this service before orion-hub: an older sql-writer would store these replies as chat turns.
+
+**Who spoke (2026-12-30):** `speaker`, `speaker_basis` and `door` on `chat_history_log` say whose prompt it is, how we know, and where it came in (`orion/schemas/said.py`; NULL = not recorded, read as before). Hub sets them on the turn event. Orion's outreach has only a message event, so `_ensure_chat_history_from_message` sets `orion` there. The AI Town mirror has no such columns. At boot `check_chat_columns` looks for them: while one is missing, turns still write without it and an error is logged. A turn whose speaker is somebody else goes out as `memory.turn.persisted` with `initiated_by = "someone_else"`, so update orion-memory-consolidation before this service. Migration: `manual_migration_chat_history_speaker_v1.sql`.
+
 **A refused reply is kept as a fact (2026-12-23, issue #5699):** `chat_reply_refusal` gets one row per refused turn: which message, which run and attempt, which one was saved instead, and `reason` (`another_writer_saved` or `later_attempt_saved`). The text itself is in `harness_turn_trace` under the same `turn_id`. The row is best effort: if it cannot be written the reply is still refused, and `chat_reply_refused` is still logged. A refusal counts as `skipped` in write health, not as a duplicate. `reply_turn_id` on the chat row names the attempt that wrote `response`. Migrations: `manual_migration_chat_turn_path_v2.sql` and `manual_migration_chat_turn_path_v2_index.sql`.
 
 ### Environment Variables
@@ -376,7 +380,42 @@ day is expected). Rollback to the old single body rule, exactly:
 `VISION_INDIVIDUALS_MATCH_THRESHOLD=0.80`. Replay eval:
 `evals/run_vision_body_match_replay_eval.py`. Named individuals built under
 the old rule carry a mixed body centroid; `scripts/reanchor_vision_individuals.py`
-rebuilds it from their face crops (dry run by default). Observations no more than
+rebuilds it from their face crops (dry run by default).
+
+**A camera that got body names wrong stops giving them** (2026-12-29,
+`body_quiet_streams`, counted by `orion/vision/belief_gate.py`). When Juniper
+checked at least 5 body names of a camera as wrong, in any sitting, and that
+is more than 1 in 5 of its right and wrong ones, a NEW visit there no longer joins
+a named person by re-identification. It joins an unnamed group or starts its own,
+and can still be asked about under the same daily caps. A face, and the rest of a
+visit that already belongs to somebody, join as before. Animals and named things
+are not touched, and old visits keep their name. **A quiet camera does not come
+back by itself:** it makes no body names, so it gets no new checks. Only checks of
+the running rule count (`BODY_RULE`, stamped on each check): whoever changes the
+body model or its lines gives the rule a new name, and the count starts again at
+every camera. A test holds the name and the lines together. The tick
+summary has `body_quiet` (the cameras), `body_checks_read` (how many of her checks
+that rests on) and `body_names_refused` (pictures). When
+her checks cannot be read, `body_checks_read` is null, a quiet camera stays quiet
+as the last good read said (after a restart nothing is known, so every camera
+matches as before), and `body_quiet_not_read` is logged once.
+
+**Faces are learned from her word, not from the matcher's** (`app/vision_belief.py`
+`build_album`). A picture that joined a group after she named the group is a
+guess. It teaches a face only when it looks like (0.50) one of that person's
+pictures that is no guess; the tick summary counts the others as
+`beliefs_guesses_left_out`. In a sitting, the answer she gives for one picture
+(`vision_picture_answer`) beats its card and its group, and a visit on a "Who is
+this?" card (`vision_who_card`) is not decided again. Both tables come from
+`manual_migration_sitting_pictures_v1.sql`; without them, or without
+the right to read them, the sitting reads as before (`sitting_tables_not_read`, logged once).
+
+**One or two small faces never give a name** (`face-belief-v2`, 2026-12-30). With fewer than 3 faces, all under 60 px, the visit is
+`unclear`, however alike, and can become a "Who is this?" card. Both names Juniper had called wrong came from one face of 25 and 27 px.
+Whoever changes the rule changes `FACE_RULE` (`orion/vision/belief_gate.py`), which the Hub's sitting reads too: the gate then counts from zero, and visits of the last 14 days that no sitting has
+used are decided again. Checked visits keep their old row. Replay: `evals/face_model_trial/few_small_faces.py`.
+
+Observations no more than
 `VISION_INDIVIDUALS_MERGE_GAP_SEC` apart form one `vision_individual_sighting`
 (zone = most observations, tracked in `zone_counts`; dwell = ended - started).
 Every touched sighting is scored (`app/vision_attention_score.py`: unknown,
@@ -714,7 +753,34 @@ so the existing "Is this Juniper?" asks ask the right name, and the office line 
    raises a band. A walk past crossing a minute boundary counts as two passages. Exempt on a camera with a prior. Nothing
    new is stored; log `person_clue_veto individual_id=.. names=name:llr`, cycle
    stats `person_clue_vetoes`, `person_clue_veto_dropped`. Replay against
-   Juniper's "Is this X?" answers: `evals/run_clue_veto_replay_eval.py`.
+   Juniper's "Is this X?" answers: `evals/run_clue_veto_replay_eval.py`
+   (2026-12-24: it drops 0 of 404, so it does nothing today).
+   **Uniform veto** (`VISION_PERSON_UNIFORM_VETO_ENABLED`, on; 2026-12-24, same design page,
+   "Uniform or street clothes"). Each stored SigLIP body vector is compared with "a person wearing a
+   work uniform" and "a person wearing casual clothes" (`orion/vision/uniform_read.py`; no model is
+   loaded). Who wears a uniform is learned: the median of a person's own album days, 5 or more; above -0.02 is a wearer, -0.03 or lower is not, between the two nothing is claimed. The
+   guess is chosen as before. Then, for a uniform wearer, a group that reads less like a uniform than
+   95% of the other wearers' days on that camera is evidence against (`no_uniform`). For everybody else, a
+   group that reads more like one than 99% of the others' days is (`in_uniform`). An `unsure` guess is
+   dropped (also one that is `unsure` because two people were accepted) and an `accept` becomes `unsure`. It never names anyone, and cannot tell one uniform from
+   another. Silent with fewer than 2 other people of the same kind or 20 of their days on that camera,
+   and on a camera with a prior. The person's own days can only loosen the bar, from 5 of them on that camera. Nothing new is stored: log
+   `person_uniform_veto individual_id=.. name=.. why=..`, cycle stats `person_uniform_judged` (guesses the rule
+   could speak about: above 0 with no vetoes means nothing to say; 0 means it is off, blind, or had no guess with a bar),
+   `person_uniform_unread` (groups with no reading: 0 is normal, and it grows from the first new group after the body model changes), `person_uniform_vetoes`,
+   `person_uniform_veto_dropped`, `person_uniform_veto_error`. Replay: `evals/run_uniform_veto_replay_eval.py`.
+   The nightly `run_person_recognition_eval.py` keeps its counts and gate without this rule, and reports the rule
+   beside them in `metrics.uniform_veto`: outcomes with it on (`on`), each person's median and kind (`people`, to see
+   somebody drift towards a line), each bar with whose days it rests on (`bars`), each person's own range per
+   camera (`spread`), the unnamed groups it speaks against and why (`street`), and its cost on album
+   days after it was tuned (`own_days_since`, per person, each day judged by the days before it: "ok", "costs too much"
+   or "too few days"). `street_groups`, `street_guesses`, `street_judged` and `street_unread` are like the live
+   counts, worked out again once a day in a row that outlives the container's log, without cameras that have a prior and
+   without the clue veto. All groups unread means blind; read but none judged means no guess had a bar; some judged and an
+   empty `street` means nothing to say. They are worked out with the switch off too, so they do not prove the live rule runs. A failure
+   there gives `{"error": ..}` and the rest of the row is written. "costs too much" names who in `over_the_limit`. If it is
+   the total, or several people, turn the switch off. If it is one person, look at their `bars` and `spread` first: the
+   switch is all or nothing, and there is no off switch per person. Nothing alerts on it. The clue veto is still not applied there.
 
 4. Asks *"Is this <name>?"* (`source_kind=vision_person_confirm`,
    `source_ref=<individual_id>|<name>`) about the strongest unsure guesses of
@@ -798,14 +864,20 @@ person is never asked about. Nothing is joined automatically, except names
 An animal (`role: animal` in people.yaml) is never linked to a camera cluster; a
 person cluster typed with its name is logged as the conflict `animal_name`.
 
+"How could you tell?" from a walkway story follows its story: when the camera group is
+linked to somebody else, the fact goes to that person, and when it is linked to nobody the
+fact is taken back (`removed_at`, marked `why_taken_back_at` on the ask) until it is linked
+again. A "someone else" reason stays with the person Orion had guessed. A fact she removed stays removed, and her words never change. Reasons from the Hub's
+picture cards stay where they were written.
+
 Needs `manual_migration_person_record_v1.sql`; without it the step reports
 `person_record: migration_missing`. Dry run on live data:
 `orion/person_model/evals/run_person_record_backfill_eval.py --live <dsn>`.
 
 **Rhythm loop** (`app/vision_rhythm.py`, every `VISION_RHYTHM_INTERVAL_SEC`,
-default 900 s). Subjects are individuals and the labels in
-`VISION_RHYTHM_LABELS` (arrivals from `vision_scene_inventory`: first positive
-window after `VISION_RHYTHM_ARRIVAL_GAP_SEC` without one). Per
+default 900 s). Subjects are individuals, except cars nobody has
+named (2026-12-30: the camera cannot tell cars apart). Parts of the day (people,
+dogs, the mail truck) are predicted by orion-prediction, `street_band_forecast`. Per
 (stream, subject, weekday/weekend/any) it fits a circular kernel density over
 local minute-of-day and emits `vision_percept_expectation` rows for the next
 24 h only with >= 5 occurrences over >= 5 distinct days, each window itself

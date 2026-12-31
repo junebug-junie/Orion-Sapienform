@@ -110,9 +110,12 @@ LABEL_SELF_QUESTION_MINT = "SelfQuestionMint"
 # definition appends a new version under this id; "current" is the latest
 # created_at, exactly as that table's own docstring says.
 SELF_CONCEPT_ID = "self:definition"
-# Body-map lineage (evolving self Patch 1, 2026-12-17): anatomy.made_of writes here
+# Body lineage (evolving self Patch 1, 2026-12-17): the body question writes here
 # so self:definition belongs to self.now ("Who am I now, and how have I been showing up?").
 SELF_BODY_CONCEPT_ID = "self:body"
+# The body question since 2026-12-29, and the parts question it replaced. The old id names old
+# answers only; it is never asked (`self_question_pool.RETIRED_QUESTION_IDS`).
+BODY_QUESTION_ID = "anatomy.as_one"
 ANATOMY_QUESTION_ID = "anatomy.made_of"
 SELF_NOW_QUESTION_ID = "self.now"
 SELF_DEFINITION_PRODUCER = "curiosity_self_inquiry"
@@ -130,7 +133,8 @@ SELF_CHANGE_NOTE_CAP = 500
 
 # The standing question, verbatim. It is the invitation, not a prior: Orion
 # forms the priors. Kept here so the prompt and the tests share one string.
-STANDING_QUESTION = "What am I, and what am I made of?"
+STANDING_QUESTION = "How does my body live as one?"
+RETIRED_STANDING_QUESTION = "What am I, and what am I made of?"
 
 _RUN_ID_RE = re.compile(r"^[0-9a-f]{6,32}$")
 
@@ -255,40 +259,52 @@ LATEST_SELF_DEFINITION_CYPHER = (
 
 SELF_DEFINITION_COUNT_CYPHER = f"MATCH (s:{LABEL_SELF_DEFINITION}) RETURN count(s) AS n"
 
-# Body-only definition queries for anatomy.made_of: exclude self.now nodes so the two
-# questions never cross-contaminate priors (missing question_id counts as anatomy.made_of
-# unless self.now-only properties s.still_stands / s.change_note are set, or Hub passes
-# mirrored self.now run_ids via exclude_run_ids).
-def _body_self_definition_where(exclude_run_ids: Sequence[str] = ()) -> str:
-    clauses = [
-        f"coalesce(s.question_id, '{ANATOMY_QUESTION_ID}') <> '{SELF_NOW_QUESTION_ID}'",
-        "s.still_stands IS NULL",
-        "s.change_note IS NULL",
-    ]
+# Definition queries for the body question: only nodes that answered it. An answer to the
+# retired parts question (or one with no question_id) is another question's answer, so it is
+# never handed back to be revised: a parts count revised is a newer parts count. self.now
+# nodes stay out too, by property and by the run_ids Hub passes in exclude_run_ids.
+# `body_run_ids` are the sittings Hub recorded as asking this question: Orion's node may leave the
+# id out, and that answer is still this question's.
+def _quoted_run_ids(run_ids: Sequence[str]) -> str:
     clean_ids: list[str] = []
-    for raw in exclude_run_ids:
+    for raw in run_ids:
         try:
             clean_ids.append(_check_run_id(raw))
         except ValueError:
             continue
-    if clean_ids:
-        quoted = ", ".join(f"'{rid}'" for rid in clean_ids)
-        clauses.append(f"(s.run_id IS NULL OR NOT s.run_id IN [{quoted}])")
+    return ", ".join(f"'{rid}'" for rid in clean_ids)
+
+
+def _body_self_definition_where(exclude_run_ids: Sequence[str] = (), body_run_ids: Sequence[str] = ()) -> str:
+    asked_it = f"s.question_id = '{BODY_QUESTION_ID}'"
+    if recorded := _quoted_run_ids(body_run_ids):
+        asked_it = f"({asked_it} OR s.run_id IN [{recorded}])"
+    clauses = [asked_it, "s.still_stands IS NULL", "s.change_note IS NULL"]
+    if excluded := _quoted_run_ids(exclude_run_ids):
+        clauses.append(f"(s.run_id IS NULL OR NOT s.run_id IN [{excluded}])")
     return " AND ".join(clauses)
 
 
-def latest_body_self_definition_cypher(exclude_run_ids: Sequence[str] = ()) -> str:
+# Every finished sitting that was asked the body question, by the durable run's own record.
+BODY_RUN_IDS_SQL = (
+    "SELECT run_id FROM substrate_durable_run_state "
+    "WHERE workflow = 'curiosity.investigate' AND node = 'finish' AND detail->>'self_question_id' = $1 "
+    "ORDER BY generated_at DESC LIMIT 500"
+)
+
+
+def latest_body_self_definition_cypher(exclude_run_ids: Sequence[str] = (), body_run_ids: Sequence[str] = ()) -> str:
     return (
         f"MATCH (s:{LABEL_SELF_DEFINITION}) "
-        f"WHERE {_body_self_definition_where(exclude_run_ids)} "
+        f"WHERE {_body_self_definition_where(exclude_run_ids, body_run_ids)} "
         f"RETURN {_SELF_DEFINITION_FIELDS} ORDER BY s.written_at DESC LIMIT 1"
     )
 
 
-def body_self_definition_count_cypher(exclude_run_ids: Sequence[str] = ()) -> str:
+def body_self_definition_count_cypher(exclude_run_ids: Sequence[str] = (), body_run_ids: Sequence[str] = ()) -> str:
     return (
         f"MATCH (s:{LABEL_SELF_DEFINITION}) "
-        f"WHERE {_body_self_definition_where(exclude_run_ids)} "
+        f"WHERE {_body_self_definition_where(exclude_run_ids, body_run_ids)} "
         "RETURN count(s) AS n"
     )
 
@@ -345,12 +361,11 @@ class SelfDefinition:
     # Orion's own shorter version, written by the fit hop when `text` runs over
     # SELF_DEFINITION_TEXT_CAP. Empty when the answer fits or the hop failed.
     fit_text: str = ""
-    # Which question this node answered: "self.now" or "anatomy.made_of". Empty
+    # Which question this node answered: "anatomy.as_one", or on old nodes "anatomy.made_of" / "self.now". Empty
     # on pre-split nodes; readers treat empty as "anatomy.made_of".
     question_id: str = ""
-    # self.now only: True when Orion marked "what I wrote still stands".
+    # On old self.now nodes only (before 2026-12-24 that sitting wrote one; it writes none now): how they are told apart.
     still_stands: bool = False
-    # self.now only: Orion's 1–2 sentence note on what moved and why.
     change_note: str = ""
 
     @property
@@ -454,11 +469,10 @@ def build_self_definition(row: dict[str, Any]) -> Optional[SelfDefinition]:
 
 
 def self_definition_evidence_cypher(run_id: str) -> str:
-    """One row per evidence entry. FalkorDB's default (non-compact) reply
-    renders a list property as ONE bracketed string -- confirmed live on run
-    282fbb9a08e4 (2026-09-08): eight citations came back as a single
-    `[a, b, ...]` string and the mirror counted one. Entries themselves
-    contain commas, so splitting the string is not an option; UNWIND is."""
+    """One row per evidence entry. Written when the reader got a list property
+    as ONE bracketed string (run 282fbb9a08e4, 2026-09-08: eight citations
+    counted as one). The reader has had real lists since issue #5896, so this
+    second read now agrees with the first."""
     rid = _check_run_id(run_id)
     return (
         f"MATCH (s:{LABEL_SELF_DEFINITION}) WHERE s.run_id = '{rid}' "
@@ -481,30 +495,18 @@ def _read_evidence_rows(reader: WorldviewReader, run_id: str) -> Optional[list[s
     return out[:SELF_DEFINITION_EVIDENCE_CAP]
 
 
-class BlankSelfDefinition(LookupError):
-    """The run wrote its `:SelfDefinition`, with no text and no `still_stands`."""
-
-
-def read_self_definition(
-    reader: WorldviewReader, run_id: str, *, strict: bool = False
-) -> Optional[SelfDefinition]:
-    """This run's definition, or None. Never raises by default -- None is the safe default.
-    With `strict`, None means only "nothing was written": a graph that did not answer raises, and a
-    blank node raises BlankSelfDefinition.
+def read_self_definition(reader: WorldviewReader, run_id: str) -> Optional[SelfDefinition]:
+    """This run's definition, or None. Never raises.
 
     Evidence is read element-wise with a second query (see
-    `self_definition_evidence_cypher`); the stringified list from the first
-    query is the fallback when that second read fails."""
+    `self_definition_evidence_cypher`); the list from the first query is the
+    fallback when that second read fails."""
     try:
         rows = reader.query(self_definition_for_run_cypher(run_id))
-    except (WorldviewUnavailable, ValueError):  # ValueError: no query was sent, so nothing was read
-        if strict:
-            raise
+    except (WorldviewUnavailable, ValueError):
         return None
     definition = build_self_definition(rows[0]) if rows else None
     if definition is None:
-        if strict and rows:
-            raise BlankSelfDefinition(run_id)
         return None
     unwound = _read_evidence_rows(reader, run_id)
     if unwound:
@@ -523,22 +525,22 @@ def read_latest_self_definition(reader: WorldviewReader) -> Optional[SelfDefinit
 
 
 def read_latest_body_self_definition(
-    reader: WorldviewReader, *, exclude_run_ids: Sequence[str] = ()
+    reader: WorldviewReader, *, exclude_run_ids: Sequence[str] = (), body_run_ids: Sequence[str] = ()
 ) -> Optional[SelfDefinition]:
-    """The most recent non-``self.now`` definition, for ``anatomy.made_of`` to revise."""
+    """The most recent answer to the body question, for its next sitting to revise."""
     try:
-        rows = reader.query(latest_body_self_definition_cypher(exclude_run_ids))
+        rows = reader.query(latest_body_self_definition_cypher(exclude_run_ids, body_run_ids))
     except WorldviewUnavailable:
         return None
     return build_self_definition(rows[0]) if rows else None
 
 
 def read_body_self_definition_count(
-    reader: WorldviewReader, *, exclude_run_ids: Sequence[str] = ()
+    reader: WorldviewReader, *, exclude_run_ids: Sequence[str] = (), body_run_ids: Sequence[str] = ()
 ) -> Optional[int]:
-    """How many non-``self.now`` definitions exist, or None if the graph did not answer."""
+    """How many answers the body question has, or None if the graph did not answer."""
     try:
-        rows = reader.query(body_self_definition_count_cypher(exclude_run_ids))
+        rows = reader.query(body_self_definition_count_cypher(exclude_run_ids, body_run_ids))
     except WorldviewUnavailable:
         return None
     return _as_int((rows[0] if rows else {}).get("n")) or 0
@@ -565,7 +567,7 @@ def build_lived_answer(row: dict[str, Any]) -> Optional[LivedAnswer]:
 
 
 def lived_answer_evidence_cypher(run_id: str, question_id: Optional[str] = None) -> str:
-    """One row per evidence entry. Same FalkorDB list-string issue as SelfDefinition.
+    """One row per evidence entry. Same history as `self_definition_evidence_cypher`.
     `question_id` narrows to one answer when a run wrote several."""
     rid = _check_run_id(run_id)
     where = f"a.run_id = '{rid}'"
@@ -956,13 +958,14 @@ def normalize_definition_text(text: str) -> str:
     return " ".join(str(text or "").split())
 
 
-def shows_previous_definition(*, graph_enabled: bool, family: str) -> bool:
+def shows_previous_definition(*, graph_enabled: bool, question_id: str) -> bool:
     """True when the prompt renders the previous self-definition.
 
+    Only the body question does: the stored definition answers it and no other question.
     Lived questions render a lived prior instead. Hub's lineage uses this
     same predicate, so the stored run id is the section the prompt built.
     """
-    return bool(graph_enabled) and family != "lived"
+    return bool(graph_enabled) and question_id == BODY_QUESTION_ID
 
 
 def rendered_definition_run_id(
@@ -1013,172 +1016,6 @@ def definition_retest(
     return prior_entry_id, "moved"
 
 
-def split_change_note(upto_version: Optional[int]) -> str:
-    """Code-written change_note on the first ``self.now`` version (the split, spec part 1)."""
-    if upto_version is not None:
-        return f'first answer to a new question; versions up to {upto_version} answered "{STANDING_QUESTION}"'
-    return f'first answer to a new question; earlier versions answered "{STANDING_QUESTION}"'
-
-
-@dataclass(frozen=True)
-class SelfNowDecision:
-    """Hub's structural decision for one ``self.now`` ``:SelfDefinition`` before cite checks."""
-
-    publish: bool
-    #: True when the sitting reaffirmed the standing row (unchanged): Hub stamps reaffirmed_at
-    #: on ``prior_entry_id`` in place instead of appending a photocopy version (issue #5527).
-    reaffirm_in_place: bool = False
-    content: str = ""
-    prior_entry_id: Optional[str] = None
-    retest_outcome: Optional[str] = None
-    change_note: str = ""
-    change_note_by: Optional[str] = None
-    requires_independent_cite: bool = False
-    disagreement: bool = False
-    refusal_reason: str = ""
-    next_sitting_note: str = ""
-
-
-def decide_self_now_publish(
-    definition: SelfDefinition,
-    *,
-    rendered_prior_entry_id: Optional[str],
-    prior_exists: bool,
-    prior_content: Optional[str],
-    split_upto_version: Optional[int] = None,
-) -> SelfNowDecision:
-    """Implement spec part 3's 4-row ``still_stands`` / text table plus the part 1 split.
-
-    Hub always decides ``retest_outcome`` by comparing texts with spacing ignored; Orion's
-    ``still_stands`` only tells Hub whether the earlier text stands when no new text was written.
-    An ``unchanged`` outcome sets ``reaffirm_in_place=True`` so Hub stamps ``reaffirmed_at`` on
-    ``prior_entry_id`` instead of minting a photocopy ``self:definition`` version (issue #5527).
-    Every newly appended ``self.now`` row carries a non-empty ``change_note`` and
-    ``change_note_by`` ("orion" or "hub") so code-written notes are structurally distinct from
-    Orion's own sentences.
-    """
-    prior_id = str(rendered_prior_entry_id or "").strip() or None
-    new_text = mirrored_content(definition)
-    note_from_orion = fit_to_budget(definition.change_note.strip(), SELF_CHANGE_NOTE_CAP)
-
-    # Case A: first self.now version (the split) or no prior self.now row exists.
-    if not prior_id or not prior_exists:
-        if definition.still_stands and not new_text:
-            return SelfNowDecision(
-                publish=False,
-                refusal_reason="still_stands_without_prior",
-                next_sitting_note=(
-                    "Your last sitting marked still_stands=true with empty text, but there is no "
-                    "earlier answer to this question to carry forward. Write your answer in s.text."
-                ),
-            )
-        if not new_text:
-            return SelfNowDecision(
-                publish=False,
-                refusal_reason="empty_text",
-                next_sitting_note="Your last sitting wrote empty text, so nothing was stored.",
-            )
-        return SelfNowDecision(
-            publish=True,
-            content=new_text,
-            prior_entry_id=None,
-            retest_outcome="no_prior",
-            change_note=split_change_note(split_upto_version),
-            change_note_by="hub",
-            requires_independent_cite=True,
-        )
-
-    # Case B1: prior self.now row exists, but its text could not be read.
-    if prior_content is None:
-        if definition.still_stands and not new_text:
-            return SelfNowDecision(
-                publish=False,
-                refusal_reason="prior_unreadable",
-                next_sitting_note=(
-                    "Your last sitting marked still_stands=true with empty text, and Hub could not "
-                    "read the earlier version to verify and reaffirm it. The earlier version stayed current."
-                ),
-            )
-        if not new_text:
-            return SelfNowDecision(
-                publish=False,
-                refusal_reason="empty_text",
-                next_sitting_note="Your last sitting wrote empty text, so nothing was stored.",
-            )
-        return SelfNowDecision(
-            publish=True,
-            content=new_text,
-            prior_entry_id=prior_id,
-            retest_outcome="unreadable",
-            change_note=note_from_orion or "revised (prior text unreadable)",
-            change_note_by="orion" if note_from_orion else "hub",
-            requires_independent_cite=True,
-        )
-
-    # Case B2: prior self.now row exists and is readable (the 4-row table in spec part 3).
-    # Row 1: still_stands=True and no new text -> stamp existing row in place; unchanged; no cite needed.
-    if definition.still_stands and not new_text:
-        return SelfNowDecision(
-            publish=True,
-            reaffirm_in_place=True,
-            content=prior_content.strip(),
-            prior_entry_id=prior_id,
-            retest_outcome="unchanged",
-            change_note=note_from_orion or "unchanged",
-            change_note_by="orion" if note_from_orion else "hub",
-            requires_independent_cite=False,
-        )
-
-    if not new_text:
-        return SelfNowDecision(
-            publish=False,
-            refusal_reason="empty_text",
-            next_sitting_note="Your last sitting wrote empty text, so nothing was stored.",
-        )
-
-    # Row 3: new text is the same as the earlier text -> stamp existing row in place; unchanged; no cite needed.
-    if _same_shown_definition(new_text, prior_content):
-        return SelfNowDecision(
-            publish=True,
-            reaffirm_in_place=True,
-            content=new_text,
-            prior_entry_id=prior_id,
-            retest_outcome="unchanged",
-            change_note=note_from_orion or "unchanged",
-            change_note_by="orion" if note_from_orion else "hub",
-            requires_independent_cite=False,
-        )
-
-    # Row 4: still_stands=True AND new text differs -> written words win, under moved rules; log disagreement.
-    if definition.still_stands:
-        return SelfNowDecision(
-            publish=True,
-            content=new_text,
-            prior_entry_id=prior_id,
-            retest_outcome="moved",
-            change_note=note_from_orion or "moved",
-            change_note_by="orion" if note_from_orion else "hub",
-            requires_independent_cite=True,
-            disagreement=True,
-            next_sitting_note=(
-                "In your last sitting you set still_stands=true and also wrote new text that "
-                "differed from the earlier version. Hub kept the new words under the rules for "
-                "a moved version."
-            ),
-        )
-
-    # Row 2: new text that differs -> moved; requires independent cite.
-    return SelfNowDecision(
-        publish=True,
-        content=new_text,
-        prior_entry_id=prior_id,
-        retest_outcome="moved",
-        change_note=note_from_orion or "moved",
-        change_note_by="orion" if note_from_orion else "hub",
-        requires_independent_cite=True,
-    )
-
-
 def build_self_definition_history_write(
     definition: Optional[SelfDefinition],
     *,
@@ -1187,31 +1024,13 @@ def build_self_definition_history_write(
     retest_outcome: Optional[str] = None,
     concept_id: str = SELF_CONCEPT_ID,
     entry_id: Optional[str] = None,
-    content_override: Optional[str] = None,
-    evidence_override: Optional[Iterable[str]] = None,
-    change_note: Optional[str] = None,
-    change_note_by: Optional[str] = None,
-    allow_empty_evidence: bool = False,
 ) -> Optional[SelfConceptHistoryV1]:
     """The append-only row, or None when there is nothing substantive to
     append. `None` is a refusal, not an error: the caller logs which."""
-    if definition is None:
+    if definition is None or not definition.is_substantive:
         return None
-    content = (
-        str(content_override).strip()
-        if content_override is not None
-        else mirrored_content(definition)
-    )
-    raw_evidence = (
-        list(evidence_override)
-        if evidence_override is not None
-        else list(definition.evidence)
-    )
-    if not content:
-        return None
-    if not allow_empty_evidence and not raw_evidence:
-        return None
-    evidence = list(raw_evidence)
+    content = mirrored_content(definition)
+    evidence = list(definition.evidence)
     own_ref = worldview_evidence_ref(definition.run_id)
     if own_ref not in evidence:
         evidence.append(own_ref)
@@ -1236,8 +1055,6 @@ def build_self_definition_history_write(
         produced_by=SELF_DEFINITION_PRODUCER,
         prior_entry_id=prior_entry_id,
         retest_outcome=retest_outcome,
-        change_note=change_note,
-        change_note_by=change_note_by,
     )
 
 
@@ -1710,8 +1527,7 @@ LEDGER_RETIREMENTS: dict[str, tuple[str, ...]] = {
     "self_knowledge_items": (
         "retired 2026-11: the daily repo/hardware/behavior scan no longer writes here, and "
         "Self Atlas (its clusters and its graph orion_substrate_self) is gone. The last row "
-        "shows when it stopped; old rows stay as history. For what you are made of now, run "
-        "`python -P -m orion.dig body` (your organs, live) or `python -P -m orion.dig inventory now`; "
+        "shows when it stopped; old rows stay as history. For your body now, use the dig commands; "
         "for stance, read chat_stance_belief_log.",
     ),
 }
@@ -1804,7 +1620,7 @@ def disposition_naming_for_run_cypher(run_id: str) -> str:
 
 
 def disposition_naming_evidence_cypher(run_id: str) -> str:
-    """One row per evidence entry (FalkorDB can return a list property as a string)."""
+    """One row per evidence entry. Same history as `self_definition_evidence_cypher`."""
     rid = _check_run_id(run_id)
     return (
         f"MATCH (n:{LABEL_DISPOSITION_NAMING}) WHERE n.run_id = '{rid}' "

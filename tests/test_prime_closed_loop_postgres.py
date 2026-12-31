@@ -93,9 +93,12 @@ def load(service: str, *names: str) -> SimpleNamespace:
         sys.path.remove(root)
 
 
-@pytest.fixture(scope="module")
+@pytest.fixture
 def services():
+    from orion.core.verbs.registry import registry
+
     before, env = {m: sys.modules[m] for m in _apps()}, pytest.MonkeyPatch()
+    env.setattr(registry, "_verbs", {})        # cortex-exec may have been imported before, by a test in the same process
     for k, v in ENV.items():
         env.setenv(k, v)
     try:
@@ -194,8 +197,10 @@ def databases():
         import temporal_self_fixture_db as fdb
     finally:
         sys.path.pop(0)
-    with psycopg.connect(DSN, autocommit=True) as admin:
+    with psycopg.connect(DSN, autocommit=True) as admin, psycopg.connect(_in("postgres"), autocommit=True) as turn:
         assert "test" in admin.info.dbname, "refused: this server may hold something"
+        # Roles belong to the whole server, and Postgres refuses two changes of one role at once: copies of this test take turns here.
+        turn.execute("SELECT pg_advisory_lock(hashtext('prime_loop_test_roles'))")
         admin.execute(f'CREATE DATABASE "{made[0]}"')
         try:
             with psycopg.connect(_in(made[0]), autocommit=True) as conn:
@@ -227,6 +232,7 @@ def databases():
                 for name in GRANTS:
                     _psql(_in(made[0]), (REPO / f"scripts/sql/2026-12-16_{name}.sql").read_text())
                 _records(conn)
+            turn.execute("SELECT pg_advisory_unlock_all()")
             yield made
         finally:
             for name in reversed(made):
@@ -345,7 +351,9 @@ class Loop:
                     self.acts.append((said.payload["event_kind"], {**said.payload["act"], "heard_at": datetime.now(timezone.utc)}))
 
 
-async def until(what, why: str, sec: float = 5.0) -> None:
+async def until(what, why: str, sec: float = 30.0) -> None:
+    """Wait for ``what``. The limit is far above what it takes, so that a slow machine is not told as a fault: at 5 s, a process that
+    was frozen for 4 s at a time failed here before the services were up (PR #5927). What never comes still fails."""
     end = asyncio.get_running_loop().time() + sec
     while not await what():
         assert asyncio.get_running_loop().time() < end, why

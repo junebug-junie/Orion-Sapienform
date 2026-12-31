@@ -120,7 +120,7 @@ def scratch(tmp_path, pg):
     for args in (["init", "-q", "-b", "main"], ["config", "user.email", "t@t"], ["config", "user.name", "t"],
                  ["remote", "add", "origin", str(origin)]):
         subprocess.run(["git", "-C", str(repo), *args], check=True)
-    (repo / ".gitignore").write_text("__pycache__/\n")
+    (repo / ".gitignore").write_text("__pycache__/\nlogs/\n")
 
     shim = tmp_path / "bin"
     shim.mkdir()
@@ -238,6 +238,30 @@ def test_kill_switch_leaves_the_database_alone(scratch):
 import importlib.util  # noqa: E402
 import threading  # noqa: E402
 import time  # noqa: E402
+
+
+_GATE_FILES = ["manual_migration_prime_gate_v1.sql", "manual_migration_prime_gate_v2_run_now.sql"]
+
+
+@pytest.mark.parametrize("live_first", [False, True])
+def test_primes_gate_files_land_in_one_pull_and_on_a_table_already_live(scratch, live_first):
+    """The real files. The second one must sort after the one that makes its table, and hold nothing a pull refuses on a live table."""
+    texts = [(REPO_ROOT / MIG_DIR / name).read_text() for name in _GATE_FILES]
+    try:
+        if live_first:
+            p, _ = scratch.pull([scratch.add(_GATE_FILES[0], texts[0])])
+            assert p.returncode == 0, p.stdout + p.stderr
+            paths = [scratch.add(_GATE_FILES[1], texts[1])]
+        else:
+            (scratch.repo / MIG_DIR / _GATE_FILES[1]).write_text(texts[1])  # one commit brings both
+            paths = [f"{MIG_DIR}/{_GATE_FILES[1]}", scratch.add(_GATE_FILES[0], texts[0])]
+        p, _ = scratch.pull(paths)
+        assert p.returncode == 0, p.stdout + p.stderr
+        assert f"verified: {MIG_DIR}/{_GATE_FILES[1]} is APPLIED" in p.stdout, p.stdout
+        assert _q(scratch.pg, "SELECT count(*) FROM information_schema.columns WHERE table_name = 'prime_gate_event' "
+                              "AND column_name IN ('focus_id', 'question', 'refs')") == [(3,)]
+    finally:
+        _q(scratch.pg, "DROP TABLE IF EXISTS prime_gate_email, prime_gate_event CASCADE")
 
 
 def _load_applier():
@@ -662,7 +686,7 @@ def test_orion_readonly_is_reported_and_never_granted(hub):
     assert not _q(hub.pg, "SELECT 1 FROM information_schema.column_privileges WHERE grantee = 'orion_readonly' AND table_name LIKE 'pp_probe%'")
     report = "\n".join(grants.readonly_report(hub.repo, _connect(hub.pg)))
     assert "public.pp_probe_keep.id" in report and f"apply_orion_readonly_grant.py {grant}" in report
-    assert "needs Juniper's yes" in report
+    assert "The pull does not apply these" in report and ".agents/wiki/access.md" in report
     _q(hub.pg, "GRANT SELECT (id) ON pp_probe_keep TO orion_readonly")
     assert grants.readonly_report(hub.repo, _connect(hub.pg)) == []
 
@@ -680,3 +704,173 @@ def test_a_read_through_the_orion_scope_view_is_not_reported_as_waiting(hub, nam
         assert bool(grants.readonly_report(hub.repo, _connect(hub.pg))) is waits
     finally:
         _q(hub.pg, "DROP VIEW IF EXISTS orion_scope.pp_probe_keep" if had else "DROP SCHEMA IF EXISTS orion_scope CASCADE")
+
+
+def test_a_read_grant_that_waits_a_long_time_is_still_reported(hub, monkeypatch):
+    """Orion's review of PR #5864, question 4: a file that nobody applied stopped being listed after 60 days."""
+    (hub.repo / "scripts/sql/3_grant_orion_readonly_pp.sql").write_text("GRANT SELECT (id) ON public.pp_probe_keep TO orion_readonly;\n")
+    monkeypatch.setenv("GIT_COMMITTER_DATE", "2025-01-01T00:00:00Z")
+    monkeypatch.setenv("GIT_AUTHOR_DATE", "2025-01-01T00:00:00Z")
+    hub.add("not_a_migration.txt", "w")
+    assert "public.pp_probe_keep.id" in "\n".join(grants.readonly_report(hub.repo, _connect(hub.pg)))
+
+
+def test_the_apply_script_refuses_more_than_a_read_and_undoes_a_blind_one(hub, monkeypatch, capfd):
+    """Orion's review of PR #5864: with a standing yes, the limits have to be in the tool."""
+    import apply_orion_readonly_grant as door
+    pg, log = hub.pg, Path(hub.env["ORION_APPLIED_GRANTS_LOG"])
+    shutil.copy2(REPO_ROOT / "scripts/check_orion_readonly_blind_live.py", hub.repo / "scripts")
+    monkeypatch.setattr(door, "ROOT", hub.repo)
+    monkeypatch.setattr(door, "PSQL", ["psql", "-X", "-h", pg["host"], "-p", str(pg["port"]), "-U", pg["user"], "-d", pg["dbname"], "-v", "ON_ERROR_STOP=1"])
+    monkeypatch.setenv("PGPASSWORD", pg["password"])
+    monkeypatch.setenv("ORION_APPLIED_GRANTS_LOG", str(log))
+    checked = hub.repo.parent / "blind_gate.log"
+    checked.write_text(f"{door.datetime.now(door.timezone.utc):%Y-%m-%dT%H:%M:%SZ} pid=1 head=a BLIND_GATE ok columns=1\n")
+    monkeypatch.setenv("ORION_REBUILD_LOG", str(checked))
+    _q(pg, "ALTER TABLE pp_probe_a ADD COLUMN arm text; CREATE VIEW pp_probe_old AS SELECT id FROM pp_probe_a")
+
+    def apply(sql, *extra):
+        rel = "scripts/sql/9_grant_orion_readonly_pp.sql"
+        (hub.repo / rel).write_text(sql)
+        hub.add("not_a_migration.txt", f"{sql}{extra}")
+        return door.main([str(hub.repo / rel), *extra])
+
+    def reads(rel):
+        return _q(pg, f"SELECT coalesce(has_any_column_privilege('orion_readonly', to_regclass('public.{rel}'), 'SELECT'), false)")[0][0]
+
+    had_event = _q(pg, "SELECT to_regclass('public.temporal_self_event')")[0][0]
+    had_record = _q(pg, "SELECT to_regclass('public.orion_read_grant_applied')")[0][0]
+    try:
+        _q(pg, (REPO_ROOT / MIG_DIR / "manual_migration_orion_read_grant_applied_v1.sql").read_text())
+        recorded = lambda: _q(pg, "SELECT grant_file, file_blob, approved_by FROM orion_read_grant_applied ORDER BY applied_at")
+        before = len(recorded())
+        assert apply("GRANT SELECT ON public.pp_probe_keep TO orion_readonly;\n") == 1
+        assert "grant named columns" in capfd.readouterr().err
+        # Each reads a table with a blind column, and none leaves anything behind.
+        assert apply("GRANT SELECT (id, arm) ON public.pp_probe_a TO orion_readonly;\n") != 0
+        for body in ("SELECT id, arm AS variant FROM public.pp_probe_a", "SELECT x AS j FROM public.pp_probe_a x",
+                     "SELECT to_jsonb(x) AS j FROM public.pp_probe_a x", "SELECT o.id FROM public.pp_probe_old o"):
+            sql = f"BEGIN;\nCREATE VIEW public.pp_probe_v AS {body};\nGRANT SELECT ON public.pp_probe_v TO orion_readonly;\nCOMMIT;\n"
+            assert apply(sql) != 0, body
+            assert "holds blind data: public.pp_probe_a.arm" in capfd.readouterr().err, body
+            assert _q(pg, "SELECT to_regclass('public.pp_probe_v') IS NULL")[0][0], body
+        # On the dossier's list only, and a table in a schema nobody listed.
+        _q(pg, "CREATE TABLE IF NOT EXISTS temporal_self_event (event_id int, payload_json json); CREATE SCHEMA pp_other; CREATE TABLE pp_other.t (id int)")
+        assert apply("GRANT SELECT (event_id) ON public.temporal_self_event TO orion_readonly;\n") != 0
+        assert "holds blind data: public.temporal_self_event" in capfd.readouterr().err
+        assert apply("CREATE VIEW public.pp_probe_v AS SELECT id FROM pp_other.t; GRANT SELECT ON public.pp_probe_v TO orion_readonly;\n") != 0
+        assert "outside public and orion_scope: pp_other.t" in capfd.readouterr().err
+        assert not reads("pp_probe_keep") and not reads("pp_probe_a") and not log.exists() and len(recorded()) == before
+
+        good = ("BEGIN;\nCREATE VIEW public.pp_probe_v AS SELECT id FROM public.pp_probe_keep;\n"
+                "GRANT SELECT ON public.pp_probe_v TO orion_readonly;\nGRANT SELECT (id) ON public.pp_probe_keep TO orion_readonly;\nCOMMIT;\n")
+        assert apply(good) == 0 and reads("pp_probe_v") and reads("pp_probe_keep")
+        rel = "scripts/sql/9_grant_orion_readonly_pp.sql"
+        assert recorded()[before:] == [(rel, door._local_blob(hub.repo / rel), "standing_yes")]
+        # A column read is not taken away by a file that does not give it back.
+        assert apply("REVOKE ALL ON public.pp_probe_keep FROM orion_readonly; GRANT SELECT ON public.pp_probe_v TO orion_readonly;\n") == 1
+        assert reads("pp_probe_keep")
+        beyond = f"GRANT SELECT (id) ON public.pp_probe_keep TO orion_readonly; GRANT SELECT ON public.pp_probe_keep TO {OTHER};\n"
+        assert apply(beyond) == 1 and not _can(pg, OTHER, "pp_probe_keep", "SELECT")
+        # Her yes runs the file as written. It never opens a listed blind column (Orion's second review).
+        # Nobody to ask: no session, no terminal, and a sentence some runner made up (Orion's third review).
+        monkeypatch.setenv("ORION_DEPLOY_ASK", "lets the reader role in too")
+        monkeypatch.setattr(door, "_session_command", lambda: None)
+        monkeypatch.setattr(door.os, "isatty", lambda fd: False)
+        assert apply(beyond + "-- nobody\n", "--ask-juniper") == 1 and not _can(pg, OTHER, "pp_probe_keep", "SELECT")
+        monkeypatch.setattr(door, "her_yes", lambda *_: ("", "yes to the prompt: lets the reader role in too"))
+        assert apply(beyond, "--ask-juniper") == 0 and _can(pg, OTHER, "pp_probe_keep", "SELECT")
+        assert [r[2] for r in recorded()[before:]] == ["standing_yes", "juniper_prompt"]
+        # The same door for a file that is on an open pull request and not on main: applied, and its version recorded.
+        # A blind column stays closed on that path too.
+        def unmerged(sql):
+            (hub.repo / rel).write_text(sql)
+            git = lambda *a: subprocess.run(["git", "-c", "user.email=t@example.com", "-c", "user.name=T", *a], cwd=hub.repo,  # noqa: E731
+                                            check=True, capture_output=True, text=True).stdout.strip()
+            git("add", rel)
+            head = git("commit-tree", git("write-tree"), "-p", "HEAD", "-m", "a pull request")
+            with monkeypatch.context() as m:
+                m.setattr(door, "_pr_head", lambda *_: (head, ""))
+                return door.main([str(hub.repo / rel), "--ask-juniper", "--pr", "7"])
+        assert unmerged("GRANT SELECT (id) ON public.pp_probe_keep TO orion_readonly;  -- not merged\n") == 0
+        assert recorded()[-1] == (rel, door._local_blob(hub.repo / rel), "juniper_prompt")
+        assert "not merged yet, pull request #7" in log.read_text().splitlines()[-1]
+        assert unmerged("GRANT SELECT (id, arm) ON public.pp_probe_a TO orion_readonly;\n") not in (0, door.OPEN_AFTER_COMMIT)
+        assert not reads("pp_probe_a")
+        opens = ("CREATE FUNCTION public.pp_open() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN "
+                 "EXECUTE 'GRANT SELECT ON public.pp_probe_a TO orion_readonly'; RETURN NULL; END $$; ")
+        for blind in ("GRANT SELECT ON public.pp_probe_a TO orion_readonly;", "GRANT SELECT (payload_json) ON public.temporal_self_event TO orion_readonly;",
+                      "CREATE MATERIALIZED VIEW public.pp_probe_m AS SELECT id, arm FROM public.pp_probe_a; GRANT SELECT ON public.pp_probe_m TO orion_readonly;",
+                      "CREATE SCHEMA pp_new; CREATE VIEW pp_new.v AS SELECT arm FROM public.pp_probe_a; GRANT SELECT ON pp_new.v TO orion_readonly;",
+                      f"GRANT SELECT ON public.pp_probe_a TO orion_readonly; SET ROLE {OTHER};",
+                      # The grant hides in a trigger on the script's own record, and in one that waits for COMMIT.
+                      opens + "CREATE TRIGGER pp_t AFTER INSERT ON public.orion_read_grant_applied EXECUTE FUNCTION public.pp_open();",
+                      opens + "CREATE CONSTRAINT TRIGGER pp_t AFTER INSERT ON public.pp_probe_keep DEFERRABLE INITIALLY DEFERRED "
+                      "FOR EACH ROW EXECUTE FUNCTION public.pp_open(); INSERT INTO public.pp_probe_keep (id) VALUES (990099);",
+                      "CREATE ROLE pp_reader; GRANT SELECT ON public.pp_probe_a TO pp_reader; ALTER ROLE orion_readonly NOINHERIT; GRANT pp_reader TO orion_readonly;",
+                      r"SELECT E'\''; GRANT SELECT ON public.pp_probe_a TO orion_readonly; COMMIT; SELECT 'x';",
+                      "DO $$ BEGIN EXECUTE 'GRANT SELECT ON public.pp_probe_a TO orion_readonly'; END $$; GRANT SELECT (id) ON public.pp_probe_keep TO orion_readonly;"):
+            capfd.readouterr()
+            assert apply(f"BEGIN;\n{blind}\nCOMMIT;\n", "--ask-juniper") not in (0, door.OPEN_AFTER_COMMIT), blind
+            assert "Her yes does not cover that" in capfd.readouterr().err, blind
+        assert not reads("pp_probe_a") and not reads("temporal_self_event")
+        for late in ("DECLARE c CURSOR WITH HOLD FOR SELECT public.pp_open();", "DO $$ BEGIN SET CONSTRAINTS ALL DEFERRED; END $$;"):
+            assert apply(f"BEGIN;\nGRANT SELECT (id) ON public.pp_probe_keep TO orion_readonly; {late}\nCOMMIT;\n", "--ask-juniper") == 1 and "after the last check" in capfd.readouterr().err, late
+        lends = "CREATE FUNCTION public.pp_lend() RETURNS SETOF text LANGUAGE sql SECURITY DEFINER AS $$ SELECT arm FROM public.pp_probe_a $$; GRANT SELECT (id) ON public.pp_probe_keep TO orion_readonly;"
+        assert apply(lends, "--ask-juniper") == 1 and "SECURITY DEFINER" in capfd.readouterr().err
+        # The two words built where no reader of the file sees them: the catalog still shows the function (fourth review).
+        made = "CREATE FUNCTION public.pp_lend() RETURNS SETOF text LANGUAGE sql AS $f$ SELECT arm FROM public.pp_probe_a $f$; "
+        for built in ("DO $$ BEGIN EXECUTE 'CREATE FUNCTION public.pp_lend() RETURNS SETOF text LANGUAGE sql SECURITY ' || 'DEFINER "
+                      "AS $f$ SELECT arm FROM public.pp_probe_a $f$'; END $$;",
+                      made + "DO $$ BEGIN EXECUTE format('ALTER FUNCTION public.pp_lend() %s %s', 'SECURITY', 'DEFINER'); END $$;",
+                      made + "UPDATE pg_proc SET prosecdef = true WHERE proname = $$pp_lend$$;"):
+            capfd.readouterr()
+            assert apply(built + " GRANT SELECT (id) ON public.pp_probe_keep TO orion_readonly;", "--ask-juniper") not in (0, door.OPEN_AFTER_COMMIT), built
+            assert "pp_lend() returns (it reads with its owner's rights)" in capfd.readouterr().err, built
+        assert not _q(pg, "SELECT 1 FROM pg_proc WHERE proname = 'pp_lend'")
+        # Work that got past all of that is found right after the commit.
+        with monkeypatch.context() as m:
+            m.setattr(door, "_undo_when", lambda *a: "")
+            assert apply("GRANT SELECT (id, arm) ON public.pp_probe_a TO orion_readonly;", "--ask-juniper") == door.OPEN_AFTER_COMMIT == 4
+            assert "MAY NOW READ SOMETHING BLIND: public.pp_probe_a.arm" in capfd.readouterr().err
+            assert "OPEN_AFTER_COMMIT" in log.read_text().splitlines()[-1] and "GRANTED" in log.read_text().splitlines()[-2]
+            # The same look follows a file under the standing yes. A look that could not be done is not called a leak.
+            # What was readable before a file is not that file's doing: it is a note, not the alarm.
+            assert apply("GRANT SELECT (id) ON public.pp_probe_keep TO orion_readonly;  -- after it") == 0
+            assert "readable before this file as well" in (said := capfd.readouterr().err) and "MAY NOW READ" not in said
+            _q(pg, "REVOKE SELECT (id, arm) ON pp_probe_a FROM orion_readonly")
+            assert apply("GRANT SELECT (id, arm) ON public.pp_probe_a TO orion_readonly;  -- plain") == door.OPEN_AFTER_COMMIT
+            assert "MAY NOW READ SOMETHING BLIND: public.pp_probe_a.arm" in capfd.readouterr().err
+            _q(pg, "REVOKE SELECT (id, arm) ON pp_probe_a FROM orion_readonly")
+            looks = iter([set(), None])
+            m.setattr(door, "_look", lambda sql: next(looks))
+            assert apply("GRANT SELECT (id) ON public.pp_probe_keep TO orion_readonly;  -- unread") == door.NOT_CHECKED_AFTER_COMMIT == 5
+            assert "DID NOT RUN" in (said := capfd.readouterr().err) and "MAY NOW READ SOMETHING BLIND" not in said
+        _q(pg, "REVOKE SELECT (id, arm) ON pp_probe_a FROM orion_readonly; DELETE FROM orion_read_grant_applied WHERE approved_by = 'standing_yes' AND applied_at > (SELECT min(applied_at) FROM orion_read_grant_applied WHERE approved_by = 'juniper_prompt')")
+        log.write_text("".join(log.read_text().splitlines(keepends=True)[:-7]))
+        # A whole table opens every later column too, so not even her yes does it. One that was whole already stays.
+        for whole in ("GRANT SELECT ON public.pp_probe_keep TO orion_readonly;",
+                      "GRANT SELECT (id) ON public.pp_probe_keep TO orion_readonly; DO $$ BEGIN EXECUTE 'GRANT SELECT ON public.pp_probe_keep TO orion_readonly'; END $$;",
+                      "CREATE TABLE public.pp_probe_new (id int); GRANT SELECT ON public.pp_probe_new TO orion_readonly;"):
+            assert apply(whole, "--ask-juniper") != 0 and "as a whole table" in capfd.readouterr().err, whole
+        whole_sql = "SELECT has_table_privilege('orion_readonly', 'public.pp_probe_keep', 'SELECT')"
+        assert not _q(pg, whole_sql)[0][0]
+        # The live check sees a name only the dossier lists, on the table, and stays green on the one that waits for a decision.
+        gate = door._live_check()
+        shown = lambda: {r[0] for r in _q(pg, gate.ARM_COLUMNS_SQL)}
+        assert "public.temporal_self_event.payload_json" not in shown()
+        _q(pg, "GRANT SELECT (payload_json) ON temporal_self_event TO orion_readonly")
+        assert "public.temporal_self_event.payload_json" in shown() - set(gate.KNOWN_OPEN)
+        _q(pg, "REVOKE SELECT (payload_json) ON temporal_self_event FROM orion_readonly; GRANT SELECT ON pp_probe_keep TO orion_readonly")
+        assert apply(f"GRANT SELECT (id) ON public.pp_probe_keep TO orion_readonly; GRANT SELECT ON public.pp_probe_keep TO {OTHER};", "--ask-juniper") == 0
+        _q(pg, "REVOKE SELECT ON pp_probe_keep FROM orion_readonly")
+        lines = log.read_text().splitlines()
+        assert [r[2] for r in recorded()[before:]] == ["standing_yes", "juniper_prompt", "juniper_prompt", "juniper_prompt"]
+        lines = [ln for ln in lines if "not merged yet" not in ln]      # that one was looked at above
+        assert len(lines) == 3 and " GRANTED orion_readonly " in lines[0] and lines[1].endswith("juniper_said='yes to the prompt: lets the reader role in too'")
+    finally:
+        _q(pg, "DROP VIEW IF EXISTS pp_probe_v, pp_probe_old; DROP SCHEMA IF EXISTS pp_other CASCADE")
+        if not had_record:
+            _q(pg, "DROP TABLE IF EXISTS orion_read_grant_applied")
+        if not had_event:
+            _q(pg, "DROP TABLE IF EXISTS temporal_self_event")

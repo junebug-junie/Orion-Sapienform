@@ -22,7 +22,8 @@ A PR labelled needs-juniper is never touched. The run's command line denies merg
 docker, sudo and crontab (DENIED_TOOLS); the repo's hooks still load in -p mode. A last try that fails
 posts a PR comment. While Claude's plan limit pauses keep-up, each PR whose Orion questions wait gets one
 comment per limit episode (again daily if it lasts). keepup.log records each run's tried= (command lines) and
-origin= (fork, fork_failed, fresh: what the output shows ran). Kill switch: ORION_REVIEW_KEEPUP=0. --dry-run prints what it would start and starts nothing.
+origin= (fork, fork_failed, fresh: what the output shows ran). Kill switch: ORION_REVIEW_KEEPUP=0, or Hub's
+More chat tools button (GET /api/review-keepup). --dry-run prints what it would start and starts nothing.
 """
 from __future__ import annotations
 
@@ -35,6 +36,7 @@ import shlex
 import subprocess
 import sys
 import time
+import urllib.error
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
@@ -87,6 +89,8 @@ DENIED_TOOLS = tuple(f"Bash({c})" for c in _DENIED_COMMANDS) + tuple(
 ORIGIN_SLOT = "<<KEEPUP_ORIGIN>>"
 ORIGIN_TEXT = {True: "forked from the author's transcript", False: "fresh start, without the author's transcript"}
 HOLD_LABELS = ("needs-juniper",)   # a PR waiting on Juniper's call: keep-up never touches it
+# Orion fixes their own PRs in a fresh sandboxed governor turn; Claude keep-up never takes them over.
+ORION_LOGIN = "orion-sapienform"
 # Claude's plan limit (live 2026-12-02 13:20-15:20Z: "You've hit your 5-hour limit · resets 3:20pm (UTC)").
 # Every run in that window failed in seconds, spent its attempts, and posted a gave-up comment. A limit is
 # not a failed try: the run refunds its attempt and the sweep pauses until the reset.
@@ -115,6 +119,78 @@ SAFE_ID_RE = re.compile(r"^[A-Za-z0-9_-]{4,64}$")
 
 def enabled() -> bool:
     return os.environ.get("ORION_REVIEW_KEEPUP", "1").strip().lower() not in ("0", "false", "off", "no")
+
+
+def _is_hub_404(exc: urllib.error.HTTPError) -> bool:
+    try:
+        return json.loads(exc.read().decode("utf-8")) == {"detail": "Not Found"}
+    except Exception:  # noqa: BLE001 -- no body, or not JSON: not Hub's own 404
+        return False
+
+
+def _say(line: str) -> None:
+    """To keepup.log and to stdout: cron keeps stdout in logs/orion-review-keepup.log of the primary checkout,
+    the folder Hub mounts, so the reason is not only in this user's home (Orion's round 2 on #5975, q3)."""
+    log(line)
+    print(f"{_now().isoformat(timespec='seconds')} {line}")
+
+
+def _last_answer_path() -> Path:
+    return STATE_DIR / "hub_switch_last.json"
+
+
+def _last_answer() -> tuple[str, str]:
+    """(state, seen): the last on or off Hub gave this script, and when Hub last gave it. The state is file_on,
+    file_off, file_missing (Hub never answered) or file_broken (no answer can be read from it)."""
+    try:
+        value = json.loads(_last_answer_path().read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return "file_missing", ""
+    except (OSError, ValueError):
+        return "file_broken", ""
+    if not isinstance(value, dict) or not isinstance(value.get("enabled"), bool):
+        return "file_broken", ""
+    return ("file_on" if value["enabled"] else "file_off"), str(value.get("seen") or "")
+
+
+def _remember_answer(value: bool) -> None:
+    """Written at every answer, so ``seen`` is Hub's last answer and a broken file is repaired."""
+    try:
+        STATE_DIR.mkdir(parents=True, exist_ok=True)
+        tmp = _last_answer_path().with_suffix(f".{os.getpid()}.tmp")   # two ticks can write at once
+        tmp.write_text(json.dumps({"enabled": value, "seen": _now().isoformat(timespec="seconds")}), encoding="utf-8")
+        tmp.replace(_last_answer_path())
+    except OSError as exc:
+        _say(f"hub_switch_not_remembered err={type(exc).__name__}")
+
+
+def hub_switch_allows() -> bool:
+    """Hub's More chat tools switch. Unreadable means off. A Hub without the route (its own 404, FastAPI's body)
+    keeps the last answer Hub gave, however old: a rollback must not undo Juniper's off. The log line names the
+    file's state and when Hub last answered. No file means on: that Hub was built before the switch. A broken file
+    means off. Any other 404 is something in front of Hub, so it is unreadable."""
+    try:
+        resp = lib.request("GET", "/api/review-keepup", timeout=LIST_TIMEOUT_S)
+    except urllib.error.HTTPError as exc:
+        if exc.code == 404 and _is_hub_404(exc):
+            state, seen = _last_answer()
+            allowed = state in ("file_on", "file_missing")
+            _say(f"hub_switch_route_absent means={'on' if allowed else 'off'} state={state}"
+                 f" hub_last_answered={seen or 'unknown'} file={_last_answer_path()}")
+            return allowed
+        _say(f"hub_switch_unreadable err=HTTPError:{exc.code}")
+        return False
+    except Exception as exc:  # noqa: BLE001 -- Hub down: start nothing this tick
+        _say(f"hub_switch_unreadable err={type(exc).__name__}")
+        return False
+    value = resp.get("enabled") if isinstance(resp, dict) else None
+    if not isinstance(value, bool):
+        _say("hub_switch_unreadable err=bad_body")
+        return False
+    _remember_answer(value)
+    if not value:
+        _say("hub_switch_off")
+    return value
 
 
 def _now() -> datetime:
@@ -607,13 +683,13 @@ def _closed_prs() -> set[int]:
 
 
 def pr_gate(number: int) -> str:
-    """'' when the PR is open and not on hold, else why not: pr_not_open (GitHub said MERGED or CLOSED,
-    remembered), pr_on_hold (a HOLD_LABELS label), or gh_failed (gh could not answer: auth, network; never
-    read as closed)."""
+    """'' when the PR is open, not on hold, and not authored by Orion, else why not: pr_not_open
+    (GitHub said MERGED or CLOSED, remembered), pr_on_hold (a HOLD_LABELS label), orion_authored
+    (Orion fixes their own PRs), or gh_failed (gh could not answer: auth, network; never read as closed)."""
     if number in _closed_prs():
         return "pr_not_open"
     try:
-        proc = subprocess.run(["gh", "pr", "view", str(number), "--json", "state,labels"],
+        proc = subprocess.run(["gh", "pr", "view", str(number), "--json", "state,labels,author"],
                               cwd=str(lib.REPO_ROOT), capture_output=True, text=True, timeout=20, check=False)
         data = json.loads(proc.stdout) if proc.returncode == 0 else None
     except (OSError, subprocess.TimeoutExpired, ValueError):
@@ -629,6 +705,10 @@ def pr_gate(number: int) -> str:
             pass
     if state != "OPEN":
         return "pr_not_open"
+    author = data.get("author")
+    login = str(author.get("login") or "").strip().lower() if isinstance(author, dict) else ""
+    if login == ORION_LOGIN:
+        return "orion_authored"
     labels = {str(lab.get("name")) for lab in data.get("labels") or [] if isinstance(lab, dict)}
     return "pr_on_hold" if labels & set(HOLD_LABELS) else ""
 
@@ -720,9 +800,12 @@ def sweep(*, dry_run: bool = False) -> list[dict[str, Any]]:
                 else:
                     row["worktree"] = worktree
                     row["resume"] = transcript_exists(str(thread.get("session_id") or ""))
-                    if not dry_run:
-                        row["pid"] = launch(thread, turn, worktree)
-                    slots -= 1
+                    if not dry_run and not hub_switch_allows():
+                        row["skip"] = "hub_switch_not_on"   # off or unreadable: the line before says which
+                    else:
+                        if not dry_run:
+                            row["pid"] = launch(thread, turn, worktree)
+                        slots -= 1
             except Exception as exc:  # noqa: BLE001 -- one thread's failure never stops the sweep
                 row["skip"] = f"error:{type(exc).__name__}"
         if row["skip"] not in ("in_grace",):
@@ -741,6 +824,8 @@ def main(argv: list[str] | None = None) -> int:
     if args.run_job:
         return run_job(Path(args.run_job))
     if not enabled():
+        return 0
+    if not hub_switch_allows():
         return 0
     STATE_DIR.mkdir(parents=True, exist_ok=True)
     with (STATE_DIR / "sweep.lock").open("w") as guard:

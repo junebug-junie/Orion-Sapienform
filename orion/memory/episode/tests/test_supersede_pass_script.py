@@ -93,9 +93,9 @@ def test_two_runs_leave_two_history_lines_and_watched_trace_has_legs_not_text(tm
     the legs and votes of each pair it was in, with no statement text or reasons."""
     from orion.memory.episode import supersede as s
 
-    secret = "Juniper is in Austin this week for a work trip."
+    secret = "Juniper is in Dayton this week for a choir festival."
     old = s.MemoryRow("o1", secret, "about_juniper", None)
-    cand = s.Candidate(old=old, dense=0.6612, shared_rare_tokens=("austin",), shared_rare_referents=(),
+    cand = s.Candidate(old=old, dense=0.6612, shared_rare_tokens=("dayton",), shared_rare_referents=(),
                        token_rows=(4,), rank=1)
     verdict = s.Classification(votes=(s.Vote("compatible", False, 0.9, reason=secret),), relation="compatible",
                                acts=False, juniper_acts=False, abstain="vote:compatible")
@@ -113,7 +113,7 @@ def test_two_runs_leave_two_history_lines_and_watched_trace_has_legs_not_text(tm
     trace = m["watched"][0]["trace"]
     assert trace[0]["legs"]["cosine"] == 0.6612 and trace[0]["legs"]["rare_token_rows"] == [4]
     assert trace[0]["votes"] == [{"relation": "compatible", "same_attribute": False, "confidence": 0.9}]
-    assert "Austin" not in path.read_text() and "Austin" not in "".join(hist)
+    assert "Dayton" not in path.read_text() and "Dayton" not in "".join(hist)
 
 
 def test_a_malformed_answer_is_never_cached():

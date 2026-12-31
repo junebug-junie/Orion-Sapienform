@@ -16,14 +16,14 @@ from typing import Any, Callable, Optional
 
 from app.brief_prompt import build_sealed_prompt, parse_peer_brief_body
 from orion.schemas.curiosity_peer import HelpRequestV1, PeerBriefV1
-from orion.schemas.room_claude import RoomClaudeRequestV1, RoomClaudeUtteranceV1
+from orion.schemas.room_claude import CONTRACTOR_PEER_ROOM_ID, RoomClaudeRequestV1, RoomClaudeUtteranceV1
 
 logger = logging.getLogger("orion-curiosity-peer.claude_peer")
 
 # Keep in sync with services/orion-room-companion/app/room_prompt.py
 CONTRACTOR_PEER_MARKER = "[orion-contractor-peer]"
 
-DEFAULT_ROOM_ID = "curiosity-contractor-peer"
+DEFAULT_ROOM_ID = CONTRACTOR_PEER_ROOM_ID
 DEFAULT_INVITED_BY = "orion"
 # Room companion gives a turn with Orion's tools up to
 # ROOM_COMPANION_TOOLS_TURN_TIMEOUT_SEC=360 s (consent asks + reads). Waiting

@@ -12,11 +12,11 @@ Subscribes to `orion:memory:turn:persisted` (sql-writer post-commit outbox), cla
 
 Gate thresholds: `MEMORY_CONSOLIDATION_MIN_NOVELTY` (default `0.35`), `MEMORY_CONSOLIDATION_MIN_SIGNIFICANCE` (default `0.40`).
 
-**Junk check runs first (memory redesign Stage 0A).** Before any other rule, the gate judges each turn's *user prompt alone* (`orion/memory/intake_junk.py`): greetings/filler ("sup", "ty!", "you back?"; never anything with a negation, a non-English-script letter, or a question about a real topic) and Hub skill commands (aliases from the real workflow registry, `orion/cognition/workflows/registry.py`: "Run github compactor.", "Do a journal pass.", "Compact the last 24 hours of chat into a memory digest."; a command followed by real content, like "Do a journal pass about my labs", is a memory) are junk. A window whose prompts are all junk is skipped (`low_info_social` / `hub_command`), even with a repair signal or a high novelty score. Orion's reply is no longer part of this judgment: it is almost never small talk, so "prompt AND reply are low-info" admitted every greeting. A kept window's row summary is its last *non-junk* prompt, so ["Headed to Austin…", "sup yo"] is saved as the Austin line, not "sup yo".
+**Junk check runs first (memory redesign Stage 0A).** Before any other rule, the gate judges each turn's *user prompt alone* (`orion/memory/intake_junk.py`): greetings/filler ("sup", "ty!", "you back?"; never anything with a negation, a non-English-script letter, or a question about a real topic) and Hub skill commands (aliases from the real workflow registry, `orion/cognition/workflows/registry.py`: "Run github compactor.", "Do a journal pass.", "Compact the last 24 hours of chat into a memory digest."; a command followed by real content, like "Do a journal pass about my garden", is a memory) are junk. A window whose prompts are all junk is skipped (`low_info_social` / `hub_command`), even with a repair signal or a high novelty score. Orion's reply is no longer part of this judgment: it is almost never small talk, so "prompt AND reply are low-info" admitted every greeting. A kept window's row summary is its last *non-junk* prompt, so ["[leaving on a trip]…", "sup yo"] is saved as the trip line, not "sup yo".
 
 `repair_signal` now means real repair pressure: the Hub only emits the grammar atom at or above the repair contract's `concrete_bias` level (0.45, `orion.substrate.appraisal.contract.REPAIR_SIGNAL_LEVEL_FLOOR`), not whenever an appraisal ran (~96% of turns before).
 
-Replay eval over 30 days of real chat windows (fixture redacted: only junk and spec-quoted lines are verbatim):
+Replay eval over 30 days of real chat windows (fixture redacted: only junk lines are verbatim; two trip lines are described in brackets):
 
 ```bash
 python services/orion-memory-consolidation/evals/run_intake_gate_replay_eval.py            # replay fixture
@@ -294,6 +294,10 @@ The bus does not resend. A chat turn published while this service is down or res
 - otherwise, when the episode beside it has already closed, in its own closed episode (`close_reason = late:missed_turn`). It is published and distilled like any other, but orion-durable-runs skips the supersede check for it: distilled late, its memories would look newer than things said since. Their `created_at` is the late write time; `occurred_at`, when the distiller dates the memory, is the time of the chat.
 
 Orion's own messages are included. It uses no model, so it also runs while circe rests. Each find logs a `memory_turns_missed_live` warning with the turn ids. Switch: `MEMORY_EPISODE_SHADOW_ENABLED`. The legacy consolidation windows do not get these turns. Older turns: `scripts/restore_missed_turns.py`.
+
+## Turns that are not Juniper's
+
+A turn another person opened arrives as `initiated_by = someone_else`. It goes to the episode tracker only: it is not scored, and it is not put in the legacy windows. Its episode is distilled, but the turn is not in `juniper_turn_count`. The classify retry reads `chat_history_log.speaker` and leaves these turns alone.
 
 ## Rest mode
 

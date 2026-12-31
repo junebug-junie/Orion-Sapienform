@@ -37,7 +37,7 @@ def apply_commands(graph: str = "orion_worldview", container: str = LIVE_CONTAIN
     return [
         f'{cli} GRAPH.QUERY {graph} "{INDEX_CYPHER}"',
         f"{cli} {' '.join(constraint_args(graph))}",
-        f'{cli} GRAPH.RO_QUERY {graph} "CALL db.constraints()"',
+        f'{cli} GRAPH.RO_QUERY {graph} "CALL db.constraints() YIELD label, status RETURN label, status"',
     ]
 
 

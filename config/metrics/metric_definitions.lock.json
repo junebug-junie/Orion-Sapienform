@@ -1,12 +1,11 @@
 {
   "_comment": "Definition lock for scripts/check_definition_drift.py. Generated, never hand-edited. Regenerate with --update; the resulting diff IS the definition-change alert. Unlike the *_baseline.json ratchets this tracks current truth in both directions -- a definition change is an event, not a defect.",
-  "metric_count": 777,
+  "metric_count": 793,
   "_last_change": {
-    "change_count": 2,
-    "high_severity_count": 0,
+    "change_count": 1,
+    "high_severity_count": 1,
     "changes": [
-      "medium added metric://bus_channel/orion-hub/orion:exec:request:RetinaCameraSwitchService",
-      "medium added metric://bus_channel/orion-vision-retina/orion:retina:camera_switch:reply:*"
+      "high   routing_changed metric://bus_channel/orion-embodiment/orion:chat:history:turn (declared_consumers: ['orion-durable-runs\u2026 -> ['orion-cortex-orch', 'orion-durable-runs\u2026)"
     ]
   },
   "definitions": {
@@ -260,17 +259,6 @@
       "notes": "kind=result stability=experimental",
       "registry_source": "orion/bus/channels.yaml"
     },
-    "metric://bus_channel/orion-actions/orion:actions:trigger:daily_metacog.v1": {
-      "schema_id": "GenericPayloadV1",
-      "all_producers": [
-        "orion-actions"
-      ],
-      "declared_consumers": [
-        "orion-actions"
-      ],
-      "notes": "kind=event stability=experimental",
-      "registry_source": "orion/bus/channels.yaml"
-    },
     "metric://bus_channel/orion-actions/orion:actions:trigger:daily_pulse.v1": {
       "schema_id": "GenericPayloadV1",
       "all_producers": [
@@ -319,7 +307,8 @@
         "orion-dream",
         "orion-durable-runs",
         "orion-hub",
-        "orion-memory-consolidation"
+        "orion-memory-consolidation",
+        "orion-vision-council"
       ],
       "declared_consumers": [
         "orion-cortex-orch"
@@ -552,6 +541,54 @@
       "notes": "kind=telemetry stability=experimental",
       "registry_source": "orion/bus/channels.yaml"
     },
+    "metric://bus_channel/orion-body-roam/orion:body_place:reply": {
+      "schema_id": "BodyPlaceReplyV1",
+      "all_producers": [
+        "orion-body-roam"
+      ],
+      "declared_consumers": [
+        "orion-cortex-exec",
+        "orion-hub"
+      ],
+      "notes": "kind=event stability=experimental",
+      "registry_source": "orion/bus/channels.yaml"
+    },
+    "metric://bus_channel/orion-body-roam/orion:body_roam:decision": {
+      "schema_id": "BodyRoamDecisionV1",
+      "all_producers": [
+        "orion-body-roam"
+      ],
+      "declared_consumers": [
+        "orion-hub",
+        "orion-sql-writer"
+      ],
+      "notes": "kind=event stability=experimental",
+      "registry_source": "orion/bus/channels.yaml"
+    },
+    "metric://bus_channel/orion-body-roam/orion:physical_body:roam:request": {
+      "schema_id": "PhysicalBodyRoamRequestV1",
+      "all_producers": [
+        "orion-body-roam",
+        "orion-cortex-exec",
+        "orion-hub"
+      ],
+      "declared_consumers": [
+        "orion-body-runtime"
+      ],
+      "notes": "kind=event stability=experimental",
+      "registry_source": "orion/bus/channels.yaml"
+    },
+    "metric://bus_channel/orion-body-runtime/orion:physical_body:operator_reply": {
+      "schema_id": "PhysicalBodyOperatorReplyV1",
+      "all_producers": [
+        "orion-body-runtime"
+      ],
+      "declared_consumers": [
+        "orion-hub"
+      ],
+      "notes": "kind=event stability=experimental",
+      "registry_source": "orion/bus/channels.yaml"
+    },
     "metric://bus_channel/orion-body-runtime/orion:physical_body:outcome": {
       "schema_id": "PhysicalBodyOutcomeV1",
       "all_producers": [
@@ -560,6 +597,31 @@
       "declared_consumers": [
         "orion-hub",
         "orion-sql-writer"
+      ],
+      "notes": "kind=event stability=experimental",
+      "registry_source": "orion/bus/channels.yaml"
+    },
+    "metric://bus_channel/orion-body-runtime/orion:physical_body:roam:segment": {
+      "schema_id": "PhysicalBodyRoamSegmentV1",
+      "all_producers": [
+        "orion-body-runtime"
+      ],
+      "declared_consumers": [
+        "orion-body-roam",
+        "orion-sql-writer"
+      ],
+      "notes": "kind=event stability=experimental",
+      "registry_source": "orion/bus/channels.yaml"
+    },
+    "metric://bus_channel/orion-body-runtime/orion:physical_body:roam:status": {
+      "schema_id": "PhysicalBodyRoamStatusV1",
+      "all_producers": [
+        "orion-body-runtime"
+      ],
+      "declared_consumers": [
+        "orion-body-roam",
+        "orion-cortex-exec",
+        "orion-hub"
       ],
       "notes": "kind=event stability=experimental",
       "registry_source": "orion/bus/channels.yaml"
@@ -746,6 +808,17 @@
       "declared_consumers": [
         "*",
         "orion-cortex-exec"
+      ],
+      "notes": "kind=event stability=experimental",
+      "registry_source": "orion/bus/channels.yaml"
+    },
+    "metric://bus_channel/orion-cortex-exec/orion:body_place:request": {
+      "schema_id": "BodyPlaceRequestV1",
+      "all_producers": [
+        "orion-cortex-exec"
+      ],
+      "declared_consumers": [
+        "orion-body-roam"
       ],
       "notes": "kind=event stability=experimental",
       "registry_source": "orion/bus/channels.yaml"
@@ -1128,7 +1201,8 @@
     "metric://bus_channel/orion-cortex-orch/orion:cortex:exec:request:chat": {
       "schema_id": "CortexExecRequestPayload",
       "all_producers": [
-        "orion-cortex-orch"
+        "orion-cortex-orch",
+        "orion-hub"
       ],
       "declared_consumers": [
         "orion-cortex-exec"
@@ -1168,7 +1242,8 @@
         "orion-cortex-gateway",
         "orion-dream",
         "orion-durable-runs",
-        "orion-hub"
+        "orion-hub",
+        "orion-vision-council"
       ],
       "notes": "kind=result stability=experimental",
       "registry_source": "orion/bus/channels.yaml"
@@ -1444,6 +1519,17 @@
       "notes": "kind=event stability=experimental",
       "registry_source": "orion/bus/channels.yaml"
     },
+    "metric://bus_channel/orion-durable-runs/orion:memory:use_reading": {
+      "schema_id": "MemoryUseReadingV1",
+      "all_producers": [
+        "orion-durable-runs"
+      ],
+      "declared_consumers": [
+        "orion-sql-writer"
+      ],
+      "notes": "kind=event stability=experimental",
+      "registry_source": "orion/bus/channels.yaml"
+    },
     "metric://bus_channel/orion-durable-runs/orion:physiology:state": {
       "schema_id": "PhysiologyStateV1",
       "all_producers": [
@@ -1538,6 +1624,7 @@
         "orion-hub"
       ],
       "declared_consumers": [
+        "orion-cortex-orch",
         "orion-durable-runs",
         "orion-spark-concept-induction",
         "orion-sql-writer",
@@ -2027,6 +2114,28 @@
       "notes": "kind=result stability=experimental",
       "registry_source": "orion/bus/channels.yaml"
     },
+    "metric://bus_channel/orion-harness-governor/orion:dig:memory_hold": {
+      "schema_id": "MemoryHoldV1",
+      "all_producers": [
+        "orion-harness-governor"
+      ],
+      "declared_consumers": [
+        "orion-sql-writer"
+      ],
+      "notes": "kind=event stability=experimental",
+      "registry_source": "orion/bus/channels.yaml"
+    },
+    "metric://bus_channel/orion-harness-governor/orion:dig:memory_mark_void": {
+      "schema_id": "MemoryMarkVoidV1",
+      "all_producers": [
+        "orion-harness-governor"
+      ],
+      "declared_consumers": [
+        "orion-sql-writer"
+      ],
+      "notes": "kind=event stability=experimental",
+      "registry_source": "orion/bus/channels.yaml"
+    },
     "metric://bus_channel/orion-harness-governor/orion:dig:project": {
       "schema_id": "OrionProjectV1",
       "all_producers": [
@@ -2071,6 +2180,17 @@
       "notes": "kind=event stability=experimental",
       "registry_source": "orion/bus/channels.yaml"
     },
+    "metric://bus_channel/orion-harness-governor/orion:dig:want:touch": {
+      "schema_id": "OrionWantTouchMarkV1",
+      "all_producers": [
+        "orion-harness-governor"
+      ],
+      "declared_consumers": [
+        "orion-sql-writer"
+      ],
+      "notes": "kind=event stability=experimental",
+      "registry_source": "orion/bus/channels.yaml"
+    },
     "metric://bus_channel/orion-harness-governor/orion:harness:run:artifact": {
       "schema_id": "HarnessRunV1",
       "all_producers": [
@@ -2091,6 +2211,17 @@
         "orion-hub"
       ],
       "notes": "kind=event stability=experimental",
+      "registry_source": "orion/bus/channels.yaml"
+    },
+    "metric://bus_channel/orion-harness-governor/orion:harness:run:interject:result:*": {
+      "schema_id": "HarnessRunInterjectResultV1",
+      "all_producers": [
+        "orion-harness-governor"
+      ],
+      "declared_consumers": [
+        "orion-hub"
+      ],
+      "notes": "kind=result stability=experimental",
       "registry_source": "orion/bus/channels.yaml"
     },
     "metric://bus_channel/orion-harness-governor/orion:harness:run:result:*": {
@@ -2208,6 +2339,17 @@
       "registry_source": "orion/bus/channels.yaml"
     },
     "metric://bus_channel/orion-harness-governor/orion:introspect:record_correction:request": {
+      "schema_id": "IntrospectRequestV1",
+      "all_producers": [
+        "orion-harness-governor"
+      ],
+      "declared_consumers": [
+        "orion-hub"
+      ],
+      "notes": "kind=request stability=experimental",
+      "registry_source": "orion/bus/channels.yaml"
+    },
+    "metric://bus_channel/orion-harness-governor/orion:introspect:withdraw_self_answer:request": {
       "schema_id": "IntrospectRequestV1",
       "all_producers": [
         "orion-harness-governor"
@@ -2491,6 +2633,17 @@
       "notes": "kind=request stability=experimental",
       "registry_source": "orion/bus/channels.yaml"
     },
+    "metric://bus_channel/orion-hub/orion:harness:run:interject": {
+      "schema_id": "HarnessRunInterjectV1",
+      "all_producers": [
+        "orion-hub"
+      ],
+      "declared_consumers": [
+        "orion-harness-governor"
+      ],
+      "notes": "kind=request stability=experimental",
+      "registry_source": "orion/bus/channels.yaml"
+    },
     "metric://bus_channel/orion-hub/orion:harness:run:request": {
       "schema_id": "HarnessRunRequestV1",
       "all_producers": [
@@ -2674,6 +2827,17 @@
       ],
       "declared_consumers": [
         "orion-sql-writer"
+      ],
+      "notes": "kind=event stability=experimental",
+      "registry_source": "orion/bus/channels.yaml"
+    },
+    "metric://bus_channel/orion-hub/orion:physical_body:operator_request": {
+      "schema_id": "PhysicalBodyOperatorRequestV1",
+      "all_producers": [
+        "orion-hub"
+      ],
+      "declared_consumers": [
+        "orion-body-runtime"
       ],
       "notes": "kind=event stability=experimental",
       "registry_source": "orion/bus/channels.yaml"
@@ -4665,6 +4829,17 @@
       "notes": "kind=request stability=experimental",
       "registry_source": "orion/bus/channels.yaml"
     },
+    "metric://bus_channel/unknown/orion:record:ladder_watch_run": {
+      "schema_id": "LadderWatchRunV1",
+      "all_producers": [
+        "unknown"
+      ],
+      "declared_consumers": [
+        "orion-sql-writer"
+      ],
+      "notes": "kind=event stability=experimental",
+      "registry_source": "orion/bus/channels.yaml"
+    },
     "metric://bus_channel/unknown/orion:tags:chat:enriched": {
       "schema_id": "MetaTagsPayload",
       "all_producers": [
@@ -4687,7 +4862,7 @@
       "registry_source": "orion/metrics/coupling_rules.py"
     },
     "metric://coupling/orion-field-digester/whole_body_structure#body_mind_coupling": {
-      "meaning": "How much the body group and the mind group move together: Gaussian mutual information in nats. Body: body:* channels, bus channels starting with orion:biometrics, and orion:spark:signal, orion:telemetry:biometrics, except those left out below. Mind: every other bus channel, and the rows of attention_salience_trace, grammar_acts, cockpit_turn_sighting, curiosity_run_outcomes. Names the bus catalog pools, such as orion:vision:reply:*, count as one channel. World channels (chat_message(user), vision_events, hub_attention_minute, world:cooling_watts) are on neither side, but they enter the copy merge and the shifted copies. A merged copy takes the group of its alphabetically first member. Left out, because they carry both body and mind messages: bus:orion:signals:*, bus:orion:spark:signal. A count channel must be nonzero in 90% of its covered buckets; body:* and world:cooling_watts are levels and need not. Span: 7 days. Input: 5-minute surprise of athena's readings and the mesh's counts (bus counts as log1p; bus buckets the mirror marked partial are missing), each value minus its own UTC hour-of-day mean over the previous 14 days (at least 3). Window: the last 288 buckets. A channel counts when it is not constant and its surprise is present in 90% of the span and 75% of the window. Copies with |r| >= 0.95 are merged. Correlations are shrunk by 0.1. Compared with 20 copies in which every channel is shifted in time.",
+      "meaning": "How much the body group and the mind group move together: Gaussian mutual information in nats. Body: body:* channels, bus channels starting with orion:biometrics, and orion:spark:signal, orion:telemetry:biometrics, except those left out below. Mind: every other bus channel, and the rows of attention_salience_trace, grammar_acts, cockpit_turn_sighting, curiosity_run_outcomes. Names the bus catalog pools, such as orion:vision:reply:*, count as one channel. World channels (chat_message(user), vision_events, hub_attention_minute, world:cooling_watts) are on neither side, but they enter the copy merge and the shifted copies. vision_events of the body car's own view are not read at all. A merged copy takes the group of its alphabetically first member. Left out, because they carry both body and mind messages: bus:orion:signals:*, bus:orion:spark:signal. A count channel must be nonzero in 90% of its covered buckets; body:* and world:cooling_watts are levels and need not. Span: 7 days. Input: 5-minute surprise of athena's readings and the mesh's counts (bus counts as log1p; bus buckets the mirror marked partial are missing), each value minus its own UTC hour-of-day mean over the previous 14 days (at least 3). Window: the last 288 buckets. A channel counts when it is not constant and its surprise is present in 90% of the span and 75% of the window. Copies with |r| >= 0.95 are merged. Correlations are shrunk by 0.1. Compared with 20 copies in which every channel is shifted in time.",
       "schema_id": "WholeBodyStructureV1",
       "value_kind": "level",
       "rest": "z near 0: no more coupling than channels shifted apart in time. observed itself never rests at 0.",
@@ -5146,7 +5321,7 @@
       "registry_source": "config/field/field_channel_glossary.v1.yaml"
     },
     "metric://field_channel/orion-substrate-runtime/node:prediction.street_rhythm.prediction_error": {
-      "meaning": "How surprised the walkway rhythm forecast was by who did or didn't appear: before each window Orion's street rhythm learner states how likely a known subject (a person, a car it knows, the mail truck) is to show up on the walkway, and afterwards the window is scored. This is the forecasts scored in the last 30 minutes, as excess surprise over what the stated probabilities expected, in units of its calm spread (a z-score), 3 sigma = 1.0. 0 = the street went the way the forecast leaned. A window the camera did not watch is not a miss and is not counted. A miss can also mean a subject was re-identified under a new id, not that it stayed away. Until its 7-day calm check passes it is recorded but not attended: attention and curiosity skip it.",
+      "meaning": "How surprised the walkway rhythm forecast was by who did or didn't appear: before each window Orion states how likely it is that something shows up on the walkway (someone they know, at the usual time, or a person, a dog or the mail truck in a part of the day), and afterwards the window is scored. This is the forecasts scored in the last 30 minutes, as excess surprise over what the stated probabilities expected, in units of its calm spread (a z-score), 3 sigma = 1.0. 0 = the street went the way the forecast leaned. A window the camera did not watch is not a miss and is not counted. A miss can also mean a subject was re-identified under a new id, not that it stayed away. Until its 7-day calm check passes it is recorded but not attended: attention and curiosity skip it.",
       "value_kind": "surprise_excess",
       "rest": "0.0 = the forecasts scored in the last 30 min surprised their stated probabilities no more than calibration predicts (z <= 0). Reachable by theory (calm z about N(0, 1): exact 0 about half the time); 14-day replay (2026-11-11..25, 403 writes): exact 0 on 65 % of writes, p90 0.47, p99 0.82. In SHADOW until its 7-day calm check passes: recorded, not yet competing.",
       "rest_range": [
@@ -5173,6 +5348,25 @@
       ],
       "sparsity": "designed_sparse",
       "absent_means": "when the thermal reading is 'unknown' (older than the 300 s grace) the tick writes nothing and the node keeps its last value (worker.py:1434).",
+      "declared_consumers": [
+        "orion.attention.world_first:judge_candidate"
+      ],
+      "prompt_sites": [
+        "orion.attention.self_readings:render_self_readings"
+      ],
+      "notes": "category=physical_substrate level=node",
+      "registry_source": "config/field/field_channel_glossary.v1.yaml"
+    },
+    "metric://field_channel/orion-substrate-runtime/node:substrate.feeling.alarm": {
+      "meaning": "ALARM (feeling news; orion.feeling.attention): fires 1.0 when a feeling_transition that is offered is recorded: an onset, escalation or recovered in the larger half of its own kind over 30 days, and not only about the body; changes are at least 30 min apart, with no daily limit. With FEELING_NOTICED_ENABLED off, every stored change is offered, at most 8 per local day. Continuous valence and activation never compete. FalkorDB node only.",
+      "value_kind": "trigger",
+      "rest": "0.0 = no feeling news this tick. The continuous Feeling readout is not the value.",
+      "rest_range": [
+        0.0,
+        0.0
+      ],
+      "sparsity": "designed_sparse",
+      "absent_means": "only written as 1.0 at a feeling news event, then carried unwritten for attention's 300 s orienting window; every other tick writes 0.0. A missing Redis news key writes 0.0 once a prior event exists, else 0.0 to warm history.",
       "declared_consumers": [
         "orion.attention.world_first:judge_candidate"
       ],

@@ -13,6 +13,9 @@ on:
       - "services/orion-llm-gateway/app/llm_backend.py"
       - "services/orion-llm-gateway/app/upstream_cancel.py"
       - "services/orion-llm-gateway/tests/test_lane_door_headers.py"
+      - "services/orion-llm-gateway/app/main.py"
+      - "services/orion-llm-gateway/app/embed_publish.py"
+      - "services/orion-llm-gateway/tests/test_wonder_not_embedded.py"
       - "orion/evals/leased_llm.py"
       - "scripts/lane_door_report.py"
       - "tests/test_lane_door_*.py"
@@ -29,6 +32,9 @@ on:
       - "services/orion-llm-gateway/app/llm_backend.py"
       - "services/orion-llm-gateway/app/upstream_cancel.py"
       - "services/orion-llm-gateway/tests/test_lane_door_headers.py"
+      - "services/orion-llm-gateway/app/main.py"
+      - "services/orion-llm-gateway/app/embed_publish.py"
+      - "services/orion-llm-gateway/tests/test_wonder_not_embedded.py"
       - "orion/evals/leased_llm.py"
       - "scripts/lane_door_report.py"
       - "tests/test_lane_door_*.py"
@@ -36,6 +42,12 @@ on:
       - "services/orion-vllm-host/docker-compose.deep.yml"
       - "services/orion-vllm-host/scripts/hecate-deep.sh"
       - ".github/workflows/lane-door-tests.yml"
+
+# A newer push to the same PR makes the older run pointless: cancel it.
+# Pushes to main are never cancelled, so every main commit keeps its result.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   lane-door:
@@ -60,12 +72,12 @@ jobs:
         run: python -m pytest tests/test_lane_door_exempt_parity.py tests/test_lane_door_report.py -q -p no:cacheprovider
       - name: Latency eval (local engine stand-in; generous CI budget)
         run: cd services/orion-lane-door && python evals/measure_latency.py --n 200 --budget-ms 5
-      - name: Gateway sends the lease header on both paths
+      - name: Gateway sends the lease header on both paths, and embeds no wonder reply
         env:
           PYTHONPATH: ${{ github.workspace }}
         run: |
           python -m pip install -r services/orion-llm-gateway/requirements.txt -r requirements-dev.txt
-          python -m pytest services/orion-llm-gateway/tests/test_lane_door_headers.py -q -p no:cacheprovider
+          python -m pytest services/orion-llm-gateway/tests/test_lane_door_headers.py services/orion-llm-gateway/tests/test_wonder_not_embedded.py -q -p no:cacheprovider
       - uses: ./.github/actions/save-orion-pip-cache
         if: github.event_name != 'pull_request'
         with:

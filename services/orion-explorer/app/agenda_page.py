@@ -22,8 +22,8 @@ from typing import Any, Iterable, Mapping, Optional, Sequence
 from app.readers import FED_BY_SQL, SIBLINGS, SKIP_KINDS, Readers, openable
 from orion.exploration.findings import source_keys
 from orion.exploration.trail import HUB_OVER
-from orion.refs import ref_kind
-from orion.schemas.agenda import (FINDINGS_PAGE_MAX, LABEL_CAP, LINKED_MAX, REASON_CAP, REQUEST_REF, SOURCE_KEYS_MAX, AgendaFindingsPageV1, AgendaFindingV1,
+from orion.refs import canonical_ref, ref_kind
+from orion.schemas.agenda import (FINDINGS_PAGE_MAX, LABEL_CAP, LINKED_MAX, REASON_CAP, REQUEST_REF, SOURCE_KEYS_MAX, THREAD_REF, AgendaFindingsPageV1, AgendaFindingV1,
                                   CommissionedLookReportV1)
 from orion.schemas.exploration import ExplorationFindingV1
 
@@ -54,7 +54,7 @@ SELECT r.region_id, (SELECT l.status FROM scout_look l WHERE l.region_id = r.reg
 GRADED_SQL = "SELECT look_id, independent, grading_json, opened_json FROM scout_look WHERE look_id = ANY(%(ids)s)"
 ASKED_SQL = """
 SELECT asked_by, state, work_id, chain_id, reason, coalesce(finished_at, admitted_at, requested_at) AS at FROM exploration_work
- WHERE starts_with(asked_by, %(p)s) AND parent_id IS NULL AND coalesce(finished_at, admitted_at, requested_at) > %(since)s ORDER BY at
+ WHERE starts_with(asked_by, %(p)s) AND kind = 'explorer' AND parent_id IS NULL AND coalesce(finished_at, admitted_at, requested_at) > %(since)s ORDER BY at
 """
 EDGES_SQL = """
 SELECT from_ref, to_ref FROM experience_edge WHERE (from_ref = ANY(%(refs)s) OR to_ref = ANY(%(refs)s)) AND NOT (written_by = ANY(%(skip)s))
@@ -84,6 +84,13 @@ class Links:
         ref = openable(raw)
         if ref and ref != thing and ref not in self.near[thing]:
             self.near[thing].append(ref)
+
+    def add_origin(self, thing: str, raw: Any) -> None:
+        """The agenda thread a reverie started from, which its own row names. It is no record to open, so ``add`` leaves it out,
+        but the agenda has to know it: such a finding is no second source for that thread. First, so that no cap drops it."""
+        ref = canonical_ref(raw)
+        if ref and ref.startswith(THREAD_REF) and ref not in self.near[thing]:
+            self.near[thing].insert(0, ref)
 
     def is_hub(self, ref: str) -> bool:
         return self.degree.get(ref, 0) > HUB_OVER
@@ -120,6 +127,7 @@ async def read_links(eyes: Readers, things: Iterable[str], looks: Iterable[tuple
     for r in await eyes.rows(OWN_REFS_SQL, refs=here, acts=_acts(here)):
         for raw in r["names"]:
             out.add(r["ref"], raw)
+            out.add_origin(r["ref"], raw)
         if r["run"]:
             runs[r["run"]].append(r["ref"])
     for r in await eyes.rows(SAME_RUN_SQL, runs=sorted(runs), no=sorted(SKIP_KINDS), n=SIBLINGS) if runs else ():
@@ -142,7 +150,10 @@ async def read_sources(eyes: Readers, evidence: Iterable[str], looks: Iterable[M
         seen |= set(refs)
         pairs = [(r["from_ref"], r["to_ref"]) for r in await eyes.rows(FED_BY_SQL, refs=refs, skip=eyes.skip)]
         ahead = {b for _, b in pairs}
-        pairs += [(r["ref"], f"correlation:{r['run']}") for r in await eyes.rows(OWN_REFS_SQL, refs=refs, acts=_acts(refs)) if r["run"]]
+        own = await eyes.rows(OWN_REFS_SQL, refs=refs, acts=_acts(refs))
+        pairs += [(r["ref"], f"correlation:{r['run']}") for r in own if r["run"]]
+        # The question a reverie took from an agenda thread, and so what a curiosity run made of that question.
+        pairs += [(r["ref"], ref) for r in own for raw in r["names"] or () if (ref := canonical_ref(raw)) and ref.startswith(THREAD_REF)]
         for a, b in pairs:
             fed[a].append(b)
     return fed
@@ -157,7 +168,9 @@ def keys_of(f: ExplorationFindingV1, fed: Mapping[str, Sequence[str]]) -> list[s
         for made in now:
             pairs += [(made, source) for source in fed.get(made, ())]
             ahead += fed.get(made, ())
-    return source_keys(f.evidence_refs, pairs, f.upstream, cap=SOURCE_KEYS_MAX)
+    keys = source_keys(f.evidence_refs, pairs, f.upstream, cap=SOURCE_KEYS_MAX)
+    threads = [source for _, source in pairs if source.startswith(THREAD_REF)]  # near the front, so the cap can not drop them
+    return list(dict.fromkeys([*keys[:1], *threads, *keys]))[:SOURCE_KEYS_MAX] if threads else keys
 
 
 def names_prime_act(grading: Optional[Mapping[str, Any]]) -> Optional[bool]:

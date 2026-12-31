@@ -22,12 +22,14 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import re
 import time
 from typing import Any, Awaitable, Callable, Literal, Optional
 
 from orion.rest_mode.state import LLM_HOST
 from orion.rest_mode.store import RestReader
 from orion.schemas.notify import NotificationRequest
+from orion.schemas.thought import TURN_REFUSED_PREFIX
 
 from .curiosity_investigation import URGENT_INCIDENTS_KEY
 
@@ -70,6 +72,17 @@ def _evidence_text(evidence: Any) -> str:
 
 
 UNFINISHED_MARK = "UNFINISHED:"
+_ORIONS_NO = re.compile(rf"(?:deterministic: )?(?:HarnessTurnDeclined: )?{re.escape(TURN_REFUSED_PREFIX)}(.*)", re.DOTALL)
+
+
+def _orions_no(reason: str) -> Optional[str]:
+    """Orion's words when the run ended in their own no, "" when they gave none, else None. The mark is first, or right
+    after the exception's name that durable-runs adds. Anywhere else it is some other error quoting it."""
+    match = _ORIONS_NO.match(str(reason or ""))
+    if match is None:
+        return None
+    words = match.group(1).strip()
+    return "" if words == "refuse" else words
 
 
 def compose_urgent_report(
@@ -91,6 +104,7 @@ def compose_urgent_report(
     if kind == "final" and report is None and not report_flag:
         report_flag = "no_structured_verdict"
 
+    declined = _orions_no(reason) if kind == "failed" else None
     flags: list[str] = []
     attach_bundle = True
     if kind == "final":
@@ -103,6 +117,14 @@ def compose_urgent_report(
             flags.append(
                 f"FLAG: {report_flag} — Orion did not leave a usable IncidentReport; their own words are below."
             )
+    elif kind == "failed" and declined == "trust_rupture":
+        title = f"URGENT: stopped by a trust check — {label}"
+        flags.append("A trust check in the code stopped this turn. Orion did not choose it, and these are not their words.")
+        flags.append("No investigation was finished, and this run is not tried again. The readings are below for you.")
+    elif kind == "failed" and declined is not None:
+        title = f"URGENT: Orion said no — {label}"
+        flags.append(f"Orion said no: {declined}" if declined else "Orion said no, and gave no reason.")
+        flags.append("No investigation was finished, and this run is not tried again. The readings are below for you.")
     elif kind == "failed":
         title = f"Urgent investigation failed — {label}"
         flags.append(f"investigation failed: {reason or 'unknown'}")
@@ -152,6 +174,7 @@ def compose_urgent_report(
         "trigger": incident.get("trigger"),
         "subject": incident.get("subject"),
         "report_flag": report_flag or None,
+        "declined": True if declined is not None and declined != "trust_rupture" else None,
         "draft_salvaged": True if kind == "final" and detail.get("draft_salvaged") else None,
         "is_real": report.get("is_real") if report else None,
         "severity": report.get("severity") if report else None,

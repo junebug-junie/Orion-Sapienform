@@ -83,11 +83,44 @@ class LaneMessage:
     refused_stamp: Optional[Dict[str, Any]] = None
     # True once Orion's reply is there.
     answered: bool = False
+    # Orion said no to it, with or without words. That is an answer.
+    declined: bool = False
+    # Orion put it off: no answer yet.
+    deferred: bool = False
+    # The page went away before it got a turn.
+    dropped: bool = False
+    # A first reply is on its way to the page: nothing may confirm hearing after it.
+    replied: bool = False
     # When it came off the socket (submit), before any wait for its lane: the saved row's send time.
     received_at: str = field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
     # Set only by Hub: a durable message given back to a page that connected (its ChatOrionTurnBriefV1). Its run exists
     # already, so the lane waits for its end and starts no turn.
     resume: Optional[Any] = None
+    # A voice message only: her words being written out, started when it came off the socket and not when its lane is
+    # free. Behind a long turn she would otherwise not learn for minutes that she was heard.
+    hearing: Optional["asyncio.Task[Any]"] = None
+    # The chat id a message gets when it comes in: a voice message when it is heard, a typed one for Orion at once. It becomes ``correlation_id`` when its lane starts it: the
+    # cockpit looks for turns that run by that one. Stop knows both.
+    turn_id: Optional[str] = None
+    # A voice message only: what she said, once it is written out and shown.
+    words: Optional[str] = None
+    # The quick ack to it (orion/hub/quick_ack.py): the call, and what it said once it is on the page.
+    ack: Optional["asyncio.Task[Any]"] = None
+    ack_line: Optional[str] = None
+    # While it waits (scripts/interjections.py): the running turn whose mailbox it may be in (set before asking, as the answer
+    # can get lost), the one that said yes to it, and the turn whose reply answers it.
+    asked_to: Optional[str] = None
+    offered_to: Optional[str] = None
+    answered_in: Optional[str] = None
+
+    @property
+    def ended_without_reply(self) -> Optional[str]:
+        """How it ended when Orion gave no real answer to it, as chat_autopilot_line.turn_end. None: it was answered."""
+        if self.declined:
+            return "declined"
+        if self.answered or self.answered_in:
+            return None
+        return "dropped" if self.dropped else "stopped" if self.stopped else "deferred" if self.deferred else "failed"
 
 
 @dataclass(eq=False)
@@ -96,6 +129,8 @@ class Lane:
     active_turn: Dict[str, Optional[str]] = field(default_factory=lambda: {"correlation_id": None, "kind": None})
     current: Optional[LaneMessage] = None
     waiting: Deque[LaneMessage] = field(default_factory=deque)
+    # The page went while these waited, and the running turn may have read them. Its reply says so (_drop_waiting).
+    gone: List[LaneMessage] = field(default_factory=list)
     wake: asyncio.Event = field(default_factory=asyncio.Event)
     task: Optional[asyncio.Task] = None
 
@@ -121,37 +156,77 @@ class ConnectionLanes:
         send: Callable[[Dict[str, Any]], Awaitable[Any]],
         on_crash: Callable[[Lane, Exception], Awaitable[None]],
         on_idle: Callable[[], None],
+        on_drop: Optional[Callable[[LaneMessage], None]] = None,
+        on_end: Optional[Callable[[LaneMessage], None]] = None,
+        take_back: Optional[Callable[[LaneMessage], Awaitable[bool]]] = None,
     ) -> None:
         self._run_lane = run_lane
         self._send = send
         self._on_crash = on_crash
         self._on_idle = on_idle
+        self._on_drop = on_drop
+        # Called for every message that is over, before its page is told, also for one that was dropped.
+        self._on_end = on_end
+        # Takes a message out of the running turn's mailbox. True: that turn did not read it, and will not.
+        self._take_back = take_back
         self._unfinished = 0
         self._closed = False
         self.lanes: Dict[str, Lane] = {}
+        # The connection's own conversation (websocket_handler sets it).
+        self.history: List[Dict[str, Any]] = []
         self.any_turn = _AnyTurn(self)
 
     @property
     def idle(self) -> bool:
         return self._unfinished == 0
 
+    def being_answered(self, session_id: Any) -> List[Dict[str, Any]]:
+        """Her messages in this thread that a turn is answering now, as other turns see them. Also one given back to the page."""
+        running = [lane.current for lane in self.lanes.values() if lane.current is not None]
+        return [dict(m.history_item) for m in running
+                if m.history_item is not None and m.history_item.get(STILL_ANSWERING_KEY) and m.data.get("session_id") == session_id]
+
+    def maybe_read(self, session_id: Any) -> List[Dict[str, Any]]:
+        """Her messages in this thread that a running turn was offered and may have read: that turn's reply says so.
+        ``waiting``: Hub has not seen yet that its page went, so it can still get a turn of its own."""
+        return [{"client_turn_id": m.client_turn_id, "correlation_id": m.turn_id, "running": m.asked_to, "waiting": waits}
+                for lane in self.lanes.values() for messages, waits in ((lane.waiting, True), (lane.gone, False)) for m in messages
+                if self._running_may_answer(lane, m) and not m.answered_in and m.data.get("session_id") == session_id]
+
+    @staticmethod
+    def _running_may_answer(lane: Lane, message: LaneMessage) -> bool:
+        """The turn it was offered to is the one that runs. Of one that is over, everybody knows what it answered."""
+        return bool(message.asked_to and lane.current is not None and lane.current.correlation_id == message.asked_to)
+
+    @staticmethod
+    def _stop_writing_out(message: LaneMessage) -> None:
+        """Nobody will read these words, and her next clip waits for this one to be written out."""
+        if message.hearing is not None and not message.hearing.done():
+            message.hearing.cancel()
+
     def holds(self, correlation_id: str) -> bool:
         """This connection already runs that message, or has it waiting."""
         return any(message is not None and message.correlation_id == correlation_id
                    for lane in self.lanes.values() for message in [lane.current, *lane.waiting])
 
-    def submit(self, lane_name: str, data: Dict[str, Any], *, can_stop: bool = True, resume: Any = None) -> None:
+    def submit(self, lane_name: str, data: Dict[str, Any], *, can_stop: bool = True, resume: Any = None) -> LaneMessage:
         lane = self.lanes.get(lane_name)
         if lane is None:
             lane = self.lanes[lane_name] = Lane(lane_name)
-        self._unfinished += 1
-        lane.waiting.append(LaneMessage(
+        message = LaneMessage(
             data=data, client_turn_id=client_turn_id_of(data), can_stop=can_stop, resume=resume,
             # A resumed message has its id already, so Stop finds it while it waits for its lane.
-            correlation_id=resume.chat_correlation_id if resume is not None else None))
+            correlation_id=resume.chat_correlation_id if resume is not None else None)
+        self._unfinished += 1
+        lane.waiting.append(message)
         lane.wake.set()
         if lane.task is None:
-            lane.task = asyncio.create_task(self._work(lane), name=f"hub-lane-{lane_name}")
+            lane.task = asyncio.create_task(self._work(lane), name=f"hub-lane-{lane.name}")
+        return message
+
+    async def tell(self, frame: Dict[str, Any]) -> Any:
+        """Send this page one frame that belongs to no turn of its own."""
+        return await self._send(frame)
 
     async def messages(self, lane: Lane) -> AsyncIterator[LaneMessage]:
         """The lane's messages in order. Asking for the next one finishes the last one, so every way out
@@ -215,7 +290,7 @@ class ConnectionLanes:
             if not correlation_id and not client_turn_id:
                 return True
             return bool(
-                (correlation_id and message.correlation_id == correlation_id)
+                (correlation_id and correlation_id in (message.correlation_id, message.turn_id))
                 or (client_turn_id and message.client_turn_id == client_turn_id)
             )
 
@@ -232,6 +307,7 @@ class ConnectionLanes:
         for message in stopped:
             running = next((lane for lane in self.lanes.values() if lane.current is message), None)
             if running is None:
+                self._stop_writing_out(message)
                 await self._finish(None, message)
             elif running.active_turn.get("correlation_id"):
                 await cancel(str(running.active_turn["correlation_id"]), str(running.active_turn.get("kind") or "orion"))
@@ -240,15 +316,17 @@ class ConnectionLanes:
     async def close(self) -> None:
         """The page is gone: drop what has not started, let what is running finish."""
         self._closed = True
+        taking_back = []
         for lane in self.lanes.values():
-            dropped = self._drop_waiting(lane)
+            dropped = self._drop_waiting(lane, running_may_answer=True)
+            taking_back += [self._let_go(lane, message) for message in lane.gone]
             lane.wake.set()
             if dropped or lane.current is not None:
                 logger.info(
                     "hub_lane_page_gone lane=%s running_corr=%s waiting_dropped=%d",
                     lane.name, lane.current.correlation_id if lane.current else None, dropped,
                 )
-        await asyncio.gather(*(lane.task for lane in self.lanes.values() if lane.task), return_exceptions=True)
+        await asyncio.gather(*taking_back, *(lane.task for lane in self.lanes.values() if lane.task), return_exceptions=True)
 
     def cancel(self) -> None:
         """Hub itself is going down. After ``close`` there is nothing left to cancel."""
@@ -257,13 +335,44 @@ class ConnectionLanes:
             if lane.task is not None and not lane.task.done():
                 lane.task.cancel()
 
-    def _drop_waiting(self, lane: Lane) -> int:
+    async def _let_go(self, lane: Lane, message: LaneMessage) -> None:
+        """Say now that it gets no answer when the running turn gave it back unread. Else that turn's end says it."""
+        try:
+            unread = self._take_back is not None and await self._take_back(message)
+        except Exception:  # noqa: BLE001
+            logger.warning("hub_lane_take_back_failed client_turn_id=%s", message.client_turn_id, exc_info=True)
+            return
+        if unread and message in lane.gone:
+            lane.gone.remove(message)
+            self._tell_dropped(message)
+
+    def _ended(self, message: LaneMessage) -> None:
+        if self._on_end is None:
+            return
+        try:
+            self._on_end(message)
+        except Exception:  # noqa: BLE001
+            logger.warning("hub_lane_end_not_noted corr=%s", message.correlation_id, exc_info=True)
+
+    def _tell_dropped(self, message: LaneMessage) -> None:
+        message.dropped = True
+        self._ended(message)
+        if self._on_drop is not None:
+            self._on_drop(message)
+
+    def _drop_waiting(self, lane: Lane, *, running_may_answer: bool = False) -> int:
         """Forget the messages that have not started. Each leaves one log line."""
         dropped = len(lane.waiting)
         self._unfinished -= dropped
         for message in lane.waiting:
             if message.resume is not None:
                 continue    # its run goes on without this page
+            message.closed = True  # its words may still be on their way: nothing is to be confirmed now
+            self._stop_writing_out(message)
+            if running_may_answer and self._running_may_answer(lane, message):
+                lane.gone.append(message)
+            else:
+                self._tell_dropped(message)
             # A dropped message gets no chat row, so this line is the only trace of it.
             logger.warning(
                 "hub_lane_message_dropped lane=%s sid=%s client_turn_id=%s text_head=%r",
@@ -294,9 +403,14 @@ class ConnectionLanes:
         self._hand_over_stamp(message)
         if lane is not None:
             lane.active_turn.update(correlation_id=None, kind=None)
+            gone, lane.gone = lane.gone, []
+            for dropped in gone:
+                if not dropped.answered_in:
+                    self._tell_dropped(dropped)
         self._unfinished -= 1
         if self.idle:
             self._on_idle()
+        self._ended(message)
         try:
             await self._send(
                 {
@@ -304,6 +418,11 @@ class ConnectionLanes:
                     "client_turn_id": message.client_turn_id,
                     "correlation_id": message.correlation_id,
                     "stopped": message.stopped,
+                    # Another turn read it while it ran and answered it too: this one had no turn.
+                    **({"answered_in": message.answered_in} if message.answered_in else {}),
+                    # No real answer came to it: the page says so under what was said on autopilot.
+                    **({"unanswered": message.ended_without_reply, "message_id": message.correlation_id or message.turn_id}
+                       if message.ended_without_reply in ("stopped", "failed", "deferred") else {}),
                 }
             )
         except Exception:  # noqa: BLE001 -- a page that left does not need telling

@@ -41,11 +41,11 @@ ISSUE = "5194"
 CLOSE_REASON = "late:missed_turn"  # app/episode_shadow.CLOSE_MISSED_TURN
 
 TURNS_SQL = """
-SELECT id, correlation_id, source, session_id, prompt, response, created_at, client_meta, spark_meta
+SELECT id, correlation_id, source, session_id, prompt, response, created_at, client_meta, spark_meta, turn_origin, speaker
 FROM chat_history_log WHERE correlation_id = ANY(%(ids)s) ORDER BY created_at, correlation_id
 """
 CLOCK_SQL = """
-SELECT session_id, prompt, created_at FROM chat_history_log
+SELECT session_id, prompt, created_at, speaker FROM chat_history_log
 WHERE session_id = ANY(%(sessions)s) AND created_at <= %(last)s
 """
 # app/episode_shadow._TRACKER_LOCK_SQL

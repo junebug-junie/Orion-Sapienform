@@ -9,7 +9,9 @@ Two things ask Orion the fixed questions in `orion/schemas/self_sense.py`:
   (`services/orion-hub/scripts/curiosity_investigation.py`,
   `tick_self_sense_eval`), which runs the turn in-process.
 
-They must produce byte-identical rows for the same answer text, so the answer
+They must produce byte-identical rows for the same answer text (one exception: on
+the feeling question only Hub knows what the prompt held, so the host script's note
+says `prompt_not_seen`), so the answer
 source choice, the scoring, the notes and the envelope live here, once. No
 network, no database: the two callers own the live call and the reads.
 """
@@ -17,15 +19,18 @@ network, no database: the two callers own the live call and the reads.
 from __future__ import annotations
 
 import uuid
+from collections.abc import Sequence
 from datetime import datetime, timezone
 from typing import Any
 
 from orion.evals.self_sense import (
+    FELT_QUESTION_KEY,
     LIVED_QUESTION_KEY_TO_ID,
     PRONOUN_ORIGIN_SCORER_VERSION,
     SELF_DEFINITION_CONCEPT_ID,
     SELF_DEFINITION_PRODUCED_BY,
     LivedLedgerGrounding,
+    felt_lane_records,
     grounded_records,
     lived_ledger_grounding,
     pronoun_origin_verdict,
@@ -35,9 +40,11 @@ from orion.evals.self_sense import (
 from orion.schemas.self_sense import (
     DEFINITION_NOT_RECORDED,
     DEFINITION_TRACE_NOT_READ,
+    FEELING_NOT_SCORED,
     NOT_A_MEASUREMENT,
     UNMEASURED_DEFINITION_STATUSES,
     KIND_SELF_SENSE_EVAL_WRITE,
+    SELF_SENSE_SESSION_ID,
     SelfSenseEvalV1,
     build_entry_id,
 )
@@ -45,7 +52,7 @@ from orion.schemas.self_sense import (
 # The chat session both runners ask under. Fixed so the identity inject and
 # any per-session continuity behave the same whether the host script or the
 # Hub scheduler asked.
-SESSION_ID = "self-sense-eval"
+SESSION_ID = SELF_SENSE_SESSION_ID
 # The catalogue names orion-hub as the producer because Hub owns the chat
 # endpoint. The host script executes outside the container but reports the
 # same producer name; the Hub scheduler passes its own ServiceRef.
@@ -57,7 +64,7 @@ PRODUCER_VERSION = "self-sense-eval/0.1.0"
 # uses SQLAlchemy. Same tables, same filters, same ordering.
 SELF_DEFINITION_VERSION_SQL_POSITIONAL = (
     "SELECT version FROM self_concept_history "
-    "WHERE concept_id = $1 AND produced_by = $2 "
+    "WHERE concept_id = $1 AND produced_by = $2 AND withdrawn_at IS NULL "
     "ORDER BY (change_note IS NOT NULL) DESC, created_at DESC LIMIT 1"
 )
 SELF_DEFINITION_VERSION_ARGS: tuple[str, str] = (
@@ -115,6 +122,12 @@ def _optional_int(value: Any) -> int | None:
         return None
 
 
+def _felt_name_origin(name: str, prompt_felt_lane: Sequence[str] | None) -> str:
+    if prompt_felt_lane is None:
+        return "prompt_not_seen"
+    return "prompt_had_it" if name in prompt_felt_lane else "not_in_prompt"
+
+
 def is_uuid(value: str | None) -> bool:
     if not value:
         return False
@@ -142,6 +155,7 @@ def build_row(
     empty_reason: str | None = None,
     self_definition_status: str | None = None,
     self_definition_read_error: str | None = None,
+    prompt_felt_lane: Sequence[str] | None = None,
 ) -> SelfSenseEvalV1:
     """Pick the answer source (trace beats HTTP; empty is 'none'), score it,
     and build the row. Pure: no network, no database.
@@ -150,6 +164,11 @@ def build_row(
     runs as a full tool-using agent turn (measured 2026-10-15: 8-60 steps), so
     an answer can be a research summary rather than the chat self speaking.
     Recording the count lets a trend be split by it; the scorer does not judge it.
+
+    `prompt_felt_lane`: the felt-lane records the turn's own prompt already named
+    (Hub reads it off the prompt it built). None when nobody looked, which is not
+    the same as an empty list. Used on the feeling question only, and only in the
+    notes (issue #5820).
 
     `trace_missing_after_sec`: how long the runner waited for
     harness_turn_trace before giving up, recorded in notes whenever the
@@ -161,8 +180,10 @@ def build_row(
     else:
         answer, source = "", "none"
 
-    labels = self_label_hits(answer)
-    grounded = grounded_records(answer)
+    # The feeling question keeps its answer and gets no grade.
+    graded = "" if question_key == FELT_QUESTION_KEY else answer
+    labels = self_label_hits(graded)
+    grounded = grounded_records(graded)
     notes: list[str] = []
     if source == "none":
         # It can hold a raw exception. "; " separates notes, and `not_scored_reason` splits on it.
@@ -204,6 +225,13 @@ def build_row(
         notes.append("pronoun_origin=" + pronoun_origin_verdict(answer))
         notes.append("pronoun_origin_scorer=" + PRONOUN_ORIGIN_SCORER_VERSION)
 
+    if question_key == FELT_QUESTION_KEY and source != "none":
+        # Which of the felt records the answer names, and whether the prompt already held the name. Not a grade.
+        notes.append("felt_lane=" + (",".join(
+            f"{name}:{_felt_name_origin(name, prompt_felt_lane)}" for name in felt_lane_records(answer)
+        ) or "not_named"))
+        notes.append(f"{FEELING_NOT_SCORED}; {NOT_A_MEASUREMENT}")
+
     dispatch_version = _optional_int(self_definition_version)
     hydrated_version = _optional_int(hydrated_definition_version)
     entry_id = str(self_definition_entry_id or "").strip() or None
@@ -225,7 +253,7 @@ def build_row(
         answer_text=answer,
         answer_source=source,  # type: ignore[arg-type]
         correlation_id=correlation_id,
-        self_label_score=self_label_score(answer),
+        self_label_score=self_label_score(graded),
         grounded_record_score=grounded.score,
         self_definition_version=dispatch_version,
         self_definition_entry_id=entry_id,

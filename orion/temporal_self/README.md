@@ -28,8 +28,8 @@ state, closed_days = drain_closed_days(state)
 
 Subject-less events (metacog observations, GPU waits, Orion's own outreach rows, attention
 rows, room percepts, memory episodes) bind by time to the arcs open then, or to the day.
-A chat turn's payload carries `shown_to_juniper` (hashes only) when the message carried Orion's paintings to
-Juniper. No key means not recorded, not that she got none: Hub writes the list since PR #5725 went live (2026-12-23).
+A chat turn's payload carries `shown_to_juniper` (hashes only) when the message carried pictures from Orion to
+Juniper: paintings, or image files from their own folder. No key means not recorded, not that she got none: Hub writes the list since PR #5725 went live (2026-12-23).
 
 Reverie attention rows bind to their chain by correlation id. Late verdicts attach by id and
 never reopen an arc.
@@ -46,7 +46,7 @@ with Juniper's decisions). Both renderers are fixed templates over stored rows; 
 | Module | Reader | What it renders |
 |---|---|---|
 | `stance_cue.py` (`project_stance_cue`) | orion-thought, the unified turn's `stance_react` | <= 400 chars: phase and local time, what Orion is on, what it came from, Juniper's last turn, open threads, last sleep. Every clause cites `[arc:<id>]`. Frame missing / invalid / another local day / older than 900 s: `text == ""` with `skip_reason`. No open arc: a rest line. |
-| `day_block.py` (`render_closed_day_block`) | Orion's Day letter (Hub gather -> digest) | <= 2,400 chars for one closed day: arc counts, Juniper's turns, top attention subjects, curiosity runs, sleep, images, expectations, refusals, threads, instrument warnings. Lines cite `[arc:<id>]`, whole-day counts `[day:<date>]`. First line: "as recorded at close". |
+| `day_block.py` (`render_closed_day_block`) | Orion's Day letter (Hub gather -> digest) | <= 2,400 chars for one closed day: arc counts, Juniper's turns, top attention subjects, curiosity runs, sleep, images, expectations, refusals, threads, instrument warnings. Lines cite `[arc:<id>]`, whole-day counts `[day:<date>]`. First line: "as recorded at close". Over the cap, the last line names what was cut: "(16 lines cut to fit: curiosity, images; some attention)". |
 | `citations.py` | stance pipeline, durable-runs letter graph, Hub letter reread | The gate: unknown `arc:` ids removed and counted; a sentence naming a shown label or local clock time with no `[arc:]` counted and labelled `UNVERIFIED` (never blocked). |
 
 Results land in `thought_decision.day_citations` (Hub turn trace) and

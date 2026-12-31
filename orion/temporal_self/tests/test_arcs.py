@@ -369,3 +369,373 @@ def test_hypothesis_written_before_its_cycle_row_completes_still_attaches():
     (arc,) = arcs_of(s, "sleep")
     assert arc.expectation_event_ids == ["dream_hypothesis:h1"]
     assert s.awaiting_arc == {}
+
+
+def test_every_declared_arc_folded_and_experience_only_kind_matches_fold_event():
+    """Behavioral contract closing Rule 10: every kind declared in ARC_SOURCE_KINDS,
+    FOLDED_SOURCE_KINDS, and EXPERIENCE_ONLY_KINDS must actually behave that way when fed
+    through ``fold()`` (preventing ``ARC_SOURCE_KINDS``/``FOLDED_SOURCE_KINDS`` from drifting
+    away from ``_fold_event``)."""
+    from orion.temporal_self.arcs import ARC_SOURCE_KINDS, FOLDED_SOURCE_KINDS
+    from orion.temporal_self.sources import EXPERIENCE_ONLY_KINDS, adapt
+    from orion.temporal_self.tests.test_pursuit_moment_source import _row as pursuit_row
+
+    # 1. Every ARC_SOURCE_KINDS entry must produce or mutate an arc of its declared ArcKind.
+    arc_samples = {
+        "arousal_transition": [
+            ev("arousal_transition", "st1", at(0), subject="orion:arousal", table="arousal_transitions",
+               payload={"to": "strained", "causes": ["gpu_hot"], "since": at(0).isoformat()}),
+        ],
+        "attention_loop_raised": [
+            ev("attention_loop_raised", "lp1", at(0), subject="loop:1", label="open question", table="attention_loops"),
+        ],
+        "attention_loop_verdict": [
+            ev("attention_loop_raised", "lp2", at(0), subject="loop:2", label="open question", table="attention_loops"),
+            ev("attention_loop_verdict", "lpv2", at(1), subject="loop:2", label="closed", table="attention_loop_outcome"),
+        ],
+        "body_binding": [
+            ev("body_binding", "bd1", at(0), subject="orion:body:vram", label="vram", table="body_binding",
+               payload={"row": "onset", "constraint": "vram", "bind_state": "binding", "began_at": at(0).isoformat()}),
+        ],
+        "body_change_review": [
+            ev("body_change_review", "rb:4781:aaa", at(0), ended=at(1), subject="pr:4781",
+               label="Reviewed body change on PR #4781: docs only", table="body_change_review_event",
+               payload={"pr_number": 4781, "round_index": 1}),
+        ],
+        "chat_turn": [
+            ev("chat_turn", "ch1", at(0), subject="session:1", table="chat_history_log"),
+        ],
+        "chore": [
+            ev("chore", "2026-10-09:42:taken", at(0), subject="chore:42", verdict="taken",
+               label="took issue #42", table="hub", payload={"issue": 42, "verdict": "taken"}),
+        ],
+        "curiosity_run": [
+            ev("curiosity_run", "cr1", at(0), ended=at(2), subject="cur:1", label="investigated x", table="curiosity_runs"),
+        ],
+        "dream_cycle": [
+            ev("dream_cycle", "dr1", at(0), ended=at(5), subject="cy:1", label="sleep", table="dream_cycle"),
+        ],
+        "embodied_action": [
+            ev("embodied_action", "act1", at(0), ended=at(1), subject="body_drive:act1", verdict="completed",
+               label="drove forward", table="embodied_action", payload={"source": "orion", "status": "completed"}),
+        ],
+        "embodied_roam": [
+            ev("embodied_roam", "roam1", at(0), ended=at(2), subject="roam:roam1", verdict="time_up",
+               label="roamed for 2 min", table="embodied_roam_segment", payload={"roam_id": "roam1"}),
+        ],
+        "faculty_status_changed": [
+            ev("faculty_status_changed", "fc1", at(0), subject="faculty:recall", label="recall", table="faculty_status",
+               payload={"faculty": "recall", "to": "unreliable", "since": at(0).isoformat()}),
+        ],
+        "field_dominance_run": [
+            ev("field_dominance_run", "fd1", at(0), ended=at(2), subject="field:calm", label="calm", table="field_runs",
+               payload={"tick_count": 5, "min_streak_at_run": 3}),
+        ],
+        "intention_close": [
+            ev("intention_close", "ic1", at(0), ended=at(5), subject="intention:c1", verdict="produced",
+               label="carried: answered", table="grammar_acts", payload={"concern_id": "c1"}),
+        ],
+        "letter_chore": [
+            ev("letter_chore", "2026-10-09:done", at(0), subject="letter_chore:2026-10-09", verdict="done",
+               label="fixed letter item", table="hub", payload={"day": "2026-10-09", "verdict": "done"}),
+        ],
+        "office_session": [
+            ev("presence_transition", "pr_os1", at(0), subject="cam:office", table="vision_presence_transition",
+               payload={"to_state": "present", "from_state": "absent"}),
+            ev("presence_transition", "pr_os2", at(4.5), subject="cam:office", table="vision_presence_transition",
+               payload={"to_state": "absent", "from_state": "present"}),
+            ev("office_session", "os1", at(0), ended=at(5), subject="cam:office", label="Juniper in the office: coding",
+               table="vision_office_session", payload={"place": "the office", "activities": "coding"}),
+        ],
+        "presence_transition": [
+            ev("presence_transition", "pr1", at(0), subject="cam:office", table="vision_presence_transition",
+               payload={"to_state": "present", "from_state": "absent"}),
+        ],
+        "project_step": [
+            ev("project_step", "ps1", at(0), subject="project_step:ps1", verdict="produced",
+               label="Ridge map: commit abc", table="orion_project_step", payload={"produced": 1}),
+        ],
+        "pursuit_moment": adapt("pursuit_moment", [pursuit_row(at=at(0))]),   # real adapter: the reducer reads its payload
+        "retro_look": [
+            ev("retro_look", "rl1", at(0), subject="sit:1", label="Saw on the game screen: Link", table="retro_watch_look"),
+        ],
+        "retro_play": [
+            ev("retro_play", "rp1", at(0), ended=at(5), subject="game:zelda", label="Zelda", table="retro_play_sessions"),
+        ],
+        "street_event": [
+            ev("street_event", "se1", at(0), ended=at(1), subject="cam:street:1", label="Outside (street): walker",
+               table="vision_handoff"),
+        ],
+        "visual_run": [
+            ev("visual_run", "vr1", at(0), ended=at(1), subject="vis:1", label="sketch", table="reverie_visual_attempt"),
+        ],
+    }
+    assert set(arc_samples) == set(ARC_SOURCE_KINDS)
+    for kind, expected_arc_kind in ARC_SOURCE_KINDS.items():
+        s = fold(initial_state(), events=arc_samples[kind], cfg=CFG)
+        produced = arcs_of(s, expected_arc_kind)
+        assert produced, f"{kind} did not produce an arc of kind {expected_arc_kind!r}"
+        if kind == "attention_loop_verdict":
+            assert produced[0].status == "closed" and produced[0].closed_reason == "verdict"
+        elif kind == "office_session":
+            assert any(r.startswith("vision_office_session:") for r in produced[0].related_refs)
+
+    # 2. Every FOLDED_SOURCE_KINDS entry must actually mutate context, constraints, or expectations (no arc).
+    for kind, role in FOLDED_SOURCE_KINDS.items():
+        sample = ev(kind, f"f_{kind}", at(1), table=f"tbl_{kind}", verdict="held" if role == "expectation" else None)
+        s = fold(initial_state(), events=[sample], cfg=CFG)
+        assert s.arcs == {}, f"folded kind {kind} unexpectedly created an arc"
+        if role == "context":
+            if kind == "consolidation_window_close":
+                assert f"{kind}:f_{kind}" in s.day_context_event_ids
+            else:
+                assert any(i.event_id == f"{kind}:f_{kind}" for i in s.context_buffer), f"{kind} was not buffered"
+        elif role == "constraint":
+            assert f"{kind}:f_{kind}" in s.constraint_event_ids
+            assert any(i.event_id == f"{kind}:f_{kind}" for i in s.context_buffer)
+        elif role == "expectation":
+            assert f"{kind}:f_{kind}" in s.expectations
+            if kind == "expectation_result":
+                assert f"{kind}:f_{kind}" not in s.self_change_event_ids
+
+    # 3. Every EXPERIENCE_ONLY_KINDS entry must leave arcs, context, constraints, and expectations untouched.
+    for kind in sorted(EXPERIENCE_ONLY_KINDS):
+        sample = ev(kind, f"e_{kind}", at(1), subject=f"subj:{kind}", label=f"label {kind}", table=f"tbl_{kind}")
+        s = fold(initial_state(), events=[sample], cfg=CFG)
+        assert s.arcs == {}, f"experience_only kind {kind} unexpectedly created an arc"
+        assert s.context_buffer == [] and s.day_context_event_ids == []
+        assert s.constraint_event_ids == [] and s.expectations == {}
+
+
+# ------------------------------------------------------------ PR 2 expanded chronology arcs
+
+
+def test_review_arcs_merge_same_day_rounds_and_handle_out_of_order_available_at():
+    r2 = ev("body_change_review", "rb:6003:r2", at(10), ended=at(12), subject="pr:6003",
+            label="Reviewed body change on PR #6003: round 2 verdict", table="body_change_review_event",
+            payload={"pr_number": 6003, "round_index": 2, "available_at": at(12).isoformat()})
+    r1_late = ev("body_change_review", "rb:6003:r1", at(2), ended=at(4), subject="pr:6003",
+                 label="Reviewed body change on PR #6003: round 1 verdict", table="body_change_review_event",
+                 payload={"pr_number": 6003, "round_index": 1, "available_at": at(15).isoformat()})
+    s = fold(initial_state(), events=[r2, r1_late], cfg=CFG)
+    (arc,) = arcs_of(s, "review")
+    assert arc.subject_ref == "pr:6003" and arc.began_at == at(2) and arc.ended_at == at(12)
+    assert arc.attention_returns == 1 and len(arc.evidence_refs) == 2
+    assert arc.subject_label.endswith("round 2 verdict")  # earlier out-of-order round never overwrites newer label
+
+
+def test_roam_filters_human_or_rejected_drives_merges_same_outing_and_falls_back_when_toggle_off():
+    # Two Orion drive commands 2 min apart merge into one body_drive outing; a later command >30 min away opens a second.
+    orion_drive_1 = ev("embodied_action", "a1", at(0), ended=at(1), subject="body_drive:a1", verdict="completed",
+                       label="drove forward", table="embodied_action",
+                       payload={"source": "orion", "status": "completed", "body_id": "orion-body"})
+    orion_drive_2 = ev("embodied_action", "a1b", at(2), ended=at(3), subject=None, verdict="completed",
+                       label="spun left", table="embodied_action",
+                       payload={"source": "orion", "status": "completed", "body_id": "orion-body"})
+    human_drive = ev("embodied_action", "a2", at(2), ended=at(3), subject=None, verdict="completed",
+                     label="human drove", table="embodied_action", payload={"source": "human", "status": "completed"})
+    rejected = ev("embodied_action", "a3", at(4), ended=at(5), subject=None, verdict="rejected",
+                  label="gate refused", table="embodied_action", payload={"source": "orion", "status": "rejected"})
+    # Two embodied_roam restarts sharing one lease_id merge into a single roam outing arc.
+    roam_a = ev("embodied_roam", "rm1", at(6), ended=at(8), subject=None, verdict="stuck",
+                label="roamed room part 1", table="embodied_roam_segment",
+                payload={"roam_id": "rm1", "lease_id": "window:juniper:L1"})
+    roam_b = ev("embodied_roam", "rm2", at(9), ended=at(11), subject=None, verdict="time_up",
+                label="roamed room part 2", table="embodied_roam_segment",
+                payload={"roam_id": "rm2", "lease_id": "window:juniper:L1"})
+    s = fold(initial_state(), events=[orion_drive_1, orion_drive_2, human_drive, rejected, roam_a, roam_b], cfg=CFG)
+    roams = arcs_of(s, "roam")
+    assert len(roams) == 2  # 1 merged body_drive outing + 1 merged lease_id roam outing
+    lease_arc = next(a for a in roams if a.subject_ref == "roam:window:juniper:L1")
+    drive_arc = next(a for a in roams if a.subject_ref == "body_drive:a1")
+    assert lease_arc.attention_returns == 1 and len(lease_arc.evidence_refs) == 2 and lease_arc.subject_label == "roamed room part 2"
+    assert drive_arc.attention_returns == 1 and len(drive_arc.evidence_refs) == 2 and drive_arc.subject_label == "spun left"
+    buffered_ids = {i.event_id for i in s.context_buffer}
+    assert buffered_ids == {"embodied_action:a2", "embodied_action:a3"}
+
+    # Toggle off: embodied_roam and Orion embodied_action fall back to _buffer(), producing zero roam arcs.
+    off_cfg = ReducerConfig(expanded_arcs_enabled=False)
+    s_off = fold(initial_state(), events=[orion_drive_1, roam_a], cfg=off_cfg)
+    assert arcs_of(s_off, "roam") == []
+    assert {i.event_id for i in s_off.context_buffer} == {"embodied_action:a1", "embodied_roam:rm1"}
+
+
+def test_carry_uses_verdict_allowlist_canonicalizes_legacy_subjects_and_avoids_stuck_warning():
+    # Allowlist: offered, refused, verify_offered, verify_refused, nothing_to_fix, unclear, still_broken, blocked are skipped.
+    skipped = [
+        ev("chore", "2026-10-09:99:offered", at(0), subject="orion:chores", verdict="offered",
+           label="offered issue #99", table="hub", payload={"issue": 99, "verdict": "offered"}),
+        ev("chore", "2026-10-09:98:refused", at(1), subject="orion:chores", verdict="refused",
+           label="refused issue #98", table="hub", payload={"issue": 98, "verdict": "refused"}),
+        ev("letter_chore", "2026-10-09:refused", at(2), subject="orion:letter_chore", verdict="refused",
+           label="said no to 2026-10-09", table="hub", payload={"day": "2026-10-09", "verdict": "refused"}),
+        ev("letter_chore", "2026-10-09:nothing_to_fix", at(3), subject="orion:letter_chore", verdict="nothing_to_fix",
+           label="found nothing to fix", table="hub", payload={"day": "2026-10-09", "verdict": "nothing_to_fix"}),
+        ev("letter_chore", "2026-10-09:unclear", at(4), subject="orion:letter_chore", verdict="unclear",
+           label="ended unclear", table="hub", payload={"day": "2026-10-09", "verdict": "unclear"}),
+        ev("letter_chore", "2026-10-09:still_broken", at(5), subject="orion:letter_chore", verdict="still_broken",
+           label="did not fix it", table="hub", payload={"day": "2026-10-09", "verdict": "still_broken"}),
+        ev("intention_close", "ic_fail", at(6), ended=at(7), subject=None, verdict="not_produced",
+           label="not carried: failed run", table="grammar_acts", payload={"concern_id": "c_fail"}),
+        ev("project_step", "ps_fail", at(7), subject=None, verdict="not_produced",
+           label="no lasting trace", table="orion_project_step", payload={"project_id": "p1", "produced": 0}),
+    ]
+    assert arcs_of(fold(initial_state(), events=skipped, cfg=CFG), "carry") == []
+
+    # Legacy subject_ref='orion:chores' / 'orion:letter_chore' / NULL canonicalize to per-issue / per-day / per-intention
+    # / per-project subjects so historical rows never collapse wrongly, and same-day steps of one project merge.
+    taken_99 = ev("chore", "2026-10-09:99:taken", at(5), subject="orion:chores", verdict="taken",
+                  label="took issue #99", table="hub", payload={"issue": 99, "verdict": "taken"})
+    done_99 = ev("chore", "2026-10-09:99:done", at(20), subject="chore:99", verdict="done",
+                 label="finished issue #99", table="hub", payload={"issue": 99, "verdict": "done"})
+    taken_100 = ev("chore", "2026-10-09:100:taken", at(6), subject="orion:chores", verdict="taken",
+                   label="took issue #100", table="hub", payload={"issue": 100, "verdict": "taken"})
+    long_intent = ev("intention_close", "ic72", at(-72 * 60), ended=at(10), subject=None,
+                     verdict="produced", label="carried intention", table="grammar_acts",
+                     payload={"concern_id": "c72"})
+    ps1 = ev("project_step", "ps1", at(8), subject=None, verdict="produced",
+             label="My Town: step 1", table="orion_project_step", payload={"project_id": "proj_town", "produced": 1})
+    ps2 = ev("project_step", "ps2", at(15), subject=None, verdict="produced",
+             label="My Town: step 2", table="orion_project_step", payload={"project_id": "proj_town", "produced": 1})
+    s = fold(initial_state(), events=skipped + [taken_99, done_99, taken_100, long_intent, ps1, ps2], cfg=CFG)
+    carries = arcs_of(s, "carry")
+    assert sorted(a.subject_ref for a in carries) == ["chore:100", "chore:99", "intention:c72", "project:proj_town"]
+    chore_arc = next(a for a in carries if a.subject_ref == "chore:99")
+    assert chore_arc.attention_returns == 1 and chore_arc.subject_label == "finished issue #99"
+    proj_arc = next(a for a in carries if a.subject_ref == "project:proj_town")
+    assert proj_arc.attention_returns == 1 and proj_arc.subject_label == "My Town: step 2"
+    intent_arc = next(a for a in carries if a.subject_ref == "intention:c72")
+    assert intent_arc.warnings == []  # 72 h take-act horizon must not trigger 4 h stuck-segment warning
+
+
+def test_expectation_result_skips_act_linked_and_toggle_off_stops_folding():
+    act_exp = ev("expectation_result", "er_act", at(3), verdict="happened", table="mind_expectation_result",
+                 payload={"act_id": "act-123"})
+    standalone_exp = ev("expectation_result", "er_ok", at(4), verdict="did_not_happen", table="mind_expectation_result",
+                        payload={"act_id": None, "opened_at": at(0).isoformat()})
+    s = fold(initial_state(), events=[act_exp, standalone_exp], cfg=CFG)
+    assert list(s.expectations.keys()) == ["expectation_result:er_ok"]
+    assert s.self_change_event_ids == []  # never graded by _upheld() in temporal_core.py
+
+    # Toggle off stops expectation_result folding cleanly.
+    s_off = fold(initial_state(), events=[standalone_exp], cfg=ReducerConfig(expanded_arcs_enabled=False))
+    assert s_off.expectations == {}
+
+
+def test_frame_previous_kinds_and_recent_arcs_review_carry_caps():
+    from orion.temporal_self.citation_truth import check_sentence
+    from orion.temporal_self.day_block import render_closed_day_block
+    from orion.temporal_self.frame import PREVIOUS_KINDS
+    from orion.temporal_self.recent_arcs import project_recent_arcs
+
+    assert "roam" in PREVIOUS_KINDS
+    for excluded in ("review", "pursuit", "carry"):
+        assert excluded not in PREVIOUS_KINDS
+
+    reviews = [
+        ev("body_change_review", f"rb:{6000 + i}:r1", at(i), ended=at(i + 1), subject=f"pr:{6000 + i}",
+           label=f"Reviewed body change on PR #{6000 + i}: ok", table="body_change_review_event",
+           payload={"pr_number": 6000 + i})
+        for i in range(6)
+    ]
+    roam = ev("embodied_roam", "rm1", at(20), ended=at(22), subject="roam:rm1", verdict="time_up",
+              label="roamed office", table="embodied_roam_segment", payload={"roam_id": "rm1"})
+    s = fold(initial_state(), events=reviews + [roam], cfg=CFG)
+    frame = build_frame(s, at(25), CFG)
+    assert frame.previous_arc is not None and frame.previous_arc.kind == "roam"
+    rec = project_recent_arcs(frame, at(25), limit=5)
+    assert rec.text.count("PR review:") == 1  # capped at 1 review line so reverie is never flooded
+    assert "car roam:" in rec.text
+
+    s = advance_clock(s, at(24 * 60), CFG)
+    blk = render_closed_day_block(s.pending_closed_days[0])
+    assert "PR reviews (6 today, latest 2):" in blk.text and "Car roams (1):" in blk.text
+    # Citation truth recognizes the new renderer templates
+    from orion.temporal_self.citation_truth import ArcFacts
+
+    roam_arc = next(a for a in s.pending_closed_days[0].arcs if a.kind == "roam")
+    facts = {roam_arc.arc_id: ArcFacts.from_row(roam_arc.model_dump(mode="json"))}
+    res = check_sentence(
+        f"Before that: a car roam [arc:{roam_arc.arc_id}].",
+        source="chat", at=at(25), cited=[roam_arc.arc_id], attribution="inline", arcs=facts,
+    )
+    assert res.outcome == "match"
+
+
+def test_review_fixes_verify_offered_overlap_dwell_citation_truth_day_block_and_adapters():
+    from orion.chores import letter_chore as lc
+    from orion.temporal_self import sources
+    from orion.temporal_self.citation_truth import ArcFacts, check_sentence
+    from orion.temporal_self.day_block import render_closed_day_block
+
+    # Finding #1: letter_chore verify_offered is skipped (0 carry arcs); verify_taken creates a carry arc.
+    v_off = ev("letter_chore", "2026-10-09:verify_offered", at(0), subject="letter_chore:2026-10-09",
+               verdict="verify_offered", label="offered to verify 2026-10-09", table="hub",
+               payload={"day": "2026-10-09", "verdict": "verify_offered"})
+    v_take = ev("letter_chore", "2026-10-09:verify_taken", at(5), subject="letter_chore:2026-10-09",
+                verdict="verify_taken", label="took verification for 2026-10-09", table="hub",
+                payload={"day": "2026-10-09", "verdict": "verify_taken"})
+    assert arcs_of(fold(initial_state(), events=[v_off], cfg=CFG), "carry") == []
+    s_lc = fold(initial_state(), events=[v_off, v_take], cfg=CFG)
+    assert [a.subject_ref for a in arcs_of(s_lc, "carry")] == ["letter_chore:2026-10-09"]
+
+    # Finding #6: _merge_day_closed_arc computes interval-union dwell (no double-count) and keeps label on equal end.
+    r_a = ev("body_change_review", "rb:6010:r1", at(0), ended=at(10), subject="pr:6010",
+             label="Reviewed PR #6010: first label", table="body_change_review_event", payload={"pr_number": 6010})
+    r_b = ev("body_change_review", "rb:6010:r2", at(5), ended=at(10), subject="pr:6010",
+             label="Reviewed PR #6010: tie end label", table="body_change_review_event", payload={"pr_number": 6010})
+    (merged,) = arcs_of(fold(initial_state(), events=[r_a, r_b], cfg=CFG), "review")
+    assert merged.cumulative_dwell_sec == 600.0  # [0,10] union [5,10] == 10 min, not 15 min
+    assert merged.subject_label == "Reviewed PR #6010: first label"
+
+    # Finding #7: ordinary English prose mentioning "pursuit" must not false-mismatch a curiosity arc;
+    # the structured renderer form "Pursuits (1): ..." still matches a pursuit arc.
+    cur_ev = ev("curiosity_run", "c1", at(0), ended=at(20), subject="topic:x", label="topic x",
+                table="curiosity_run", verdict="completed")
+    pur_ev = ev("pursuit_moment", "pm1", at(1), subject=None, verdict="opened", label="I took something up: fix tests",
+                table="orion_pursuit_moment", payload={"pursuit_id": "p1", "verdict": "opened", "words": "fix tests"})
+    s_ct = fold(initial_state(), events=[cur_ev, pur_ev], cfg=CFG)
+    cur_arc = arcs_of(s_ct, "curiosity")[0]
+    pur_arc = arcs_of(s_ct, "pursuit")[0]
+    facts = {
+        cur_arc.arc_id: ArcFacts.from_row(cur_arc.model_dump(mode="json")),
+        pur_arc.arc_id: ArcFacts.from_row(pur_arc.model_dump(mode="json")),
+    }
+    prose = check_sentence(
+        f"Spent 20 min on that pursuit [arc:{cur_arc.arc_id}].",
+        source="chat", at=at(25), cited=[cur_arc.arc_id], attribution="inline", arcs=facts,
+    )
+    assert prose.outcome == "undecidable"
+    rendered = check_sentence(
+        f"Pursuits (1): fix tests [arc:{pur_arc.arc_id}].",
+        source="chat", at=at(25), cited=[pur_arc.arc_id], attribution="inline", arcs=facts,
+    )
+    assert rendered.outcome == "match"
+
+    # Finding #9: day_block clips >90-char work labels and keeps Track record (broken faculty) ahead of work lines.
+    long_label = "Reviewed body change on PR #6099: " + ("very long rationale words " * 8)
+    rev_long = ev("body_change_review", "rb:6099:r1", at(1), ended=at(2), subject="pr:6099",
+                  label=long_label, table="body_change_review_event", payload={"pr_number": 6099})
+    fac_bad = ev("faculty_status_changed", "f_bad", at(3), subject="faculty:camera_sight", label="camera_sight",
+                 verdict="broken", table="self_monitor",
+                 payload={"faculty": "camera_sight", "to": "broken", "since": at(3).isoformat()})
+    s_blk = advance_clock(fold(initial_state(), events=[rev_long, fac_bad], cfg=CFG), at(24 * 60), CFG)
+    full_blk = render_closed_day_block(s_blk.pending_closed_days[0])
+    assert "Track record:" in full_blk.text and "PR reviews (1):" in full_blk.text
+    assert full_blk.text.index("Track record:") < full_blk.text.index("PR reviews (1):")
+    assert "…" in [ln for ln in full_blk.text.splitlines() if ln.startswith("PR reviews")][0]
+    tight_blk = render_closed_day_block(s_blk.pending_closed_days[0], max_chars=380)
+    assert "Track record:" in tight_blk.text and "PR reviews (1):" not in tight_blk.text
+    assert "(1 line cut to fit: PR reviews)" in tight_blk.text
+
+    # Finding #11: direct adapter coverage for chore and letter_chore canonical subject_ref.
+    ch_ev = sources.chore({
+        "event_id": "chore:2026-10-09:42:taken", "occurred_at": at(1), "label": "took issue #42",
+        "payload_json": {"issue": 42, "verdict": "taken", "day": "2026-10-09"},
+    })
+    assert ch_ev is not None and ch_ev.subject_ref == "chore:42"
+    lc_ev = sources.letter_chore({
+        "event_id": lc.event_id("2026-10-09", "taken"), "occurred_at": at(2),
+        "payload_json": {"day": "2026-10-09", "verdict": "taken"},
+    })
+    assert lc_ev is not None and lc_ev.subject_ref == "letter_chore:2026-10-09"

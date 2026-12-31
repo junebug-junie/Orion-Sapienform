@@ -37,7 +37,8 @@ CREATE TABLE dream_cycle (cycle_id text PRIMARY KEY, trigger text, status text, 
 CREATE TABLE dream_hypothesis (hypothesis_id text PRIMARY KEY, claim text, why text);
 CREATE TABLE harness_turn_trace (correlation_id varchar PRIMARY KEY, workflow text, created_at timestamp,
     run_artifact jsonb);
-CREATE TABLE chat_history_log (id varchar PRIMARY KEY, correlation_id varchar, prompt text, response text);
+CREATE TABLE chat_history_log (id varchar PRIMARY KEY, correlation_id varchar, prompt text, response text,
+    speaker text, speaker_basis text, door text);
 INSERT INTO temporal_self_event (event_id, source_kind, source_ref, label, verdict, payload_json) VALUES
     ('reverie_chain:r1', 'reverie_chain', 'r1', 'an open loop', NULL, '{"duration_sec": 3588.8}'),
     ('curiosity_run:run1', 'curiosity_run', 'run1', NULL, NULL, '{"arm": "self_inquiry", "n_moved": 0}'),
@@ -231,5 +232,25 @@ def test_the_judge_reads_each_cited_kinds_real_content_capped(tmp_path):
         assert full["dream_day_read:2026-11-16"].endswith("body: 226 experiences (gpu_wait 75)")
         assert short["dream_day_read:2026-11-16"] == ("dig dream-day 2026-11-16 (my read of that day, at "
                                                       "2026-11-17T08:40:00Z)")
+
+    with_db(body)
+
+
+def test_a_chat_turn_names_who_spoke_it():
+    from app.dream_day_store import resolve_refs
+
+    said = {"Juniper": [(None, None, None), ("juniper", "assumed", "hub")],
+            "Someone, not known to be Juniper": [("unknown", "none", "game"), ("juniper", "assumed", "car")],
+            "No one": [("orion", "none", "hub")]}
+
+    async def body(pool):
+        for who, rows in said.items():
+            for row in rows:
+                async with pool.connection() as conn:
+                    await conn.execute("UPDATE chat_history_log SET speaker = %s, speaker_basis = %s, door = %s", row)
+                full = await resolve_refs(pool, ["chat_turn:chat-1", "experience:chat_turn:chat-1"], full=True)
+                assert full["chat_turn:chat-1"].startswith(f"{who}: hello / Orion: hi")
+                assert f"full turn: {who}: hello" in full["chat_turn:chat-1"]
+                assert f"the turn: {who}: hello / Orion: hi" in full["experience:chat_turn:chat-1"]
 
     with_db(body)

@@ -175,6 +175,7 @@ def _cycle_guardian(monkeypatch, attention):
     guardian._check_crash_loops = boom
     guardian._check_bus_redis = boom
     guardian._check_falkordb = boom
+    guardian._check_bus_graph_damage = boom
     return guardian
 
 
@@ -211,6 +212,7 @@ def test_the_cycle_turns_the_incident_into_one_hub_card(monkeypatch) -> None:
     guardian._check_crash_loops = boom
     guardian._check_bus_redis = boom
     guardian._check_falkordb = boom
+    guardian._check_bus_graph_damage = boom
 
     asyncio.run(guardian.run_stability_checks(T0 + GRACE))
     asyncio.run(guardian.run_stability_checks(T0 + GRACE + 60))

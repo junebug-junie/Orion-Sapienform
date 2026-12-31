@@ -85,13 +85,13 @@ from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from zoneinfo import ZoneInfo
-from typing import Any, Awaitable, Callable, Mapping, Optional, Sequence, Tuple
+from typing import Any, Awaitable, Callable, Literal, Mapping, Optional, Sequence, Tuple, overload
 from uuid import NAMESPACE_URL, UUID, uuid4, uuid5
 
-from orion.core.bus.bus_schemas import BaseEnvelope, ServiceRef
+from orion.core.bus.bus_schemas import BaseEnvelope, LLMMessage, ServiceRef
 from orion.core.bus.resilience import run_subscription
 
-from .endogenous_outreach import in_quiet_hours
+from orion.quiet_hours import in_quiet_hours
 from orion.regulation.arousal_view import (
     AROUSAL_ENGAGED_COOLDOWN_REASON,
     AROUSAL_ENGAGED_REASON,
@@ -134,9 +134,13 @@ from .curiosity_finding_register import (
     per_prior_list,
     score_and_record,
 )
+from .curiosity_answer_checks import read_answer_checks, store_answer_checks
 from .curiosity_finding_bets import (
     load_belief_bets, mark_returned, place_finding_bet, read_prior_bets, read_readable_tables,
 )
+from .self_now_sitting_run import REREAD_PROMPT, SITTING_PROMPT, SelfNowSittings, is_sitting_prompt
+from orion.curiosity.wonder import LINE_WONDER, SITTING_PROMPT as WONDER_SITTING_PROMPT, SOURCE_TAG as WONDER_TAG
+from orion.curiosity.wonder_sitting import PostgresWonderStore, WonderSittings
 from .self_question_door import demote_after_finding
 from .curiosity_offer_decisions import (
     load_prior_test_history,
@@ -161,8 +165,17 @@ from orion.curiosity.kickoff_prompt import (
     offered_priors_in_prompt,
 )
 from orion.curiosity.focus import (
+    ORIGIN_JUNIPER,
     TAKEN as FOCUS_TAKEN,
+    CarriedQuestion,
+    FocusAlreadyAsked,
+    FocusRow,
+    carry_focus,
     fail_focus,
+    LostRun,
+    free_unregistered,
+    is_door_focus,
+    is_letter_verify_focus,
     is_prime_focus,
     read_disposition,
     read_for_runs as read_focus_for_runs,
@@ -197,7 +210,6 @@ from orion.curiosity.peer_briefs import (
     publish_peer_briefs_consumed,
 )
 from orion.curiosity.self_inquiry import (
-    BlankSelfDefinition,
     LEDGER_SQL_TEMPLATE,
     LEDGER_TS_COLUMNS,
     LINE_INVESTIGATE,
@@ -233,14 +245,14 @@ from orion.curiosity.self_inquiry import (
     resolve_gist_check,
     OpenLivedQuestion,
     ANATOMY_QUESTION_ID,
+    BODY_QUESTION_ID,
+    BODY_RUN_IDS_SQL,
     SELF_BODY_CONCEPT_ID,
     SELF_CONCEPT_ID,
     SELF_NOW_QUESTION_ID,
-    STANDING_QUESTION,
     SelfDefinition,
     build_lived_answer_history_write,
     build_self_definition_history_write,
-    decide_self_now_publish,
     definition_retest,
     rendered_definition_run_id,
     shows_previous_definition,
@@ -263,8 +275,6 @@ from orion.curiosity.self_inquiry import (
     read_disposition_naming,
     valid_naming_id,
 )
-from orion.curiosity.self_now import SelfNowMaterial
-from orion.curiosity.self_now_cites import CiteCheckResult, verify_self_now_cites
 from orion.curiosity.self_showing import (
     SHOWING_NOTE_RENDER_CHARS,
     ShowingReadout,
@@ -275,23 +285,30 @@ from orion.curiosity.self_showing import (
     showing_surface,
 )
 from orion.curiosity.self_showing_gather import gather_showing_readout
+from orion.cognition.cortex_payload_extract import cortex_exec_failure_detail, cortex_payload_truncated, looks_like_error_text
+from orion.schemas.cortex.contracts import CortexClientContext, CortexClientRequest, RecallDirective
+from orion.schemas.self_concept_history import SelfConceptHistoryV1
 from orion.curiosity.self_now_gather import (
-    LAST_SELF_NOW_VERSION_SQL,
-    REAFFIRM_SELF_DEFINITION_SQL,
     SELF_NOW_ENTRY_IDS_SQL,
+    first_story_start,
     gather_self_now,
-    newest_self_now_material_at,
-    read_charter,
-    self_now_row_last_checked_at,
+    letter_still_to_come,
+    newest_material_at,
 )
+from orion.curiosity.self_now_sitting import LANDED_SQL as SITTING_LANDED_SQL
+from orion.curiosity.self_now_sitting import STORED
 from orion.curiosity.self_now_sitting import (
+    CLAIM_REREAD_SQL,
+    DRAFT_REPLACEABLE_AFTER,
     FINISH_SITTING_SQL,
     INSERT_SITTING_START_SQL,
-    REAFFIRMED,
-    STILL_STANDS_WITH_NEW_TEXT,
-    STORED,
-    SittingEnd,
-    refused,
+    LAST_ANSWERED_SQL,
+    REARM_REREAD_SQL,
+    REFUSED,
+    REREAD_LOST_AFTER,
+    REREAD_RETRY,
+    REREAD_RUN_ENDED_SQL,
+    WAITING_DRAFT_SQL,
     start_args,
 )
 from orion.personality.naming_check import check_naming
@@ -305,6 +322,9 @@ from orion.curiosity.self_inquiry_prompt import (
     build_self_inquiry_prompt,
     build_self_naming_prompt,
 )
+from orion.curiosity.shown import MORE as SHOWN_MORE, NORMAL as SHOWN_NORMAL, OFF as SHOWN_OFF, RunShown, shown_view
+from orion.self_tests.never_touch import QUESTIONS as NEVER_TOUCHED, RunFacts, reason as never_touch_reason
+from orion.self_tests.store import USUAL as USUAL_RUN, Draw
 from orion.curiosity.self_question_pool import (
     SELECT_ALL_SQL,
     UPSERT_ASK_SQL,
@@ -320,6 +340,8 @@ from orion.curiosity.self_question_pool import (
     pick_question,
     self_now_eligible,
 )
+from orion.curiosity.wonder_mine import MEETINGS_SQL, STANDS_SQL, mine_from_rows, positions_open
+from orion.curiosity.wonder_shown import stepping_back
 from orion.curiosity.outreach_prompt import build_outreach_composition_prompt
 from orion.curiosity.value import (
     ARM_REPLICA_ORDER,
@@ -368,6 +390,7 @@ from orion.curiosity.worldview import (
     read_run_footprint,
     COUNTS_CYPHER,
     LIVE_PRIORS_CYPHER,
+    read_recent_runs,
     read_snapshot,
     read_turn_outcome,
 )
@@ -407,9 +430,12 @@ from orion.schemas.durable_run import (
 )
 from orion.curiosity.urgent_prompt import build_urgent_prompt
 from orion.schemas.curiosity_urgent import CuriosityUrgentSeedV1
+from orion.schemas.thought import refused_error
 from orion.schemas.chat_turn_run import CHAT_ORION_TURN_TAG
+from orion.schemas.orion_pursuit import unmarked_tag
 from orion.schemas.orion_day import ORION_DAY_LETTER_SOURCE_TAG
 from orion.schemas.session_roundup_run import SESSION_ROUNDUP_TAG
+from orion.schemas.orion_pr_fix_run import ORION_PR_FIX_TAG
 from orion.schemas.curiosity_focus import FOCUS_QUESTION_MAX_CHARS, CuriosityFocusAnchorV1
 from orion.schemas.personality import (
     PERSONALITY_NAMING_KIND,
@@ -433,6 +459,7 @@ NON_CURIOSITY_TURN_SOURCES: tuple[str, ...] = (
     "consult_orion_turn",
     ORION_DAY_LETTER_SOURCE_TAG,
     SESSION_ROUNDUP_TAG,
+    ORION_PR_FIX_TAG,
     CHAT_ORION_TURN_TAG,
 )
 
@@ -561,7 +588,7 @@ NAMING_FETCH_TIMEOUT_SEC = 3.0
 _SELF_RECENT_FAMILIES_KEY = "orion:curiosity:self:recent_families"
 _SELF_RECENT_FAMILIES_MAX = 12
 
-# The self-sense eval line: the daily 4-question identity check
+# The self-sense eval line: the daily fixed-question identity check
 # (orion/evals/self_sense_runner.py, orion/schemas/self_sense.py), previously
 # only run by hand (`make eval-self-sense`) and dark for 9+ days before this.
 # A THIRD line in the same loop, own budget, no graph write and no new
@@ -589,12 +616,18 @@ LIVED_NEWEST_ROWS_SQL = (
 SELF_CONCEPT_VERSION_SQL = (
     "SELECT COALESCE(MAX(version), 0) + 1 FROM self_concept_history WHERE concept_id = $1"
 )
-PRE_SPLIT_SELF_DEFINITION_VERSION_SQL = (
-    "SELECT MAX(version) FROM self_concept_history "
-    "WHERE concept_id = 'self:definition' AND change_note IS NULL"
-)
-_SELF_NOW_LAST_REFUSAL_KEY = "orion:curiosity:self_now:last_refusal"
 _SELF_NOW_RUN_IDS_KEY = "orion:curiosity:self_now:run_ids"
+# A "Who am I now?" turn (orion/cognition/verbs/self_now_turn.yaml). The longest reply is a 1,200-character answer or a list
+# of record numbers.
+SELF_NOW_VERB = "self_now_turn"
+SELF_NOW_MAX_TOKENS = 2000
+SELF_NOW_ASK_TIMEOUT_SEC = 580.0
+SELF_NOW_MIN_ASK_SEC = 30.0
+WONDER_ORPHAN_DURABLE_MIN, WONDER_ORPHAN_IN_PROCESS_MIN = 390, 30  # when an open sitting nobody runs is called failed
+WONDER_JUNIPER_QUIET_SEC = 300.0  # no wonder turn starts within 5 minutes of a message from Juniper
+SELF_NOW_LANDED_POLLS = 40
+# Under REREAD_LOST_AFTER, so a second reading that found no seat has ended before the next one is sent.
+SELF_NOW_REREAD_DEADLINE_SEC = 4 * 3600.0
 PREVIOUS_LIVED_SQL = (
     "SELECT version, created_at, content, evidence_refs "
     "FROM self_concept_history WHERE concept_id = $1 "
@@ -602,10 +635,17 @@ PREVIOUS_LIVED_SQL = (
 )
 
 
+_WONDER_COOLDOWN_KEY = "orion:curiosity:wonder:cooldown"
+_WONDER_DAILY_COUNT_KEY_PREFIX = "orion:curiosity:wonder:daily:"
+_WONDER_LAST_RUN_KEY = "orion:curiosity:wonder:last"
+
+
 def _line_keys(line: str) -> tuple[str, str, str]:
     """(cooldown key, daily-count key prefix, last-run key) for a line."""
     if line == LINE_SELF_INQUIRY:
         return _SELF_COOLDOWN_KEY, _SELF_DAILY_COUNT_KEY_PREFIX, _SELF_LAST_RUN_KEY
+    if line == LINE_WONDER:
+        return _WONDER_COOLDOWN_KEY, _WONDER_DAILY_COUNT_KEY_PREFIX, _WONDER_LAST_RUN_KEY
     if line == LINE_SELF_SENSE_EVAL:
         return (
             _SENSE_EVAL_COOLDOWN_KEY,
@@ -747,8 +787,8 @@ def window_is_configured(start_hour: int, end_hour: int) -> bool:
     """Is a waking window actually in force?
 
     `start == end` disables it, and so does EITHER BEING NEGATIVE -- matching
-    `endogenous_outreach.in_quiet_hours`, the sibling hour-pair setting in this
-    same service whose `.env_example` documents "equal values or -1 disable it".
+    `orion.quiet_hours.in_quiet_hours`, the rule of the sibling hour-pair setting in
+    this same service whose `.env_example` documents "equal values or -1 disable it".
     Two hour-pair configs of opposite polarity now sit in the same `.env`; an
     operator copying the adjacent convention must not get a live, wrong window.
     """
@@ -772,9 +812,8 @@ def window_seconds(start_hour: int, end_hour: int) -> int:
 def in_window(hour: int, start_hour: int, end_hour: int) -> bool:
     """Is `hour` inside [start, end)? A disabled window admits every hour.
 
-    DELEGATES THE SHAPE to `endogenous_outreach.in_quiet_hours`, which is the
-    identical half-open wrap-midnight computation, in this same service, and
-    already had the negative-hour guard this one had dropped. Only the polarity
+    DELEGATES THE SHAPE to `orion.quiet_hours.in_quiet_hours`, which is the
+    identical half-open wrap-midnight computation, and already had the negative-hour guard this one had dropped. Only the polarity
     differs -- that one names hours to avoid, this one names hours to use -- so
     the disable case is handled here and the arithmetic is not written twice.
 
@@ -881,6 +920,18 @@ QUEUED_INVESTIGATIONS_SQL = (
     "AND NOT EXISTS (SELECT 1 FROM durable_resource_events e "
     "WHERE e.run_id = r.run_id AND e.event = 'run.admitted')"
 )
+# A self-inquiry run that was accepted and has not ended: waiting for a GPU hold, or running. `_run_lock` covers only the kickoff.
+# orion-durable-runs touches `updated_at` each time it takes a run up, and a turn ends within 8840 s, so a row it has not touched for
+# 3 hours is dead and must not hold the phrase.
+OPEN_SELF_INQUIRY_SQL = (
+    "SELECT r.run_id FROM durable_admission_runs r "
+    "WHERE r.request->>'workflow' = 'curiosity.investigate' "
+    f"AND r.request->'brief'->>'line' = '{LINE_SELF_INQUIRY}' "
+    "AND r.terminal IS NULL "
+    "AND r.control IS DISTINCT FROM 'cancelled' "
+    "AND r.created_at > now() - interval '24 hours' "
+    "AND r.updated_at > now() - interval '3 hours' LIMIT 1"
+)
 # Reasons an operator's forced run overrides: pacing, never "can this work".
 # Arousal's holds are pacing too: an operator asking for a run on purpose has made that call.
 FORCE_OVERRIDABLE_REASONS = frozenset({
@@ -889,32 +940,52 @@ FORCE_OVERRIDABLE_REASONS = frozenset({
 })
 
 
-def scheduling_block_reason(inp: SchedulingGateInputs) -> Optional[str]:
+# The only holds a run may skip without the operator's `force`: the line's own pace. Everything about the body, the
+# hour and the machine still holds it. A question carried into `tick` stops here. Juniper's chat phrase may also skip
+# "in conversation" (`CHAT_FORCE_REASONS`).
+PACING_ONLY_REASONS = frozenset({"cooldown", "daily_cap"})
+
+# "Reflect on yourself" in chat. Juniper's decisions: it may skip the line's pacing (2026-10-30) and the "in
+# conversation" hold (2026-12-24), because typing it is itself a turn with Orion, so that hold would refuse nearly
+# every request. Strain, tiredness and the time window still hold it.
+CHAT_FORCE_REASONS = PACING_ONLY_REASONS | {AROUSAL_ENGAGED_REASON}
+
+
+def scheduling_block_reason(
+    inp: SchedulingGateInputs, *, ignore: frozenset = frozenset()
+) -> Optional[str]:
     """First scheduling reason this tick must not investigate, or None.
+
+    `ignore`: holds this run may skip. They are left out BEFORE the check, so the answer is the
+    first hold that is left. Dropping one answer afterwards also dropped every hold behind it: at
+    the daily cap, a run that may skip only `daily_cap` skipped the window, tiredness and arousal
+    too. `disabled` can never be ignored.
 
     Checked BEFORE anything else is read. With the cheap gates first, the
     Postgres samples, the graph reads and the ACL round trip happen at most
     once per cooldown window instead of once per tick."""
     if not inp.enabled:
         return "disabled"
-    if inp.daily_cap >= 0 and inp.done_today >= inp.daily_cap:
+    if "daily_cap" not in ignore and inp.daily_cap >= 0 and inp.done_today >= inp.daily_cap:
         return "daily_cap"
     # BEFORE the cooldown, so the reason logged through the night is the true
     # one. Ordered after `daily_cap` because a spent budget is the more
     # informative state when both are true.
-    if inp.local_hour is not None and not in_window(
+    if "outside_window" not in ignore and inp.local_hour is not None and not in_window(
         inp.local_hour, inp.window_start_hour, inp.window_end_hour
     ):
         return "outside_window"
     if (
-        inp.seconds_since_last is not None
+        "cooldown" not in ignore
+        and inp.seconds_since_last is not None
         and inp.seconds_since_last < inp.min_cooldown_sec
     ):
         return "cooldown"
     # After `cooldown`, so this names only the stretch tiredness added: the
-    # plain cooldown has already passed, the tired one has not.
+    # plain cooldown has already passed (or this run may skip it), the tired one has not.
     if (
-        inp.rest_drive_cooldown_sec is not None
+        REST_DRIVE_BLOCK_REASON not in ignore
+        and inp.rest_drive_cooldown_sec is not None
         and inp.seconds_since_last is not None
         and inp.seconds_since_last < inp.rest_drive_cooldown_sec
     ):
@@ -925,18 +996,68 @@ def scheduling_block_reason(inp: SchedulingGateInputs) -> Optional[str]:
     # their body-economy bid in durable-runs (ORION_PHYSIOLOGY_BID_CURIOSITY_INVESTIGATE=on,
     # #3010), which is what decides now. Self-inquiry (idle-only) still runs only at idle,
     # so strained and engaged both hold it; its family's bid does not bind yet.
-    if inp.arousal_idle_only and inp.arousal_level == "strained":
+    if AROUSAL_STRAINED_REASON not in ignore and inp.arousal_idle_only and inp.arousal_level == "strained":
         return AROUSAL_STRAINED_REASON
-    if inp.arousal_idle_only and inp.arousal_level == "engaged":
+    if AROUSAL_ENGAGED_REASON not in ignore and inp.arousal_idle_only and inp.arousal_level == "engaged":
         return AROUSAL_ENGAGED_REASON
     if (
-        inp.arousal_level == "engaged"
+        AROUSAL_ENGAGED_COOLDOWN_REASON not in ignore
+        and inp.arousal_level == "engaged"
         and inp.arousal_engaged_cooldown_sec is not None
         and inp.seconds_since_last is not None
         and inp.seconds_since_last < inp.arousal_engaged_cooldown_sec
     ):
         return AROUSAL_ENGAGED_COOLDOWN_REASON
     return None
+
+
+# Holds only a run that carries its own question can meet. The run would otherwise start without the
+# question it exists for, or ask it a second time.
+CARRY_NOT_RECORDED_REASON = "question_not_recorded"
+CARRY_ALREADY_ASKED_REASON = "question_already_asked"
+# The kickoff could not leave Hub at all (no bus).
+CARRY_NOT_SENT_REASON = "run_not_sent"
+
+
+@dataclass(frozen=True)
+class CarriedRunResult:
+    """What became of a run asked for with `tick(carry=...)`.
+
+    `started`: the run was accepted (or, without cortex, its turn is already over, well or badly).
+    `unconfirmed`: it was handed over and no receipt came back, so it may be running. Asking again
+    never starts a second one; after ten minutes, if orion-durable-runs has no such run, it starts
+    the first. `held`: nothing started and nothing was spent; `hold` names what stopped it."""
+
+    state: Literal["started", "unconfirmed", "held"]
+    run_id: Optional[str] = None
+    hold: Optional[str] = None
+    # Only with CARRY_ALREADY_ASKED_REASON: the earlier run that has this question, if one took it.
+    earlier_run_id: Optional[str] = None
+
+
+@dataclass
+class _CarriedRun:
+    """One carried question on its way through a tick."""
+
+    question: CarriedQuestion
+    run_id: Optional[str] = None
+    claimed: Optional[Callable[[str], Awaitable[None]]] = None
+    focus: Optional[FocusRow] = None
+    claim_tried: bool = False
+    # The budget was stamped, with the cooldown stamp it replaced: given back if no run comes of it.
+    spent: bool = False
+    counted: bool = False  # the daily count in Redis really went up
+    previous_stamp: Optional[str] = None
+    previous_in_process: tuple[Optional[float], int] = (None, 0)
+    # From here the run may exist, so `tick` no longer gives back its question or its slot.
+    handed_over: bool = False
+    unconfirmed: bool = False
+    earlier_run_id: Optional[str] = None
+
+    def result(self, reason: Optional[str]) -> CarriedRunResult:
+        if self.handed_over:
+            return CarriedRunResult("unconfirmed" if self.unconfirmed else "started", run_id=self.run_id)
+        return CarriedRunResult("held", hold=reason or CARRY_NOT_SENT_REASON, earlier_run_id=self.earlier_run_id)
 
 
 def signal_block_reason(inp: SignalGateInputs) -> Optional[str]:
@@ -1080,6 +1201,16 @@ def charter_file_path(*, module_file: str, repo_root: str = "", app_root: str = 
             return candidate
     return candidates[0]
 
+def _juniper_guess_enabled() -> bool:
+    try:
+        from scripts import juniper_guess
+
+        return juniper_guess.enabled()
+    except Exception as exc:  # noqa: BLE001 -- the guesses are an extra: without them the run and her answers go on
+        logger.error("juniper_guess_not_loaded err=%s", type(exc).__name__)
+        return False
+
+
 class CuriosityInvestigation:
     """Tick loop. Mirrors `EndogenousOutreach`'s lifecycle exactly."""
 
@@ -1167,6 +1298,13 @@ class CuriosityInvestigation:
         # POST /temporal-self/now/use with the turn's [experience:<id>] cites at its end. Off here so
         # bare constructions in tests never touch the network; settings ship it on (HUB_CURIOSITY_NOW_ENABLED).
         now_enabled: bool = False,
+        # --- What Orion set for the start of their own runs (scripts/shown_desk.py) ---
+        # None: no read, and both prompts are the usual ones. HUB_CURIOSITY_SHOWN_CHOICE_ENABLED=false gives a desk that only says
+        # that what Orion set is not in force, and nothing at all while nothing is set.
+        shown_desk: Optional[Any] = None,
+        # --- Orion's tests on their own mind (scripts/self_test_desk.py) ---
+        # None (HUB_SELF_TESTS_ENABLED=false): no draw, no record, and both prompts are the usual ones.
+        self_test_desk: Optional[Any] = None,
         # --- Orion's Day corrections (orion/orion_day/corrections.py) ------
         # The regular investigate line, on a writable graph only: claims up to
         # MAX_CORRECTIONS_PER_RUN recorded letter corrections once, shows them
@@ -1178,6 +1316,7 @@ class CuriosityInvestigation:
         # pending focus Orion queued from chat, shows it first, and stamps the
         # disposition the run wrote at turn end.
         focus_enabled: bool = False,
+        ask_juniper_enabled: bool = False,
         # --- the self-inquiry line -----------------------------------------
         self_inquiry_enabled: bool = False,
         self_inquiry_daily_cap: int = 3,
@@ -1190,6 +1329,11 @@ class CuriosityInvestigation:
         # Evolving self Patch 1 (self.now). Off for bare constructions (tests); settings ship it on
         # (HUB_CURIOSITY_SELF_NOW_ENABLED). Off parks self.now: it is never picked.
         self_now_enabled: bool = False,
+        # LOOK_BACK_IN_STORY: the look-back answers in the self.now text. Off until its trial has closed and step 9c is measured.
+        look_back_in_story: bool = False,
+        wonder_enabled: bool = False,
+        wonder_daily_cap: int = 3,
+        wonder_min_cooldown_sec: float = 14400.0,
         # Evolving self Patch 2 (showing.chat, showing.prime). Off for bare constructions (tests);
         # settings ship it on (HUB_CURIOSITY_SELF_SHOWING_ENABLED). Off parks both questions.
         self_showing_enabled: bool = False,
@@ -1361,8 +1505,13 @@ class CuriosityInvestigation:
         self.personality_cue_enabled = bool(personality_cue_enabled)
         self._now_reader = CuriosityNow(enabled=now_enabled, durable_runs_url=durable_runs_url,
                                  pool_provider=pool_provider)
+        self._shown_desk = shown_desk
+        self._self_test_desk = self_test_desk
+        if self_test_desk is not None:
+            self._now_reader.hide_requests()
         self.orion_day_corrections_enabled = bool(orion_day_corrections_enabled)
         self.focus_enabled = bool(focus_enabled)
+        self.ask_juniper_enabled = bool(ask_juniper_enabled)
         # Other Hub loops that want terminal durable-run states without a second
         # subscription (Orion's Day: scripts/orion_day_mailer.py). Each hook gets
         # every DurableRunStateV1 this listener decodes; a failing hook is logged
@@ -1428,6 +1577,13 @@ class CuriosityInvestigation:
         self.self_pinned_floor_days = float(self_pinned_floor_days)
         self.voice_mirror_enabled = bool(voice_mirror_enabled)
         self.self_now_enabled = bool(self_now_enabled)
+        self.look_back_in_story = bool(look_back_in_story)
+        self.wonder_enabled = bool(wonder_enabled)
+        self.wonder_daily_cap = int(wonder_daily_cap)
+        self.wonder_min_cooldown_sec = float(wonder_min_cooldown_sec)
+        self._wonder_last_monotonic: Optional[float] = None
+        self._wonder_done_today = 0
+        self._wonder_done_today_date: Optional[str] = None
         # A pick that cannot start (self.now, showing.*) leaves its ask unrecorded, so it would sort
         # first again on every tick and block its family. Step that question aside instead:
         # SELF_QUESTION_START_BACKOFF_SEC after a raised gather, SELF_QUESTION_BLIND_BACKOFF_SEC
@@ -1435,10 +1591,7 @@ class CuriosityInvestigation:
         self._self_question_backoff_until: dict[str, datetime] = {}
         # run_id -> why its SelfDefinition read gave nothing, so "no answer" is not claimed when the graph
         # was down or the node was there but blank.
-        self._self_definition_missing: dict[str, str] = {}
         self.self_showing_enabled = bool(self_showing_enabled)
-        self._self_now_last_refusal: str = ""
-        self._self_now_refusal_redis_dirty: bool = False
         self._self_now_run_ids: set[str] = set()
         self._self_showing_last_refusal: dict[str, str] = {}
         self._self_showing_refusal_redis_dirty: set[str] = set()
@@ -1590,6 +1743,8 @@ class CuriosityInvestigation:
                 except (asyncio.CancelledError, Exception):  # noqa: BLE001
                     pass
                 setattr(self, attr, None)
+        for task in list(self.__dict__.get("_stranger_tasks", {}).values()):
+            task.cancel()      # the card stays waiting for its second guess, and the next kickoff asks again
         for task in self._turn_tasks:
             task.cancel()
         await asyncio.gather(*self._turn_tasks, return_exceptions=True)
@@ -1629,9 +1784,8 @@ class CuriosityInvestigation:
         """Re-apply Orion's FalkorDB grant. Stores and returns the failure, if any.
 
         Run at startup AND immediately before every real run, not just at
-        startup: `aclfile` is unset and immutable on this FalkorDB, so the rule
-        lives only in the running process's memory and a restart at any hour
-        silently removes Orion's access. A startup-only assert would leave the
+        startup: if FalkorDB ever starts without its saved logins, Orion's access
+        is gone without a sign. A startup-only assert would leave the
         loop degraded until the next Hub deploy. One round trip per four hours
         is not a cost worth optimising against that. See orion/curiosity/acl.py.
         """
@@ -1879,18 +2033,125 @@ class CuriosityInvestigation:
     # Orion's now (scripts/curiosity_now.py). Class-level so a loop built without __init__ (tests) reads
     # no now and records no cites, instead of failing.
     _now_reader: Optional[CuriosityNow] = None
+    # What Orion set for the start of their own runs (scripts/shown_desk.py). None: every run is a normal one.
+    _shown_desk: Optional[Any] = None
+    # Orion's tests on their own mind (scripts/self_test_desk.py). None: no run is in a test.
+    _self_test_desk: Optional[Any] = None
 
-    async def _read_now(self, run_id: str):
-        """Orion's now for this run's kickoff, or None. Never raises, bounded by the reader's timeout."""
-        reader = self._now_reader
-        if reader is None:
+    def _self_test_facts(self, run_id: str, shown: Optional[RunShown], **facts: Any) -> Optional[RunFacts]:
+        """What the rules of orion/self_tests/never_touch.py need to know of this run. None: no test can be on."""
+        if self._self_test_desk is None:
             return None
+        # Orion set the feed for this run, or whether they did could not be read.
+        feed_set = self._shown_desk is not None and (
+            run_id in self._shown_desk.unread or (shown is not None and shown.level("now") != SHOWN_NORMAL))
+        return RunFacts(urgent=False, naming=False, feed_set=feed_set, **facts)
+
+    async def _draw_self_test(self, run_id: str, facts: Optional[RunFacts], *, pinned: bool = False) -> Draw:
+        """Whether this run is in a test, and goes without the feed. The usual run when it may not be touched, on any failure, and
+        when the feed is switched off in Hub."""
+        reader = self._now_reader
+        if facts is None or reader is None or not reader.enabled:
+            return USUAL_RUN
+        # No log line: Orion can read the logs, and which run drew what is hidden until the test has ended.
+        return await self._self_test_desk.draw(run_id, facts, pinned=pinned)
+
+    async def _read_self_test_answer(self, run_id: str, facts: Optional[RunFacts]) -> list[str]:
+        """That a test has ended and how to read its answer, until one run finished with it. [] in a run that no test may touch."""
+        if facts is None or never_touch_reason(facts):
+            return []
+        return await self._self_test_desk.tell(run_id)
+
+    def _note_self_test_turn(self, run_id: str, source_tag: str, text: Optional[str], turn_id: str) -> None:
+        """Which turn wrote the output of a run. In the background, for every run of the two lines alike."""
+        if self._self_test_desk is not None and text and source_tag in (SELF_INQUIRY_TAG, INVESTIGATION_TAG):
+            self._self_test_desk.note_turn(run_id, turn_id)
+
+    async def _read_shown(self, run_id: str, *, question_id: Optional[str] = None) -> Optional[RunShown]:
+        """What this run is shown differently because Orion chose it, or None for a normal run. Never raises."""
+        if self._shown_desk is None:
+            return None
+        return await self._shown_desk.for_run(run_id, question_id=question_id)
+
+    async def _read_more(self, shown: Optional[RunShown], *, view: Any = None, previous_run_id: str = "") -> Optional[RunShown]:
+        """What "more" needs beyond the usual reads: the longer list of runs, and what came of the runs named. Each part that
+        cannot be read stays None, and the prompt says so. Never raises."""
+        if shown is None or self._shown_desk is None:
+            return shown
+        run_ids: list[str] = []
+        limit = shown.limit("thread", "more_runs") if view is not None and not view.is_unavailable else None
+        if limit is not None:
+            runs = None
+            try:
+                if self._reader is not None:
+                    runs = tuple(await asyncio.wait_for(asyncio.to_thread(read_recent_runs, self._reader, limit=limit), timeout=5.0))
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("shown_longer_list_unreadable err=%s: %s", type(exc).__name__, str(exc)[:200])
+            shown = replace(shown, runs=runs)
+            run_ids = [r.run_id for r in (view.recent_runs if runs is None else runs)]
+        if previous_run_id and shown.level("previous_lived") == SHOWN_MORE:
+            run_ids.append(previous_run_id)
+        return replace(shown, outcomes=await self._shown_desk.outcomes(run_ids)) if run_ids else shown
+
+    def _really_changed(self, shown: Optional[RunShown], *, view: Any, now: Any, previous: Any = None) -> Optional[RunShown]:
+        """For the run's row only: what was in force and changed nothing in this run is not counted as applied."""
+        if shown is None:
+            return None
+        reader = self._now_reader
+        return shown.really_changed(view=view, now=now, previous=previous, graph_enabled=bool(self.graph_enabled),
+                                    feed_on=reader is not None and bool(reader.enabled))
+
+    def _record_shown(self, run_id: str, line: str, shown: Optional[RunShown]) -> None:
+        """In the background: the run's start does not wait for its row in the count."""
+        if self._shown_desk is None:
+            return
+        tasks = self.__dict__.setdefault("_shown_tasks", set())
+        task = asyncio.create_task(self._shown_desk.record_run(run_id, line, shown))
+        tasks.add(task)
+        task.add_done_callback(tasks.discard)
+
+    @staticmethod
+    def _shown_after_now(shown: Optional[RunShown], now_read: Any) -> Optional[RunShown]:
+        """A feed set to short comes back whole from an orion-durable-runs that does not know ``limit`` yet. Then this run
+        has the usual feed, and its section says so."""
+        limit = shown.limit("now", "items") if shown is not None else None
+        if limit is None or now_read is None or (now_read.max_items or len(now_read.items)) <= limit:
+            return shown
+        return shown.fell_back("now")
+
+    async def _read_feed(self, run_id: str, shown: Optional[RunShown], drawn: Draw):
+        """Orion's now for this run's kickoff. When a test on Orion's own mind left it out, it is not asked for, so its moments stay unread.
+        What became of the feed of a run in the test is kept with its draw: the log does not say it."""
+        reader = self._now_reader
+        if not drawn.takes_part:
+            return await self._read_now(run_id, shown)
+        reader.keep_reason(run_id)
+        try:
+            if drawn.lost:
+                reader.log_not_shown(run_id, "")
+                self._self_test_desk.note_feed(run_id, "left out by the draw")
+                return None
+            now_read = await self._read_now(run_id, shown)
+            self._self_test_desk.note_feed(run_id, f"failed: {reader.take_reason(run_id) or 'no reason known'}" if now_read is None
+                                           else f"came with {len(now_read.items)} moments")
+            return now_read
+        finally:
+            reader.take_reason(run_id)
+
+    async def _read_now(self, run_id: str, shown: Optional[RunShown] = None):
+        """Orion's now for this run's kickoff, or None. Never raises, bounded by the reader's timeout.
+        Not asked for at all when Orion set the feed to off, so nothing is stored as shown."""
+        reader = self._now_reader
+        if reader is None or (shown is not None and shown.level("now") == SHOWN_OFF):
+            return None
+        limit = shown.limit("now", "items") if shown is not None else None
         try:
             # Bounded as a whole: the HTTP call has its own timeout, the Postgres write does too, and this
             # caps both together so an exhausted pool never holds the kickoff.
-            return await asyncio.wait_for(reader.read_for_kickoff(run_id), timeout=2 * reader.timeout_sec + 1.0)
+            return await asyncio.wait_for(reader.read_for_kickoff(run_id, **({"limit": limit} if limit else {})),
+                                          timeout=2 * reader.timeout_sec + 1.0)
         except Exception as exc:  # noqa: BLE001
-            logger.info("curiosity_now_unavailable run=%s err=%s", run_id, f"{type(exc).__name__}: {exc}"[:200])
+            reader.log_not_shown(run_id, "err=" + f"{type(exc).__name__}: {exc}"[:200])
             return None
 
     def _schedule_now_cites(self, run_id: str, source_tag: str, text: Optional[str]) -> None:
@@ -2095,6 +2356,8 @@ class CuriosityInvestigation:
     async def _offer_consult(self, *, run_id: str, line: str, finding_text: str) -> Optional[str]:
         """A plumbing finding Orion wanted to tell Juniper goes to a consult with Claude first.
         One consult per run, ever. Never raises into the investigation."""
+        if line == LINE_WONDER:
+            return None
         loop = self._consult_loop()
         if loop is None or not run_id or not (finding_text or "").strip():
             return None
@@ -2181,6 +2444,160 @@ class CuriosityInvestigation:
         except Exception as exc:  # noqa: BLE001
             logger.warning("curiosity_consult_beliefs_failed run=%s err=%s", run_id, exc)
 
+    async def _take_juniper_answers(self, run_id: str) -> tuple:
+        """What came of Orion's earlier questions for Juniper (scripts/curiosity_ask_juniper.py), claimed for this
+        run. Not gated on the flag: a card opened while it was on still gets its answer back."""
+        pool = self._pool_provider()
+        if not run_id or pool is None:
+            return ()
+        try:
+            from scripts.curiosity_ask_juniper import remember_card_answers, runs_without_a_card, take_answers
+
+            await remember_card_answers(pool)  # an answer whose memory was not written when she gave it
+            if self.ask_juniper_enabled:
+                for missed in await runs_without_a_card(pool):
+                    await self._ask_juniper(missed)
+            taken = await take_answers(pool, run_id=run_id)
+        except Exception as exc:  # noqa: BLE001 -- the run goes on without them; they stay unclaimed
+            logger.warning("curiosity_juniper_answers_failed run=%s err=%s", run_id, type(exc).__name__)
+            return ()
+        return tuple(await self._with_juniper_guesses(pool, taken, run_id))
+
+    async def _with_juniper_guesses(self, pool: Any, taken: list, run_id: str) -> list:
+        """The answers with Orion's guess and her tap beside each, and any she tapped or corrected since a run saw them.
+        Never raises: without it the run still gets her answers."""
+        if not _juniper_guess_enabled():
+            return taken
+        try:
+            from scripts import juniper_guess as jg
+
+            for card in await jg.cards_waiting_for_a_stranger(pool):  # Hub went away before the second guess was made
+                self._schedule_stranger(card)
+            await jg.check_again(pool, self._reader)    # a tap whose check failed, say while the graph was away
+            news = await jg.take_news(pool, run_id=run_id)
+            try:
+                return await jg.add_guesses(pool, [*taken, *news])
+            except Exception:
+                await jg.release_news(pool, run_id=run_id)
+                raise
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("curiosity_juniper_guesses_failed run=%s err=%s", run_id, type(exc).__name__)
+            return taken
+
+    def _schedule_stranger(self, card: dict) -> None:
+        """The second guess, with only the card's words. In the background: it may wait for a GPU, and may be asked again to get the
+        model that made Orion's guess. The route says nothing about the model: ``agent`` has four seats and three models."""
+        from scripts import juniper_guess as jg
+
+        ask_id, tasks = str(card["ask_id"]), self.__dict__.setdefault("_stranger_tasks", {})
+        if ask_id in tasks:
+            return
+
+        async def run() -> None:
+            try:
+                await jg.ask_the_stranger(
+                    self._pool_provider(), self._bus, card, route=self.llm_route or "agent", source=self._source_ref,
+                    request_channel=self.cortex_request_channel, result_prefix=self.cortex_result_prefix)
+            except Exception as exc:  # noqa: BLE001 -- the card stands without it; the next kickoff tries again
+                logger.warning("juniper_guess_stranger_failed ask_id=%s err=%s", ask_id, type(exc).__name__)
+            finally:
+                tasks.pop(ask_id, None)
+
+        tasks[ask_id] = asyncio.create_task(run())
+
+    async def _keep_what_orion_took(self, run_id: str) -> None:
+        """The one line a run may leave about an answer of hers it was shown. Never raises."""
+        pool = self._pool_provider()
+        if not run_id or pool is None or getattr(self, "_reader", None) is None:
+            return
+        try:
+            from orion.curiosity.ask_juniper import parse_took, took_cypher
+            from scripts import juniper_guess as jg
+
+            if not jg.enabled() or not await jg.shown_to_run(pool, run_id=run_id):
+                return
+            rows = await asyncio.to_thread(self._reader.query, took_cypher(run_id))
+            took = parse_took(rows[0]) if rows else None
+            if took is not None:
+                await jg.keep_what_was_taken(pool, run_id=run_id, ask_id=took[0], line=took[1])
+        except Exception as exc:  # noqa: BLE001 -- the run's own result stands
+            logger.warning("curiosity_juniper_took_failed run=%s err=%s", run_id, type(exc).__name__)
+
+    async def _juniper_cards(self, shown: Sequence[Any]) -> tuple:
+        """Ids and statuses of Orion's own recent cards, so an answer shown once can be looked up later. Never raises."""
+        pool = self._pool_provider()
+        if pool is None:
+            return ()
+        try:
+            from scripts.curiosity_ask_juniper import recent_cards
+
+            return tuple(await recent_cards(pool, but=[a["ask_id"] for a in shown]))
+        except Exception as exc:  # noqa: BLE001 -- the run goes on without the list
+            logger.warning("curiosity_juniper_cards_failed err=%s", type(exc).__name__)
+            return ()
+
+    async def _confirm_juniper_answers(self, run_id: str) -> None:
+        """This run's turn ended with text, so Orion saw what its prompt held. Never raises."""
+        pool = self._pool_provider()
+        if not run_id or pool is None:
+            return
+        try:
+            from scripts.curiosity_ask_juniper import confirm_answers
+
+            await confirm_answers(pool, run_id=run_id)
+            if _juniper_guess_enabled():
+                from scripts import juniper_guess
+
+                await juniper_guess.confirm_news(pool, run_id=run_id)
+        except Exception as exc:  # noqa: BLE001 -- unconfirmed: offered again after a day
+            logger.warning("curiosity_juniper_answers_confirm_failed run=%s err=%s", run_id, type(exc).__name__)
+        await self._keep_what_orion_took(run_id)
+
+    async def _release_juniper_answers(self, run_id: str) -> None:
+        pool = self._pool_provider()
+        if not run_id or pool is None:
+            return
+        try:
+            from scripts.curiosity_ask_juniper import release_answers
+
+            await release_answers(pool, run_id=run_id)
+            if _juniper_guess_enabled():
+                from scripts import juniper_guess
+
+                await juniper_guess.release_news(pool, run_id=run_id)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("curiosity_juniper_answers_release_failed run=%s err=%s", run_id, type(exc).__name__)
+
+    async def _ask_juniper(self, run_id: str) -> None:
+        """A finished run that began from a reverie question may have left one for Juniper. Never raises."""
+        pool = self._pool_provider()
+        if not self.ask_juniper_enabled or not run_id or pool is None or self._reader is None:
+            return
+        try:
+            from orion.curiosity.ask_juniper import ask_cypher, parse_ask
+            from orion.curiosity.focus import REVERIE_CORRELATION_PREFIX, is_reverie_focus
+            from scripts.curiosity_ask_juniper import ask_id_for, note_missing_outcome, open_card
+
+            focus = (await read_focus_for_runs(pool, [run_id])).get(run_id)
+            if focus is None or not is_reverie_focus(focus):
+                return
+            rows = await asyncio.to_thread(self._reader.query, ask_cypher(run_id))
+            if not rows:
+                await note_missing_outcome(pool, run_id=run_id)
+                return
+            question_id = str(focus.chat_correlation_id or "")[len(REVERIE_CORRELATION_PREFIX):]
+            ask, guessing = parse_ask(rows[0]), _juniper_guess_enabled()
+            if guessing and str(rows[0].get("ask_guess") or "").strip() and not ask.guess:
+                logger.info("juniper_guess_dropped run=%s reason=not_in_the_agreed_form", run_id)
+            guessed = guessing and bool(ask.guess)
+            asked = await open_card(pool, run_id=run_id, ask=ask, **({"with_guess": True} if guessed else {}),
+                                    refs=[f"reverie_question:{question_id}", f"curiosity_focus:{focus.focus_id}"])
+            if asked == "asked" and guessed:
+                self._schedule_stranger({"ask_id": ask_id_for(run_id), "question": ask.question, "why": ask.why,
+                                         "found": ask.found})
+        except Exception as exc:  # noqa: BLE001 -- the run's own result stands
+            logger.warning("curiosity_ask_juniper_failed run=%s err=%s", run_id, type(exc).__name__)
+
     async def _release_consult_outcomes(self, run_id: str, *, refund: bool) -> None:
         try:
             from scripts.consult_loop import release_outcomes
@@ -2256,6 +2673,33 @@ class CuriosityInvestigation:
         if not self.graph_enabled or view.is_unavailable:
             return None
         return await take_focus(self._pool_provider(), run_id=run_id)
+
+    async def _claim_carried_question(self, carried: _CarriedRun, view: WorldviewSnapshot) -> Optional[str]:
+        """Write the question this run carries as already taken by it. Returns the hold, or None. The same
+        writable condition as `_take_focus`; but there a run goes on without a focus, and here it must not."""
+        pool = self._pool_provider()
+        if not self.focus_enabled or not self.graph_enabled or view.is_unavailable or pool is None:
+            return CARRY_NOT_RECORDED_REASON
+        carried.claim_tried = True
+        try:
+            try:
+                carried.focus = await carry_focus(pool, carried.question, run_id=str(carried.run_id))
+            except FocusAlreadyAsked as exc:
+                # A kickoff lost on the way must not lose the question. Only admitted runs are registered.
+                if not self.durable_admission_enabled or not (lost := await free_unregistered(pool, exc.focus.focus_id)):
+                    raise
+                await self._give_back_lost(lost)
+                carried.focus = await carry_focus(pool, carried.question, run_id=str(carried.run_id))
+            if carried.claimed is not None:
+                await carried.claimed(str(carried.run_id))
+        except FocusAlreadyAsked as exc:
+            logger.info("curiosity_carried_question_refused run=%s detail=%s", carried.run_id, exc)
+            carried.earlier_run_id = exc.focus.offered_run_id
+            return CARRY_ALREADY_ASKED_REASON
+        except Exception as exc:  # noqa: BLE001 -- held, never run without its question or its caller's record
+            logger.warning("curiosity_carried_question_write_failed run=%s err=%s", carried.run_id, exc)
+            return CARRY_NOT_RECORDED_REASON
+        return None
 
     def _focus_anchor(self, focus, run_id: str) -> Optional[CuriosityFocusAnchorV1]:
         """The typed focus for the governor's task anchor, or None (no focus, or a row that does
@@ -2385,14 +2829,17 @@ class CuriosityInvestigation:
             logger.info("curiosity_corrections_released_unstarted run=%s", run_id)
         if started is False:
             await self._release_consult_outcomes(run_id, refund=True)
+            await self._release_juniper_answers(run_id)
         else:
             await self._stamp_consult_beliefs(run_id)
 
     async def _release_offers(
         self, run_id: str, *, dream: bool, corrections: bool = False,
-        focus: bool = False, consults: bool = False,
+        focus: bool = False, consults: bool = False, answers: bool = False,
     ) -> None:
         """Give back what this run claimed but Orion never saw (cancelled before the turn)."""
+        if answers:
+            await self._release_juniper_answers(run_id)
         if consults:
             await self._release_consult_outcomes(run_id, refund=True)
         if focus:
@@ -2541,10 +2988,15 @@ class CuriosityInvestigation:
         if self._sense_eval_done_today_date != today:
             self._sense_eval_done_today_date = today
             self._sense_eval_done_today = 0
+        if self._wonder_done_today_date != today:
+            self._wonder_done_today_date = today
+            self._wonder_done_today = 0
 
     def _seconds_since_last_in_process(self, line: str = LINE_INVESTIGATE) -> Optional[float]:
         if line == LINE_SELF_INQUIRY:
             last = self._self_last_monotonic
+        elif line == LINE_WONDER:
+            last = self._wonder_last_monotonic
         elif line == LINE_SELF_SENSE_EVAL:
             last = self._sense_eval_last_monotonic
         else:
@@ -2556,6 +3008,8 @@ class CuriosityInvestigation:
     def _done_today_in_process(self, line: str = LINE_INVESTIGATE) -> int:
         if line == LINE_SELF_INQUIRY:
             return self._self_done_today
+        if line == LINE_WONDER:
+            return self._wonder_done_today
         if line == LINE_SELF_SENSE_EVAL:
             return self._sense_eval_done_today
         return self._done_today
@@ -2619,7 +3073,7 @@ class CuriosityInvestigation:
         return value if _RUN_ID_RE.match(value) else None
 
     async def _refund_investigation(
-        self, previous_stamp: Optional[str], line: str = LINE_INVESTIGATE
+        self, previous_stamp: Optional[str], line: str = LINE_INVESTIGATE, *, counted: bool = True
     ) -> None:
         """Give back a slot a turn never got to use.
 
@@ -2653,7 +3107,7 @@ class CuriosityInvestigation:
             now = datetime.now(timezone.utc)
             key = self._daily_key(now, line)
             current = await redis.get(key)
-            if current is not None:
+            if current is not None and counted:
                 await redis.decr(key)
             if previous_stamp:
                 await redis.setex(cooldown_key, _STATE_TTL_SEC, previous_stamp)
@@ -2673,25 +3127,40 @@ class CuriosityInvestigation:
         except Exception:  # noqa: BLE001
             logger.warning("curiosity_state_refund_failed", exc_info=True)
 
+    async def _give_back_lost(self, lost: list[LostRun]) -> None:
+        """The daily slot of each carried run that never reached orion-durable-runs: nothing ran for it. On the day it
+        was counted, and once, because each lost run is freed once. Its cooldown stamp stays."""
+        redis = getattr(self._bus, "redis", None)
+        for run in lost if redis is not None else ():
+            try:
+                key = self._daily_key(run.sent_at)
+                if int(await redis.get(key) or 0) > 0:
+                    await redis.decr(key)
+            except Exception:  # noqa: BLE001
+                logger.warning("curiosity_lost_run_refund_failed", exc_info=True)
+
     async def _record_investigation(
         self, now: datetime, run_id: str, line: str = LINE_INVESTIGATE
-    ) -> None:
-        """Persist the cooldown stamp, today's counter, and this run's id."""
+    ) -> bool:
+        """Persist the cooldown stamp, today's counter, and this run's id. True when the counter went up."""
         redis = getattr(self._bus, "redis", None)
         if redis is None:
-            return
+            return False
+        counted = False
         cooldown_key, _, last_run_key = _line_keys(line)
         try:
             # Two days of TTL so the counter cannot outlive its own date key.
             await redis.setex(cooldown_key, _STATE_TTL_SEC, now.isoformat())
             key = self._daily_key(now, line)
             await redis.incr(key)
+            counted = True
             await redis.expire(key, _STATE_TTL_SEC)
             # Longer than the others on purpose: a continuation note should
             # survive a quiet weekend. Seven days.
             await redis.setex(last_run_key, 604800, run_id)
         except Exception:  # noqa: BLE001
             logger.warning("curiosity_state_write_failed", exc_info=True)
+        return counted
 
     async def _queued_investigations(self) -> Optional[int]:
         """Investigation briefs accepted by orion-durable-runs and still waiting
@@ -2705,6 +3174,19 @@ class CuriosityInvestigation:
         except Exception as exc:  # noqa: BLE001
             logger.warning("curiosity_queue_backlog_unreadable err=%s", str(exc)[:200])
             return None
+
+    async def open_self_inquiry_run(self) -> Optional[str]:
+        """The self-inquiry run that is waiting or running, or None: there is none, or it could not be read."""
+        pool = self._pool_provider()
+        if pool is None:
+            return None
+        try:
+            async with pool.acquire() as conn:
+                run_id = await conn.fetchval(OPEN_SELF_INQUIRY_SQL)
+        except Exception as exc:  # noqa: BLE001 -- an unreadable count must not silence Juniper's request
+            logger.warning("curiosity_open_self_inquiry_unreadable err=%s", str(exc)[:200])
+            return None
+        return str(run_id) if run_id else None
 
     async def _queue_backlog_blocks(self) -> bool:
         """True when admitting a new brief would put it behind the cap.
@@ -2855,8 +3337,27 @@ class CuriosityInvestigation:
             return False
         return found is None
 
-    async def tick(self, *, force: bool = False) -> Optional[str]:
+    @overload
+    async def tick(self, *, force: bool = False) -> Optional[str]: ...
+
+    @overload
+    async def tick(self, *, carry: CarriedQuestion, skip: frozenset = frozenset(),
+                   claimed: Optional[Callable[[str], Awaitable[None]]] = None) -> CarriedRunResult: ...
+
+    async def tick(
+        self, *, force: bool = False, skip: frozenset = frozenset(), carry: Optional[CarriedQuestion] = None,
+        claimed: Optional[Callable[[str], Awaitable[None]]] = None,
+    ) -> Optional[str] | CarriedRunResult:
         """One decision. Returns the block reason, or None if it investigated.
+
+        With `carry`, the run is asked for one question, and the answer is a `CarriedRunResult`.
+        `skip` may name `cooldown` and `daily_cap` and nothing else: unlike `force`, the resting
+        model host, the time window, tiredness, arousal, the queue backlog, the energy hold and
+        every health gate still hold it. The pending focus is neither shown nor taken nor offered
+        to the planner; it waits for the next regular run. The run stamps the cooldown and the
+        daily count like any other. A hold spends nothing, so the same question can be asked again.
+        Without `kickoff_via_cortex` this waits for the whole turn. `claimed` is told the run's id once
+        the question is written as taken by it, before the run leaves Hub; if it fails, the run is held.
 
         `force` SKIPS THE SCHEDULING GATE AND NOTHING ELSE -- cooldown, daily
         cap, and the waking window. Those exist to bound cost and to keep Orion
@@ -2872,13 +3373,95 @@ class CuriosityInvestigation:
         the counter lie, and the counter is what the atlas page compares against
         to notice a run that left no trace.
         """
+        if carry is None:
+            if skip or claimed is not None:
+                raise ValueError("skip is only for a run that carries its question")
+            return await self._tick(force=force)
+        if force:
+            raise ValueError("force is the operator's; a carried question uses skip")
+        if not_pacing := frozenset(skip) - PACING_ONLY_REASONS:
+            raise ValueError(f"a carried question cannot skip {sorted(not_pacing)}")
+        run = _CarriedRun(question=carry, claimed=claimed)
+        try:
+            reason = await self._tick(skip=frozenset(skip), carried=run)
+        except Exception:
+            if not run.handed_over:
+                raise
+            # The run happened and something after it broke. The caller must still learn its id.
+            logger.exception("curiosity_carried_run_error run=%s", run.run_id)
+            await fail_focus(self._pool_provider(), run_id=run.run_id)  # only if no turn end was stamped
+            reason = None
+        finally:
+            if run.claim_tried and not run.handed_over:
+                # No run exists for it: everything it claimed or spent is given back, and it can be asked again.
+                await self._release_offers(run.run_id, dream=True, corrections=True, focus=True, consults=True,
+                                           answers=True)
+                if run.spent:
+                    await self._refund_investigation(run.previous_stamp, counted=run.counted)
+                    self._last_investigation_monotonic, self._done_today = run.previous_in_process
+        return run.result(reason)
+
+    async def _scheduling_inputs(self, now: datetime) -> SchedulingGateInputs:
+        since_last, done_today = await self._read_persisted_state(now)
+        return SchedulingGateInputs(
+            enabled=self.enabled,
+            seconds_since_last=since_last,
+            min_cooldown_sec=self.effective_cooldown_sec,
+            rest_drive_cooldown_sec=self._rest_drive_cooldown(self.effective_cooldown_sec, now),
+            arousal_level=self._arousal_level(self.arousal_pacing_enabled, now),
+            arousal_engaged_cooldown_sec=self._arousal_engaged_cooldown(self.effective_cooldown_sec, now),
+            done_today=done_today,
+            daily_cap=self.daily_cap,
+            # `None` disables the window for this tick. A zone that failed
+            # to load means every local hour is a guess, and a guessed
+            # window is worse than none: it would run Orion at the wrong
+            # hours while the config insists it is bounded.
+            local_hour=(
+                now.astimezone(self._tz).hour
+                if (self.window_configured and self._tz_loaded)
+                else None
+            ),
+            window_start_hour=self.window_start_hour,
+            window_end_hour=self.window_end_hour,
+        )
+
+    async def carried_hold_now(self) -> Optional[str]:
+        """What would hold a run that carries its own question if it were asked for now, or None. The quick checks of
+        `tick(carry=...)` only, in its order: starting one can still meet a later hold. Starts, spends and publishes nothing."""
         now = datetime.now(timezone.utc)
+        self._roll_daily_counter(now)
+        if self.rest_drive_reader is not None:
+            await self.rest_drive_reader.refresh(self._bus, now)
+        if self.arousal_reader is not None:
+            await self.arousal_reader.refresh(self._bus, now)
+        if LLM_HOST in await self._rest.refresh(lambda: self._bus.redis):
+            return "host_resting"
+        if self._run_lock.locked():
+            return "already_running"
+        hold = scheduling_block_reason(await self._scheduling_inputs(now), ignore=PACING_ONLY_REASONS)
+        if hold is None and await self._queue_backlog_blocks():
+            return QUEUE_BACKLOG_BLOCK_REASON
+        return hold
+
+    async def _tick(
+        self, *, force: bool = False, skip: frozenset = frozenset(), carried: Optional[_CarriedRun] = None,
+    ) -> Optional[str]:
+        now = datetime.now(timezone.utc)
+        # The operator's run and a carried question ask for THIS line, so the other two do not go first.
+        asked_for = force or carried is not None
         self._roll_daily_counter(now)
         if self.rest_drive_reader is not None:
             # One Redis GET per tick; the three lines below judge it at `now`.
             await self.rest_drive_reader.refresh(self._bus, now)
         if self.arousal_reader is not None:
             await self.arousal_reader.refresh(self._bus, now)
+
+        # A question whose own run never reached durable-runs must not read as asked for good (Orion, PR #5872).
+        if not asked_for and self.durable_admission_enabled and (pool := self._pool_provider()) is not None:
+            await self._give_back_lost(await free_unregistered(pool))
+
+        if not asked_for and await self._tick_self_now_reread(now=now) == "dispatched":
+            return "dispatched"
 
         # Every line below needs Orion's model host. While it is powered down on purpose a started run would only sit in
         # the GPU queue until its deadline and be recorded as a failed one. An operator's forced run still queues.
@@ -2887,21 +3470,30 @@ class CuriosityInvestigation:
             return "host_resting"
 
         # The self-inquiry line gets first refusal on every scheduled tick
-        # (never on a forced investigation run). It is the rarer line and it
+        # (never on a run someone asked for). It is the rarer line and it
         # shares the lock, so letting the investigation line go first would
         # let a busier budget starve the quieter one. Its own gates decide;
         # a block there falls through to the investigation line as before.
-        if self.self_inquiry_enabled and not force:
+        if self.self_inquiry_enabled and not asked_for:
             took = await self.tick_self_inquiry(now=now)
+            if took is None or took == "dispatched":
+                return took
+
+        if not asked_for:
+            try:
+                took = await self.tick_wonder(now=now)
+            except Exception:  # noqa: BLE001 -- a fault in this line must not end the tick for the lines after it
+                logger.exception("wonder_tick_failed")
+                took = "wonder_tick_failed"
             if took is None or took == "dispatched":
                 return took
 
         # The self-sense eval line gets second refusal, same shape as
         # self-inquiry above and for the same starvation reason: letting the
         # busier investigation budget claim the lock first could starve a
-        # line capped at once a day. Never on a forced investigation run --
-        # `force=True` asks for THAT line, not licence for this one too.
-        if self.self_sense_eval_enabled and not force:
+        # line capped at once a day. Never on a run someone asked for --
+        # that asks for THAT line, not licence for this one too.
+        if self.self_sense_eval_enabled and not asked_for:
             took = await self.tick_self_sense_eval(now=now)
             if took is None:
                 return took
@@ -2919,41 +3511,25 @@ class CuriosityInvestigation:
             logger.info("curiosity_investigation_blocked reason=already_running")
             return "already_running"
 
-        since_last, done_today = await self._read_persisted_state(now)
-        reason = scheduling_block_reason(
-            SchedulingGateInputs(
-                enabled=self.enabled,
-                seconds_since_last=since_last,
-                min_cooldown_sec=self.effective_cooldown_sec,
-                rest_drive_cooldown_sec=self._rest_drive_cooldown(self.effective_cooldown_sec, now),
-                arousal_level=self._arousal_level(self.arousal_pacing_enabled, now),
-                arousal_engaged_cooldown_sec=self._arousal_engaged_cooldown(self.effective_cooldown_sec, now),
-                done_today=done_today,
-                daily_cap=self.daily_cap,
-                # `None` disables the window for this tick. A zone that failed
-                # to load means every local hour is a guess, and a guessed
-                # window is worse than none: it would run Orion at the wrong
-                # hours while the config insists it is bounded.
-                local_hour=(
-                    now.astimezone(self._tz).hour
-                    if (self.window_configured and self._tz_loaded)
-                    else None
-                ),
-                window_start_hour=self.window_start_hour,
-                window_end_hour=self.window_end_hour,
-            )
-        )
-        if force and reason in FORCE_OVERRIDABLE_REASONS:
+        gate = await self._scheduling_inputs(now)
+        since_last, done_today = gate.seconds_since_last, gate.done_today
+        reason = scheduling_block_reason(gate, ignore=FORCE_OVERRIDABLE_REASONS if force else skip)
+        skipped = scheduling_block_reason(gate) if reason is None else None
+        if force and skipped is not None:
             logger.warning(
                 "curiosity_investigation_forced overriding=%s since_last=%.0fs "
                 "done_today=%s cap=%s -- an operator asked for this run; it "
                 "still counts against today",
-                reason,
+                skipped,
                 since_last if since_last is not None else -1.0,
                 done_today,
                 self.daily_cap,
             )
-            reason = None
+        elif skipped is not None:
+            logger.info(
+                "curiosity_investigation_carried skipping=%s done_today=%s cap=%s -- the run carries its own "
+                "question; it still counts against today", skipped, done_today, self.daily_cap,
+            )
         if reason is not None:
             # INFO, not DEBUG. These fire at most once per tick (5 min), so the
             # volume is trivial, and a loop whose every refusal is invisible is
@@ -3048,6 +3624,8 @@ class CuriosityInvestigation:
         # back to a readable one.
         run_id = uuid4().hex[:12]
         correlation_id = str(uuid5(NAMESPACE_URL, f"{INVESTIGATION_TAG}:{run_id}"))
+        if carried is not None:
+            carried.run_id = run_id
 
         # HELD FOR THE WHOLE TURN, not just checked at the top. The check up
         # there rejects a second trigger early and cheaply; this is what makes
@@ -3063,6 +3641,7 @@ class CuriosityInvestigation:
                 material=material,
                 done_today=done_today,
                 operator_forced=force,
+                carried=carried,
             )
 
     async def _investigate(
@@ -3074,6 +3653,7 @@ class CuriosityInvestigation:
         material: StudyMaterial,
         done_today: int,
         operator_forced: bool = False,
+        carried: Optional[_CarriedRun] = None,
     ) -> Optional[str]:
         """The turn itself. Split out so `tick` can hold one lock across it."""
         last_run_id = await self._read_last_run_id()
@@ -3108,6 +3688,12 @@ class CuriosityInvestigation:
         view = await self._read_worldview(
             last_run_id, rotate_seed=run_id, expected_nats_for=expected_nats_for
         )
+        if carried is not None:
+            # Before the plan, the offer row and the budget: a run that cannot carry its question leaves none of them.
+            hold = await self._claim_carried_question(carried, view)
+            if hold is not None:
+                logger.info("curiosity_investigation_blocked reason=%s", hold)
+                return hold
         if arm == ARM_REPLICA_ORDER:
             # After the arm draw and the worldview read, before the offer row: the row records the
             # order this run is really shown. `view` is the uncertainty order (the fallback); a good
@@ -3124,7 +3710,8 @@ class CuriosityInvestigation:
                 coverage_slots=self.prior_coverage_slots,
                 deadline_sec=self.replica_plan_deadline_sec,
                 source=self._source_ref,
-                focus_enabled=self.focus_enabled,
+                # The planner may refuse the pending focus. A run that will not show it does not offer it.
+                focus_enabled=self.focus_enabled and carried is None,
             )).view
         await self._record_offer(
             run_id=run_id,
@@ -3148,12 +3735,18 @@ class CuriosityInvestigation:
         # Counted BEFORE the turn, so a turn that errors, times out, or gets
         # deferred by Thought still consumes its slot -- otherwise a reliably
         # failing turn would be retried every tick forever.
+        previous_in_process = (self._last_investigation_monotonic, self._done_today)
         self._last_investigation_monotonic = time.monotonic()
         self._done_today = done_today + 1
         # Captured before the stamp is overwritten, so a cancelled turn can put
         # back the value that was there rather than clearing it.
         previous_stamp = await self._read_cooldown_stamp()
-        await self._record_investigation(now, run_id)
+        if carried is not None:
+            carried.spent, carried.previous_stamp = True, previous_stamp
+            carried.previous_in_process = previous_in_process
+        counted = await self._record_investigation(now, run_id)
+        if carried is not None:
+            carried.counted = counted
 
         logger.info(
             "curiosity_investigation_starting run=%s offered=%s/%s concepts "
@@ -3175,17 +3768,37 @@ class CuriosityInvestigation:
         dream_hypotheses = await self._take_dream_hypotheses(view, run_id)
         corrections = await self._take_corrections(view, run_id)
         consult_outcomes = await self._take_consult_outcomes(view, run_id)
-        focus = await self._take_focus(view, run_id)
+        juniper_answers = await self._take_juniper_answers(run_id)
+        focus = carried.focus if carried is not None else await self._take_focus(view, run_id)
         # Typed copy for the governor's task anchor (survives CLI compaction).
         focus_anchor = self._focus_anchor(focus, run_id)
         parent_act_id = self._focus_parent_act_id(focus)
-        open_lived_questions = await self._read_open_lived_questions(run_id)
+        lived_ranked = await self._rank_open_lived_questions(run_id)
+        open_lived_questions = lived_ranked[:LIVED_OPEN_QUESTIONS_CAP]
         # Both durable-runs reads at once: each is bounded by TEMPORAL_SELF_FACT_TIMEOUT_SEC
         # and neither ever raises, so the kickoff waits for the slower one only.
         # Orion's now joins the same wait (integration patch 3): after the offer row, which carries its shown_id.
-        today_fact, personality_cue, now_read = await asyncio.gather(
-            self._read_today_fact(view, now), self._read_personality_cue(now), self._read_now(run_id)
+        # First what Orion set for these runs: the today line counts the runs the prompt lists, so it reads the same view.
+        shown = await self._read_more(await self._read_shown(run_id), view=view)
+        view_shown = shown_view(view, shown)
+        self_test_facts = self._self_test_facts(
+            run_id, shown, kind=LINE_INVESTIGATE, question_id="", family="", forced=operator_forced,
+            from_juniper=focus is not None and focus.origin == ORIGIN_JUNIPER,
+            carried_over=carried is not None or (focus is not None and any(
+                handed(focus) for handed in (is_prime_focus, is_door_focus, is_letter_verify_focus))),
         )
+        self_test = await self._draw_self_test(
+            run_id, self_test_facts,
+            pinned=not view.is_unavailable and any(q.question_id in NEVER_TOUCHED for q in open_lived_questions),
+        )
+        if self_test.takes_part:
+            # With the feed or without it: such a run must not revise an answer that other things are read from.
+            open_lived_questions = [q for q in lived_ranked if q.question_id not in NEVER_TOUCHED][:LIVED_OPEN_QUESTIONS_CAP]
+        today_fact, personality_cue, now_read = await asyncio.gather(
+            self._read_today_fact(view_shown, now), self._read_personality_cue(now),
+            self._read_feed(run_id, shown, self_test),
+        )
+        shown = self._shown_after_now(shown, now_read)
         prompt = build_kickoff_prompt(
             material,
             view=view,
@@ -3210,11 +3823,21 @@ class CuriosityInvestigation:
             personality_cue=personality_cue.text or None,
             focus=focus,
             consult_outcomes=consult_outcomes,
+            juniper_answers=juniper_answers,
+            juniper_cards=await self._juniper_cards(juniper_answers),
+            ask_juniper_enabled=self.ask_juniper_enabled,
+            juniper_guess_enabled=_juniper_guess_enabled(),
             now=now_read,
             prior_finding_bets=await self._read_prior_finding_bets(view),
             readable_tables=await self._read_readable_tables(),
+            shown=shown,
+            self_test_answer=await self._read_self_test_answer(run_id, self_test_facts),
         )
+        self._record_shown(run_id, LINE_INVESTIGATE, self._really_changed(shown, view=view, now=now_read))
         logger.info("curiosity_personality_cue run=%s %s", run_id, cue_status(personality_cue))
+        if juniper_answers:
+            logger.info("curiosity_juniper_answers_shown run=%s asks=%s", run_id,
+                        ",".join(f"{a['ask_id']}:{a['status']}" for a in juniper_answers))
         if today_fact:
             logger.info("curiosity_today_fact_offered run=%s fact=%s", run_id, today_fact)
         if open_lived_questions:
@@ -3241,12 +3864,13 @@ class CuriosityInvestigation:
             )
         # Claim is unset at kickoff (Orion has not chosen). Continuation note
         # rides on Mind; the HelpRequest teach block stays on the harness prompt.
-        self._mind_appraisal_by_run_id[run_id] = _investigation_subject_from_view(view)
+        # `view_shown`: a note Orion set to off is not searched with either.
+        self._mind_appraisal_by_run_id[run_id] = _investigation_subject_from_view(view_shown)
         # What recall searches for during the turn. Carried on the durable brief
         # (and the in-process turn request), not only in the in-memory dict
         # above, so a Hub restart mid-run does not lose it.
         # A focus Orion queued is what it chose to look at: recall searches for it first.
-        retrieval_query = focus.question if focus is not None else _standing_question_from_view(view)
+        retrieval_query = focus.question if focus is not None else _standing_question_from_view(view_shown)
         if peer_briefs:
             # Hub is RO on worldview; peer service MERGEs consumed=true.
             await publish_peer_briefs_consumed(
@@ -3265,6 +3889,7 @@ class CuriosityInvestigation:
                     **({"focus": focus_anchor} if focus_anchor is not None else {}),
                     **({"parent_act_id": parent_act_id} if parent_act_id else {}),
                     **({"operator_forced": True} if operator_forced else {}),
+                    **({"carried": carried} if carried is not None else {}),
                 )
             except asyncio.CancelledError:
                 # Hub going away mid-dispatch (the RPC to cortex-orch can take
@@ -3272,12 +3897,14 @@ class CuriosityInvestigation:
                 # below refunds -- this call sits outside that try/except, so
                 # without this a cancellation here left the cap slot and
                 # cooldown stamp spent for a run cortex never confirmed.
-                if not self.durable_admission_enabled:
+                # A carried question is asked by one run only, and cortex may have this one: `tick` gives
+                # everything back when it was not sent, and nothing when it was.
+                if not self.durable_admission_enabled and carried is None:
                     await self._refund_investigation(previous_stamp)
                     await self._release_offers(
                         run_id, dream=bool(dream_hypotheses),
                         corrections=bool(corrections), focus=focus is not None,
-                        consults=bool(consult_outcomes),
+                        consults=bool(consult_outcomes), answers=bool(juniper_answers),
                     )
                 raise
             if dispatched:
@@ -3286,6 +3913,8 @@ class CuriosityInvestigation:
                 # Registration may have committed before the receipt was lost.
                 # Never bypass admission or refund a potentially queued run.
                 logger.warning("curiosity_admission_unconfirmed run=%s", run_id)
+                if carried is not None:
+                    carried.unconfirmed = True
                 return None
             # A failed dispatch falls back to the direct path so the run this
             # tick already paid for still happens; the log line says so.
@@ -3293,6 +3922,8 @@ class CuriosityInvestigation:
                 "curiosity_durable_dispatch_fell_back run=%s -- running the turn in-process",
                 run_id,
             )
+        if carried is not None:
+            carried.handed_over = True
         turn_began = False
         try:
             if self.kickoff_via_cortex:
@@ -3329,6 +3960,7 @@ class CuriosityInvestigation:
                 self._schedule_finding_register(run_id, INVESTIGATION_TAG, text, turn_started_at)
                 self._schedule_finding_bet(run_id, INVESTIGATION_TAG)
                 self._schedule_now_cites(run_id, INVESTIGATION_TAG, text)
+                self._note_self_test_turn(run_id, INVESTIGATION_TAG, text, correlation_id)
                 await self._stamp_corrections(run_id)
                 await self._stamp_consult_beliefs(run_id)
                 await self._stamp_focus(run_id, turn_ok=bool(text))
@@ -3347,6 +3979,7 @@ class CuriosityInvestigation:
                 # Consult outcomes go back either way (a finding is MERGEd, so a re-offer cannot
                 # write twice); the offer is refunded only when Orion never saw them.
                 consults=bool(consult_outcomes) and not turn_began,
+                answers=bool(juniper_answers) and not turn_began,
             )
             if consult_outcomes and turn_began:
                 # Orion may have written them before the cancel: read back, give back the rest.
@@ -3363,6 +3996,8 @@ class CuriosityInvestigation:
         if not text:
             logger.info("curiosity_investigation_no_text run=%s debug=%s", run_id, debug)
             return "empty_generation"
+        await self._confirm_juniper_answers(run_id)
+        await self._ask_juniper(run_id)
 
         outcome, footprint, hops, evidence = await self._read_turn_result(run_id)
         await self._publish_attention_schema(
@@ -3707,8 +4342,8 @@ class CuriosityInvestigation:
         `force` skips this line's pacing gates in `force_reasons` -- nothing else --
         exactly like `tick(force=True)` does for the investigation line. The operator's
         run-now button passes the full set; the chat phrase ("reflect on yourself", via
-        orion:curiosity:self_inquiry:request) passes only cooldown and daily cap, so heat,
-        strain, rest and the time window still hold it.
+        orion:curiosity:self_inquiry:request) passes cooldown, daily cap and `arousal_engaged`
+        (typing it is a conversation), so strain, rest and the time window still hold it, also at the cap.
         """
         now = now or datetime.now(timezone.utc)
         self._roll_daily_counter(now)
@@ -3717,36 +4352,35 @@ class CuriosityInvestigation:
             return "already_running"
 
         since_last, done_today = await self._read_persisted_state(now, LINE_SELF_INQUIRY)
-        reason = scheduling_block_reason(
-            SchedulingGateInputs(
-                enabled=self.self_inquiry_enabled,
-                seconds_since_last=since_last,
-                min_cooldown_sec=self.effective_self_inquiry_cooldown_sec,
-                rest_drive_cooldown_sec=self._rest_drive_cooldown(self.effective_self_inquiry_cooldown_sec, now),
-                arousal_level=self._arousal_level(self.arousal_self_inquiry_enabled, now),
-                arousal_idle_only=self.arousal_self_inquiry_enabled,
-                done_today=done_today,
-                daily_cap=self.self_inquiry_daily_cap,
-                local_hour=(
-                    now.astimezone(self._tz).hour
-                    if (self.window_configured and self._tz_loaded)
-                    else None
-                ),
-                window_start_hour=self.window_start_hour,
-                window_end_hour=self.window_end_hour,
-            )
+        gate = SchedulingGateInputs(
+            enabled=self.self_inquiry_enabled,
+            seconds_since_last=since_last,
+            min_cooldown_sec=self.effective_self_inquiry_cooldown_sec,
+            rest_drive_cooldown_sec=self._rest_drive_cooldown(self.effective_self_inquiry_cooldown_sec, now),
+            arousal_level=self._arousal_level(self.arousal_self_inquiry_enabled, now),
+            arousal_idle_only=self.arousal_self_inquiry_enabled,
+            done_today=done_today,
+            daily_cap=self.self_inquiry_daily_cap,
+            local_hour=(
+                now.astimezone(self._tz).hour
+                if (self.window_configured and self._tz_loaded)
+                else None
+            ),
+            window_start_hour=self.window_start_hour,
+            window_end_hour=self.window_end_hour,
         )
-        if force and reason in force_reasons:
+        reason = scheduling_block_reason(gate, ignore=force_reasons if force else frozenset())
+        skipped = scheduling_block_reason(gate) if reason is None else None
+        if skipped is not None:
             logger.warning(
                 "curiosity_self_inquiry_forced overriding=%s since_last=%.0fs "
                 "done_today=%s cap=%s -- an operator asked for this run; it "
                 "still counts against today",
-                reason,
+                skipped,
                 since_last if since_last is not None else -1.0,
                 done_today,
                 self.self_inquiry_daily_cap,
             )
-            reason = None
         if reason is not None:
             logger.info("curiosity_self_inquiry_blocked reason=%s", reason)
             return reason
@@ -3808,7 +4442,7 @@ class CuriosityInvestigation:
             return "already_running"
         async with self._run_lock:
             return await self._self_inquire(
-                now=now, run_id=run_id, correlation_id=correlation_id, done_today=done_today
+                now=now, run_id=run_id, correlation_id=correlation_id, done_today=done_today, forced=force
             )
 
     async def _self_inquiry_grants_missing(self) -> tuple[str, list[str]]:
@@ -3854,8 +4488,12 @@ class CuriosityInvestigation:
         self._self_questions_seed_ensured = True
 
     async def _read_open_lived_questions(self, run_id: str) -> list[OpenLivedQuestion]:
+        """The open lived questions an ordinary run is shown: the first few of `_rank_open_lived_questions`."""
+        return (await self._rank_open_lived_questions(run_id))[:LIVED_OPEN_QUESTIONS_CAP]
+
+    async def _rank_open_lived_questions(self, run_id: str) -> list[OpenLivedQuestion]:
         """Open lived questions with the answer each holds now, unanswered
-        first, then oldest answer first, capped. Empty on any read failure --
+        first, then oldest answer first. Empty on any read failure --
         the section is an offer, not a dependency of the run."""
         if self._reader is None or not self.graph_enabled:
             return []
@@ -3864,6 +4502,7 @@ class CuriosityInvestigation:
         except Exception as exc:  # noqa: BLE001
             logger.warning("curiosity_open_lived_questions_pool_failed err=%s", exc)
             return []
+        pool = await self._drop_stepped_back(pool, now=datetime.now(timezone.utc))
         # A question the door has not admitted is not offered either: offering it would let a sitting
         # answer it as self-inquiry, which the door exists to prevent.
         # lived.voice and showing.* are answered only in their own self-inquiry run, which shows the readout first.
@@ -3898,7 +4537,44 @@ class CuriosityInvestigation:
             (r.current.written_at or 0) if r.current is not None else 0,
             r.question_id,
         ))
-        return rows[:LIVED_OPEN_QUESTIONS_CAP]
+        return rows
+
+    async def _top_surprise_action_outcome(self, now: datetime) -> Optional[dict]:
+        """The day's top-surprise action_outcome. Called only while ACT_CONSEQUENCE_READERS_LIVE is on."""
+        from orion.act_consequence import TOP_SURPRISE_ACTION_OUTCOME_SQL, denver_day_bounds
+
+        pool = self._pool_provider()
+        if pool is None:
+            return None
+        lo, hi = denver_day_bounds(now)
+        sql = TOP_SURPRISE_ACTION_OUTCOME_SQL.replace("%(lo)s", "$1").replace("%(hi)s", "$2")
+        try:
+            async with pool.acquire() as conn:
+                row = await conn.fetchrow(sql, lo, hi)
+        except Exception as exc:  # noqa: BLE001 -- a failed seed read leaves the pool as it was
+            logger.warning("curiosity_act_consequence_seed_unread err=%s", exc)
+            return None
+        if not row:
+            return None
+        out = dict(row)
+        payload = out.get("payload_json") or {}
+        if isinstance(payload, str):
+            import json
+            try:
+                payload = json.loads(payload)
+            except (TypeError, ValueError):
+                payload = {}
+        if not isinstance(payload, dict):
+            payload = {}
+        out["payload"] = payload
+        upheld = None
+        verdict = str(out.get("verdict") or "")
+        if "claim_upheld=false" in verdict:
+            upheld = False
+        elif "claim_upheld=true" in verdict:
+            upheld = True
+        out["claim_upheld"] = upheld
+        return out
 
     async def _fetch_self_questions(self) -> list[dict]:
         pool = self._pool_provider()
@@ -4103,7 +4779,7 @@ class CuriosityInvestigation:
         """Record every ``self.now`` sitting's run_id at kickoff (before any refusal or finish).
 
         Used for two guards: (1) excluding refused/unlabeled ``self.now`` graph drafts from
-        ``anatomy.made_of`` priors, and (2) routing a ``self.now`` finish to ``self:definition``
+        ``anatomy.as_one`` priors, and (2) knowing a ``self.now`` run at its finish, so it is closed and never mirrored,
         even if an older ``orion-durable-runs`` dropped ``self_question_id`` and the node omitted
         ``s.question_id``.
         """
@@ -4136,7 +4812,7 @@ class CuriosityInvestigation:
         """Run ids of every known ``self.now`` sitting (mirrored in Postgres OR kicked off in Redis).
 
         Returns ``(run_ids, ok)``. If a configured store fails to answer, logs WARNING and returns
-        ``((), False)`` so ``anatomy.made_of`` declines to pick a prior rather than silently
+        ``((), False)`` so ``anatomy.as_one`` declines to pick a prior rather than silently
         dropping the exclusion guard for that kickoff.
         """
         ids: set[str] = set(self._self_now_run_ids)
@@ -4178,11 +4854,26 @@ class CuriosityInvestigation:
                         ids.add(rid)
         return tuple(sorted(ids)), True
 
+    async def _recorded_body_run_ids(self) -> Optional[tuple[str, ...]]:
+        """Sittings recorded as asking the body question, so an answer whose node left the question id
+        out is still found. None when they could not be read: then only labelled answers are found, and
+        how many answers there are is not known."""
+        pool = self._pool_provider()
+        if pool is None:
+            return ()
+        try:
+            async with pool.acquire() as conn:
+                rows = await conn.fetch(BODY_RUN_IDS_SQL, BODY_QUESTION_ID)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("curiosity_body_run_ids_read_failed err=%s", exc)
+            return None
+        return tuple(str(r.get("run_id") or "") for r in rows or ())
+
     async def _read_self_context(self) -> tuple[Optional[SelfDefinition], Optional[int]]:
         """The latest body-map definition Orion wrote, and how many exist. One thread hop.
 
         Excludes ``self.now`` nodes (by graph properties, mirrored Postgres run_ids, AND
-        kickoff-recorded Redis run_ids covering refused drafts) so ``anatomy.made_of`` never
+        kickoff-recorded Redis run_ids covering refused drafts) so ``anatomy.as_one`` never
         revises a ``self.now`` answer. Declines to pick a prior if the exclusion list could not
         be built.
         """
@@ -4193,14 +4884,17 @@ class CuriosityInvestigation:
         if not guard_ok:
             logger.warning(
                 "curiosity_self_context_skipped reason=self_now_exclusion_unavailable -- "
-                "declining to pick an anatomy.made_of prior without the self.now exclusion list"
+                "declining to pick an anatomy.as_one prior without the self.now exclusion list"
             )
             return None, None
+        body_run_ids = await self._recorded_body_run_ids()
 
         def _read() -> tuple[Optional[SelfDefinition], Optional[int]]:
             return (
-                read_latest_body_self_definition(reader, exclude_run_ids=exclude_run_ids),
-                read_body_self_definition_count(reader, exclude_run_ids=exclude_run_ids),
+                read_latest_body_self_definition(
+                    reader, exclude_run_ids=exclude_run_ids, body_run_ids=body_run_ids or ()),
+                None if body_run_ids is None else read_body_self_definition_count(
+                    reader, exclude_run_ids=exclude_run_ids, body_run_ids=body_run_ids),
             )
 
         try:
@@ -4246,12 +4940,14 @@ class CuriosityInvestigation:
         it named a 10-01 answer as "previous" while a 10-04 one existed, and
         the 10-09 answer recorded `revises` against the older one. The mirror
         is the fallback when the graph cannot answer or holds nothing."""
+        graph_answered = False
         if self._reader is not None:
             try:
                 current = await asyncio.to_thread(
                     read_current_lived_answers, self._reader, [question_id],
                     exclude_run_id=run_id,
                 )
+                graph_answered = current is not None
             except Exception as exc:  # noqa: BLE001
                 logger.warning(
                     "curiosity_previous_lived_graph_read_failed question_id=%s err=%s",
@@ -4269,7 +4965,11 @@ class CuriosityInvestigation:
                     content=content, evidence=list(answer.evidence), run_id=answer.run_id,
                     habits=dict(answer.habits),
                 )
-        return await self._read_previous_lived_mirror(question_id)
+        mirrored = await self._read_previous_lived_mirror(question_id)
+        if mirrored is None and not graph_answered:
+            # The mirror skips answers without evidence, so its silence does not mean "never written".
+            return PreviousLivedAnswer(content="", evidence=[], unreadable=True)
+        return mirrored
 
     async def _read_previous_lived_mirror(self, question_id: str) -> Optional[PreviousLivedAnswer]:
         """Latest mirrored answer for one lived draw from self_concept_history."""
@@ -4459,196 +5159,511 @@ class CuriosityInvestigation:
             kept.append(q)
         return kept
 
-    async def _record_self_now_sitting_start(
-        self, run_id: str, material: SelfNowMaterial, *, started_at: datetime
-    ) -> None:
-        """Store what this sitting could not see, before the turn is sent (issue #5678). On failure the
-        sitting still runs; its answer is then unmarked and does not count for the 14-day trial."""
-        pool = self._pool_provider()
+    async def _stepped_back(self, *, now: Optional[datetime] = None) -> tuple[str, ...]:
+        """The old self-questions that a position Orion lived by took the place of (wonders design, W3). Their stored
+        answers stay. When the positions can not be read, none has stepped back."""
+        if not positions_open():
+            return ()
+        now = now or datetime.now(timezone.utc)
         try:
-            if pool is None:
-                raise RuntimeError("no postgres pool")
-            args = start_args(
-                run_id=run_id,
-                started_at=started_at,
-                unreadable=material.unreadable,
-                charter_titles=material.charter_titles,
-                charter_sha256=material.charter_sha256,
-            )
-            async with pool.acquire() as conn:
-                await conn.execute(INSERT_SITTING_START_SQL, *args)
+            async with self._pool_provider().acquire() as conn:
+                mine = mine_from_rows(await conn.fetch(STANDS_SQL), await conn.fetch(MEETINGS_SQL), now=now)
         except Exception as exc:  # noqa: BLE001
-            logger.warning(
-                "curiosity_self_now_sitting_start_failed run=%s err=%s -- the answer will be unmarked",
-                run_id, exc,
-            )
+            logger.warning("curiosity_self_questions_step_back_unread err=%s", type(exc).__name__, exc_info=exc)
+            return ()
+        return stepping_back(mine)
 
-    async def _record_self_now_sitting_end(self, run_id: str, end: SittingEnd) -> None:
-        """Fill in how the sitting ended. A run with no start row matches nothing and stays unmarked."""
+    async def _drop_stepped_back(self, pool: list, *, now: datetime) -> list:
+        back = await self._stepped_back(now=now)
+        return [q for q in pool if q.question_id not in back]
+
+    # --- "Who am I now?" -----------------------------------------------------
+    #
+    # Spec: docs/superpowers/specs/2026-12-17-orion-evolving-self-design.md, Rev 11. A sitting is a durable run whose one
+    # turn is several plain model calls, each saved on self_now_sitting before the next (scripts/self_now_sitting_run.py).
+    # Nothing Orion writes there travels on the run, in the journal or in a log.
+
+    async def _self_now_pool(self, pool: list, *, now: datetime) -> list:
+        """The pool, without ``self.now`` when no sitting may be held: switched off, asked under 24 hours ago, no letter
+        written after the letter fix yet, yesterday's letter still to come (before noon), a draft still waiting for its second reading (for its first 7 days), nothing
+        new since the last answer, or any of this could not be read."""
+        others = [q for q in pool if not is_self_now_question(q.question_id)]
+        sn = next((q for q in pool if is_self_now_question(q.question_id)), None)
+        if sn is None or not self.self_now_enabled:
+            return others
+        if not self_now_eligible(sn, now=now, last_version_at=None, newest_material_at=None):
+            return others
+        pg_pool = self._pool_provider()
+        if pg_pool is None:
+            return others
+        try:
+            async with pg_pool.acquire() as conn:
+                draft = await conn.fetchrow(WAITING_DRAFT_SQL)
+                last = await conn.fetchval(LAST_ANSWERED_SQL)
+                newest = await newest_material_at(conn.fetch) if last is not None else None
+                first = await first_story_start(conn.fetch) if last is None else None
+                early = await letter_still_to_come(conn.fetchval, now)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("curiosity_self_now_eligibility_failed err=%s", exc)
+            return others
+        if draft is not None and now - draft["finished_at"] < DRAFT_REPLACEABLE_AFTER:
+            reason = "draft_waits_for_second_reading"
+        elif last is None and first is None:
+            reason = "no_letter_since_the_letter_fix"
+        elif early:
+            reason = "yesterdays_letter_still_to_come"
+        elif not self_now_eligible(sn, now=now, last_version_at=last, newest_material_at=newest):
+            reason = "nothing_new"
+        else:
+            return pool
+        logger.info("curiosity_self_now_skipped reason=%s", reason)
+        return others
+
+    async def _looked_back_lines(self, since: datetime, until: datetime) -> dict[str, Any]:
+        """The look-back answers between two times, from orion-durable-runs, which holds them and takes quoted chat out: ``lines``, and
+        ``left_out``, how many could not be cleaned. A failed read is said in the text."""
+        root = str(self.durable_runs_url or "").strip().rstrip("/")
+        async with httpx.AsyncClient(timeout=20.0) as client:
+            resp = await client.get(f"{root}/look-back/story", params={"since": since.isoformat(), "until": until.isoformat()})
+        resp.raise_for_status()
+        return dict(resp.json())
+
+    async def _self_now_sit(
+        self, picked, *, now: datetime, run_id: str, correlation_id: str, done_today: int
+    ) -> Optional[str]:
+        """Write down what this sitting shows, then hand it to its run. Held under `_run_lock`. A sitting that cannot be
+        written down, or has no letters, wants or chats, is not held and uses up nothing."""
+        try:
+            pg_pool = self._pool_provider()
+            if pg_pool is None:
+                raise RuntimeError("no postgres pool")
+            async with pg_pool.acquire() as conn:
+                last = await conn.fetchval(LAST_ANSWERED_SQL)
+                since = last or await first_story_start(conn.fetch)
+                if since is None:
+                    raise RuntimeError("no letter to start from")
+                story, not_held = await gather_self_now(
+                    conn.fetch, now=now, since=since, first_story=last is None, charter_file=self._charter_file_path(),
+                    looked_back=self._looked_back_lines if self.look_back_in_story else None)
+                if not_held is None:
+                    await conn.execute(INSERT_SITTING_START_SQL, *start_args(run_id=run_id, started_at=now, story=story))
+        except Exception as exc:  # noqa: BLE001 -- a crash here must not block the family
+            until = await self._step_self_question_aside(
+                picked, now=now, seconds=SELF_QUESTION_START_BACKOFF_SEC, reason=f"self_now_gather_failed: {type(exc).__name__}")
+            logger.warning("curiosity_self_now_skipped run=%s reason=gather_failed err=%s backoff_until=%s",
+                           run_id, f"{type(exc).__name__}: {exc}", until.isoformat(), exc_info=exc)
+            return "self_now_gather_failed"
+        if not_held is not None:
+            sources = ",".join(sorted(story.unreadable)) or "none"
+            until = await self._step_self_question_aside(
+                picked, now=now, seconds=SELF_QUESTION_BLIND_BACKOFF_SEC, reason=f"self_now_not_held: {not_held}; unread: {sources}")
+            logger.warning("curiosity_self_now_skipped run=%s reason=%s unread=%s backoff_until=%s",
+                           run_id, not_held, sources, until.isoformat())
+            return "self_now_not_held"
+        await self._record_self_question_ask(picked, now=now)
+        await self._push_recent_self_family(picked.family)
+        self._last_self_question = picked
+        self._self_last_monotonic = time.monotonic()
+        self._self_done_today = done_today + 1
+        previous_stamp = await self._read_cooldown_stamp(LINE_SELF_INQUIRY)
+        await self._record_investigation(now, run_id, LINE_SELF_INQUIRY)
+        await self._record_self_inquiry_decision(run_id)
+        await self._record_self_now_run_id(run_id)
+        logger.info("curiosity_self_now_starting run=%s since=%s story_chars=%s records=%s unread=%s corr=%s",
+                    run_id, since.isoformat(), len(story.text), len(story.records), sorted(story.unreadable), correlation_id)
+        stop, text, debug = await self._run_self_turn(
+            run_id=run_id, correlation_id=correlation_id, prompt=SITTING_PROMPT, material=StudyMaterial(generated_at=now),
+            retrieval_query=None, previous_stamp=previous_stamp, self_question_id=picked.question_id,
+        )
+        if stop is not None:
+            return stop or None
+        if not text:
+            await self._self_now_run_ended(run_id, f"turn_failed: {debug.get('error') or 'no reason given'}")
+            return "empty_generation"
+        return None
+
+    async def _self_now_run_ended(self, run_id: str, reason: str) -> None:
+        """A run is over. Close its sitting if the sitting did not close itself, or let its second reading be tried
+        again. Both match nothing for any other run."""
         pool = self._pool_provider()
+        now = datetime.now(timezone.utc)
         try:
             if pool is None:
                 raise RuntimeError("no postgres pool")
             async with pool.acquire() as conn:
-                await conn.execute(
-                    FINISH_SITTING_SQL, run_id, datetime.now(timezone.utc), end.outcome, end.reason, end.entry_id
+                landed = await conn.fetchval(SITTING_LANDED_SQL, run_id)
+                await conn.execute(FINISH_SITTING_SQL, run_id, now, STORED if landed else REFUSED,
+                                   None if landed else reason[:300], landed, None)
+                await conn.execute(REREAD_RUN_ENDED_SQL, run_id, now + REREAD_RETRY, reason[:300])
+        except Exception as exc:  # noqa: BLE001 -- the second reading's own clock comes due again without this
+            logger.warning("curiosity_self_now_run_end_failed run=%s err=%s", run_id, exc)
+
+    async def _self_now_ask(self, step: str, prompt: str, *, run_id: str, timeout_sec: float,
+                            gpu_lease: GpuLeaseRefV1 | None) -> str:
+        """One call of the cortex verb `self_now_turn`: the prompt as the only message, no tools, nothing added. Raises
+        unless a whole answer came back."""
+        corr = uuid4()
+        reply_channel = f"{self.cortex_result_prefix}:{corr}"
+        request = CortexClientRequest(
+            mode="brain", route_intent="none", verb=SELF_NOW_VERB, packs=[],
+            options={
+                "caller_messages_verbatim": True, "llm_route": GPU_LEASE_ROUTE if gpu_lease else (self.llm_route or "agent"),
+                "llm_lane": "agent", "execution_lane": "background", "max_tokens": SELF_NOW_MAX_TOKENS,
+                "chat_template_kwargs": {"enable_thinking": False}, "gateway_read_timeout_sec": timeout_sec,
+                "skip_brain_reply_context": True, "skip_unified_beliefs": True, "skip_autonomy_context": True,
+                "skip_chat_stance_inputs": True, "skip_spark_candidate_publish": True, "no_write": True,
+                **({"gpu_lease": gpu_lease.model_dump(mode="json")} if gpu_lease else {}),
+            },
+            recall=RecallDirective(enabled=False, required=False),
+            context=CortexClientContext(messages=[LLMMessage(role="user", content=prompt)], raw_user_text=prompt,
+                                        trace_id=str(corr), metadata={"purpose": SELF_NOW_VERB}),
+        )
+        raw = await self._bus.rpc_request(
+            self.cortex_request_channel,
+            BaseEnvelope(kind="cortex.orch.request", source=self._source_ref, correlation_id=corr, reply_to=reply_channel,
+                         payload=request.model_dump(mode="json")),
+            reply_channel=reply_channel, timeout_sec=timeout_sec, require_listener=True,
+        )
+        decoded = self._bus.codec.decode(raw.get("data") if isinstance(raw, dict) else raw)
+        payload = decoded.envelope.payload if decoded.ok else None
+        if not isinstance(payload, dict) or not payload.get("ok", False):
+            raise RuntimeError(f"self_now_{step}_failed: {cortex_exec_failure_detail(payload or {}) or 'no usable reply'}"[:300])
+        text = str(payload.get("final_text") or "").strip()
+        if not text or looks_like_error_text(text):
+            raise RuntimeError(f"self_now_{step}_no_answer")
+        if cortex_payload_truncated(payload):
+            raise RuntimeError(f"self_now_{step}_cut_off")
+        logger.info("curiosity_self_now_turn run=%s step=%s prompt_chars=%s chars=%s", run_id, step, len(prompt), len(text))
+        return text
+
+    async def _publish_self_now_answer(self, row: SelfConceptHistoryV1) -> None:
+        """Send the answer to its one writer (sql-writer) and wait until it is in the table."""
+        await self._bus.publish(
+            SELF_CONCEPT_HISTORY_WRITE_CHANNEL,
+            BaseEnvelope(kind=SELF_CONCEPT_HISTORY_WRITE_KIND, source=self._source_ref,
+                         correlation_id=uuid5(NAMESPACE_URL, f"{SELF_INQUIRY_TAG}:{row.entry_id}"), payload=row.model_dump(mode="json")))
+        for _ in range(SELF_NOW_LANDED_POLLS):
+            if await self._self_concept_entry_exists(row.entry_id):
+                return
+            await asyncio.sleep(0.5)
+        raise RuntimeError("self_now_answer_did_not_reach_the_table")
+
+    async def _wonder_is_idle(self, now: Optional[datetime] = None) -> bool:
+        now = now or datetime.now(timezone.utc)
+        level = self._arousal_level(self.arousal_self_inquiry_enabled, now)
+        if level in ("strained", "engaged"):
+            return False
+        # Juniper is talking right now: the same clock Orion's unasked messages wait on. None is "no database" or "no
+        # message found", which that read does not tell apart, so it is unknown, and unknown is not idle.
+        from scripts.endogenous_outreach import _seconds_since_juniper_spoke
+
+        try:
+            spoke_ago = await asyncio.to_thread(_seconds_since_juniper_spoke)
+        except Exception as exc:  # noqa: BLE001 -- unknown is not idle, and a failed read must not end curiosity's tick
+            logger.warning("wonder_idle_unread err=%s", exc)
+            return False
+        if spoke_ago is None:
+            logger.warning("wonder_idle_unread err=no_clock")
+            return False
+        return spoke_ago >= WONDER_JUNIPER_QUIET_SEC
+
+    async def tick_wonder(self, *, now: Optional[datetime] = None) -> Optional[str]:
+        """One wonder decision. Returns a block reason, None if it ran, or 'dispatched'."""
+        from scripts.curiosity_ask_juniper import WONDER_ASK_KIND
+        from scripts.wonder_run import (
+            gather_live_tensions,
+            governor_supports_wonder_binding,
+            one_want_went_the_whole_way,
+        )
+
+        now = now or datetime.now(timezone.utc)
+        pool = self._pool_provider()
+        store = PostgresWonderStore(pool) if pool is not None else None
+
+        async def _mark(state: str) -> str:
+            if store is not None:
+                try:
+                    await store.set_line_state(state, now)
+                except Exception:  # noqa: BLE001
+                    pass
+            return state
+
+        if not self.wonder_enabled:
+            return await _mark("off")
+        if self._run_lock.locked():
+            return "already_running"
+        if pool is None or store is None:
+            return "stores_not_ready"
+
+        # Section 13 deploy safety: check governor capability BEFORE touching wonder_* tables so Hub
+        # landing before the migration or governor upgrade skips cleanly without damaging the curiosity tick.
+        gov_url = str(
+            getattr(self, "governor_health_url", "")
+            or os.environ.get("HARNESS_GOVERNOR_HEALTH_URL", "http://127.0.0.1:7156")
+        )
+        if not await governor_supports_wonder_binding(gov_url):
+            logger.info("wonder_skipped reason=governor_lacks_wonder_binding url=%s", gov_url)
+            return await _mark("governor_lacks_wonder_binding")  # `dig wonder` says it; a refused start is no sitting row
+
+        def _is_missing_relation(exc: Exception) -> bool:
+            cls = type(exc).__name__
+            msg = str(exc).lower()
+            return cls == "UndefinedTableError" or ("does not exist" in msg and "wonder_" in msg)
+
+        try:
+            # Recover an orphaned mid-sitting row left open by a Hub restart (no active sitting token in this Hub
+            # process), instead of holding the line queued. A durable run resumes its own sitting after a restart or
+            # while it waits for quiet, for as long as its 6 hours last, so only one older than that is orphaned.
+            from scripts.wonder_hands_backend import has_active_sitting_token
+
+            stale_rows = await pool.fetch(
+                "SELECT sitting_id FROM wonder_sitting WHERE started_at IS NOT NULL "
+                "AND finished_at IS NULL AND outcome IS NULL "
+                "AND started_at < now() - make_interval(mins => $1)",
+                WONDER_ORPHAN_DURABLE_MIN if self.kickoff_via_cortex else WONDER_ORPHAN_IN_PROCESS_MIN,
+            )
+            for sr in stale_rows or []:
+                stale_id = str(sr["sitting_id"])
+                if not has_active_sitting_token(stale_id):
+                    await pool.execute(
+                        "UPDATE wonder_sitting SET finished_at = $2, outcome = 'failed', "
+                        "outcome_reason = 'no_run_came_back' "
+                        "WHERE sitting_id = $1 AND finished_at IS NULL AND outcome IS NULL",
+                        stale_id,
+                        now,
+                    )
+                    logger.warning("wonder_stale_sitting_recovered sitting_id=%s reason=no_run_came_back", stale_id)
+
+            # One sitting open/queued at a time.
+            active = await pool.fetchval(
+                "SELECT sitting_id FROM wonder_sitting WHERE finished_at IS NULL AND outcome IS NULL "
+                "AND queued_at > now() - interval '6 hours' LIMIT 1"
+            )
+            if active:
+                return await _mark("queued")
+
+            if not await self._wonder_is_idle(now):
+                return await _mark("not_idle")
+
+            # Section 7: only sittings that actually got the card (started_at IS NOT NULL) count toward the 3.
+            started_today = await store.count_started_today(now)
+            if started_today >= self.wonder_daily_cap:
+                return await _mark("daily_cap")
+
+            last_started = await store.last_started_at()
+            if last_started is not None and (now - last_started).total_seconds() < self.wonder_min_cooldown_sec:
+                return await _mark("cooldown")
+
+            # Section 4 gate: W1 waits until PR #5908 is live and one want has gone the whole way.
+            if not await one_want_went_the_whole_way(pool):
+                return await _mark("off")
+
+            await store.seed_threads()
+            due_close = await store.find_thread_due_for_closing()
+            if due_close is None:
+                has_answered_card = bool(
+                    await pool.fetchval(
+                        "SELECT EXISTS (SELECT 1 FROM orion_ask WHERE source_kind = $1 AND applied_at IS NULL "
+                        "AND status = 'answered' AND coalesce(answer, '') <> '')",
+                        WONDER_ASK_KIND,
+                    )
                 )
+                quiet_due = await store.find_quiet_due_threads(now)
+                if not has_answered_card and not quiet_due:
+                    unread: list[str] = []
+                    tensions = await gather_live_tensions(pool, now=now, unread=unread)
+                    if not tensions:
+                        return await _mark("sources_unread" if unread else "no_tension")
         except Exception as exc:  # noqa: BLE001
-            logger.warning(
-                "curiosity_self_now_sitting_end_failed run=%s outcome=%s err=%s", run_id, end.outcome, exc
+            if _is_missing_relation(exc):
+                logger.warning("wonder_skipped reason=tables_missing err=%s", exc)
+                return "tables_missing"
+            raise
+
+        run_id = f"wonder-{now.strftime('%Y%m%dT%H%M%S')}"
+        correlation_id = run_id
+        await store.save_sitting(
+            {
+                "sitting_id": run_id,
+                "kind": "take_a_stand" if due_close is not None else "open_out",
+                "offered": [],
+                "queued_at": now,
+                "started_at": None,
+                "outcome": None,
+            }
+        )
+        if self.kickoff_via_cortex:
+            dispatched = await self._dispatch_durable_run(
+                run_id=run_id,
+                correlation_id=correlation_id,
+                prompt=WONDER_SITTING_PROMPT,
+                material=None,
+                line=LINE_WONDER,
+                deadline_sec=21600.0,
             )
+            if dispatched:
+                await _mark("queued")
+                return "dispatched"
+            # Never fall through to an unleased in-process sitting (Section 7 GPU isolation).
+            await store.save_sitting(
+                {
+                    "sitting_id": run_id,
+                    "kind": "take_a_stand" if due_close is not None else "open_out",
+                    "offered": [],
+                    "finished_at": datetime.now(timezone.utc),
+                    "outcome": "gave_up_waiting",
+                    "outcome_reason": "durable_dispatch_refused",
+                }
+            )
+            return await _mark("dispatch_failed")
+        request = CuriosityTurnRequestV1(
+            run_id=run_id,
+            correlation_id=correlation_id,
+            prompt=WONDER_SITTING_PROMPT,
+            timeout_sec=1800.0,
+            source_tag=WONDER_TAG,
+        )
+        await self._wonder_turn(request, received=time.monotonic())
+        return None
 
-    async def _read_self_now_refusal_note(self) -> str:
-        redis = getattr(self._bus, "redis", None)
-        if redis is not None:
-            try:
-                raw = await redis.get(_SELF_NOW_LAST_REFUSAL_KEY)
-                if raw is None:
-                    return self._self_now_last_refusal if self._self_now_refusal_redis_dirty else ""
-                if isinstance(raw, bytes):
-                    raw = raw.decode("utf-8", errors="replace")
-                return str(raw).strip()
-            except Exception as exc:  # noqa: BLE001
-                logger.warning("curiosity_self_now_refusal_read_failed err=%s", exc)
-        return self._self_now_last_refusal
+    async def _wonder_turn(self, request: CuriosityTurnRequestV1, *, received: float) -> str:
+        from scripts.wonder_run import execute_wonder_sitting_run, only_attempt
 
-    async def _set_self_now_refusal_note(self, note: str) -> None:
-        cleaned = str(note or "").strip()
-        self._self_now_last_refusal = cleaned
-        redis = getattr(self._bus, "redis", None)
-        if redis is None:
-            self._self_now_refusal_redis_dirty = True
-            return
-        try:
-            if cleaned:
-                await redis.set(_SELF_NOW_LAST_REFUSAL_KEY, cleaned)
-            else:
-                await redis.delete(_SELF_NOW_LAST_REFUSAL_KEY)
-            self._self_now_refusal_redis_dirty = False
-        except Exception as exc:  # noqa: BLE001
-            self._self_now_refusal_redis_dirty = True
-            logger.warning("curiosity_self_now_refusal_write_failed err=%s", exc)
-
-    async def _read_last_self_now_version_at(self) -> Optional[datetime]:
         pool = self._pool_provider()
         if pool is None:
+            raise RuntimeError("no postgres pool")
+        left = max(60.0, request.timeout_sec - (time.monotonic() - received))
+        # Hub as the governor's container sees it (HUB_CURIOSITY_SANDBOX_HUB_URL). Hub is on the host network, so it has no
+        # container name: with one here every hand answers "could not reach Hub" and the sitting holds nothing of Orion's life.
+        hub_url = self.hub_url
+        durable_url = str(getattr(self, "durable_runs_url", "") or os.environ.get("HUB_CURIOSITY_DURABLE_RUNS_URL", ""))
+        status = await only_attempt(request.run_id, execute_wonder_sitting_run(
+            pool=pool,
+            bus=self._bus,
+            source_ref=self._source_ref,
+            cortex_request_channel=self.cortex_request_channel,
+            cortex_result_prefix=self.cortex_result_prefix,
+            durable_runs_url=durable_url,
+            hub_url=hub_url,
+            run_id=request.run_id,
+            timeout_sec=left,
+            gpu_lease=request.gpu_lease,
+            is_idle=self._wonder_is_idle,
+            turn_corr=request.correlation_id,
+        ))
+        self._wonder_last_monotonic = time.monotonic()
+        if status not in ("no_tension", "sources_unread", "gave_up_waiting"):
+            self._wonder_done_today += 1
+        return status
+
+    async def _wonder_run_ended(self, run_id: str, *, status: str, reason: str) -> None:
+        """Close a queued/failed wonder sitting cleanly. If it never got the GPU card (started_at IS NULL),
+        mark it gave_up_waiting so it uses none of the 3 and holds no thread."""
+        from scripts.curiosity_ask_juniper import release_wonder_answers
+
+        pool = self._pool_provider()
+        if pool is None:
+            return
+        now = datetime.now(timezone.utc)
+        try:
+            await release_wonder_answers(pool, sitting_id=run_id)
+            row = await pool.fetchrow(
+                "SELECT started_at, outcome FROM wonder_sitting WHERE sitting_id = $1", run_id
+            )
+            if row is None or row["outcome"] is not None:
+                return
+            never_started = row["started_at"] is None
+            outcome = "gave_up_waiting" if never_started else "failed"
+            if never_started:
+                from scripts.wonder_run import seat_came
+
+                await pool.execute("UPDATE wonder_sitting SET unreadable = unreadable || jsonb_build_object('seat', $2::text) "
+                                   "WHERE sitting_id = $1", run_id, await seat_came(pool, run_id))
+            await pool.execute(
+                # What Orion finished stands, even when the run then failed: a position or page of theirs is not a failure.
+                # The reason carries what last stopped it, so a hand that failed never reads as "nothing to think about".
+                "UPDATE wonder_sitting s SET finished_at = $2, "
+                "outcome_reason = left(concat_ws(' | ', $4::text, nullif(unreadable->>'last_stop', '')), 300), outcome = CASE "
+                "WHEN EXISTS (SELECT 1 FROM wonder_stand w WHERE w.sitting_id = s.sitting_id) THEN 'stand' "
+                "WHEN EXISTS (SELECT 1 FROM wonder_page p WHERE p.sitting_id = s.sitting_id) THEN 'page' ELSE $3 END "
+                "WHERE sitting_id = $1 AND outcome IS NULL",
+                run_id,
+                now,
+                outcome,
+                reason[:300],
+            )
+            if never_started:
+                await PostgresWonderStore(pool).set_line_state("gave_up_waiting", now)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("wonder_run_end_failed run=%s err=%s", run_id, exc)
+
+    async def _self_now_turn(self, request: CuriosityTurnRequestV1, *, received: float) -> str:
+        """The run's one turn. What is saved is never asked again, so a retry carries on where the last attempt stopped."""
+        pool = self._pool_provider()
+        if pool is None:
+            raise RuntimeError("no postgres pool")
+
+        async def ask(step: str, prompt: str) -> str:
+            left = request.timeout_sec - (time.monotonic() - received)
+            if left < SELF_NOW_MIN_ASK_SEC:
+                raise RuntimeError("self_now_no_time_left")
+            return await self._self_now_ask(
+                step, prompt, run_id=request.run_id, timeout_sec=min(left, SELF_NOW_ASK_TIMEOUT_SEC), gpu_lease=request.gpu_lease)
+
+        sittings = SelfNowSittings(pool=pool, publish=self._publish_self_now_answer, ask=ask)
+        return await (sittings.sit if request.prompt == SITTING_PROMPT else sittings.reread)(request.run_id)
+
+    async def _self_now_reread_hold(self, now: datetime) -> Optional[str]:
+        """What keeps the second reading from being sent now, or None. It is background work: anything live goes first."""
+        if not (self.kickoff_via_cortex and self.durable_admission_enabled):
+            return "durable_runs_off"
+        if LLM_HOST in await self._rest.refresh(lambda: self._bus.redis):
+            return "host_resting"
+        if self._run_lock.locked():
+            return "already_running"
+        level = self._arousal_level(self.arousal_self_inquiry_enabled, now)
+        if level in ("strained", "engaged"):
+            return f"arousal_{level}"
+        if await self.open_self_inquiry_run() is not None:
+            return "another_self_inquiry_run_is_open"
+        if await self._queue_backlog_blocks():
+            return QUEUE_BACKLOG_BLOCK_REASON
+        return ENERGY_HOLD_REASON if await self._energy_stakes_hold(now) is not None else None
+
+    async def _tick_self_now_reread(self, *, now: datetime) -> Optional[str]:
+        """Send the second reading of a waiting draft when it is due. None: nothing is due. The clock is the row's, so a
+        restart loses nothing, and a reading that cannot run is put off with its reason, never dropped."""
+        pool = self._pool_provider()
+        if not self.self_now_enabled or pool is None:
             return None
         try:
             async with pool.acquire() as conn:
-                rows = await conn.fetch(LAST_SELF_NOW_VERSION_SQL)
-            if not rows:
+                draft = await conn.fetchrow(WAITING_DRAFT_SQL)
+            if draft is None or draft["reread_due_at"] is None or draft["reread_due_at"] > now:
                 return None
-            return self_now_row_last_checked_at(rows[0])
-        except Exception as exc:  # noqa: BLE001
-            logger.warning("curiosity_self_now_last_version_read_failed err=%s", exc)
-        return None
-
-    async def _self_now_pool(self, pool: list, *, now: datetime) -> list:
-        """Apply Part 1's pick gate to ``self.now`` (spec 2026-12-17, rev 4; narrowed issue #5527).
-
-        Leaves ``self.now`` out of the draw when the switch is off, when its ``last_asked_at``
-        is under 24h old, or when a prior ``self.now`` version exists and no change-meaningful
-        source in ``MATERIAL_FRESHNESS_QUERIES`` is newer than that row's write or reaffirmation.
-        """
-        if not self.self_now_enabled:
-            return [q for q in pool if not is_self_now_question(q.question_id)]
-        sn = next((q for q in pool if is_self_now_question(q.question_id)), None)
-        if sn is None:
-            return pool
-        # Cheap 24h cooldown check before hitting Postgres.
-        if not self_now_eligible(sn, now=now, last_version_at=None, newest_material_at=None):
-            return [q for q in pool if not is_self_now_question(q.question_id)]
-        pg_pool = self._pool_provider()
-        if pg_pool is None:
-            return pool
-        try:
-            async with pg_pool.acquire() as conn:
-                rows = await conn.fetch(LAST_SELF_NOW_VERSION_SQL)
-                last_v: Optional[datetime] = (
-                    self_now_row_last_checked_at(rows[0]) if rows else None
-                )
-                newest_m = (
-                    await newest_self_now_material_at(conn.fetch)
-                    if last_v is not None else None
-                )
-        except Exception as exc:  # noqa: BLE001
-            logger.warning("curiosity_self_now_eligibility_failed err=%s", exc)
-            return [q for q in pool if not is_self_now_question(q.question_id)]
-        if self_now_eligible(sn, now=now, last_version_at=last_v, newest_material_at=newest_m):
-            return pool
-        logger.info(
-            "curiosity_self_now_skipped_no_new_material last_version=%s newest_material=%s",
-            last_v.isoformat() if last_v else None,
-            newest_m.isoformat() if newest_m else None,
-        )
-        return [q for q in pool if not is_self_now_question(q.question_id)]
-
-    def _degraded_self_now_material(
-        self,
-        *,
-        since: datetime,
-        refusal_note: str,
-        charter_file: Path,
-        charter_shown: str,
-        pg_reason: str,
-    ) -> SelfNowMaterial:
-        unreadable = {
-            k: pg_reason
-            for k in ("previous", "lived", "choices", "took_on", "let_go", "corrections", "origin", "counts")
-        }
-        titles: tuple[str, ...] = ()
-        shown_path = ""
-        sha = ""
-        try:
-            titles, sha = read_charter(charter_file)
-            shown_path = charter_shown
-        except Exception as exc:  # noqa: BLE001
-            logger.warning("self_now_source_unreadable source=charter err=%s", exc)
-            unreadable["charter"] = type(exc).__name__
-        return SelfNowMaterial(
-            since=since.astimezone(timezone.utc).date().isoformat(),
-            last_refusal_note=refusal_note,
-            charter_titles=titles,
-            charter_path=shown_path,
-            charter_sha256=sha,
-            unreadable=unreadable,
-        )
-
-    async def _gather_self_now_material(self, *, now: datetime) -> SelfNowMaterial:
-        last_v = await self._read_last_self_now_version_at()
-        since = last_v if last_v is not None else (now - timedelta(days=7))
-        refusal_note = await self._read_self_now_refusal_note()
-        charter_file = self._charter_file_path()
-        charter_shown = f"{self.sandbox_repo_root.rstrip('/')}/docs/charter/orion-bill-of-rights.md"
-        pg_pool = self._pool_provider()
-        if pg_pool is None:
-            return self._degraded_self_now_material(
-                since=since,
-                refusal_note=refusal_note,
-                charter_file=charter_file,
-                charter_shown=charter_shown,
-                pg_reason="postgres_unavailable",
-            )
-        try:
-            async with pg_pool.acquire() as conn:
-                return await gather_self_now(
-                    conn.fetch,
-                    now=now,
-                    since=since,
-                    previous_question=STANDING_QUESTION,
-                    charter_file=charter_file,
-                    charter_shown_path=charter_shown,
-                    last_refusal_note=refusal_note,
-                )
-        except Exception as exc:  # noqa: BLE001
-            logger.warning("curiosity_self_now_gather_pool_failed err=%s", exc)
-            return self._degraded_self_now_material(
-                since=since,
-                refusal_note=refusal_note,
-                charter_file=charter_file,
-                charter_shown=charter_shown,
-                pg_reason=type(exc).__name__,
-            )
+            hold = await self._self_now_reread_hold(now)
+            run_id = uuid4().hex[:12]
+            if hold is None:
+                async with pool.acquire() as conn:
+                    claimed = await conn.execute(CLAIM_REREAD_SQL, draft["run_id"], run_id, now, now + REREAD_LOST_AFTER)
+                if str(claimed).endswith(" 0"):
+                    return None
+                await self._record_self_now_run_id(run_id)
+                if await self._dispatch_durable_run(
+                    run_id=run_id, correlation_id=str(uuid5(NAMESPACE_URL, f"{SELF_INQUIRY_TAG}:{run_id}")),
+                    prompt=REREAD_PROMPT, material=None, line=LINE_SELF_INQUIRY, self_question_id=SELF_NOW_QUESTION_ID,
+                    deadline_sec=SELF_NOW_REREAD_DEADLINE_SEC,
+                ):
+                    logger.info("curiosity_self_now_reread_sent sitting=%s run=%s", draft["run_id"], run_id)
+                    return "dispatched"
+                hold = "run_not_accepted"
+            async with pool.acquire() as conn:
+                await conn.execute(REARM_REREAD_SQL, draft["run_id"], now + REREAD_RETRY, hold)
+            logger.info("curiosity_self_now_reread_put_off sitting=%s reason=%s", draft["run_id"], hold)
+            return hold
+        except Exception as exc:  # noqa: BLE001 -- the row stays due; the other lines still run
+            logger.warning("curiosity_self_now_reread_failed err=%s", exc, exc_info=True)
+            return None
 
     async def _build_voice_readout(
         self, *, now: datetime, previous: Optional[PreviousLivedAnswer]
@@ -4664,7 +5679,7 @@ class CuriosityInvestigation:
             choices=choices,
             arm=ARM_SELF_INQUIRY,
         )
-        return replace(readout, has_note=previous is not None)
+        return replace(readout, has_note=None if previous is not None and previous.unreadable else previous is not None)
 
     async def _cleared_habits_with_ask_overlay(self) -> tuple:
         """Committed quality plus a matching answered eval_label_review ask (live clear).
@@ -4757,9 +5772,9 @@ class CuriosityInvestigation:
         return cleared_habit_names(merged)
 
     async def _self_inquire(
-        self, *, now: datetime, run_id: str, correlation_id: str, done_today: int
+        self, *, now: datetime, run_id: str, correlation_id: str, done_today: int, forced: bool = False
     ) -> Optional[str]:
-        """The self-inquiry turn. Held under `_run_lock` by the caller."""
+        """The self-inquiry turn. Held under `_run_lock` by the caller. ``forced``: a person asked for it."""
         last_run_id = await self._read_last_run_id(LINE_SELF_INQUIRY)
         view = await self._read_worldview(
             last_run_id,
@@ -4782,6 +5797,7 @@ class CuriosityInvestigation:
             )
         )
         pool = await self._drop_stepped_aside(pool, now=now)
+        pool = await self._drop_stepped_back(pool, now=now)
         # Pre-pick branch: one naming sitting instead of a pool question, when durable-runs has a
         # disposition due and Juniper's pinned floor is not overdue (spec section 1).
         packet = await self._choose_naming_packet(pool, now=now)
@@ -4792,6 +5808,11 @@ class CuriosityInvestigation:
             )
         recent = await self._read_recent_self_families()
         pool = await self._self_now_pool(pool, now=now)
+        from orion.act_consequence import action_outcome_seed, readers_live
+        if readers_live():
+            seed = action_outcome_seed(await self._top_surprise_action_outcome(now))
+            if seed is not None:
+                pool = [*pool, seed]
         picked = pick_question(
             pool=pool,
             recent_families=recent,
@@ -4800,37 +5821,9 @@ class CuriosityInvestigation:
             now=now,
             door_enabled=self.self_question_door_enabled,
         )
-        self_now_material: Optional[SelfNowMaterial] = None
         if is_self_now_question(picked.question_id):
-            try:
-                self_now_material = await self._gather_self_now_material(now=now)
-            except Exception as exc:  # noqa: BLE001 -- a crash here must not block the family
-                until = await self._step_self_question_aside(
-                    picked, now=now, seconds=SELF_QUESTION_START_BACKOFF_SEC,
-                    reason=f"self_now_gather_failed: {type(exc).__name__}",
-                )
-                logger.warning(
-                    "curiosity_self_now_skipped run=%s reason=gather_failed err=%s backoff_until=%s",
-                    run_id, f"{type(exc).__name__}: {exc}", until.isoformat(),
-                    exc_info=exc,
-                )
-                return "self_now_gather_failed"
-            # Never dispatch a blind self.now sitting: if the previous-answer source, or any 4 of the
-            # 10 in self_now.SOURCES, could not be read, skip before burning cooldown/daily slot.
-            if (
-                "previous" in self_now_material.unreadable
-                or len(self_now_material.unreadable) >= 4
-            ):
-                sources = ",".join(sorted(self_now_material.unreadable))
-                until = await self._step_self_question_aside(
-                    picked, now=now, seconds=SELF_QUESTION_BLIND_BACKOFF_SEC,
-                    reason=f"self_now_material_unreadable: {sources}",
-                )
-                logger.warning(
-                    "curiosity_self_now_skipped run=%s reason=material_unreadable sources=%s backoff_until=%s",
-                    run_id, sources, until.isoformat(),
-                )
-                return "self_now_material_unreadable"
+            return await self._self_now_sit(
+                picked, now=now, run_id=run_id, correlation_id=correlation_id, done_today=done_today)
         showing_readout: Optional[ShowingReadout] = None
         if is_showing_question(picked.question_id):
             surface = showing_surface(picked.question_id)
@@ -4870,7 +5863,13 @@ class CuriosityInvestigation:
         )
         # After the decision row, which carries the shown_id (integration patch 3). Started now, awaited
         # just before the prompt, so it overlaps the reads below instead of adding its wait.
-        now_task = asyncio.create_task(self._read_now(run_id))
+        shown = await self._read_shown(run_id, question_id=picked.question_id)
+        self_test_facts = self._self_test_facts(
+            run_id, shown, kind=LINE_SELF_INQUIRY, question_id=picked.question_id, family=picked.family, forced=forced,
+            from_juniper="juniper" in (picked.minted_by, picked.words_by), carried_over=False,
+        )
+        self_test = await self._draw_self_test(run_id, self_test_facts)
+        now_task = asyncio.create_task(self._read_feed(run_id, shown, self_test))
 
         logger.info(
             "curiosity_self_inquiry_starting run=%s definitions=%s self_priors=%s/%s "
@@ -4887,14 +5886,17 @@ class CuriosityInvestigation:
         peer_briefs = ()
         if self.contractor_peer_enabled:
             peer_briefs = await self._read_peer_briefs_for_nudge()
-        if is_self_now_question(picked.question_id):
-            await self._record_self_now_run_id(run_id)
-            if self_now_material is not None:
-                await self._record_self_now_sitting_start(run_id, self_now_material, started_at=now)
-        elif picked.family == "lived" and not voice:
+        if picked.family == "lived" and not voice:
             # Other lived questions read here, overlapping now_task.
             previous_lived = await self._read_previous_lived(picked.question_id, run_id=run_id)
+            if previous_lived is not None:
+                checks = await read_answer_checks(self._pool_provider(), picked.question_id)
+                previous_lived = replace(previous_lived, checks=checks)
+                shown = await self._read_more(shown, previous_run_id=previous_lived.run_id)
+        elif shown is not None:
+            shown = shown.without_answer()
         now_read = await now_task
+        shown = self._shown_after_now(shown, now_read)
         await mark_returned(self._pool_provider(), run_id, view)
         prompt = build_self_inquiry_prompt(
             view=view,
@@ -4919,32 +5921,19 @@ class CuriosityInvestigation:
             voice_readout=voice_readout,
             showing_readout=showing_readout,
             current_gists=await self._read_current_gists_for_prompt(run_id),
-            self_now_material=self_now_material,
+            shown=shown,
+            self_test_answer=await self._read_self_test_answer(run_id, self_test_facts),
         )
-        # The run id the previous-definition section actually rendered. For self.now,
-        # item 1 shows the previous self.now row when not on the split; pre-split rows
-        # answered anatomy.made_of and never become prior_entry_id (no_prior split).
-        shown_day_correction_ids: Optional[list[str]] = None
-        if self_now_material is not None:
-            if (
-                not self_now_material.previous_question
-                and self_now_material.previous_entry_id.startswith("self-definition:")
-            ):
-                rendered_prior: Optional[str] = self_now_material.previous_entry_id.removeprefix("self-definition:")
-            else:
-                rendered_prior = None
-            shown_day_correction_ids = list(self_now_material.shown_day_correction_ids) or None
-        else:
-            rendered_prior = rendered_definition_run_id(
-                latest,
-                shows_definition=shows_previous_definition(
-                    graph_enabled=bool(self.graph_enabled), family=picked.family,
-                ),
-            )
+        self._record_shown(run_id, LINE_SELF_INQUIRY, self._really_changed(shown, view=view, now=now_read, previous=previous_lived))
+        # The run id the previous-definition section actually rendered.
+        rendered_prior = rendered_definition_run_id(
+            latest,
+            shows_definition=shows_previous_definition(graph_enabled=bool(self.graph_enabled), question_id=picked.question_id),
+        )
         # Claim is unset at kickoff (Orion has not chosen). Continuation note
         # rides on Mind; the SelfDefinition / HelpRequest teach stays on the
         # harness prompt. Same subject builder as world-curiosity.
-        self._mind_appraisal_by_run_id[run_id] = _investigation_subject_from_view(view)
+        self._mind_appraisal_by_run_id[run_id] = _investigation_subject_from_view(shown_view(view, shown))
         # The picked question is this run's standing question: what recall
         # searches for. Durable on the brief / turn request, not the dict above.
         retrieval_query = cap_retrieval_query(picked.text)
@@ -4960,14 +5949,11 @@ class CuriosityInvestigation:
             retrieval_query=retrieval_query, previous_stamp=previous_stamp,
             rendered_prior_run_id=rendered_prior,
             self_question_id=picked.question_id,
-            shown_day_correction_ids=shown_day_correction_ids,
         )
         if stop is not None:
             return stop or None
         if not text:
             logger.info("curiosity_self_inquiry_no_text run=%s debug=%s", run_id, debug)
-            if is_self_now_question(picked.question_id):
-                await self._record_self_now_sitting_end(run_id, refused("empty_generation"))
             return "empty_generation"
 
         outcome, footprint, hops, evidence = await self._read_turn_result(run_id)
@@ -5002,7 +5988,6 @@ class CuriosityInvestigation:
             lived_answer=lived_answer,
             rendered_prior_run_id=rendered_prior,
             self_question_id=picked.question_id,
-            shown_day_correction_ids=shown_day_correction_ids,
         )
         await self._upsert_orion_minted_questions(run_id)
         write_label = "lived_answer" if picked.family == "lived" else "definition"
@@ -5042,7 +6027,6 @@ class CuriosityInvestigation:
         previous_stamp: Optional[str],
         rendered_prior_run_id: Optional[str] = None,
         self_question_id: Optional[str] = None,
-        shown_day_correction_ids: Optional[Sequence[str]] = None,
     ) -> tuple[Optional[str], str, dict]:
         """Run one self-inquiry turn: durable dispatch first, in-process as the fallback.
 
@@ -5060,7 +6044,6 @@ class CuriosityInvestigation:
                     retrieval_query=retrieval_query,
                     rendered_prior_run_id=rendered_prior_run_id,
                     self_question_id=self_question_id,
-                    shown_day_correction_ids=shown_day_correction_ids,
                 )
             except asyncio.CancelledError:
                 if not self.durable_admission_enabled:
@@ -5079,7 +6062,7 @@ class CuriosityInvestigation:
                 LINE_SELF_INQUIRY,
             )
         try:
-            if self.kickoff_via_cortex:
+            if self.kickoff_via_cortex or is_sitting_prompt(prompt):
                 turn = await self._turn_result_for(
                     CuriosityTurnRequestV1(
                         run_id=run_id,
@@ -5092,7 +6075,7 @@ class CuriosityInvestigation:
                     ),
                     hold_lock=False,
                 )
-                text, debug = turn.text, dict(turn.debug)
+                text, debug = turn.text, {**dict(turn.debug), **({"error": turn.error} if turn.error else {})}
             else:
                 measured = self._measured_turn(SELF_INQUIRY_TAG)
                 turn_started_at = datetime.now(timezone.utc)
@@ -5110,6 +6093,7 @@ class CuriosityInvestigation:
                 self._schedule_finding_register(run_id, SELF_INQUIRY_TAG, text, turn_started_at)
                 self._schedule_finding_bet(run_id, SELF_INQUIRY_TAG)
                 self._schedule_now_cites(run_id, SELF_INQUIRY_TAG, text)
+                self._note_self_test_turn(run_id, SELF_INQUIRY_TAG, text, correlation_id)
         except asyncio.CancelledError:
             await self._refund_investigation(previous_stamp, LINE_SELF_INQUIRY)
             raise
@@ -5379,18 +6363,10 @@ class CuriosityInvestigation:
     async def _read_run_self_definition(self, run_id: str) -> Optional[SelfDefinition]:
         reader = self._reader
         if reader is None:
-            self._self_definition_missing[run_id] = "could_not_be_checked: graph"
             return None
         try:
-            found = await asyncio.to_thread(read_self_definition, reader, run_id, strict=True)
-            self._self_definition_missing.pop(run_id, None)
-            return found
-        except BlankSelfDefinition:
-            self._self_definition_missing[run_id] = "empty_text"
-            logger.info("curiosity_self_definition_blank run=%s", run_id)
-            return None
+            return await asyncio.to_thread(read_self_definition, reader, run_id)
         except Exception as exc:  # noqa: BLE001
-            self._self_definition_missing[run_id] = "could_not_be_checked: graph"
             logger.warning("curiosity_self_definition_read_failed run=%s err=%s", run_id, exc)
             return None
 
@@ -5420,346 +6396,6 @@ class CuriosityInvestigation:
             )
             return 1
 
-    async def _pre_split_self_definition_version(self) -> Optional[int]:
-        pool = self._pool_provider()
-        if pool is None:
-            return None
-        try:
-            async with pool.acquire() as conn:
-                value = await conn.fetchval(PRE_SPLIT_SELF_DEFINITION_VERSION_SQL)
-            return int(value) if value is not None else None
-        except Exception as exc:  # noqa: BLE001
-            logger.info("curiosity_pre_split_version_lookup_failed err=%s", exc)
-            return None
-
-    async def _verify_self_now_cites(
-        self,
-        evidence: Sequence[str],
-        *,
-        shown_day_correction_ids: Sequence[str],
-        run_id: str,
-        requires_independent_cite: bool,
-    ) -> CiteCheckResult:
-        if not evidence and not requires_independent_cite:
-            return CiteCheckResult()
-        pool = self._pool_provider()
-        if pool is None:
-            if requires_independent_cite or evidence:
-                return CiteCheckResult(
-                    failed_lookups=(("*", "postgres_unavailable"),),
-                )
-            return CiteCheckResult()
-        try:
-            async with pool.acquire() as conn:
-                return await verify_self_now_cites(
-                    evidence,
-                    conn.fetch,
-                    shown_day_correction_ids=shown_day_correction_ids,
-                    run_id=run_id,
-                )
-        except Exception as exc:  # noqa: BLE001
-            logger.warning("self_now_cite_pool_failed run=%s err=%s", run_id, exc)
-            return CiteCheckResult(
-                failed_lookups=(("*", f"{type(exc).__name__}: {exc}"),),
-            )
-
-    async def _lookup_self_now_prior(
-        self, rendered_prior_run_id: Optional[str]
-    ) -> tuple[Optional[str], bool, Optional[str], bool]:
-        """Resolve the prior ``self.now`` row without swallowing Postgres errors.
-
-        Returns ``(prior_entry_id, prior_exists, prior_content, lookup_failed)``.
-        A DB error sets ``lookup_failed=True`` so the caller marks ``could_not_be_checked``
-        instead of falling into the split (``no_prior``) branch. When ``rendered_prior_run_id``
-        is empty (e.g. kickoff's ``previous`` read failed), this checks ``LAST_SELF_NOW_VERSION_SQL``
-        so a real split only fires when Postgres confirms no prior ``self.now`` row exists.
-        """
-        rendered = str(rendered_prior_run_id or "").strip()
-        prior_entry_id = f"self-definition:{rendered}" if rendered else None
-        pool = self._pool_provider()
-        if pool is None:
-            return prior_entry_id, False, None, True
-        try:
-            async with pool.acquire() as conn:
-                if prior_entry_id:
-                    exists = bool(await conn.fetchval(SELF_CONCEPT_ENTRY_EXISTS_SQL, prior_entry_id))
-                    if exists:
-                        raw = await conn.fetchval(SELF_CONCEPT_CONTENT_SQL, prior_entry_id)
-                        return prior_entry_id, True, (str(raw) if raw is not None else None), False
-                # Either no rendered prior was sent or the rendered run was never mirrored.
-                # Only treat as the first-ever self.now split when Postgres confirms no self.now row exists.
-                rows = await conn.fetch(LAST_SELF_NOW_VERSION_SQL)
-                if rows:
-                    existing_id = str(rows[0].get("entry_id") or "").strip() or prior_entry_id
-                    return existing_id, True, None, False
-                return prior_entry_id, False, None, False
-        except Exception as exc:  # noqa: BLE001
-            logger.warning(
-                "curiosity_self_now_prior_lookup_failed rendered=%s err=%s", rendered, exc
-            )
-            return prior_entry_id, False, None, True
-
-    async def _mirror_self_now_definition(
-        self,
-        definition: SelfDefinition,
-        *,
-        run_id: str,
-        correlation_id: str,
-        rendered_prior_run_id: Optional[str] = None,
-        shown_day_correction_ids: Optional[Sequence[str]] = None,
-    ) -> bool:
-        """Mirror a ``self.now`` answer and fill in how its sitting ended (issue #5678)."""
-        try:
-            end = await self._store_self_now_definition(
-                definition,
-                run_id=run_id,
-                correlation_id=correlation_id,
-                rendered_prior_run_id=rendered_prior_run_id,
-                shown_day_correction_ids=shown_day_correction_ids,
-            )
-        except Exception as exc:
-            # Without this the row would read as "never finished", and Orion did answer.
-            await self._record_self_now_sitting_end(run_id, refused(f"crashed: {type(exc).__name__}"))
-            raise
-        await self._record_self_now_sitting_end(run_id, end)
-        return end.outcome in (STORED, REAFFIRMED)
-
-    async def _store_self_now_definition(
-        self,
-        definition: SelfDefinition,
-        *,
-        run_id: str,
-        correlation_id: str,
-        rendered_prior_run_id: Optional[str] = None,
-        shown_day_correction_ids: Optional[Sequence[str]] = None,
-    ) -> SittingEnd:
-        """Mirror a ``self.now`` ``:SelfDefinition`` to ``self:definition`` (spec parts 1 & 3)."""
-        if definition.text.strip():
-            definition = await self._with_stored_fit(run_id, SELF_FIT_DEFINITION_FIELD, definition)
-        rendered = str(rendered_prior_run_id or "").strip()
-        prior_entry_id, prior_exists, prior_content, prior_lookup_failed = (
-            await self._lookup_self_now_prior(rendered_prior_run_id)
-        )
-        if prior_lookup_failed:
-            logger.warning(
-                "curiosity_self_definition_not_mirrored run=%s question_id=%s "
-                "reason=could_not_be_checked failed=prior_lookup -- draft kept in graph, never marked no_evidence",
-                run_id, SELF_NOW_QUESTION_ID,
-            )
-            await self._set_self_now_refusal_note(
-                "Your last sitting's draft stayed unstored because Hub could not read your earlier "
-                "version from Postgres (could not be checked). The earlier version stayed current."
-            )
-            return refused("could_not_be_checked: prior version")
-        if prior_exists and prior_content is None:
-            logger.info(
-                "curiosity_self_definition_prior_unreadable rendered=%s entry=%s",
-                rendered, prior_entry_id,
-            )
-        elif rendered and not prior_exists:
-            logger.info(
-                "curiosity_self_definition_prior_unmirrored rendered=%s entry=%s",
-                rendered, prior_entry_id,
-            )
-        split_upto_version = (
-            await self._pre_split_self_definition_version()
-            if (not prior_entry_id or not prior_exists)
-            else None
-        )
-        decision = decide_self_now_publish(
-            definition,
-            rendered_prior_entry_id=prior_entry_id,
-            prior_exists=prior_exists,
-            prior_content=prior_content,
-            split_upto_version=split_upto_version,
-        )
-        if not decision.publish:
-            logger.warning(
-                "curiosity_self_definition_not_mirrored run=%s question_id=%s reason=%s",
-                run_id, SELF_NOW_QUESTION_ID, decision.refusal_reason,
-            )
-            if decision.next_sitting_note:
-                await self._set_self_now_refusal_note(decision.next_sitting_note)
-            return refused(decision.refusal_reason or "refused")
-        if decision.disagreement:
-            logger.warning(
-                "curiosity_self_now_still_stands_disagreement run=%s -- "
-                "still_stands=true with changed text; evaluating under moved rules",
-                run_id,
-            )
-
-        if decision.reaffirm_in_place:
-            status, stamped = await self._reaffirm_self_now_definition(
-                prior_entry_id=decision.prior_entry_id or "",
-                run_id=run_id,
-                at=datetime.now(timezone.utc),
-            )
-            if status == "superseded":
-                # A newer self.now version already superseded this sitting's rendered prior; leave
-                # the newer row and any refusal note untouched.
-                return refused("superseded")
-            if status != "reaffirmed" or stamped is None:
-                await self._set_self_now_refusal_note(
-                    "Your last sitting reaffirmed your earlier version, but Hub could not stamp "
-                    "the reaffirmation in Postgres (could not be checked). The earlier version "
-                    "stayed current."
-                )
-                return refused("could_not_be_checked: reaffirm stamp")
-            await self._set_self_now_refusal_note("")
-            logger.info(
-                "curiosity_self_definition_reaffirmed run=%s concept=%s prior=%s version=%s "
-                "reaffirmed_count=%s orion_change_note_chars=%s corr=%s",
-                run_id,
-                SELF_CONCEPT_ID,
-                decision.prior_entry_id or "-",
-                stamped.get("version"),
-                stamped.get("reaffirmed_count"),
-                len(definition.change_note.strip()),
-                correlation_id,
-            )
-            return SittingEnd(REAFFIRMED, entry_id=decision.prior_entry_id)
-
-        cite_res = await self._verify_self_now_cites(
-            definition.evidence,
-            shown_day_correction_ids=shown_day_correction_ids or (),
-            run_id=run_id,
-            requires_independent_cite=decision.requires_independent_cite,
-        )
-        if cite_res.check_failed:
-            logger.warning(
-                "curiosity_self_definition_not_mirrored run=%s question_id=%s "
-                "reason=could_not_be_checked failed=%s -- draft kept in graph, never marked no_evidence",
-                run_id, SELF_NOW_QUESTION_ID, len(cite_res.failed_lookups),
-            )
-            await self._set_self_now_refusal_note(
-                "Your last sitting's draft stayed unstored because Hub could not check its cites "
-                "against Postgres (could not be checked). The earlier version stayed current."
-            )
-            return refused("could_not_be_checked: cites")
-        if decision.requires_independent_cite and not cite_res.has_independent_cite:
-            logger.warning(
-                "curiosity_self_definition_not_mirrored run=%s question_id=%s "
-                "reason=no_independent_cite opened=%s dropped=%s -- draft kept in graph",
-                run_id, SELF_NOW_QUESTION_ID, len(cite_res.opened_cites), len(cite_res.dropped_cites),
-            )
-            if decision.disagreement:
-                note = (
-                    "In your last sitting you set still_stands=true and wrote new text that "
-                    "differed, so Hub checked it under the rules for a moved version; it had no "
-                    "counted kind:id cite that opened as an independent record (not your own "
-                    "prose), so it stayed a draft and the earlier version stayed current."
-                )
-            else:
-                note = (
-                    "Your last sitting's moved draft was not stored because it had no counted "
-                    "kind:id cite that opened as an independent record (not your own prose). "
-                    "It stayed a draft in your graph and the earlier version stayed current."
-                )
-            await self._set_self_now_refusal_note(note)
-            return refused("no_independent_cite")
-
-        version = await self._next_self_concept_version(SELF_CONCEPT_ID)
-        row = build_self_definition_history_write(
-            definition,
-            version=version,
-            prior_entry_id=decision.prior_entry_id,
-            retest_outcome=decision.retest_outcome,
-            concept_id=SELF_CONCEPT_ID,
-            content_override=decision.content,
-            evidence_override=cite_res.kept_evidence,
-            change_note=decision.change_note,
-            change_note_by=decision.change_note_by,
-            allow_empty_evidence=(not decision.requires_independent_cite),
-        )
-        if row is None:
-            logger.warning(
-                "curiosity_self_definition_not_mirrored run=%s question_id=%s reason=empty_content",
-                run_id, SELF_NOW_QUESTION_ID,
-            )
-            return refused("empty_content")
-        try:
-            await self._bus.publish(
-                SELF_CONCEPT_HISTORY_WRITE_CHANNEL,
-                BaseEnvelope(
-                    kind=SELF_CONCEPT_HISTORY_WRITE_KIND,
-                    source=self._source_ref,
-                    correlation_id=uuid5(NAMESPACE_URL, f"{SELF_INQUIRY_TAG}:{run_id}"),
-                    payload=row.model_dump(mode="json"),
-                ),
-            )
-        except Exception:  # noqa: BLE001
-            logger.warning(
-                "curiosity_self_definition_publish_failed run=%s", run_id, exc_info=True
-            )
-            return refused("publish_failed")
-        await self._set_self_now_refusal_note(
-            decision.next_sitting_note if decision.disagreement else ""
-        )
-        logger.info(
-            "curiosity_self_definition_mirrored run=%s concept=%s version=%s chars=%s evidence=%s "
-            "independent_cites=%s revises=%s prior=%s outcome=%s change_note_chars=%s corr=%s",
-            run_id,
-            row.concept_id,
-            row.version,
-            len(row.content),
-            len(row.evidence_refs),
-            len(cite_res.independent_cites),
-            definition.revises or "-",
-            row.prior_entry_id or "-",
-            row.retest_outcome or "-",
-            len(row.change_note or ""),
-            correlation_id,
-        )
-        return SittingEnd(
-            STORED, reason=STILL_STANDS_WITH_NEW_TEXT if decision.disagreement else None, entry_id=row.entry_id
-        )
-
-    async def _reaffirm_self_now_definition(
-        self,
-        *,
-        prior_entry_id: str,
-        run_id: str,
-        at: datetime,
-    ) -> tuple[str, Optional[Mapping[str, Any]]]:
-        """Stamp ``reaffirmed_at`` / ``reaffirmed_count`` / ``reaffirmed_run_id`` on the standing
-        ``self:definition`` row instead of minting a photocopy version (issue #5527).
-
-        Returns ``(status, row)`` where status is ``"reaffirmed"``, ``"superseded"`` (a newer
-        ``self.now`` version superseded ``prior_entry_id``), or ``"failed"`` (DB error or missing).
-        """
-        pool = self._pool_provider()
-        if pool is None or not prior_entry_id:
-            logger.warning(
-                "curiosity_self_definition_reaffirm_failed run=%s prior=%s reason=no_pool_or_prior",
-                run_id, prior_entry_id or "-",
-            )
-            return "failed", None
-        try:
-            async with pool.acquire() as conn:
-                rows = await conn.fetch(REAFFIRM_SELF_DEFINITION_SQL, at, run_id, prior_entry_id)
-                if rows:
-                    return "reaffirmed", rows[0]
-                latest = await conn.fetch(LAST_SELF_NOW_VERSION_SQL)
-        except Exception as exc:  # noqa: BLE001
-            logger.warning(
-                "curiosity_self_definition_reaffirm_failed run=%s prior=%s err=%s",
-                run_id, prior_entry_id, exc,
-            )
-            return "failed", None
-        newest_id = str(latest[0].get("entry_id") or "").strip() if latest else ""
-        if newest_id and newest_id != prior_entry_id:
-            logger.warning(
-                "curiosity_self_definition_reaffirm_skipped run=%s prior=%s newest=%s "
-                "reason=superseded_by_newer_version",
-                run_id, prior_entry_id, newest_id,
-            )
-            return "superseded", None
-        logger.warning(
-            "curiosity_self_definition_reaffirm_failed run=%s prior=%s reason=prior_row_missing",
-            run_id, prior_entry_id,
-        )
-        return "failed", None
-
     async def _mirror_self_definition(
         self,
         definition: Optional[SelfDefinition],
@@ -5768,23 +6404,13 @@ class CuriosityInvestigation:
         correlation_id: str,
         rendered_prior_run_id: Optional[str] = None,
         self_question_id: Optional[str] = None,
-        shown_day_correction_ids: Optional[Sequence[str]] = None,
     ) -> bool:
-        """Append or reaffirm the run's `:SelfDefinition` in self_concept_history, or say
-        exactly why not. True only when a row was published or reaffirmed in place.
-
-        ``self.now`` writes ``self:definition`` with ``change_note`` and structured
-        cite checks; ``anatomy.made_of`` (or a definition with no ``question_id``)
-        writes ``self:body`` (spec 2026-12-17, part 1).
-        """
-        missing_reason = self._self_definition_missing.pop(run_id, "no_answer_written")
+        """Append the run's `:SelfDefinition` to self_concept_history as ``self:body``, or say exactly why not. True only
+        when a row was published."""
         if self._bus is None:
             return False
         if definition is None:
             logger.info("curiosity_self_definition_not_mirrored run=%s reason=absent", run_id)
-            if str(self_question_id or "").strip() in ("", SELF_NOW_QUESTION_ID):
-                # Only a self.now sitting has a row, so any other run matches nothing.
-                await self._record_self_now_sitting_end(run_id, refused(missing_reason))
             return False
         effective_qid = (
             str(self_question_id or "").strip()
@@ -5795,13 +6421,9 @@ class CuriosityInvestigation:
         if not effective_qid:
             effective_qid = ANATOMY_QUESTION_ID
         if effective_qid == SELF_NOW_QUESTION_ID:
-            return await self._mirror_self_now_definition(
-                definition,
-                run_id=run_id,
-                correlation_id=correlation_id,
-                rendered_prior_run_id=rendered_prior_run_id,
-                shown_day_correction_ids=shown_day_correction_ids,
-            )
+            # A "Who am I now?" sitting stores its own answer. A graph node under that question is not one.
+            logger.warning("curiosity_self_definition_not_mirrored run=%s reason=self_now_is_stored_by_its_sitting", run_id)
+            return False
         definition = await self._with_stored_fit(run_id, SELF_FIT_DEFINITION_FIELD, definition)
         version = await self._next_self_concept_version(SELF_BODY_CONCEPT_ID)
         prior_entry_id = None
@@ -5965,6 +6587,9 @@ class CuriosityInvestigation:
         if showing_surf is not None:
             await self._record_showing_refusal(showing_surf, "")
             return True
+        # The answer is stored; its checks (or none) now replace the older answer's. Never raises.
+        await store_answer_checks(self._pool_provider(), self._reader, run_id=run_id,
+                                  question_id=answer.question_id, written_at_ms=answer.written_at)
         try:
             await self._mirror_lived_gist(
                 answer, answer_entry_id=row.entry_id, run_id=run_id,
@@ -6316,10 +6941,11 @@ class CuriosityInvestigation:
 
     async def _current_gists_for_prompt(self) -> list[CurrentLivedGist]:
         states = await self._read_lived_gist_states()
+        back = await self._stepped_back()  # chat does not carry these, and this list says that it does
         out: list[CurrentLivedGist] = []
         for qid, st in (states or {}).items():
             row = st.get("gist_row")
-            if st.get("state") == GIST_STATE_CURRENT and row:
+            if st.get("state") == GIST_STATE_CURRENT and row and qid not in back:
                 out.append(CurrentLivedGist(
                     question_id=qid, gist_entry_id=str(row.get("entry_id") or ""),
                     gist=str(row.get("content") or "").strip(),
@@ -6414,6 +7040,7 @@ class CuriosityInvestigation:
         states = await self._read_lived_gist_states()
         if not states:
             return 0
+        skip = skip | set(await self._stepped_back())
         due = [
             (qid, st) for qid, st in states.items()
             if qid not in skip and st.get("answer") and st.get("state") not in (GIST_STATE_CURRENT, GIST_STATE_RETIRED)
@@ -6877,6 +7504,9 @@ class CuriosityInvestigation:
             if await self._self_concept_entry_exists(
                 f"self-lived:{answer.run_id}:{answer.question_id}"
             ):
+                # Its checks may still be unstored (a stop between the two writes). Repeating this changes nothing.
+                await store_answer_checks(self._pool_provider(), self._reader, run_id=run_id,
+                                          question_id=answer.question_id, written_at_ms=answer.written_at)
                 continue
             if await self._mirror_lived_answer(
                 answer, run_id=run_id, correlation_id=correlation_id, per_question=True
@@ -6899,7 +7529,6 @@ class CuriosityInvestigation:
         lived_answer: Optional[LivedAnswer] = None,
         rendered_prior_run_id: Optional[str] = None,
         self_question_id: Optional[str] = None,
-        shown_day_correction_ids: Optional[Sequence[str]] = None,
     ) -> bool:
         if family == "lived":
             return await self._mirror_lived_answer(
@@ -6911,7 +7540,6 @@ class CuriosityInvestigation:
             correlation_id=correlation_id,
             rendered_prior_run_id=rendered_prior_run_id,
             self_question_id=self_question_id,
-            shown_day_correction_ids=shown_day_correction_ids,
         )
 
     # --- the self-sense eval line -------------------------------------------
@@ -6951,34 +7579,33 @@ class CuriosityInvestigation:
             return "already_running"
 
         since_last, done_today = await self._read_persisted_state(now, LINE_SELF_SENSE_EVAL)
-        reason = scheduling_block_reason(
-            SchedulingGateInputs(
-                enabled=self.self_sense_eval_enabled,
-                seconds_since_last=since_last,
-                min_cooldown_sec=self.effective_self_sense_eval_cooldown_sec,
-                rest_drive_cooldown_sec=self._rest_drive_cooldown(self.effective_self_sense_eval_cooldown_sec, now),
-                done_today=done_today,
-                daily_cap=self.self_sense_eval_daily_cap,
-                local_hour=(
-                    now.astimezone(self._tz).hour
-                    if (self.window_configured and self._tz_loaded)
-                    else None
-                ),
-                window_start_hour=self.window_start_hour,
-                window_end_hour=self.window_end_hour,
-            )
+        gate = SchedulingGateInputs(
+            enabled=self.self_sense_eval_enabled,
+            seconds_since_last=since_last,
+            min_cooldown_sec=self.effective_self_sense_eval_cooldown_sec,
+            rest_drive_cooldown_sec=self._rest_drive_cooldown(self.effective_self_sense_eval_cooldown_sec, now),
+            done_today=done_today,
+            daily_cap=self.self_sense_eval_daily_cap,
+            local_hour=(
+                now.astimezone(self._tz).hour
+                if (self.window_configured and self._tz_loaded)
+                else None
+            ),
+            window_start_hour=self.window_start_hour,
+            window_end_hour=self.window_end_hour,
         )
-        if force and reason in FORCE_OVERRIDABLE_REASONS:
+        reason = scheduling_block_reason(gate, ignore=FORCE_OVERRIDABLE_REASONS if force else frozenset())
+        skipped = scheduling_block_reason(gate) if reason is None else None
+        if skipped is not None:
             logger.warning(
                 "curiosity_self_sense_eval_forced overriding=%s since_last=%.0fs "
                 "done_today=%s cap=%s -- an operator asked for this run; it "
                 "still counts against today",
-                reason,
+                skipped,
                 since_last if since_last is not None else -1.0,
                 done_today,
                 self.self_sense_eval_daily_cap,
             )
-            reason = None
         if reason is not None:
             logger.info("curiosity_self_sense_eval_blocked reason=%s", reason)
             return reason
@@ -6990,7 +7617,7 @@ class CuriosityInvestigation:
             return await self._run_self_sense_eval(now=now, done_today=done_today)
 
     async def _run_self_sense_eval(self, *, now: datetime, done_today: int) -> Optional[str]:
-        """The four fixed questions, in-process. Held under `_run_lock` by the
+        """The fixed questions, in-process. Held under `_run_lock` by the
         caller. A per-question failure never aborts the run -- it still
         produces a `"none"`-source row per `build_row`'s own contract, and the
         rest still run. Only `asyncio.CancelledError` propagates (Hub going
@@ -7125,6 +7752,7 @@ class CuriosityInvestigation:
                 hydrated_definition_version=(debug or {}).get("self_definition_hydrated_version"),
                 self_definition_status=(debug or {}).get("self_definition_status"),
                 self_definition_read_error=(debug or {}).get("self_definition_read_error"),
+                prompt_felt_lane=(debug or {}).get("prompt_felt_lane"),
             )
             if self._bus is None:
                 failed += 1
@@ -7329,7 +7957,6 @@ class CuriosityInvestigation:
         seed's question, the continuation note -- is already on the brief."""
         if self._bus is None:
             return "", {"error": "no_bus"}
-        from orion.cognition.cortex_payload_extract import looks_like_error_text
         from orion.hub.turn_orchestrator import execute_unified_turn, run_unified_turn
 
         started = time.monotonic()
@@ -7510,6 +8137,10 @@ class CuriosityInvestigation:
                 }
             if chat_persist and isinstance(other, dict):
                 error = str(other.get("error") or other.get("reason") or error)[:1000]
+            refused = refused_error(other)
+            if refused is not None:
+                # Orion's no. durable-runs ends the run on this prefix instead of asking again.
+                error = refused[:1000]
             out = {"error": error, "frame_type": frame_type, "elapsed_sec": elapsed}
             if chat_persist and isinstance(other, dict):
                 # durable-runs decides by these two whether this spends an attempt (chat_turn_path.refused_for_no_gpu).
@@ -7567,6 +8198,9 @@ class CuriosityInvestigation:
         for key in ("self_definition_status", "self_definition_read_error"):
             if final.get(key):
                 debug[key] = final.get(key)
+        # Self-sense turns only. An empty list means the prompt was read and named nothing.
+        if final.get("prompt_felt_lane") is not None:
+            debug["prompt_felt_lane"] = final.get("prompt_felt_lane")
         return text, debug
 
     # --- the second turn ---------------------------------------------------
@@ -7631,6 +8265,8 @@ class CuriosityInvestigation:
         A self-inquiry run needs no lookup. Otherwise the run's taken focus decides; when it cannot
         be read the run is treated as unasked (``focus_unreadable``): a system finding is the
         default for a non-self-inquiry line, and the run's records keep the result. Never raises."""
+        if line == LINE_WONDER:
+            return False, "line:wonder"
         ok, why = curiosity_reaches_juniper(line)
         if ok:
             return ok, why
@@ -7648,6 +8284,17 @@ class CuriosityInvestigation:
         return curiosity_reaches_juniper(
             line, focus_origin=focus.origin, focus_chat_correlation_id=focus.chat_correlation_id,
         )
+
+    async def _asked_question(self, run_id: str) -> str:
+        """The question of a run marked as Juniper's, in the words Orion queued. "" when it cannot be read: the
+        message is still composed, and the prompt then does not refer to a question it lacks."""
+        try:
+            pool = self._pool_provider()
+            focus = (await read_focus_for_runs(pool, [run_id])).get(run_id) if pool is not None else None
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("curiosity_outreach_question_read_failed run=%s err=%s", run_id, exc)
+            return ""
+        return str(getattr(focus, "question", "") or "")
 
     async def _maybe_reach_out(
         self,
@@ -7811,6 +8458,8 @@ class CuriosityInvestigation:
             finding_text=finding_text,
             reach_out_why=outcome.reach_out_why,
             hop_notes=notes,
+            from_juniper=asked,
+            asked_question=await self._asked_question(run_id) if asked else "",
         )
         # Recall searches the finding Orion is composing about, not the
         # composition prompt (recall retrieval design phase 3, PR #2423 review).
@@ -7902,7 +8551,6 @@ class CuriosityInvestigation:
         operator_forced: bool = False,
         rendered_prior_run_id: Optional[str] = None,
         self_question_id: Optional[str] = None,
-        shown_day_correction_ids: Optional[Sequence[str]] = None,
     ) -> CuriosityRunBriefV1:
         # An urgent run is shown no study material: the brief's counts stay zero.
         material_brief = (
@@ -7916,11 +8564,6 @@ class CuriosityInvestigation:
             if material is not None
             else CuriosityMaterialBriefV1()
         )
-        shown_dc = (
-            [str(x).strip() for x in shown_day_correction_ids if str(x).strip()]
-            if shown_day_correction_ids
-            else None
-        )
         return CuriosityRunBriefV1(
             prompt=prompt,
             session_id=self.session_id,
@@ -7928,7 +8571,7 @@ class CuriosityInvestigation:
             timeout_sec=float(self.timeout_sec if timeout_sec is None else timeout_sec),
             graph_configured=self._reader is not None,
             material=material_brief,
-            source_tag=SELF_INQUIRY_TAG if line == LINE_SELF_INQUIRY else INVESTIGATION_TAG,
+            source_tag=(WONDER_TAG if line == LINE_WONDER else SELF_INQUIRY_TAG if line == LINE_SELF_INQUIRY else INVESTIGATION_TAG),
             line=line,
             urgent=urgent,
             retrieval_query=cap_retrieval_query(retrieval_query),
@@ -7937,7 +8580,6 @@ class CuriosityInvestigation:
             operator_forced=True if operator_forced else None,
             rendered_prior_run_id=(str(rendered_prior_run_id).strip() or None) if rendered_prior_run_id else None,
             self_question_id=(str(self_question_id).strip() or None) if self_question_id else None,
-            shown_day_correction_ids=shown_dc or None,
         )
 
     async def _dispatch_via_cortex(
@@ -7949,6 +8591,7 @@ class CuriosityInvestigation:
         line: str,
         content_label: str,
         log_prefix: str,
+        carried: Optional[_CarriedRun] = None,
     ) -> bool:
         """Shared envelope-build/RPC/decode/accepted-check for every durable
         dispatch (`_dispatch_durable_run`, `_dispatch_self_sense_eval_durable_run`)
@@ -7982,6 +8625,8 @@ class CuriosityInvestigation:
             reply_to=reply_channel,
             payload=payload,
         )
+        if carried is not None:
+            carried.handed_over = True  # from the next line on, cortex may have it
         try:
             raw = await self._bus.rpc_request(
                 self.cortex_request_channel, envelope, reply_channel=reply_channel, timeout_sec=20.0
@@ -8024,7 +8669,8 @@ class CuriosityInvestigation:
         operator_forced: bool = False,
         rendered_prior_run_id: Optional[str] = None,
         self_question_id: Optional[str] = None,
-        shown_day_correction_ids: Optional[Sequence[str]] = None,
+        carried: Optional[_CarriedRun] = None,
+        deadline_sec: Optional[float] = None,
     ) -> bool:
         """Hand the run to cortex. True only when cortex replied `accepted`."""
         if self._bus is None:
@@ -8039,24 +8685,24 @@ class CuriosityInvestigation:
                 operator_forced=operator_forced,
                 rendered_prior_run_id=rendered_prior_run_id,
                 self_question_id=self_question_id,
-                shown_day_correction_ids=shown_day_correction_ids,
             ),
             admission=(ResourceRequirementV1(
-                preferred_lane=self.llm_route or "agent",
-                resource=f"llm.route.{self.llm_route or 'agent'}",
+                preferred_lane="wonder" if line == LINE_WONDER else (self.llm_route or "agent"),
+                resource=f"llm.route.{'wonder' if line == LINE_WONDER else (self.llm_route or 'agent')}",
                 priority=priority,
                 # Urgent runs end by the overall urgent deadline: durable-runs fails
                 # the run (queued or running) with `workflow_deadline` and its
                 # urgent detail, so Hub sends the failed report and frees the incident.
                 deadline_at=(
                     datetime.now(timezone.utc) + timedelta(seconds=self.urgent_timeout_sec)
-                    if urgent is not None else None
+                    if urgent is not None
+                    else datetime.now(timezone.utc) + timedelta(seconds=deadline_sec) if deadline_sec is not None else None
                 ),
             ) if self.durable_admission_enabled else None),
         )
         return await self._dispatch_via_cortex(
             run_id=run_id, correlation_id=correlation_id, request=request, line=line,
-            content_label="curiosity.investigate", log_prefix="curiosity_durable_dispatched",
+            content_label="curiosity.investigate", log_prefix="curiosity_durable_dispatched", carried=carried,
         )
 
     async def _dispatch_self_sense_eval_durable_run(
@@ -8083,7 +8729,8 @@ class CuriosityInvestigation:
                 # Unused by the self_sense_eval graph (it asks `questions`,
                 # not one `prompt`) but required by the schema -- kept
                 # honest rather than a fabricated investigation-shaped value.
-                prompt="self-sense eval: four fixed questions",
+                # No count: `questions` below is the count. run_story knows this as a placeholder.
+                prompt="self-sense eval",
                 session_id=SELF_SENSE_SESSION_ID,
                 timeout_sec=float(self.timeout_sec),
                 source_tag=_SELF_SENSE_EVAL_TAG,
@@ -8391,6 +9038,16 @@ class CuriosityInvestigation:
             try:
                 if measured:
                     await self._spend_turn_started(request.run_id)
+                if request.prompt == WONDER_SITTING_PROMPT or is_sitting_prompt(request.prompt):
+                    status = (
+                        await self._wonder_turn(request, received=received)
+                        if request.prompt == WONDER_SITTING_PROMPT
+                        else await self._self_now_turn(request, received=received)
+                    )
+                    if measured:
+                        await self._spend_turn_ended(request.run_id, turn_ok=True)
+                    return CuriosityTurnResultV1(
+                        run_id=request.run_id, correlation_id=request.correlation_id, text=status, ok=True)
                 prompt = request.prompt if chat_persist else await self._prompt_for_attempt(request)
                 continuity_messages = None
                 if message is not None and message.continuity is not None and request.chat_user_message is None:
@@ -8412,7 +9069,8 @@ class CuriosityInvestigation:
                     "session_id": request.session_id,
                     # Stable across attempts, leases and restarts; the purpose keeps two
                     # different turns of one run from sharing a session.
-                    "resume_key": f"{request.run_id}:{request.source_tag}",
+                    # A second try of a pursuit's turn can carry the outside mark in its tag. It is the same turn.
+                    "resume_key": f"{request.run_id}:{unmarked_tag(request.source_tag)}",
                 }
                 if request.gpu_lease is not None:
                     # A hold's role (e.g. agent-gpu2) is not a route: FCC names the hold's
@@ -8485,6 +9143,7 @@ class CuriosityInvestigation:
                     self._schedule_finding_register(request.run_id, request.source_tag, text, turn_started_at)
                     self._schedule_finding_bet(request.run_id, request.source_tag)
                     self._schedule_now_cites(request.run_id, request.source_tag, text)
+                    self._note_self_test_turn(request.run_id, request.source_tag, text, request.correlation_id)
                 return CuriosityTurnResultV1(
                     run_id=request.run_id,
                     correlation_id=request.correlation_id,
@@ -8588,8 +9247,19 @@ class CuriosityInvestigation:
             await self._handle_urgent_run_state(state)
             return
         if state.workflow == "curiosity.investigate" and state.status in {"failed", "abandoned", "cancelled"}:
+            if str((state.detail or {}).get("line") or "") == LINE_WONDER or str(state.run_id or "").startswith("wonder-"):
+                if not (state.status == "failed" and state.next_node):
+                    await self._wonder_run_ended(
+                        state.run_id,
+                        status=state.status,
+                        reason=f"run_{state.status}: {(state.detail or {}).get('error') or 'no reason given'}",
+                    )
+                return
             await self._release_offers_after_failed_run(state.run_id)
             await self._settle_focus_after_run_end(state.run_id)
+            if not (state.status == "failed" and state.next_node):  # one with a next node is resumed, and so is its sitting
+                await self._self_now_run_ended(
+                    state.run_id, f"run_{state.status}: {(state.detail or {}).get('error') or 'no reason given'}")
             # A naming run that never finished still leaves its one row (no_answer), so the
             # re-ask clock and the refusal rate stay countable. Keyed on the stored packet.
             failed_packet = await self._naming_packet_for(state.run_id)
@@ -8600,8 +9270,17 @@ class CuriosityInvestigation:
                 )
         if state.workflow != "curiosity.investigate" or state.status != "completed":
             return
+        detail = state.detail or {}
+        if str(detail.get("line") or "") == LINE_WONDER or str(state.run_id or "").startswith("wonder-"):
+            # Wonder sittings own their own persistence, wonder_question cards, and never trigger
+            # finding register/bets/lived gists/consults/outreach (design section 7).
+            return
         # Normally the turn end already stamped it; this only catches a stamp that failed.
         await self._settle_focus_after_run_end(state.run_id, completed=True)
+        # A durable run's card is opened only here, after its last attempt: an earlier attempt opens none, and
+        # ask_cypher reads the newest TurnOutcome. (The other call, at an in-process turn's end, is never a durable run.)
+        await self._confirm_juniper_answers(state.run_id)
+        await self._ask_juniper(state.run_id)
         # The durable turn end stamps without giving anything back (a retry may still write it);
         # the run is over now, so what it did not record goes to a later run.
         await self._stamp_consult_beliefs(state.run_id)
@@ -8613,6 +9292,10 @@ class CuriosityInvestigation:
             # An investigation may revise lived answers it was shown
             # (`_lived_questions_section`); Hub owns the mirror, same as below.
             await self._mirror_investigation_lived_answers(state.run_id, state.correlation_id)
+        if detail.get("self_question_id") == SELF_NOW_QUESTION_ID or await self._is_recorded_self_now_run(state.run_id):
+            # The sitting stored its own answer. This only closes one that never did.
+            await self._self_now_run_ended(state.run_id, "run_completed_without_an_answer")
+            return
         naming_packet = (
             await self._naming_packet_for(state.run_id)
             if str(detail.get("line") or LINE_INVESTIGATE) == LINE_SELF_INQUIRY
@@ -8668,18 +9351,6 @@ class CuriosityInvestigation:
                 detail_qid = str(detail.get("self_question_id") or "").strip() or None
                 if definition is None:
                     definition = await self._read_run_self_definition(state.run_id)
-                elif (
-                    detail_qid == SELF_NOW_QUESTION_ID
-                    and not definition.question_id
-                    and not definition.change_note
-                    and not definition.still_stands
-                ):
-                    # An older durable-runs build may omit self.now fields from detail; prefer
-                    # Hub's own graph read when available (same safeguard as lived.voice above).
-                    from_graph = await self._read_run_self_definition(state.run_id)
-                    if from_graph is not None:
-                        definition = from_graph
-                raw_shown_dc = detail.get("shown_day_correction_ids")
                 await self._mirror_self_inquiry_write(
                     run_id=state.run_id,
                     correlation_id=state.correlation_id,
@@ -8687,9 +9358,6 @@ class CuriosityInvestigation:
                     definition=definition,
                     rendered_prior_run_id=str(detail.get("rendered_prior_run_id") or "").strip() or None,
                     self_question_id=detail_qid,
-                    shown_day_correction_ids=(
-                        list(raw_shown_dc) if isinstance(raw_shown_dc, list) else None
-                    ),
                 )
             await self._upsert_orion_minted_questions(state.run_id)
         if not detail.get("reach_out"):

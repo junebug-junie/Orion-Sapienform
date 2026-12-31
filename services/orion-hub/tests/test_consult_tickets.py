@@ -269,10 +269,10 @@ async def test_cutting_the_title_never_publishes_a_piece_of_private_text(world, 
 
 def test_text_that_turns_private_only_after_redaction_is_refused():
     class Guard:
-        def redact(self, text):
+        def redact_public(self, text):
             return text, []
 
-        def find(self, text):
+        def public_hits(self, text):
             return ["hit"] if ct.words.LEFT_OUT in text else []
 
     with pytest.raises(ct.words.TicketRefused):

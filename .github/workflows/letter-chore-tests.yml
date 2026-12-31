@@ -33,6 +33,8 @@ on:
       - "services/orion-hub/scripts/letter_*_desk.py"
       - "services/orion-hub/tests/test_letter_*.py"
       - "services/orion-sql-db/manual_migration_temporal_self_event_v1.sql"
+      - "scripts/check_chore_turn_live.py"
+      - "tests/test_check_chore_turn_live.py"
       - ".github/workflows/letter-chore-tests.yml"
   push:
     branches: [main]
@@ -63,10 +65,18 @@ on:
       - "services/orion-hub/scripts/letter_*_desk.py"
       - "services/orion-hub/tests/test_letter_*.py"
       - "services/orion-sql-db/manual_migration_temporal_self_event_v1.sql"
+      - "scripts/check_chore_turn_live.py"
+      - "tests/test_check_chore_turn_live.py"
       - ".github/workflows/letter-chore-tests.yml"
 
 permissions:
   contents: read
+
+# A newer push to the same PR makes the older run pointless: cancel it.
+# Pushes to main are never cancelled, so every main commit keeps its result.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   letter-chore:
@@ -82,10 +92,11 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           python -m pip install -r services/orion-cortex-orch/requirements.txt -r requirements-dev.txt httpx
-      - name: The offer, the no, the evidence gate and the verdict; the letter dig; the read receipts
+      - name: The offer, the no, the evidence gate and the verdict; the letter dig; the read receipts; the live canary
         run: >-
           PYTHONPATH=${{ github.workspace }} python -m pytest -q -p no:cacheprovider
           orion/chores orion/dig/tests/test_day_letter.py orion/harness/tests/test_reading_receipts.py
+          tests/test_check_chore_turn_live.py
       - name: Cortex admits the run, and says so when it is switched off
         working-directory: services/orion-cortex-orch
         run: >-

@@ -5,7 +5,6 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from orion.curiosity.self_now_gather import NEWEST_SELF_DEFINITION_SQL
 from orion.curiosity.self_panel import _HISTORY_SQL
 from orion.evals.self_sense import SELF_DEFINITION_VERSION_SQL
 from orion.evals.self_sense_runner import SELF_DEFINITION_VERSION_SQL_POSITIONAL
@@ -16,8 +15,7 @@ PREFER = "ORDER BY (change_note IS NOT NULL) DESC, created_at DESC"
 REPO = Path(__file__).resolve().parents[3]
 
 
-def test_all_six_readers_prefer_self_now_rows_over_pre_split_rows() -> None:
-    assert PREFER in NEWEST_SELF_DEFINITION_SQL
+def test_every_reader_prefers_self_now_rows_over_pre_split_rows() -> None:
     assert PREFER in _HISTORY_SQL
     assert PREFER in SELF_DEFINITION_VERSION_SQL
     assert PREFER in SELF_DEFINITION_VERSION_SQL_POSITIONAL

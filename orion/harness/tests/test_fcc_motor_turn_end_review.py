@@ -11,7 +11,7 @@ from typing import Any
 
 import pytest
 
-from orion.fcc import turn_end_review_hook as h
+from orion.fcc import interject, turn_end_review_hook as h
 from orion.fcc.turn_end_review_hook import KEEP_ANSWER_TOKEN, agent_reason
 
 
@@ -25,8 +25,9 @@ from orion.harness.tests.test_fcc_motor_mcp import _FakeProc, _fake_fcc_env
 
 
 def _assistant(text, parent=None):
+    model = {"model": "<synthetic>"} if text.startswith("API Error") else {}    # the CLI's own line
     return json.dumps({"type": "assistant", "parent_tool_use_id": parent,
-                       "message": {"role": "assistant", "content": [{"type": "text", "text": text}]}})
+                       "message": {"role": "assistant", **model, "content": [{"type": "text", "text": text}]}})
 
 
 def _feedback(reason):
@@ -178,3 +179,65 @@ def test_a_quiet_review_is_cut_at_the_ceiling_not_the_stall_timer(monkeypatch):
     final = _final(asyncio.run(run()))
     assert final["error_code"] == h.REVIEW_CEILING_ERROR_CODE
     assert final["llm_response"] == ANSWER
+
+
+LATE = interject.late_words([{"id": "m2", "text": "invented late message"}])
+
+
+def test_an_answer_and_one_to_a_late_message_are_both_said(monkeypatch):
+    lines = [_assistant(ANSWER), _feedback(LATE), _assistant("And blue too."), _result("And blue too.")]
+    final = _final(asyncio.run(_frames(monkeypatch, lines)))
+    assert final["type"] == "final" and final["llm_response"] == ANSWER + "\n\nAnd blue too."
+
+
+@pytest.mark.parametrize("tail, code", [
+    (["API Error: 503 upstream unavailable"], 0), (["API Error: 503 upstream unavailable"], 1), (["Let me look at"], 1), ([], 0)])
+def test_a_late_answer_that_failed_leaves_the_first_one_as_it_was(monkeypatch, tail, code):
+    lines = [_assistant(ANSWER), _feedback(LATE), *[_assistant(t) for t in tail], *[_result(t) for t in tail if code == 0]]
+    final = _final(asyncio.run(_frames(monkeypatch, lines, returncode=code)))
+    assert (final["llm_response"], final["error_code"]) == (ANSWER, interject.LATE_CUT_ERROR_CODE)
+
+
+def test_a_late_answer_cut_by_the_context_ceiling_leaves_the_first_one(monkeypatch):
+    lines = [_assistant(ANSWER), _feedback(LATE), _assistant("z" * 3_000_000)]
+    final = _final(asyncio.run(_frames(monkeypatch, lines)))
+    assert (final["llm_response"], final["error_code"]) == (ANSWER, interject.LATE_CUT_ERROR_CODE)
+    from orion.harness.cut_short import is_cut_short_code
+
+    assert not is_cut_short_code(interject.LATE_CUT_ERROR_CODE), "a finished answer gets no cut-short mark"
+
+
+@pytest.mark.parametrize("said, answered", [("API Error: 503 upstream unavailable", False), ("", False), ("And blue too.", True)])
+def test_a_cli_that_hangs_after_its_result_does_not_make_an_error_line_an_answer(monkeypatch, said, answered):
+    lines = [_assistant(ANSWER), _feedback(LATE), *([_assistant(said)] if said else []), _result(said)]
+    monkeypatch.setenv("HARNESS_FCC_STREAM_STALL_TIMEOUT_SEC", "0.05")
+    real = _frames.__globals__["_FakeProc"]
+    monkeypatch.setitem(_frames.__globals__, "_FakeProc", lambda out, returncode=0: real(out, block_after_stdout=True))
+    final = _final(asyncio.run(_frames(monkeypatch, lines)))
+    if answered:
+        assert final["llm_response"] == ANSWER + "\n\n" + said and final["error_code"] == "fcc_stream_stalled"
+    else:
+        assert (final["llm_response"], final["error_code"]) == (ANSWER, interject.LATE_CUT_ERROR_CODE)
+
+
+@pytest.mark.parametrize("tail", [[], ["<tool_call>\n<function=Bash>\n</function>\n</tool_call>"]])
+def test_a_review_does_not_make_the_first_answer_cover_a_late_message(monkeypatch, tail):
+    lines = [_assistant(ANSWER), _feedback(LATE), *[_assistant(t) for t in tail], _feedback(PUSH),
+             _assistant(KEEP_ANSWER_TOKEN), _result(KEEP_ANSWER_TOKEN)]
+    final = _final(asyncio.run(_frames(monkeypatch, lines)))
+    assert (final["llm_response"], final["error_code"]) == (ANSWER, interject.LATE_CUT_ERROR_CODE)
+
+
+def test_a_review_after_both_answers_keeps_both(monkeypatch):
+    lines = [_assistant(ANSWER), _feedback(LATE), _assistant("And blue too."), _feedback(PUSH),
+             _assistant(KEEP_ANSWER_TOKEN), _result(KEEP_ANSWER_TOKEN)]
+    final = _final(asyncio.run(_frames(monkeypatch, lines)))
+    assert (final["type"], final["llm_response"]) == ("final", ANSWER + "\n\nAnd blue too.")
+
+
+@pytest.mark.parametrize("reason, code", [("user_stop", "fcc_nonzero_exit"), ("governor_restart", interject.LATE_CUT_ERROR_CODE)])
+def test_her_stop_during_a_late_answer_ends_the_whole_turn(monkeypatch, reason, code):
+    monkeypatch.setattr(motor, "_take_cancel_reason", lambda _corr: reason)
+    lines = [_assistant(ANSWER), _feedback(LATE), _assistant("Let me look at")]
+    final = _final(asyncio.run(_frames(monkeypatch, lines, returncode=-9)))
+    assert (final["error_code"], final["metadata"]["cancel_reason"]) == (code, reason)

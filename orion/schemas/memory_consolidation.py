@@ -33,7 +33,9 @@ class MemoryTurnPersistedV1(BaseModel):
     # turns (empty prompt) and they never reached episodes: about half of all chat turns
     # (53/101 over 14 days). Same DEPLOY ORDER as source_platform: orion-memory-consolidation
     # BEFORE orion-sql-writer (extra="forbid").
-    initiated_by: Literal["juniper", "orion"] = "juniper"
+    # "someone_else": a person who is not Juniper, or not known to be her, wrote the prompt. Who it was is on the
+    # chat row (chat_history_log.speaker), not here. Same DEPLOY ORDER: an older consumer rejects the value.
+    initiated_by: Literal["juniper", "orion", "someone_else"] = "juniper"
 
 
 class ChatHistorySparkMetaPatchV1(BaseModel):

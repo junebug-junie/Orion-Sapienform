@@ -65,6 +65,7 @@ from orion.curiosity.self_inquiry import (
     lived_answer_merge_cypher,
     lived_gist_retire_merge_cypher,
 )
+from orion.curiosity.shown import RunShown, shown_view
 from orion.curiosity.study_material import StudyMaterial
 from orion.curiosity.worldview import (
     CLOSED_STATUSES,
@@ -125,7 +126,7 @@ def _continuation_section(outcome: Optional[TurnOutcome]) -> list[str]:
     ]
 
 
-def _thread_section(view: WorldviewSnapshot) -> list[str]:
+def _thread_section(view: WorldviewSnapshot, shown: Optional[RunShown] = None) -> list[str]:
     """What the last few runs were ABOUT -- not just where the last one stopped.
 
     The continuation note points inward: it is always some form of "go deeper on
@@ -136,6 +137,8 @@ def _thread_section(view: WorldviewSnapshot) -> list[str]:
     Stated as fact and nothing more. No "you should pick something else" -- the
     whole arc this belongs to exists to stop code choosing Orion's subject for
     it. Showing the thread is not the same as steering it.
+
+    ``shown``: with the list set to more, each run also has its question and what is stored about how it came out.
     """
     if len(view.recent_runs) < 2:
         return []
@@ -146,6 +149,9 @@ def _thread_section(view: WorldviewSnapshot) -> list[str]:
     for i, run in enumerate(view.recent_runs, start=1):
         claim = run.claims[0] if run.claims else "(wrote nothing about a claim)"
         lines.append(f"  {i}. {_clip(claim, 200)}")
+        came = shown.outcome("thread", run.run_id) if shown is not None else None
+        if came is not None:
+            lines += [f"       question: {_clip(came[0], 200)}", f"       what came of it: {came[1]}"]
     lines += [
         "",
         "Your continuation note tells you where you stopped. This tells you "
@@ -1267,7 +1273,9 @@ def _write_section(*, own_graph: str, run_id: str, max_hops: int) -> list[str]:
     ]
 
 
-def _outcome_section(*, run_id: str, focus: bool = False, readable_tables: Sequence[str] = ()) -> list[str]:
+def _outcome_section(*, run_id: str, focus: bool = False, can_ask_juniper: bool = False,
+                     can_guess: bool = False, can_take: bool = False,
+                     readable_tables: Sequence[str] = ()) -> list[str]:
     """How a decision made inside the turn crosses back out of it.
 
     Absence is the safe default and is stated as such: a turn that ran out of
@@ -1277,6 +1285,8 @@ def _outcome_section(*, run_id: str, focus: bool = False, readable_tables: Seque
     ``focus``: this run was shown a focus Orion queued (orion.curiosity.focus), so the node also
     carries ``focus_disposition``, and writing none is recorded as unknown, not explored.
     """
+    from orion.curiosity.ask_juniper import ASKING, GUESS_LINES, GUESSING, OUTCOME_LINES, TAKING, TOOK_LINES
+
     lines = [
         "LAST, IF YOU WANT EITHER OF THESE. Two decisions are yours and only "
         "reach anything outside this turn if you write them down:",
@@ -1289,6 +1299,12 @@ def _outcome_section(*, run_id: str, focus: bool = False, readable_tables: Seque
         # A placeholder, not a value: a run that copies it unchanged is recorded as unknown,
         # never as explored (orion.curiosity.focus.parse_disposition keeps it as raw text).
         lines.append('      t.focus_disposition = "<explored | set_aside: why not>",')
+    if can_ask_juniper:
+        lines += OUTCOME_LINES
+        if can_guess:
+            lines += GUESS_LINES
+    if can_take:
+        lines += TOOK_LINES
     lines += [
         "      t.continue_line = true,   // open the next run on this instead of a cold menu",
         '      t.continue_note = "what I still do not know and want to keep pulling on",',
@@ -1315,6 +1331,12 @@ def _outcome_section(*, run_id: str, focus: bool = False, readable_tables: Seque
             "silence here is silence, not a default guess.",
             "",
         ]
+    if can_ask_juniper:
+        lines += ASKING
+        if can_guess:
+            lines += GUESSING
+    if can_take:
+        lines += TAKING
     return lines + [
         "If you set reach_out, you are not writing the message. A separate turn "
         "composes it later and can still decide the moment is wrong -- Juniper "
@@ -1426,10 +1448,10 @@ def _dream_section(dream_hypotheses: Sequence = ()) -> list[str]:
     return format_dream_section(dream_hypotheses or ())
 
 
-def _focus_section(focus=None) -> list[str]:
+def _focus_section(focus=None, *, can_ask_juniper: bool = False) -> list[str]:
     from orion.curiosity.focus import format_focus_section
 
-    return format_focus_section(focus)
+    return format_focus_section(focus, can_ask_juniper=can_ask_juniper)
 
 
 def _corrections_section(corrections: Sequence = ()) -> list[str]:
@@ -1604,11 +1626,23 @@ def build_kickoff_prompt(
     personality_cue: Optional[str] = None,
     focus=None,
     consult_outcomes: Sequence = (),
+    juniper_answers: Sequence = (),
+    juniper_cards: Sequence = (),
+    ask_juniper_enabled: bool = False,
+    juniper_guess_enabled: bool = False,
     now=None,
     prior_finding_bets: Sequence = (),
     readable_tables: Sequence[str] = (),
+    shown: Optional[RunShown] = None,
+    self_test_answer: Sequence[str] = (),
 ) -> str:
     """Assemble the whole invitation.
+
+    ``self_test_answer``: that a test on Orion's own mind has ended and how to read its answer, until one run has finished with it (Hub self_test_desk).
+    Lines, or nothing. Never the answer itself: a prompt is kept.
+
+    ``shown`` (orion.curiosity.shown.RunShown): what Orion set for the start of their own runs, and the
+    section that says so. None (nothing ever changed, the switch off, or unreadable) is the usual prompt.
 
     ``prior_finding_bets`` (orion-hub curiosity_finding_bets.PriorFindingBet): settled finding bets for the
     thread this run continues (same nearest_ref), else the most recent. Shown on every graph state; the
@@ -1618,6 +1652,10 @@ def build_kickoff_prompt(
     ``orion.curiosity.now_section``): other organs' most salient experiences, each citable as
     ``[experience:<id>]``. None or empty renders nothing. Shown on every graph state, after the
     personality block: it is a candidate source, not a graph write.
+
+    ``juniper_answers``: rows from ``orion_ask`` (Hub claims them for this run): what came of earlier questions for
+    her. ``juniper_cards``: ids and statuses of the cards of the last 30 days. ``ask_juniper_enabled``: a run that began from a reverie question may ask her one.
+    ``juniper_guess_enabled``: such a run may also guess her answer, and a run shown an answer may write what it took from it.
 
     ``consult_outcomes``: rows from ``orion_consult`` (Hub claims them for this run): consults with
     Claude that ended since the last run, and Juniper's answers to their briefs. Writable graph only.
@@ -1659,19 +1697,30 @@ def build_kickoff_prompt(
     the WRITE sections on readability -- an earlier version gated both on the
     same flag, which silenced the very notice that discloses the failure.
     """
-    view = view or WorldviewSnapshot()
+    as_read = view or WorldviewSnapshot()
+    view = shown_view(as_read, shown)
     writable = graph_enabled and not view.is_unavailable and bool(run_id)
     lines = [_HEADER, ""]
+    from orion.curiosity.ask_juniper import answers_section, cards_section
+    from orion.curiosity.focus import is_reverie_focus
 
+    can_ask_juniper = bool(ask_juniper_enabled and writable and focus is not None and is_reverie_focus(focus))
+
+    lines += answers_section(juniper_answers)
+    lines += cards_section(juniper_cards)
+    if shown is not None:
+        lines += shown.section("investigate", graph=writable, missing=shown.what_is_missing(
+            "investigate", view=as_read, now=now, graph_enabled=graph_enabled))
+    lines += self_test_answer
     if graph_enabled:
         if writable:
-            lines += _focus_section(focus)
+            lines += _focus_section(focus, can_ask_juniper=can_ask_juniper)
         lines += _continuation_section(view.continuation)
         # Thread BEFORE priors: the priors list is ordered by uncertainty and
         # reads as a menu, and a menu answers "what could I pick" while this
         # answers "what have I already been picking". The second question is
         # the one a run cannot ask itself.
-        lines += _thread_section(view)
+        lines += _thread_section(view, shown)
         lines += _today_section(today_fact)
         lines += _personality_section(personality_cue)
         lines += _now_section(now)
@@ -1717,6 +1766,8 @@ def build_kickoff_prompt(
             lines += _role_and_help_section(own_graph=own_graph, run_id=run_id)
             lines += _review_role_section(run_id=run_id)
         lines += _outcome_section(run_id=run_id, focus=writable and focus is not None,
+                                  can_ask_juniper=can_ask_juniper, can_guess=can_ask_juniper and juniper_guess_enabled,
+                                  can_take=juniper_guess_enabled and any(a.get("status") == "answered" for a in juniper_answers),
                                   readable_tables=readable_tables)
 
     lines += _prior_finding_bets_section(prior_finding_bets)

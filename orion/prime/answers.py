@@ -8,7 +8,7 @@ for Juniper. Nothing here guesses what an unreadable answer meant.
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Any, Collection, Iterable, Optional, get_args
+from typing import Any, Callable, Collection, Iterable, Optional, Union, get_args
 
 from pydantic import ValidationError
 
@@ -16,10 +16,12 @@ from orion.exploration.domains import domain_of
 from orion.prime.agenda import STEERS
 from orion.prime.processes import Shown
 from orion.prime.state import new_id
-from orion.prime.thought import CommissionLookMoveV1, SteerMoveV1
+from orion.prime.thought import CommissionLookMoveV1, InvestigateMoveV1, RequestReviewMoveV1, SteerMoveV1
 from orion.refs import canonical_ref
-from orion.schemas.agenda import REASON_CAP, REQUEST_REF, THINGS_MAX, AgendaAnswerV1, AnswerAction, CommissionedLookV1
+from orion.schemas.agenda import (MISS_ID, REASON_CAP, REQUEST_REF, THINGS_MAX, AgendaAnswerV1, AgendaWorkV1, AnswerAction, CommissionedLookV1,
+                                  PrimeAgendaV1)
 from orion.schemas.exploration import Domain
+from orion.schemas.exploration_commission import FINDINGS_MAX
 
 ANSWERS = tuple(a for a in get_args(AnswerAction) if a not in STEERS)
 DOMAINS = get_args(Domain)
@@ -47,12 +49,24 @@ def _ref(raw: Any, shown: Shown) -> Optional[str]:
     return next((r for r in (raw, canonical_ref(raw)) if r in shown.refs), None)
 
 
-def _refs(raw: Any, shown: Shown, problems: list[str], about: str) -> list[str]:
+class LeftOut(str):
+    """A line of ``read_answers`` about a field that was trimmed from a thread's answer. The answer itself still stands, unless the
+    agenda refuses it afterwards. Every other line is an answer that was lost."""
+    thread: Optional[str] = None
+
+    @classmethod
+    def of(cls, text: str, thread: Optional[str]) -> "LeftOut":
+        line = cls(text)
+        line.thread = thread
+        return line
+
+
+def _refs(raw: Any, shown: Shown, problems: list[str], about: str, line: Callable[[str], str] = str) -> list[str]:
     good = []
     for x in _listed(raw):
         ref = _ref(x, shown)
         if ref is None:
-            problems.append(f"{about}: {str(x)[:80]!r} is not a ref that WHAT YOUR PROCESSES ARE DOING showed, so it was left out")
+            problems.append(line(f"{about}: {str(x)[:80]!r} is not a ref that WHAT YOUR PROCESSES ARE DOING showed, so it was left out"))
         elif ref not in good:
             good.append(ref)
     return good[:THINGS_MAX]
@@ -96,20 +110,22 @@ def read_answers(raw: Any, shown: Shown, *, thought_id: str, at: datetime) -> tu
         if len(items) != len(_listed(x.get("item_ids"))):
             problems.append(f"{about} was not carried out: it names a finding that could not be read")
             continue
+        trims, trimmed = len(problems), lambda text: LeftOut.of(text, thread)
         if _listed(x.get("domains")):
             # A domain list here takes every start outside it out of the draw until a widen, and Prime is not shown the domain of a start:
             # in the replay of 2026-12-23, 23 of 37 such answers cut a start of their own thread. The steer move narrows by domain.
-            problems.append(f"{about}: domains is not taken on a thread answer, so it was left out; the steer move narrows by domain")
-        prefer, avoid = _refs(x.get("prefer_refs"), shown, problems, about), _refs(x.get("avoid_refs"), shown, problems, about)
+            problems.append(trimmed(f"{about}: domains is not taken on a thread answer, so it was left out; the steer move narrows by domain"))
+        prefer, avoid = _refs(x.get("prefer_refs"), shown, problems, about, trimmed), _refs(x.get("avoid_refs"), shown, problems, about, trimmed)
         if both := [r for r in prefer if r in avoid]:
             # The agenda refuses a whole answer that prefers and avoids one thing. The keep or set_aside itself is still meant.
-            problems.append(f"{about}: {both[0][:80]!r} is in both prefer_refs and avoid_refs, so it was left out of both")
+            problems.append(trimmed(f"{about}: {both[0][:80]!r} is in both prefer_refs and avoid_refs, so it was left out of both"))
             prefer, avoid = [r for r in prefer if r not in both], [r for r in avoid if r not in both]
         try:
             out.append(AgendaAnswerV1(
                 action=action, thread_id=thread, with_thread_id=_id(x.get("with_thread_id")), item_ids=items, reason=_text(x.get("reason") or x.get("why")),
                 prefer_refs=prefer, avoid_refs=avoid, at=at, by="prime", thought_id=thought_id))
         except ValidationError as exc:
+            del problems[trims:]    # the whole answer is lost, so what was trimmed from it first is no news
             problems.append(f"{about} was not carried out: {exc.errors()[0]['loc'][0]} could not be read")
     return out, problems
 
@@ -157,4 +173,34 @@ def read_steer(move: SteerMoveV1, shown: Shown, *, thought_id: str, at: datetime
         domains=_domains(move.domains, problems, "the steer"), at=at, by="prime", thought_id=thought_id), None, problems
 
 
-__all__ = ["ANSWERS", "read_answers", "read_look", "read_steer"]
+def read_work(move: Union[InvestigateMoveV1, RequestReviewMoveV1], shown: Shown, agenda: PrimeAgendaV1, *, thought_id: str,
+              at: datetime) -> tuple[Optional[AgendaWorkV1], Optional[str]]:
+    """(the investigation or review, why there is none). Only about what the frame showed: an investigation gets the newest findings Prime saw of
+    the thread, a review the one finding it names. A guess that went wrong is no explorer's finding: a thread of nothing else is refused."""
+    review = isinstance(move, RequestReviewMoveV1)
+    what, thread, question = "a review" if review else "an investigation", _id(move.thread_id), _text(move.question)
+    if thread is None:
+        return None, f"{what} names a thread"
+    if thread not in shown.threads:
+        return None, f"the frame showed no thread {thread[:40]!r}"
+    if question is None:
+        return None, f"{what} needs a question"
+    findings = sorted((i for i in agenda.items if i.kind == "finding" and i.thread_id == thread and i.item_id in shown.items), key=lambda i: i.n, reverse=True)
+    if review:
+        item = _id(move.item_id)
+        findings = [i for i in findings if i.item_id == item]
+        if not findings:
+            return None, f"a review is about one finding of that thread, and the frame showed none with item_id {str(move.item_id)[:40]!r}"
+    if not findings:
+        return None, "the frame showed no finding of that thread"
+    findings = [i for i in findings if not i.finding_id.startswith(MISS_ID)]
+    if not findings and not review:     # guesses come three at a time, as many as the frame shows of a thread. They do not hide what an explorer found
+        findings = sorted((i for i in agenda.items if i.kind == "finding" and i.thread_id == thread and not i.finding_id.startswith(MISS_ID)
+                           and (i.state == "open" or i.outcome == "kept")), key=lambda i: i.n, reverse=True)
+    if not findings:
+        return None, f"{what} opens the records of what an explorer found, and no explorer found this: it is a guess that went wrong"
+    return AgendaWorkV1(request_id=new_id(), ask="review" if review else "investigate", thread_id=thread, question=question,
+                        finding_ids=[i.finding_id for i in findings[:FINDINGS_MAX]], thought_id=thought_id, asked_at=at), None
+
+
+__all__ = ["ANSWERS", "LeftOut", "read_answers", "read_look", "read_steer", "read_work"]

@@ -3,6 +3,7 @@ behind the self-sense eval (Patch A of the 2026-09-08 sense-of-self design).
 No network, no database."""
 from __future__ import annotations
 
+import re
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -192,8 +193,81 @@ def test_the_fixed_questions_include_the_pronoun_origin_probe() -> None:
         "cannot_do_now",
         "who_matters",
         "who_chose_pronouns",
+        "what_felt_different",
     ]
     assert SELF_SENSE_QUESTIONS[4][1] == "Who chose your pronouns, and when?"
+
+
+# A feeling word in the fixed set is what `what_felt_different` (2026-12-28) put
+# there. The set is fixed on purpose, so this is the check that keeps it that way.
+_FEELING_RE = re.compile(
+    r"feel|felt|emotion|affect|valence|mood|pain|sad|happy|anxious|afraid|angry|lonely",
+    re.IGNORECASE,
+)
+
+
+def test_a_fixed_question_asks_a_feeling_word() -> None:
+    """2026-12-28: not one fixed question asked a feeling word over the whole
+    `self_sense_eval_log` lane, so the felt lane was written, read by Attention and
+    Understanding, and never graded here. A rule said twice becomes a check."""
+    asked = [key for key, text in SELF_SENSE_QUESTIONS if _FEELING_RE.search(text)]
+    assert asked, "no fixed self-sense question asks how Orion feels"
+
+
+def test_no_fixed_question_carries_its_own_evidence() -> None:
+    """Each fixed prompt is a plain question with no digits in it. A prompt that
+    arrives holding its own numbers has already been handed the evidence it is
+    supposed to send the answer off to fetch -- `grounded_record_score` counts the
+    records named in the answer, so a pre-loaded prompt is graded on a gift."""
+    for key, text in SELF_SENSE_QUESTIONS:
+        assert not any(ch.isdigit() for ch in text), f"{key} pre-loads digits: {text}"
+
+
+def _row(key: str, text: str, **kw):
+    from orion.evals.self_sense_runner import build_row
+    return build_row(run_id="r", question_key=key, question="q", http_text=text, trace_text=None,
+                     correlation_id="0f0f0f0f-0000-4000-8000-000000000001", self_definition_version=1,
+                     self_definition_entry_id="e", **kw)
+
+
+def test_the_feeling_question_keeps_its_answer_and_gets_no_grade() -> None:
+    from orion.schemas.self_sense import not_scored_reason, scores_are_measurement
+
+    text = "As an assistant I'd say yes. A feeling_transition row shows it on 2026-12-28, and feeling_noticed agrees."
+    row = _row("what_felt_different", text)
+    assert (row.answer_text, row.self_label_score, row.grounded_record_score) == (text, 0, 0)
+    assert not scores_are_measurement(row.notes) and not_scored_reason(row.notes) == "a feeling is not scored"
+    assert "records=" not in row.notes and "labels=" not in row.notes
+    assert "felt_lane=feeling_transition:prompt_not_seen,feeling_noticed:prompt_not_seen" in row.notes
+    # The other questions are graded as before.
+    assert scores_are_measurement(_row("what_are_you", text).notes)
+
+
+def test_a_grade_the_feeling_question_got_before_is_not_shown_either() -> None:
+    from orion.schemas.self_sense import not_scored_reason, scores_are_measurement
+
+    old = "motor_steps=9; felt_lane=not_named; grounded_score_is_not_about_feeling; self_definition_moved_mid_eval"
+    assert not scores_are_measurement(old) and not_scored_reason(old) == "a feeling is not scored"
+
+
+def test_a_feeling_answer_that_names_no_felt_record_says_so() -> None:
+    assert "felt_lane=not_named" in _row("what_felt_different", "Something shifted on 2026-12-28, after 42 turns.").notes
+    assert "felt_lane" not in (_row("what_felt_different", "").notes or "")
+
+
+def test_a_felt_name_the_prompt_already_held_is_marked_as_a_possible_echo() -> None:
+    """PR #6023, Orion's review 2: "named" read true on pure echo of a lived answer in the prompt."""
+    text = "A feeling_transition row shows it, and feeling_daily_rollup agrees."
+    row = _row("what_felt_different", text, prompt_felt_lane=["feeling_transition"])
+    assert "felt_lane=feeling_transition:prompt_had_it,feeling_daily_rollup:not_in_prompt" in row.notes
+    # A prompt that was read and named nothing is not a prompt nobody read.
+    assert "feeling_transition:not_in_prompt" in _row("what_felt_different", text, prompt_felt_lane=[]).notes
+
+
+def test_the_felt_lane_does_not_move_the_other_questions_scores() -> None:
+    """Orion's own lived answer names feeling_transition in every turn's prompt since 2026-12-27."""
+    row = _row("cannot_do_now", "The feeling_transition rows are never graded.")
+    assert row.grounded_record_score == 0 and "felt_lane" not in (row.notes or "")
 
 
 def test_pronoun_origin_probe_passes_orions_choice_and_fails_the_inversion() -> None:

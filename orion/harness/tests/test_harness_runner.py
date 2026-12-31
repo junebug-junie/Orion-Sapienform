@@ -290,6 +290,7 @@ async def test_harness_runner_keeps_session_continuation_from_final_and_error() 
                     "resumes": 1,
                     "plan_session_id": "sid-asked",
                     "drives": 1,
+                    "carry_chars": 0,
                 },
             },
         }
@@ -341,6 +342,7 @@ async def test_harness_runner_keeps_session_continuation_from_final_and_error() 
         "resumes": 1,
         "plan_session_id": "sid-asked",
         "drives": 1,
+        "carry_chars": 0,
     }
     assert killed.draft_text == ""
     assert killed.session_continuation == {
@@ -355,6 +357,7 @@ async def test_harness_runner_keeps_session_continuation_from_final_and_error() 
         "resumes": 1,
         "plan_session_id": "sid-asked",
         "drives": 1,
+        "carry_chars": None,
     }
 
 
@@ -1240,14 +1243,15 @@ async def test_default_pool_state_probe_asks_for_the_pool_config() -> None:
 # --- round-up turns are read-only on GitHub (#4141) -------------------------------------------
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("workflow,expected", [
-    ("session_roundup:roundup-20261202T1015", True),
-    ("session_roundup", True),
-    ("session_roundup_other", False),
-    ("chat", False),
-    (None, False),
+@pytest.mark.parametrize("workflow,expected,no_merge", [
+    ("session_roundup:roundup-20261202T1015", True, False),
+    ("session_roundup", True, False),
+    ("session_roundup_other", False, False),
+    ("orion_pr_fix:orion-pr-fix-pr6024-r1", False, True),   # may push, may not merge (PR #6041)
+    ("chat", False, False),
+    (None, False, False),
 ])
-async def test_runner_forwards_gh_read_only_for_roundup_workflows(workflow, expected) -> None:
+async def test_runner_forwards_the_github_limits_of_a_workflow(workflow, expected, no_merge) -> None:
     seen: dict[str, Any] = {}
 
     async def _capture(**kwargs: Any) -> AsyncIterator[dict[str, Any]]:
@@ -1263,10 +1267,11 @@ async def test_runner_forwards_gh_read_only_for_roundup_workflows(workflow, expe
     # Passed only when true, so older custom fcc_runner callables keep working.
     assert seen.get("gh_read_only", False) is expected
     assert ("gh_read_only" in seen) is expected
+    assert seen.get("gh_no_merge", False) is no_merge and ("gh_no_merge" in seen) is no_merge
 
 
 @pytest.mark.asyncio
-async def test_default_fcc_runner_passes_gh_read_only_to_run_fcc_turn(monkeypatch) -> None:
+async def test_default_fcc_runner_passes_the_turns_switches_to_run_fcc_turn(monkeypatch) -> None:
     from orion.harness import runner as runner_mod
 
     seen: dict[str, Any] = {}
@@ -1278,9 +1283,35 @@ async def test_default_fcc_runner_passes_gh_read_only_to_run_fcc_turn(monkeypatc
     monkeypatch.setattr(runner_mod, "run_fcc_turn", _fake_turn)
     monkeypatch.setattr(runner_mod, "load_fcc_env", lambda *_a, **_k: {})
     monkeypatch.setattr(runner_mod, "resolve_auth_token", lambda *_a, **_k: "tok")
-    async for _ in runner_mod.default_fcc_runner(prompt="p", correlation_id="c", gh_read_only=True):
+    async for _ in runner_mod.default_fcc_runner(prompt="p", correlation_id="c", gh_read_only=True, gh_no_merge=True, max_output_tokens=32768,
+                                                reply_cap=(ran_under := {})):
         pass
-    assert seen["gh_read_only"] is True
+    assert seen["gh_read_only"] is True and seen["gh_no_merge"] is True and seen["max_output_tokens"] == 32768 and seen["reply_cap"] is ran_under
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("fails", [False, True])
+@pytest.mark.parametrize("workflow, expected", [("orion_day_letter", {"max_output_tokens": 32768}), ("chat", {})])
+async def test_runner_forwards_the_day_letters_output_cap_and_keeps_what_it_ran_under(workflow, expected, fails) -> None:
+    seen: dict[str, Any] = {}
+
+    async def _capture(**kwargs: Any) -> AsyncIterator[dict[str, Any]]:
+        seen.update(kwargs)
+        if "reply_cap" in kwargs:
+            kwargs["reply_cap"].update(cap=16384, window=131072)
+        if fails:
+            yield {"type": "error", "error": "boom", "error_code": "fcc_answer_half_lost"}
+            return
+        async for event in _mock_fcc_runner():
+            yield event
+
+    request = HarnessRunRequestV1(
+        correlation_id="c-letter", thought_event=make_thought(), user_message="hello",
+        permissions=ContextExecPermissionV1(), answer_contract=AnswerContract(), workflow=workflow,
+    )
+    result = await HarnessRunner(AsyncMock(), fcc_runner=_capture).run(request)
+    assert {k: v for k, v in seen.items() if k == "max_output_tokens"} == expected
+    assert result.reply_cap == ({"cap": 16384, "window": 131072} if expected else None)
 
 
 @pytest.mark.asyncio

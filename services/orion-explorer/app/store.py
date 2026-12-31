@@ -13,7 +13,7 @@ from typing import Any, Iterable, Optional, Sequence
 from psycopg.types.json import Jsonb
 from pydantic import BaseModel
 
-from orion.exploration.rules import ASKED_FOR
+from orion.exploration.rules import ASKED_FOR, DIRECTION_REF, OPENED_ITS_START
 from orion.schemas.agenda import REQUEST_REF
 from orion.schemas.exploration import ExplorationFindingV1, ExplorationWorkV1, LinkCandidateV1, WorkChainV1
 from orion.schemas.scout import MODE_TEST_WINDOW
@@ -50,7 +50,10 @@ UPDATE work_chain c SET state = 'closed', closed_at = %(at)s WHERE c.chain_id = 
   AND NOT EXISTS (SELECT 1 FROM exploration_work w WHERE w.chain_id = c.chain_id AND w.state = ANY(%(line)s))
 """
 # A process that stopped left its work half done. What it stored stays, and the work goes back in line.
-RECOVER = "UPDATE exploration_work SET state = 'admitted', waiting_on = 'restarted' WHERE state = 'running' AND NOT (work_id = ANY(%(here)s))"
+# An investigation is run by orion-durable-runs, which goes on with it by itself: it never stands in this line.
+RECOVER = ("UPDATE exploration_work SET state = 'admitted', waiting_on = 'restarted' "
+           "WHERE state = 'running' AND kind = 'explorer' AND NOT (work_id = ANY(%(here)s))")
+REOPEN_CHAIN = "UPDATE work_chain SET state = 'open', closed_at = NULL WHERE chain_id = %(chain_id)s AND state = 'closed'"
 WAITED = """
 UPDATE exploration_work SET waited_seconds = waited_seconds + %(sec)s, waiting_on = %(on)s WHERE state = 'admitted'
 """
@@ -111,6 +114,36 @@ SELECT ref, max(at) AS at FROM (
   -- A look that broke before it stored a step tried its start.
   UNION ALL SELECT start_ref, started_at FROM exploration_work WHERE mode <> 'check' AND started_at > %(lo)s AND finished_at IS NOT NULL) x
  WHERE ref = ANY(%(refs)s) AND at > %(lo)s GROUP BY ref
+"""
+# The starts that still owe the graph look which failed while the graph login was gone (issue #6025). ``last_fail`` is a start's newest login
+# failure, and only what came after it counts: a graph look that opened the start pays the debt, a row that wrote it off ends it, and a
+# look of this repair that failed is a try. So a second outage makes a new debt, and no try can be a login failure. A memory look is
+# not a graph look, a refused row says nothing about the graph, and a look stopped before it opened its start (an answer, a limit, too
+# long in line) looked at nothing: it neither pays nor counts as a try.
+GRAPH_DEBT = f"""
+WITH fails AS (SELECT start_ref, max(requested_at) AS last_fail FROM exploration_work
+                WHERE kind = 'explorer' AND mode <> 'check' AND domain = 'graph' AND state = 'failed' AND reason LIKE ANY(%(why)s) GROUP BY start_ref)
+SELECT f.start_ref, f.last_fail, a.tries, a.last_ask, a.last_reason
+  FROM fails f CROSS JOIN LATERAL (
+       SELECT count(*) FILTER (WHERE x.state = 'failed' AND x.requested_at > f.last_fail) AS tries, max(x.requested_at) AS last_ask,
+              (array_agg(x.reason ORDER BY x.requested_at DESC) FILTER (WHERE x.state = 'failed' AND x.requested_at > f.last_fail))[1] AS last_reason
+         FROM exploration_work x WHERE x.kind = 'explorer' AND x.asked_by = %(by)s || f.start_ref) a
+ WHERE NOT EXISTS (SELECT 1 FROM exploration_work o WHERE o.start_ref = f.start_ref AND o.requested_at > f.last_fail
+                     AND ((o.mode <> 'check' AND {OPENED_ITS_START}) OR starts_with(o.reason, %(off)s)))
+ ORDER BY f.last_fail, f.start_ref
+"""
+# The share of the looks this repair took, with the looks its own looks asked for, when it last started one, and how many receipts it wrote and when.
+# ``other_graph_failures_24h``: graph looks that failed for a reason the debt does not know. A login failure in new words would show up there.
+GRAPH_DEBT_SHARE = """
+SELECT count(*) FILTER (WHERE requested_at > %(lo)s AND state <> 'refused' AND chain_id IN (
+         SELECT r.chain_id FROM exploration_work r WHERE starts_with(r.asked_by, %(by)s))) AS debt_looks_24h,
+       count(*) FILTER (WHERE requested_at > %(lo)s AND state <> 'refused') AS all_looks_24h,
+       count(*) FILTER (WHERE starts_with(reason, %(off)s)) AS written_off,
+       max(requested_at) FILTER (WHERE state <> 'refused' AND starts_with(asked_by, %(by)s)) AS last_look,
+       max(requested_at) FILTER (WHERE starts_with(reason, %(off)s)) AS last_write_off,
+       count(*) FILTER (WHERE requested_at > %(lo)s AND domain = 'graph' AND state = 'failed' AND mode <> 'check'
+                          AND coalesce(reason, '') NOT LIKE ALL(%(why)s)) AS other_graph_failures_24h
+  FROM exploration_work WHERE kind = 'explorer'
 """
 NOT_MADE_YET = {"UndefinedTable", "InsufficientPrivilege"}   # scout_look before its migration or its grant
 
@@ -183,6 +216,10 @@ class Store:
     async def close_chain(self, chain_id: str, at: datetime) -> None:
         await self._do(CLOSE_CHAIN, {"chain_id": chain_id, "at": at, "line": list(IN_LINE)})
 
+    async def reopen_chain(self, chain_id: str) -> None:
+        """Another investigation goes on from one that had ended."""
+        await self._do(REOPEN_CHAIN, {"chain_id": chain_id})
+
     async def recover(self, here: Iterable[str] = ()) -> int:
         """Put back in line what is stored as running and is not (``here``: what is)."""
         return await self._do(RECOVER, {"here": list(here)})
@@ -208,7 +245,7 @@ class Store:
 
     async def next_in_line(self, *, started: bool = False, prime: bool = False) -> Optional[ExplorationWorkV1]:
         """The oldest admitted request; ``started``: only one that was already begun; ``prime``: only a look Prime asked for."""
-        got = await self.work("state = 'admitted' AND (started_at IS NOT NULL OR NOT %(s)s) AND (starts_with(asked_by, %(p)s) OR NOT %(o)s)",
+        got = await self.work("state = 'admitted' AND kind = 'explorer' AND (started_at IS NOT NULL OR NOT %(s)s) AND (starts_with(asked_by, %(p)s) OR NOT %(o)s)",
                               {"s": started, "p": REQUEST_REF, "o": prime}, limit=1)
         return got[0] if got else None
 
@@ -246,10 +283,11 @@ class Store:
         return (WorkChainV1.model_validate(rows[0]), await self.chain_work(chain_id),
                 [ExplorationFindingV1.model_validate(r) for r in found])
 
-    async def spent(self, since: datetime) -> list[tuple[datetime, float]]:
-        rows = await self._do("SELECT coalesce(started_at, requested_at) AS at, db_seconds + pick_seconds AS sec FROM exploration_work "
+    async def spent(self, since: datetime) -> list[tuple[datetime, float, float]]:
+        """When each look started, what it read, and what choosing it cost."""
+        rows = await self._do("SELECT coalesce(started_at, requested_at) AS at, db_seconds, pick_seconds FROM exploration_work "
                               "WHERE requested_at > %(lo)s AND state <> 'refused'", {"lo": since})
-        return [(r["at"], r["sec"]) for r in rows]
+        return [(r["at"], r["db_seconds"], r["pick_seconds"]) for r in rows]
 
     async def recent_starts(self, since: datetime, *, asked_for: bool = False) -> list[tuple[str, str, datetime]]:
         """``asked_for``: only the looks Prime or Juniper asked for."""
@@ -261,8 +299,17 @@ class Store:
 
     async def starts_in_line(self) -> set[str]:
         """Where the looks start that wait or run now, however long ago they were asked for."""
-        rows = await self._do("SELECT DISTINCT start_ref FROM exploration_work WHERE state = ANY(%(line)s) AND mode <> 'check'", {"line": list(IN_LINE)})
+        rows = await self._do("SELECT DISTINCT start_ref FROM exploration_work WHERE state = ANY(%(line)s) AND kind = 'explorer' AND mode <> 'check'", {"line": list(IN_LINE)})
         return {r["start_ref"] for r in rows}
+
+    async def graph_debt(self, reasons: Iterable[str], asked_by: str, written_off: str) -> list[dict[str, Any]]:
+        """Starts that still owe the graph look which failed while the graph login was gone (issue #6025), oldest failure first.
+        ``reasons``: what those failures say; ``asked_by``: the prefix of the looks this repair asks for; ``written_off``: how a start
+        recorded untested on purpose says so. No window: a start owes until a row says otherwise."""
+        return await self._do(GRAPH_DEBT, {"why": [f"%{r}%" for r in reasons], "by": asked_by, "off": written_off})
+
+    async def graph_debt_share(self, since: datetime, reasons: Iterable[str], asked_by: str, written_off: str) -> dict[str, Any]:
+        return (await self._do(GRAPH_DEBT_SHARE, {"lo": since, "why": [f"%{r}%" for r in reasons], "by": asked_by, "off": written_off}))[0]
 
     async def last_looks(self, since: datetime) -> dict[str, datetime]:
         """When each domain was last looked at from a start the coordinator chose. A request or a check is not that. None since: due."""
@@ -293,7 +340,7 @@ SELECT domain, count(*) AS looks, count(*) FILTER (WHERE state = 'stopped') AS s
        percentile_cont(0.5) WITHIN GROUP (ORDER BY db_seconds + pick_seconds) AS total_p50,
        percentile_cont(0.95) WITHIN GROUP (ORDER BY db_seconds + pick_seconds) AS total_p95,
        avg(db_seconds + pick_seconds) AS total_mean, avg(wall_seconds) AS wall_mean, min(finished_at) AS since
-FROM exploration_work WHERE finished_at > %(lo)s AND started_at IS NOT NULL AND state IN ('done', 'stopped', 'failed') AND mode <> 'check' GROUP BY domain ORDER BY domain
+FROM exploration_work WHERE finished_at > %(lo)s AND started_at IS NOT NULL AND state IN ('done', 'stopped', 'failed') AND kind = 'explorer' AND mode <> 'check' GROUP BY domain ORDER BY domain
 """, {"lo": since})
 
     async def changed_looks(self, since: datetime, *, recent: datetime, shadow: bool) -> list[dict]:
@@ -330,6 +377,11 @@ FROM exploration_work WHERE finished_at > %(lo)s AND started_at IS NOT NULL AND 
                               {"lo": since, "w": work_id, "t": None if things is None else list(things)})
         return [ExplorationFindingV1.model_validate(r) for r in rows]
 
+    async def findings_by_id(self, finding_ids: Sequence[str]) -> list[ExplorationFindingV1]:
+        rows = await self._do(f"SELECT {', '.join(cols('exploration_finding'))} FROM exploration_finding WHERE finding_id = ANY(%(ids)s)",
+                              {"ids": list(finding_ids)})
+        return [ExplorationFindingV1.model_validate(r) for r in rows]
+
     async def candidates(self, where: str, params: dict[str, Any], *, limit: int = 100) -> list[LinkCandidateV1]:
         rows = await self._do(f"SELECT {', '.join(cols('link_candidate'))} FROM link_candidate WHERE {where} "
                               f"ORDER BY proposed_at LIMIT {int(limit)}", params)
@@ -362,6 +414,13 @@ FROM exploration_work WHERE finished_at > %(lo)s AND started_at IS NOT NULL AND 
             return bool(row["hidden"])
         except Exception:  # noqa: BLE001
             return True
+
+    async def direction_looks(self) -> dict[str, Any]:
+        """Every look an answer's direction opened, with no window: how each ended, and what its chain found. A refused one is counted too."""
+        rows = await self._do("SELECT state, count(*) AS n FROM exploration_work WHERE starts_with(asked_by, %(p)s) GROUP BY 1", {"p": DIRECTION_REF})
+        found = await self._do("SELECT count(*) AS n FROM exploration_finding WHERE chain_id IN "
+                               "(SELECT chain_id FROM exploration_work WHERE starts_with(asked_by, %(p)s))", {"p": DIRECTION_REF})
+        return {"looks": sum(r["n"] for r in rows), "by_state": {r["state"]: r["n"] for r in rows}, "findings": found[0]["n"] if found else 0}
 
     async def counts(self, since: datetime) -> dict[str, Any]:
         rows = await self._do("SELECT state, split_part(coalesce(reason, ''), ':', 1) AS reason, count(*) AS n FROM exploration_work "

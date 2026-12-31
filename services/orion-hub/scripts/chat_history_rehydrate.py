@@ -37,7 +37,14 @@ import re
 from datetime import datetime, timezone
 from typing import Any, Dict, Iterable, List, Mapping, Optional
 
+from orion.schemas.said import SPEAKER_ORION, speaker_is_juniper_sql
+
 logger = logging.getLogger("orion-hub.history_rehydrate")
+
+# Rows that belong in a thread of Juniper's: hers, Orion's own (a car clock line), and old rows that name nobody.
+_HER_THREAD_SQL = f"({speaker_is_juniper_sql()} OR speaker = '{SPEAKER_ORION}')"
+# The game page gives a player who has not said they are Juniper a session of their own (static/js/retro-panel.js).
+_GUEST_SESSION_PREFIX = "retro-guest-"
 
 # How much of her message a late reply quotes to say which one it answers.
 ANSWERS_MAX_CHARS = 100
@@ -78,6 +85,8 @@ def rows_to_history_messages(
         # halves of a turn share it. Absent -> no "ts" key, never invented.
         ts = _row_ts(row.get("created_at"))
         extra = {"ts": ts} if ts else {}
+        if row.get("correlation_id"):
+            extra["turn_id"] = str(row["correlation_id"])    # which turn the line is of (merge_live_lines)
         # A clock line stores its instruction in the prompt half only on rows
         # written before this skip. turn_origin=car_clock is Orion speaking,
         # not Juniper. Keep the reply. Drop the instruction.
@@ -139,6 +148,8 @@ def append_live_assistant_reply(
         "content": content,
         "ts": ts or datetime.now(timezone.utc).isoformat(),
     }
+    if (answering or {}).get("turn_id"):
+        entry["turn_id"] = str(answering["turn_id"])
     if answering is not None and not (history and history[-1] is answering):
         asked = " ".join(str(answering.get("content") or "").split())
         if asked:
@@ -195,6 +206,9 @@ def fetch_recent_rows(
     replies come back labeled plain "assistant" and get fed into Orion's own
     continuity context as if Orion had said them. Bounded by age so a session
     id reused after a long gap does not resurrect a stale conversation.
+
+    Another speaker's rows never come back into a thread of Juniper's. A game guest's
+    session is the guest's own thread, so there they do.
     """
     uri = os.getenv("POSTGRES_URI", "").strip()
     if not uri or not str(session_id or "").strip():
@@ -211,21 +225,23 @@ def fetch_recent_rows(
         "lim": row_limit,
         "exclude_corr": str(exclude_correlation_id or ""),
     }
+    whose = "true" if str(session_id).startswith(_GUEST_SESSION_PREFIX) else _HER_THREAD_SQL
     # turn_origin lets a clock line's instruction stay out of the user half.
     # Before the migration the column is absent: retry without it, and every
     # prompt is still a user line (no clock rows exist yet).
-    sql_with_origin = """
-                        SELECT prompt, response, created_at, turn_origin FROM chat_history_log
+    sql_with_origin = f"""
+                        SELECT prompt, response, created_at, turn_origin, correlation_id FROM chat_history_log
                         WHERE session_id = :sid
                           AND created_at >= now() - make_interval(secs => :max_age_secs)
                           AND coalesce(client_meta->>'unsolicited', '') <> 'true'
                           AND coalesce(client_meta->>'room_claude', '') = ''
+                          AND {whose}
                           AND (:exclude_corr = '' OR coalesce(correlation_id, '') <> :exclude_corr)
                         ORDER BY created_at DESC
                         LIMIT :lim
                         """
-    sql_without_origin = """
-                        SELECT prompt, response, created_at FROM chat_history_log
+    sql_without_origin = f"""
+                        SELECT prompt, response, created_at, correlation_id FROM chat_history_log
                         WHERE session_id = :sid
                           -- secs, not hours: make_interval's hours arg is int,
                           -- so a float max_age_hours raises UndefinedFunction.
@@ -233,6 +249,7 @@ def fetch_recent_rows(
                           AND created_at >= now() - make_interval(secs => :max_age_secs)
                           AND coalesce(client_meta->>'unsolicited', '') <> 'true'
                           AND coalesce(client_meta->>'room_claude', '') = ''
+                          AND {whose}
                           AND (:exclude_corr = '' OR coalesce(correlation_id, '') <> :exclude_corr)
                         ORDER BY created_at DESC
                         LIMIT :lim
@@ -389,12 +406,40 @@ def insert_by_time(messages: List[Dict[str, Any]], block: Dict[str, Any]) -> Non
     messages.insert(at, block)
 
 
+def _is_same_line(a: Dict[str, Any], b: Dict[str, Any]) -> bool:
+    if a.get("role") != b.get("role"):
+        return False
+    if a.get("turn_id") and b.get("turn_id"):    # the same words can be said twice
+        return a["turn_id"] == b["turn_id"]
+    return str(a.get("content") or "").strip() == str(b.get("content") or "").strip()
+
+
+def merge_live_lines(history: List[Dict[str, Any]], lines: Iterable[Dict[str, Any]], *, own: bool = False) -> None:
+    """Add to ``history`` (in place, by time) the user and assistant ``lines`` that it does not have.
+
+    A turn's row is saved a moment after its reply, and one that failed is never saved: the lines that a connection
+    still holds are the only copy. ``own``: these are the connection's own objects, which its running turns hold on to,
+    so they also take the place of their saved copies."""
+    free = [i for i, item in enumerate(history) if item.get("role") in ("user", "assistant")]
+    missing: List[Dict[str, Any]] = []
+    for line in reversed([item for item in lines if item.get("role") in ("user", "assistant")]):
+        twin = next((i for i in reversed(free) if _is_same_line(history[i], line)), None)
+        if twin is None:
+            missing.append(line)
+            continue
+        free.remove(twin)
+        if own:
+            history[twin] = line
+    for line in reversed(missing):
+        insert_by_time(history, line)
+
+
 # -- Cross-chat blend (docs/superpowers/specs/2026-12-13-hub-cross-chat-blend-design.md) --
 #
 # Juniper chats from two browsers: the laptop and the phone. Each holds its own
 # ``orion_sid``, so each connection's in-memory ``history`` is one browser only.
 # Saturday 2026-12-12 she said "hia" on the laptop at 01:24 UTC; the turn read
-# the laptop's comma thread from Friday and never saw the hospital conversation
+# the laptop's comma thread from Friday and never saw the longer conversation
 # she'd had on the phone that morning (phone session rows sat in
 # chat_history_log the whole time). Connect-time restore cannot fix that: an
 # open tab never re-runs it. The lookup belongs on the turn she sends.
@@ -444,7 +489,7 @@ def fetch_other_chat_rows(
     session except this tab's own, inside ``max_age_hours``, newest
     ``row_limit`` rows across all of them -- not per session. Same row
     exclusions as ``fetch_recent_rows``: no unsolicited rows, no room_claude
-    rows. No source filter: in the last 30 days 394 rows have a null source,
+    rows, and nobody's lines but hers and Orion's. No source filter: in the last 30 days 394 rows have a null source,
     301 of them inside uuid sessions (of 537 uuid rows total), so requiring a
     source would hide most of her other browser's lines. A statement timeout bounds the query; on
     timeout (or any failure) this raises and the caller treats the blend as
@@ -472,7 +517,7 @@ def fetch_other_chat_rows(
         rows = (
             conn.execute(
                 text(
-                    """
+                    f"""
                     SELECT prompt, response, created_at, session_id FROM chat_history_log
                     WHERE session_id <> :sid
                       -- uuid shape only: her other browsers. Named sessions
@@ -484,6 +529,7 @@ def fetch_other_chat_rows(
                       AND created_at >= now() - make_interval(secs => :max_age_secs)
                       AND coalesce(client_meta->>'unsolicited', '') <> 'true'
                       AND coalesce(client_meta->>'room_claude', '') = ''
+                      AND {_HER_THREAD_SQL}
                     ORDER BY created_at DESC
                     LIMIT :lim
                     """

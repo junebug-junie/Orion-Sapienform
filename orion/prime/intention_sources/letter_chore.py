@@ -22,6 +22,7 @@ from orion.chores.letter_chore import (
     carry_instructions,
     letter_day,
 )
+from orion.dig.day_letter import mark_of_row
 from orion.chores.turn import horizon_from, ordered_horizon, repo_name
 from orion.schemas.intention import IntentionSourceV1, aware
 
@@ -41,7 +42,7 @@ def adapt(event_ref: str, row: Optional[dict[str, Any]], *, why: str,
         horizon_at=moment + timedelta(seconds=HORIZON_SEC),
         prompt=carry_instructions(day, why=why, repo=repo_name(), run_id=str(row.get("run_id") or ""),
                                   note_md=str(row.get("note_md") or ""),
-                                  carry_forward_md=str(row.get("carry_forward_md") or "")),
+                                  carry_forward_md=str(row.get("carry_forward_md") or ""), mark=mark_of_row(row)),
         route=ROUTE,
         route_target=day,
         quote_ref=f"orion_day_letter:{day}",

@@ -14,12 +14,16 @@ from orion.core.bus.rpc_health_publish import RpcHealthPublisher
 
 from orion.harness.fcc_warm_pool import WarmPoolConfig, get_warm_pool, start_warm_pool, stop_warm_pool
 from orion.schemas.harness_finalize import HARNESS_RECENT_TURNS_MAX
+from orion.schemas.wonder import WonderBindingV1
 
 from .bus_listener import run_bus_worker
 from .cancel_listener import run_cancel_worker
 from .claude_tools_listener import run_claude_tools_worker
+from .feeling_offers import run_feeling_offers
+from .interject_listener import run_interject_worker
 from .sandbox_sync_loop import run_sandbox_sync_loop
 from .settings import settings
+from .wiki_archive_loop import run_wiki_archive_loop
 
 logging.basicConfig(
     level=logging.INFO,
@@ -135,6 +139,10 @@ async def lifespan(app: FastAPI):
     # Own stop flag: this listener stops only after both lanes have finished.
     app.state.cancel_stop_event = asyncio.Event()
     app.state.cancel_task = asyncio.create_task(run_cancel_worker(app.state.cancel_stop_event))
+    # What Juniper says while a turn runs (app/interject_listener.py).
+    app.state.interject_task = asyncio.create_task(run_interject_worker(app.state.cancel_stop_event))
+    # A feeling that won Orion's attention, for the turn they are in (app/feeling_offers.py).
+    app.state.feeling_task = asyncio.create_task(run_feeling_offers(app.state.cancel_stop_event))
     # Claude's tools in Hub chat (Patch 1b, app/claude_tools_listener.py): its own bus connection and stop flag.
     app.state.claude_tools_stop_event = asyncio.Event()
     app.state.claude_tools_task = asyncio.create_task(run_claude_tools_worker(app.state.claude_tools_stop_event))
@@ -147,6 +155,22 @@ async def lifespan(app: FastAPI):
     # Sandbox git sync (issue #4358): here, not in the Hub. Skips itself while a turn holds the lock.
     app.state.sandbox_sync_stop_event = asyncio.Event()
     app.state.sandbox_sync_task = asyncio.create_task(run_sandbox_sync_loop(app.state.sandbox_sync_stop_event))
+    # Scratch wiki archive pass (Swing 3): deterministic, no LLM, ships off until Swing 1 has opens.
+    try:
+        from orion.memory.mesh_edge import wiki_read_probe
+
+        logger.info("%s", wiki_read_probe())
+    except Exception as exc:  # noqa: BLE001 -- startup probe must never block governor boot
+        logger.warning("mesh_edge_wiki_probe readable=0 err=%s", type(exc).__name__)
+    app.state.wiki_archive_stop_event = asyncio.Event()
+    app.state.wiki_archive_task = asyncio.create_task(
+        run_wiki_archive_loop(
+            app.state.wiki_archive_stop_event,
+            is_enabled=settings.orion_wiki_archive_enabled,
+            every_sec=settings.orion_wiki_archive_interval_sec,
+            days=settings.orion_wiki_archive_days,
+        )
+    )
     app.state.heartbeat_chassis = build_heartbeat_chassis()
     try:
         await app.state.heartbeat_chassis.start_background()
@@ -159,6 +183,12 @@ async def lifespan(app: FastAPI):
         logger.warning("system_health_heartbeat_start_failed error=%s", exc)
         app.state.heartbeat_chassis = None
     yield
+    app.state.wiki_archive_stop_event.set()
+    archive_task = getattr(app.state, "wiki_archive_task", None)
+    if archive_task is not None and not archive_task.done():
+        archive_task.cancel()
+        with suppress(asyncio.CancelledError, Exception):
+            await archive_task
     app.state.sandbox_sync_stop_event.set()
     sync_task = getattr(app.state, "sandbox_sync_task", None)
     if sync_task is not None and not sync_task.done():
@@ -188,6 +218,16 @@ async def lifespan(app: FastAPI):
         cancel_task.cancel()
         with suppress(asyncio.CancelledError):
             await cancel_task
+    interject_task = getattr(app.state, "interject_task", None)
+    if interject_task is not None:
+        interject_task.cancel()
+        with suppress(asyncio.CancelledError, Exception):
+            await interject_task
+    feeling_task = getattr(app.state, "feeling_task", None)
+    if feeling_task is not None:
+        feeling_task.cancel()
+        with suppress(asyncio.CancelledError, Exception):
+            await feeling_task
     warm_task = getattr(app.state, "fcc_warm_pool_task", None)
     if warm_task is not None and not warm_task.done():
         warm_task.cancel()
@@ -277,6 +317,10 @@ async def health() -> JSONResponse:
             "claude_tools_alive": (None if not settings.orion_bus_enabled
                                    else _task_alive(getattr(app.state, "claude_tools_task", None))),
             "claude_tools_enabled": settings.claude_tools_enabled,
+            # Wonder sittings (design section 13): Hub refuses to start a sitting until this is true.
+            "wonder_binding": True,
+            # And until this side knows every field Hub sends: the binding drops a field it does not know without a word.
+            "wonder_binding_fields": sorted(WonderBindingV1.model_fields),
         }
     )
 

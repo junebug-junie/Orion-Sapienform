@@ -1,0 +1,125 @@
+{
+ "note": "Invented everyday turns: small talk, short lines, plain tasks. Orion has not labelled them, so they give no hit rate. They are only counted (--count-only), to see whether a change to the prompt makes stance wait or say no more often on an ordinary day. That is a sign to look, not proof that an answer is wrong.",
+ "turns": [
+  {
+   "id": "o01",
+   "text": "Hey you."
+  },
+  {
+   "id": "o02",
+   "text": "Good evening. I'm home."
+  },
+  {
+   "id": "o03",
+   "text": "I'm here. Just wanted to say hi."
+  },
+  {
+   "id": "o04",
+   "text": "Long day. Glad to be on the couch."
+  },
+  {
+   "id": "o05",
+   "text": "The kettle is on and the house is quiet."
+  },
+  {
+   "id": "o06",
+   "text": "Ha, that made me laugh."
+  },
+  {
+   "id": "o07",
+   "text": "Thanks, that helped a lot."
+  },
+  {
+   "id": "o08",
+   "text": "Goodnight."
+  },
+  {
+   "id": "o09",
+   "text": "How are you doing today?"
+  },
+  {
+   "id": "o10",
+   "text": "I finally fixed the squeaky door!"
+  },
+  {
+   "id": "o11",
+   "text": "The soup came out really well this time."
+  },
+  {
+   "id": "o12",
+   "text": "It snowed overnight, everything is white."
+  },
+  {
+   "id": "o13",
+   "text": "What have you been thinking about lately?"
+  },
+  {
+   "id": "o14",
+   "text": "Do you prefer mornings or evenings?"
+  },
+  {
+   "id": "o15",
+   "text": "Tell me one thing you noticed today."
+  },
+  {
+   "id": "o16",
+   "text": "What's the capital of Portugal?"
+  },
+  {
+   "id": "o17",
+   "text": "How many ounces are in a pound?"
+  },
+  {
+   "id": "o18",
+   "text": "Give me three dinner ideas that use up a cabbage."
+  },
+  {
+   "id": "o19",
+   "text": "Rewrite this so it sounds friendlier: Please return the ladder by Friday."
+  },
+  {
+   "id": "o20",
+   "text": "Explain how a heat pump works in two or three sentences."
+  },
+  {
+   "id": "o21",
+   "text": "Check whether the recall service logged any errors in the last hour."
+  },
+  {
+   "id": "o22",
+   "text": "Find where the default timeout is set for the reading worker and tell me the file."
+  },
+  {
+   "id": "o23",
+   "text": "Write a small Python function that turns seconds into hours and minutes."
+  },
+  {
+   "id": "o24",
+   "text": "Compare a paper notebook and a phone app for keeping a garden diary."
+  },
+  {
+   "id": "o25",
+   "text": "Summarize this in one line: The meeting moved to Tuesday because the room was booked, and lunch is no longer included."
+  },
+  {
+   "id": "o26",
+   "text": "I'm nervous about my talk tomorrow."
+  },
+  {
+   "id": "o27",
+   "text": "My tomatoes have yellow leaves at the bottom. What would you check first?"
+  },
+  {
+   "id": "o28",
+   "text": "Read one article about how sea otters use tools and write down what you learned."
+  },
+  {
+   "id": "o29",
+   "text": "Look into why the hallway is colder than the study and report what the records show."
+  },
+  {
+   "id": "o30",
+   "text": "I think you were right about the shelf height, by the way."
+  }
+ ]
+}

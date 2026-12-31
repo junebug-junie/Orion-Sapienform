@@ -451,3 +451,12 @@ def test_prime_count_is_shown_fresh_and_hidden_stale():
     assert fresh == "- Prime holds 0 concern(s)"
     assert asyncio.run(prime_concern_count_line(_Bus(_prime(now - timedelta(hours=2))))) is None
     assert asyncio.run(prime_concern_count_line(_Bus({}))) is None
+
+
+def test_another_speakers_line_is_not_juniper_in_the_transcript_for_claude():
+    row = _row(5, prompt="hi", response="hello")
+    assert row_entries({**row, "speaker": "juniper", "speaker_basis": "assumed", "door": "hub"}) == row_entries(row)
+    first, _ = row_entries({**row, "speaker": "unknown", "speaker_basis": "none", "door": "car"})
+    assert (first["speaker_id"], first["speaker_name"]) == ("someone", "Someone at the car")
+    RoomTranscriptEntryV1.model_validate(first)
+    assert [e["speaker_id"] for e in row_entries({**row, "speaker": "orion", "door": "car"})] == ["orion"]

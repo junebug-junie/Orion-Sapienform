@@ -16,7 +16,7 @@ def test_create_request_typed_fields() -> None:
     req = SelfExperimentCreateRequestV1(
         experiment_type="runtime_drift_check",
         question="Check lag.",
-        source="daily_metacog_v1",
+        source="daily_pulse_v1",
     )
     assert req.experiment_type == "runtime_drift_check"
     assert req.question == "Check lag."

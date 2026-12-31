@@ -70,7 +70,6 @@ def test_template_has_substrate_review_debug_row_modal_and_standalone_link() -> 
     assert 'id="selfExperimentsFilterSkill"' in template
     assert 'id="selfExperimentsApplyFilters"' in template
     assert 'id="selfExperimentsTriggerPulse"' in template
-    assert 'id="selfExperimentsTriggerMetacog"' in template
     assert 'id="selfExperimentsDebugOpenModal"' in template
     assert 'id="selfExperimentsModalRoot"' in template
     assert 'id="selfExperimentsModalBackdrop"' in template
@@ -112,7 +111,6 @@ def test_app_js_wires_substrate_review_debug_panel_modal_and_actions() -> None:
     assert "selfExperimentsModalClose.addEventListener('click'" in app_js
     assert "selfExperimentsApplyFilters.addEventListener('click'" in app_js
     assert "selfExperimentsTriggerPulse.addEventListener('click'" in app_js
-    assert "selfExperimentsTriggerMetacog.addEventListener('click'" in app_js
 
 
 def test_self_experiments_debug_status_endpoint_rolls_up_counts(monkeypatch) -> None:
@@ -133,7 +131,7 @@ def test_self_experiments_debug_status_endpoint_rolls_up_counts(monkeypatch) -> 
                         "experiment_id": "exp-2",
                         "skill_id": "skills.runtime.docker_prune_stopped_containers.v1",
                         "status": "rejected",
-                        "provenance": {"source": "daily_metacog_v1", "correlation_id": "c-2"},
+                        "provenance": {"source": "manual", "correlation_id": "c-2"},
                     },
                 ]
             }

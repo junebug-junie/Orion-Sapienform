@@ -29,7 +29,7 @@ on:
 # A newer push to the same PR makes the older run pointless: cancel it.
 # Pushes to main are never cancelled, so every main commit keeps its result.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
@@ -65,3 +65,37 @@ jobs:
           python -m pytest -q -p no:cacheprovider --durations=20
           --timeout=180 --timeout-method=thread
           services/orion-hub/tests
+
+  # The Hub image is Ubuntu 22.04: Python 3.10. The job above runs 3.12. Live 2026-12-27 the car panel answered 500
+  # because 3.10's datetime.fromisoformat refuses "...Z", which 3.12 takes. The car's Hub code and the reading turns
+  # (asyncio.TimeoutError is not TimeoutError on 3.10) run here on 3.10.
+  hub-py310:
+    name: Hub — car and reading tests on the image's Python 3.10
+    runs-on: ubuntu-22.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup-orion-python
+        with:
+          python-version: "3.10"
+          cache: "off"
+      - name: Install
+        run: |
+          python -m pip install --upgrade pip
+          grep -v '^faster-whisper' services/orion-hub/requirements.txt > /tmp/hub-requirements.txt
+          python -m pip install -r /tmp/hub-requirements.txt -r requirements-dev.txt \
+            "fakeredis[lua]>=2.23,<3" "mcp>=1,<2" "pytest-timeout>=2.3,<3"
+      - name: The image still has this Python
+        # Ubuntu 22.04 ships Python 3.10. If the image moves on, move this job with it.
+        run: grep -q '^FROM .*ubuntu22.04' services/orion-hub/Dockerfile
+      - name: Run the car and reading tests
+        env:
+          PYTHONPATH: ${{ github.workspace }}:${{ github.workspace }}/services/orion-hub
+        run: >-
+          python -m pytest -q -p no:cacheprovider --timeout=120
+          services/orion-hub/tests/test_body_move_ingress.py
+          services/orion-hub/tests/test_body_move_routes.py
+          services/orion-hub/tests/test_embodiment_panel_routes.py
+          services/orion-hub/tests/test_physical_body_presence.py
+          services/orion-hub/tests/test_world_pulse_read_pipeline.py
+          services/orion-hub/tests/test_world_pulse_read_stage2.py

@@ -29,7 +29,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import test_orion_day_graph as base  # noqa: E402
 
 HARNESS = "2ce0b486a356bbd2"
-PAD = " I sat with that for a while, and I am not sure what to make of it yet." * 8
+PAD = " I sat with that for a while, and I am not sure what to make of it yet." * 48
 
 
 def brief_1009(*, with_block: bool = True) -> OrionDayRunBriefV1:
@@ -94,6 +94,18 @@ def test_letter_row_stores_the_checks_in_sources():
     assert "carry_forward" not in sources.arc_citations
     assert finish_detail({**state, "brief": {}})["arc_citations"] == {
         "note": {"label": "verified", "cited": 1, "rejected": 0, "uncited": 0}}
+
+
+def test_a_stored_letter_carries_the_map_only_on_a_day_it_changed():
+    """A Hub from before the field refuses even a null when it reads the letter back."""
+    brief = brief_1009()
+    state = {"run_id": "r", "note_md": "x" + PAD, "carry_forward_md": "- x"}
+    now = datetime.now(timezone.utc)
+    assert brief.material.ways is None and "ways" not in letter_row(state, brief, now)["material"]
+    changed = type(brief.material).model_validate({**brief.material.model_dump(), "ways": {
+        "moments": [{"slug": "a-way", "verdict": "rested", "at": brief.window_start}]}})
+    stored = letter_row(state, brief.model_copy(update={"material": changed}), now)["material"]
+    assert stored["ways"]["moments"][0]["slug"] == "a-way"
 
 
 def test_full_run_never_retries_for_citations_and_persists_them():

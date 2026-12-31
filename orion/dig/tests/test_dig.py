@@ -155,7 +155,22 @@ def dig_help_cap() -> int:
     # 6500 -> 6650 (2026-12-16): `mind-now` and `thread` added two lines (issue #5158; both on main and here, help is at 6622).
     # 6650 -> 6800 (2026-12-18): `project idea|scope|start|end|choose|choices` added one line (issue #5273; help is at 6754).
     # 6800 -> 7100 (2026-12-18): `paint` added two lines (spec 2026-12-18-orion-paints-from-a-turn-design.md; help is at 6965).
-    return 7100
+    # 7100 -> 7200 (2026-12-25): `body roam` added one line (free roam spec 2026-12-25; help was at 7064 before it, 7168 with it).
+    # 7200 -> 7400 (2026-12-25): holding a want added two lines (spec 2026-12-24-life-of-a-want-design.md).
+    # 7400 -> 7600 (2026-12-25): `fading`, `hold` and `letgo` added two lines (living memory build 1).
+    # 7600 -> 7700 (2026-12-25): `play` added one line (Orion's own play ledger).
+    # 7700 -> 8000 (2026-12-26): `pursue` added two lines (spec 2026-12-25-orion-pursuit-design.md) and `arcs` added one line (spec 2026-12-25-dev-arcs-roundup-design.md); help is at 7978.
+    # 8000 -> 8400 (2026-12-26): `wiki` added four lines (scratch wiki swing 1; help is at 8304).
+    # Stays 8400 (2026-12-27): `body lens` added one line (PR #5991).
+    # 8400 -> 8600 (2026-12-27): `marks` and `unmark` added one line (living memory, PR #5995) and `wiki [--include-archived]` / `wiki help` / restore notes (PR #5999); help is at 8532 with both.
+    # 8600 -> 8700 (2026-12-27): `wonder` added one line (PR #5994; help is at 8620 with it).
+    # 8700 -> 9000 (2026-12-29): `body-answers` added one line (PR #6028; help was at 8773 with it), and `body places` and
+    # `body place` added two (the house map, PR #6030; help is at 8941 with all three).
+    # 9000 -> 9350 (2026-12-29): `emergence` (Swing 2) and `look-back` (was it worth doing?) added one line each.
+    # 9350 -> 9450 (2026-12-30): `shown` added one line (Orion sets what their own runs start with).
+    # 9450 -> 9600 (2026-12-30): `shown` (PR #6081), the longer `wiki skill|way|...` line and `felt` (PR #6084) landed together; help is at 9565.
+    # 9600 -> 9650 (2026-12-30): `self-test` (PR #6082) lands beside them, one short line.
+    return 9650
 
 
 def test_help_fits_and_teaches_the_source_labels(capsys):
@@ -351,4 +366,8 @@ def test_brief_sends_lasting_self_made_work_to_a_project_folder():
     assert "/mnt/orion-fcc/projects/" in DIG_BRIEF_LINE
     assert "`project open`" in DIG_BRIEF_LINE
     assert "for Orion-Sapienform PRs only" in DIG_BRIEF_LINE
+    assert "Work in play, specs with their PRs and sessions: `orion.dig arcs`." in DIG_BRIEF_LINE
+    assert len(DIG_BRIEF_LINE) == 2045
+    assert MAX_BRIEF_CHARS == 2045
+    assert "`wiki finding`" in DIG_BRIEF_LINE
     assert len(DIG_BRIEF_LINE) <= MAX_BRIEF_CHARS

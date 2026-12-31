@@ -109,6 +109,23 @@ def test_every_kind_orion_can_have_is_placed():
     assert set(get_args(TemporalSourceKind)) - RETIRED_KINDS - placed == set()
 
 
+def test_a_stored_roam_does_not_stop_the_weekly_measure():
+    from orion.substrate import integration_measure as im
+
+    week = load.window_ending(date(2026, 12, 28))
+    row = load.census({"embodied_roam": 2, "prime_thought": 3}, week)["embodied_roam"]
+    assert row["part"] is None and row["rows"] == 2 and "2026-12-25" in row["left_out"]
+
+    # The whole measure gets past the census: it stops on the missing hours of this fake record, not on the kind.
+    def read(q):
+        if "GROUP BY 1" in q and "source_kind, count(*)" in q:
+            return [["embodied_roam", "2"], ["prime_thought", "3"]]
+        return [] if "bus_traffic" in q else [[str(h), "1"] for h in range(300)]
+
+    out = im.measure(read, date(2026, 12, 28), runner=None)
+    assert "hours" in str(out) and "embodied_roam" in {k["kind"] for k in out["left_out_kinds"]}
+
+
 def test_too_many_missing_hours_is_a_reason_the_script_still_stops_on(monkeypatch):
     few = lambda q: [] if "bus_traffic" in q else [[str(h), "1"] for h in range(300)]  # noqa: E731
     with pytest.raises(load.CannotMeasure, match="54% of hours"):

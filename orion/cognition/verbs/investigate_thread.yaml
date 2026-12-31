@@ -1,0 +1,36 @@
+name: investigate_thread
+label: Investigate Thread
+description: >
+  One step of an investigation Prime asked for (docs/superpowers/specs/2026-12-15-prime-presence-mesh-design.md, "Explorers,
+  investigators and replicants"; issue #5159, step 7b). The model reads stored records in words, says what would make a claim
+  false and which listed records could show that, and in the last step says whether the findings belong together. It cannot
+  name a record code did not list. Code checks every cite. Read-only.
+
+category: ExecutiveControl
+priority: normal
+
+requires_gpu: true
+requires_memory: false
+# It sees the prompt and nothing else: no recall.
+recall_enabled: false
+timeout_ms: 120000
+
+services:
+  - LLMGatewayService
+
+prompt_template: investigate_thread.j2
+
+steps:
+  - name: llm_investigate_thread
+    order: 0
+    services: [LLMGatewayService]
+    prompt_template: investigate_thread.j2
+    requires_gpu: true
+
+# The prompt is built in orion/exploration/investigation.py. Called only by durable-runs (exploration.commission).
+# Body economy: mirrors explore.investigation in config/physiology/families.yaml. Its bids bind.
+physiology:
+  tier: 2
+  family: explore.investigation
+  lanes: [fast, agent, agent-gpu2]
+  deferrable_window_s: 21600

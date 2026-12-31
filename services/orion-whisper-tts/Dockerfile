@@ -52,5 +52,8 @@ PY
 COPY orion /app/orion
 COPY services/orion-whisper-tts /app
 
+# Build-time proof: importing the voice library does not hide the service's INFO lines
+RUN python3 scripts/check_log_after_coqui.py
+
 EXPOSE 7800
 CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "7800", "--log-level", "info"]

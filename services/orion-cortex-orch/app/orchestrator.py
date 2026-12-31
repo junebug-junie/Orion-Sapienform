@@ -466,7 +466,7 @@ def build_plan_request(
         correlation_id,
         client_request.verb,
         len(ut_preview),
-        ut_preview[:220],
+        "wonder_move:redacted" if client_request.verb == "wonder_move" else ut_preview[:220],  # it can hold a position (wonders test 2)
     )
 
     # Attach latest Orion state (Spark) as a read-model artifact

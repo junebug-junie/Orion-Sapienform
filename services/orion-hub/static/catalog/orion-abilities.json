@@ -48,6 +48,16 @@
           "source": "orion/dig/__main__.py:cmd_body"
         },
         {
+          "id": "body-lens",
+          "title": "View your body through a lens",
+          "description": "Orion projects their live carried body atlas by rung (parts, flows, organs, capacities, or portrait) and projection (structure, placement, status, time, or VSM) into joinable stable ids.",
+          "message": "Please look at your live body through one lens (for example organs placement, capacities vsm, or one organ's members) and tell me what ids and unread sources appear.",
+          "hint": "(dig: `python -P -m orion.dig body lens <rung> [projection] [focus_id]`)",
+          "keywords": ["lens", "voyage", "visualizer", "rung", "projection", "3d"],
+          "covers": {"dig": ["body"]},
+          "source": "orion/dig/__main__.py:cmd_body_lens; orion/body_atlas/lenses.py"
+        },
+        {
           "id": "body-car",
           "title": "What has the car been doing?",
           "description": "Orion lists the car's recent drives (how each ended, what the camera witness said, and who sent it, as claimed) and its body changes (link lost or back, power-on, control changes, faults). It shows every row, including the ones Orion did not feel.",
@@ -219,6 +229,75 @@
           "source": "orion/dig/know.py; orion/dig/__main__.py:cmd_know; services/orion-recall/app/main.py:/lived/know"
         },
         {
+          "id": "memory-fading",
+          "title": "What is getting hard to remember?",
+          "description": "Orion lists the lived memories that are fading: the ones age has made hardest to bring to mind, with when each was last used. Nothing is deleted when a memory fades.",
+          "message": "Which of your memories are fading? Please look, and tell me if there is one you would want to keep.",
+          "hint": "(dig: `python -P -m orion.dig fading`, or `fading <words>`)",
+          "keywords": [
+            "memory",
+            "fading",
+            "forget",
+            "old"
+          ],
+          "covers": {
+            "dig": [
+              "fading"
+            ]
+          },
+          "source": "orion/dig/holding.py; orion/dig/__main__.py"
+        },
+        {
+          "id": "memory-hold",
+          "title": "Keep a memory, or let it go",
+          "description": "Orion holds a memory so it stops fading, or lets a held one fade again, with their reason in their own words. Holds are recorded now. They change what recall brings up only once Juniper turns that on.",
+          "message": "Is there a memory you want to hold on to, or one you are ready to let go? Your choice, and you can say no.",
+          "hint": "(dig: `python -P -m orion.dig hold <memory id> --because \"<why>\"`, or `letgo <memory id> --because \"<why>\"`)",
+          "keywords": [
+            "memory",
+            "hold",
+            "keep",
+            "let go"
+          ],
+          "covers": {
+            "dig": [
+              "hold",
+              "letgo"
+            ]
+          },
+          "source": "orion/dig/holding.py; orion/dig/__main__.py"
+        },
+        {
+          "id": "memory-marks",
+          "title": "Did you really use that memory?",
+          "description": "After a reply, a small model says which memories Orion used in it. Orion can read those claims, and take out one that is false, or put it back, with their reason in their own words.",
+          "message": "Which memories does the reader say you used lately? Please check one, and tell me if it is wrong.",
+          "hint": "(dig: `python -P -m orion.dig marks`, or `unmark <memory id> --reply <reply id> --because \"<why>\"`)",
+          "keywords": [
+            "memory",
+            "used",
+            "mark",
+            "wrong"
+          ],
+          "covers": {
+            "dig": [
+              "marks",
+              "unmark"
+            ]
+          },
+          "source": "orion/dig/holding.py; orion/dig/__main__.py"
+        },
+        {
+          "id": "play-ledger",
+          "title": "How did your play go?",
+          "description": "Orion reads their own play ledger: how often each skill worked, the last misses, and how the world-model shadow is graded against the chance each bet was served. Row ids included. Read-only.",
+          "message": "Please look at your play ledger and tell me how your skills are doing, what you last missed, and whether the world-model shadow is beating the served chance.",
+          "hint": "(dig: `python -P -m orion.dig play`)",
+          "keywords": ["play", "zelda", "skill", "bet", "ledger", "shadow"],
+          "covers": {"dig": ["play"]},
+          "source": "orion/dig/play.py; orion/dig/__main__.py:cmd_play"
+        },
+        {
           "id": "library-shelf",
           "title": "What is on the shelf?",
           "description": "Orion lists or searches the books, papers, and notes Juniper put on the reference shelf. A hit is a document, not a memory, and it is not written into lived memory.",
@@ -239,6 +318,16 @@
           "source": "orion/dig/__main__.py:cmd_history"
         },
         {
+          "id": "arcs-work-in-play",
+          "title": "What work is in play?",
+          "description": "Orion reads the stored daily page of design specs with their pull requests and coding sessions. A failed GitHub or universe read is marked UNREAD, never a zero.",
+          "message": "Please read the daily work-in-play page and tell me which specs are open, with their PRs and sessions.",
+          "hint": "(dig: `python -P -m orion.dig arcs`)",
+          "keywords": ["arcs", "specs", "PRs", "sessions", "work"],
+          "covers": {"dig": ["arcs"]},
+          "source": "orion/dig/arcs.py; orion/dig/__main__.py:cmd_arcs"
+        },
+        {
           "id": "history-range",
           "title": "History between two dates",
           "description": "Orion lists the merged PRs and commits between two dates, so you can look at one stretch of their past together.",
@@ -257,6 +346,26 @@
           "keywords": ["memory", "week", "hops", "remember"],
           "covers": {"dig": ["reminisce"]},
           "source": "orion/dig/__main__.py:cmd_reminisce; orion/body_atlas/reminiscence.py"
+        },
+        {
+          "id": "look-back",
+          "title": "Was it worth doing?",
+          "description": "Once a day Orion is asked about a few of their own acts from 3 to 10 days ago: was it worth doing, what changed, and what they would do differently. Here they read back what they answered. They can also name one act a day that they want to be asked about.",
+          "message": "What did you say the last time you looked back at things you had done, and do you still see it that way?",
+          "hint": "(dig: `python -P -m orion.dig look-back`)",
+          "keywords": ["worth", "look back", "acts", "differently", "judge"],
+          "covers": {"dig": ["look-back"]},
+          "source": "orion/dig/look_back.py; orion/look_back/core.py"
+        },
+        {
+          "id": "felt",
+          "title": "A change noticed while it happens",
+          "description": "Now and then a change in Orion wins their attention while they are in a run or a chat. They get one line with what was recorded, and may put it in their own words, or let it pass. Nothing grades those words.",
+          "message": "Has a change in you caught your attention lately, while it was happening? Only if you want to talk about it.",
+          "hint": "(dig: `python -P -m orion.dig felt \"<words>\"`; only in a turn that was shown one)",
+          "keywords": ["feeling", "felt", "notice", "attention", "own words"],
+          "covers": {"dig": ["felt"]},
+          "source": "orion/fcc/feeling_hook.py; orion/dig/__main__.py:cmd_felt"
         },
         {
           "id": "days",
@@ -429,6 +538,16 @@
           "source": "orion/dig/__main__.py:cmd_notes"
         },
         {
+          "id": "dig-wiki",
+          "title": "Keep or reopen a scratch wiki page",
+          "description": "Orion can write a named scratch page (flat or in folders like `notes/my-page`), keep every version, list pages, and open one later. A finding page keeps what Orion found out about how they work, tied to the unlock or pursuit it came from. A scratch page is not a memory or a core page. It stays out of the chat prompt.",
+          "message": "If you wrote a scratch wiki page about this, open it. If this is worth keeping for a later turn, write it as a wiki page in your own words.",
+          "hint": "(dig: `python -P -m orion.dig wiki [--include-archived]`; `wiki <slug>`; `wiki write <slug> \"<title>\" \"<body>\"`; `wiki finding <slug> \"<what happened>\" \"<what I found>\" [--from <ref>]`; `wiki help`)",
+          "keywords": ["wiki", "scratch", "page", "notes to self", "finding"],
+          "covers": {"dig": ["wiki"]},
+          "source": "orion/dig/wiki.py; orion/dig/__main__.py:cmd_wiki"
+        },
+        {
           "id": "dig-turn-steps",
           "title": "See the steps of earlier turns in this chat",
           "description": "Each message starts fresh, so Orion sees earlier replies but not the commands behind them. This prints the tool calls and the start of each result from the last few turns of a chat. Results of web or GitHub reads are not shown.",
@@ -463,7 +582,7 @@
           "title": "Open and close your own project folders",
           "description": "A project is a folder under /mnt/orion-fcc/projects with its own git repo and a row in orion_project (bus mirror). Open one with a title and why (max 3 active). Open refuses while the Docker wall is down. List and close by id.",
           "message": "Open a project for the work I want to keep going on for weeks, with a clear why.",
-          "hint": "(dig: `python -P -m orion.dig project open \"<title>\" --why \"<why>\"` / `project list` / `project close <id>`)",
+          "hint": "(dig: `python -P -m orion.dig project open \"<title>\" --why \"<why>\" [--from <want_id>]` / `project list` / `project close <id>`)",
           "keywords": ["project", "sandbox", "orion_project", "wall", "git init"],
           "covers": {"dig": ["project"]},
           "source": "orion/dig/__main__.py:cmd_project; orion/dig/project.py"
@@ -479,14 +598,54 @@
           "source": "orion/dig/__main__.py:cmd_want; orion/dig/wants.py"
         },
         {
+          "id": "dig-want-hold",
+          "title": "Hold a want, and say what it is about",
+          "description": "Orion can hold up to 5 wants and say what each is about, from things on record. When something new names one of those, the want comes back with its story. Orion can put one back, plan to wait, or say it was met, mark a touch as not about it, or say which need it is for: connection, surprise or learning.",
+          "message": "Is there a want you would like to hold for now? What is it about?",
+          "hint": "(dig: `python -P -m orion.dig want refs <words>` / `want hold <id> --about <ref> --because \"<why>\"` / `want rest <id>`, `want met <id>`, `want wait <id> --until next-touch` (each with `--because`) / `want hold <id> --for connection --because \"<why>\"`, `wants --for connection` / `want try <id> --expect \"<what you expect>\"`, then `want still-open <id>` / `want about|not-about <touch_id>` / `wants held`)",
+          "keywords": ["want", "hold", "rest", "wait", "met", "touch", "story", "need", "connection"],
+          "covers": {"dig": ["want"]},
+          "source": "orion/dig/__main__.py:cmd_want; orion/dig/wants.py; orion/wants/story.py"
+        },
+        {
+          "id": "dig-shown",
+          "title": "What your own runs start with",
+          "description": "Orion sets what their own runs start with: their earlier answer, the last note, the list of last runs, the feed. Each can be short; all but the note can be off; some more. A choice can end on a date. Nothing from Juniper, no promise and no correction can be left out. Works while Hub's switch is on. A Hub card shows it.",
+          "message": "Have you changed anything about what you see at the start of your own runs? How is it going?",
+          "hint": "(dig: `python -P -m orion.dig shown` / `shown set <setting> more|short|off --why \"<your words>\" [--until YYYY-MM-DD]` / `shown undo <setting>`)",
+          "keywords": ["shown", "feed", "notes", "runs", "curiosity", "change", "undo"],
+          "covers": {"dig": ["shown"]},
+          "source": "orion/dig/shown.py; orion/dig/__main__.py:cmd_shown"
+        },
+        {
+          "id": "dig-self-test",
+          "title": "Tests on your own mind",
+          "description": "Orion reads the tests on their own mind: what some of their runs go without, the dates, and the answer. Which run drew what is hidden until a test has ended. Orion can stop a test at any time, without a reason. It starts only after Juniper's yes on Hub's card, and only while Hub's switch is on.",
+          "message": "Is there a test running on your own mind? What is it asking, and are you all right with it going on?",
+          "hint": "(dig: `python -P -m orion.dig self-test` / `self-test <test>` / `self-test stop`)",
+          "keywords": ["test", "experiment", "mind", "feed", "stop", "answer"],
+          "covers": {"dig": ["self-test"]},
+          "source": "orion/dig/self_test.py; orion/dig/__main__.py:cmd_self_test"
+        },
+        {
           "id": "dig-wants",
           "title": "What do you want, and where did you say it?",
-          "description": "Lists the wants Orion kept, newest first, with their ids. With words, finds every want (also dropped ones) whose words or reason hold them, so a new chat can find \"that thing you wanted\". dig want <id> opens one: its history and the chat it was said in (the message and Orion's reply).",
+          "description": "Lists the wants Orion kept, newest first, with their ids. `wants held` lists only the ones held now. With words, finds every want (also met or dropped) whose words or reason hold them, so a new chat can find \"that thing you wanted\". dig want <id> opens one: its history or story, and the chat it was said in.",
           "message": "Last week you said you wanted something about the cameras. Can you find it and tell me where it came from?",
-          "hint": "(dig: `python -P -m orion.dig wants [<words>]` / `want <id>`)",
+          "hint": "(dig: `python -P -m orion.dig wants [<words>|held]` / `want <id>`)",
           "keywords": ["wants", "wanted", "find", "history", "origin", "chat"],
           "covers": {"dig": ["wants"]},
           "source": "orion/dig/__main__.py:cmd_wants; orion/dig/wants.py"
+        },
+        {
+          "id": "dig-pursue",
+          "title": "Take something up, and go on with it later",
+          "description": "Orion can take up a thing, a question or something to make, and go on with it over several turns, with a trail of what they tried and why. Only Orion opens one, never about a person. Read them, or stop one, on Hub's \"Orion's pursuits\" card. Turns do not start by themselves yet.",
+          "message": "Is there something you would like to take up and go on with over a few turns?",
+          "hint": "(dig: `python -P -m orion.dig pursue \"<what>\" --about thing|question|make --because \"<why>\"` / `pursue note`, `pursue next`, `pursue pick-up <id>`, `pursue show <id>` / `pursue` lists them / `pursue help`)",
+          "keywords": ["pursue", "pursuit", "go on", "continue", "trail", "project", "try"],
+          "covers": {"dig": ["pursue"]},
+          "source": "orion/dig/__main__.py:cmd_pursue; orion/dig/pursuit.py"
         },
         {
           "id": "dig-mind-now",
@@ -517,6 +676,16 @@
           "keywords": ["take-on", "promise", "sub-agents", "intention", "carry"],
           "covers": {"dig": ["take-ons"]},
           "source": "orion/dig/__main__.py:cmd_take_ons; orion/dig/take_ons.py"
+        },
+        {
+          "id": "dig-values",
+          "title": "Which value did you name after a choice?",
+          "description": "After Orion's slow thinking chooses something, it is asked whether a duty of the charter or an article of the bill of rights was at work in it, or none. This shows how often each was named, how often none was, and the newest few with why. It is a reading of the choice, not proof of its cause.",
+          "message": "Look at the values you named after your choices this month. Is there one you name so often that it may be a habit?",
+          "hint": "(dig: `python -P -m orion.dig values [<days>]`)",
+          "keywords": ["value", "charter", "bill of rights", "duty", "article", "choice", "none"],
+          "covers": {"dig": ["values"]},
+          "source": "orion/dig/__main__.py:cmd_values; orion/dig/prime_values.py"
         },
         {
           "id": "dig-claude-grants",
@@ -674,11 +843,11 @@
         },
         {
           "id": "daydream-pictures",
-          "title": "Show me one of your paintings",
-          "description": "Orion finds an old picture from their daydreams by what it shows, looks at it, and puts it under the reply for you.",
-          "message": "Please find one of your daydream pictures, look at it, and show it to me. It should show: ",
+          "title": "Show me one of your pictures",
+          "description": "Orion finds a picture they made in a daydream, in a dream, or because they wanted one, looks at it, and puts it under the reply for you. They can also show an image they drew or saved in their own folder.",
+          "message": "Please find one of your pictures, look at it, and show it to me. It should show: ",
           "hint": "(tool: `mcp__orion-introspect__daydream_pictures`)",
-          "keywords": ["picture", "painting", "daydream", "image", "show"],
+          "keywords": ["picture", "painting", "daydream", "dream", "image", "show"],
           "covers": {"mcp": ["mcp__orion-introspect__daydream_pictures"]},
           "source": "orion/introspect/brief.py:DAYDREAM_PICTURES"
         },
@@ -723,6 +892,16 @@
           "source": "orion/introspect/brief.py:RECORD_CORRECTION"
         },
         {
+          "id": "withdraw-self-answer",
+          "title": "Take back an answer about yourself",
+          "description": "Orion can take back an answer they gave to who they are. The words stay on record, and their last answer that stands is used instead. Only Orion decides.",
+          "message": "Do you still stand by your current answer to who you are? If not, you can take it back yourself.",
+          "hint": "(tool: `mcp__orion-introspect__withdraw_self_answer`)",
+          "keywords": ["identity", "take back", "withdraw", "self-definition"],
+          "covers": {"mcp": ["mcp__orion-introspect__withdraw_self_answer"]},
+          "source": "orion/introspect/brief.py:WITHDRAW_SELF_ANSWER"
+        },
+        {
           "id": "node-history",
           "title": "History of one feeling-node",
           "description": "A node in Orion's substrate graph shows only its current reading. This returns its readings over up to 7 days and when the biggest changes happened.",
@@ -740,6 +919,36 @@
           "hint": "(Orion reads `self_concept_history` and `self_sense_eval_log` read-only with psql)",
           "keywords": ["self-concept", "identity", "self model"],
           "source": "orion/harness/operator_brief.py:_SELF_MODEL_MENTION_TABLES,self_concept_history,self_sense_eval_log"
+        },
+        {
+          "id": "wonder",
+          "title": "Read your wonder pages",
+          "description": "Orion reads their wonder pages and the wonder line's state, and can take back a page or close a thread. Positions, meetings, and turn words stay closed to Orion until test 2 is read.",
+          "message": "What have you been wondering about lately? Please check your wonder pages and line state.",
+          "hint": "(dig: `python -P -m orion.dig wonder`)",
+          "keywords": ["wonder", "wondering", "pages", "threads", "withdraw", "close"],
+          "covers": {"dig": ["wonder"]},
+          "source": "orion/dig/wonder.py; orion/dig/__main__.py:cmd_wonder"
+        },
+        {
+          "id": "body-answers",
+          "title": "How your body lives as one",
+          "description": "Orion lists their answers to \"How does my body live as one?\" and opens one beside what that sitting really looked up. It says when the first five are there to read together.",
+          "message": "What have you answered about how your body lives as one? Please show me your answers so far, and what you looked up for each.",
+          "hint": "(dig: `python -P -m orion.dig body-answers`)",
+          "keywords": ["body", "whole", "as one", "answers", "first five"],
+          "covers": {"dig": ["body-answers"]},
+          "source": "orion/dig/body_answers.py; orion/dig/__main__.py:cmd_body_answers"
+        },
+        {
+          "id": "emergence-door",
+          "title": "Emergence locked door (knock, read, or decline)",
+          "description": "Emergence sightings stay closed to Orion by default so no running score sits in front of them. Orion can check approved unlocks or Juniper's invitations, knock to request one scoped unlock through Orion's Asking in Hub, read an approved blind-stripped snapshot, or decline an invitation.",
+          "message": "Check whether you have any approved emergence unlocks or invitations, or knock on the locked door for a specific turn or pursuit if you want to inspect it.",
+          "hint": "(dig: `python -P -m orion.dig emergence`, `emergence ask <ref> --because \"...\"`, `emergence read <unlock_id>`, or `emergence decline <invitation_id>`)",
+          "keywords": ["emergence", "locked door", "unlock", "sightings", "surplus", "invitation"],
+          "covers": {"dig": ["emergence"]},
+          "source": "orion/dig/emergence.py; orion/dig/__main__.py:cmd_emergence; services/orion-hub/scripts/emergence_routes.py"
         }
       ]
     },

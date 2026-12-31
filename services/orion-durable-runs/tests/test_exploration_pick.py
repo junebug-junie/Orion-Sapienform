@@ -161,7 +161,7 @@ def test_a_slow_database_does_not_stop_the_service():
             longest, last = max(longest, time.monotonic() - last), time.monotonic()
         return (await picking).outcome, longest
     outcome, longest = asyncio.run(go())
-    assert outcome == "picked" and longest < 0.3
+    assert outcome == "picked" and longest < 0.45   # a blocked loop waits the whole 0.5 s; a slow CI runner took 0.33
 
 
 def test_a_request_cancelled_while_it_reserves_leaves_no_place_held():

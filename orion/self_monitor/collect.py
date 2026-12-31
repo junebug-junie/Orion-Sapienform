@@ -54,7 +54,8 @@ SOURCES: tuple[tuple[str, str, Adapter], ...] = (
      adapters.turn_run),
     ("prediction_action_bet",
      "SELECT bet_id, domain, skill, p, placed_at, settled_at, result FROM prediction_action_bet "
-     "WHERE settled_at >= :since",
+     # 'car': the house map's bets feed nothing else until the map beat counting (2026-12-29 house map design, metric gate).
+     "WHERE settled_at >= :since AND body NOT IN ('mind', 'car')",
      adapters.action_bet),
     ("prediction_forecast",
      "SELECT forecast_id, series_id, role, issued_at, scored_at, in_80 FROM prediction_forecast "
@@ -66,6 +67,9 @@ SOURCES: tuple[tuple[str, str, Adapter], ...] = (
      "SELECT expectation_id, emitted_at, scored_at, status, confidence FROM vision_percept_expectation "
      "WHERE scored_at >= :since",
      adapters.percept_expectation),
+    ("street_band_forecast",
+     "SELECT forecast_id, issued_at, scored_at, status, p FROM street_band_forecast WHERE scored_at >= :since",
+     adapters.street_band),
     ("orion_ask",
      "SELECT ask_id, source_kind, status, answer, answer_detail, evidence_refs, created_at, answered_at "
      "FROM orion_ask WHERE answered_at >= :since AND status = 'answered' "

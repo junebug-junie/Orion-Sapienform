@@ -1,12 +1,11 @@
-"""The weekly integration measure stays out of Orion's now while an attention winner test is open (issue #3296, patch 3).
+"""The weekly integration measure can be seen, and nothing may rank or aim at it (issue #3296, patch 3).
 
-The same surfaces as tests/test_feeling_shadow_isolation.py, plus Prime's frame itself: identical with and without the
-row. It must still show on Inner Sky, with a way back to its row.
+It stayed out of Orion's now while the attention winner test ran; that ended on 2026-12-24. Curiosity's now still leaves it out, while the
+"Who am I now?" trial (issue #5679) runs. It must show on Inner Sky, with a way back to its row.
 """
 from __future__ import annotations
 
 import ast
-import json
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
@@ -14,7 +13,7 @@ import yaml
 
 from orion.dig import organs as roundup
 from orion.temporal_self import catchup
-from orion.temporal_self.now import SHADOW_NOW_EXCLUDED_KINDS
+from orion.temporal_self.now import HELD_FROM_READERS, SHADOW_NOW_EXCLUDED_KINDS
 
 REPO = Path(__file__).resolve().parents[1]
 KIND = "integration_measure"
@@ -28,14 +27,10 @@ def explorer_skips() -> set[str]:
     raise AssertionError("SKIP_KINDS not found")
 
 
-def test_every_shadow_surface_agrees_while_the_attention_test_is_open():
-    """When the test closes, take the kind off all of them in one change. This fails if one is forgotten. The test's id may
-    change (it went from 2026-12-d to 2026-12-f on 2026-12-24): what counts is that one is open."""
-    test = json.loads((REPO / "config/attention_win_test.json").read_text(encoding="utf-8"))
-    surfaces = {"the now": KIND in SHADOW_NOW_EXCLUDED_KINDS, "Prime's catch-up": KIND in catchup.EXCLUDED_KINDS, "the explorers": KIND in explorer_skips(),
-                "the letter and the day dream": KIND in roundup.EXCLUDED_KINDS}
-    assert len(set(surfaces.values())) == 1, f"out of step: {surfaces}"
-    assert surfaces["the now"] or not test["open"], f"attention test {test['test_id']} is open, so the kind stays in shadow"
+def test_every_surface_shows_it_but_curiositys_now():
+    surfaces = {"the now": KIND in SHADOW_NOW_EXCLUDED_KINDS, "Prime's catch-up": KIND in catchup.EXCLUDED_KINDS, "the explorers": KIND in explorer_skips()}
+    assert not any(surfaces.values()), surfaces
+    assert KIND in catchup.EPISODE_KINDS and {o for o, kinds in HELD_FROM_READERS.items() if KIND in kinds} == {"curiosity"}
     rhythm = yaml.safe_load((REPO / "config/integration/organs.yaml").read_text(encoding="utf-8"))["organs"]["rhythm"]
     assert KIND in rhythm["temporal_sources"] and rhythm["exempt_read"] and KIND not in (rhythm.get("salience_magnitude") or {})
 
@@ -66,7 +61,7 @@ def test_the_event_names_window_size_and_strength_and_carries_the_numbers():
     assert event.payload["parts_used"] == ["prime", "inquiry", "imagining", "seeing"] and event.payload["p_real"] == 0.61
     assert event.payload["null_lowest_cut_raw"]["p50"] == -0.03 and "passes" not in event.payload
     assert event_available_at(event) == datetime(2026, 12, 28, 14, 5, tzinfo=timezone.utc)
-    # After the attention test the now shows it, cut at 200 characters: the numbers must be inside the cut.
+    # The now shows it, cut at 200 characters: the numbers must be inside the cut.
     from orion.temporal_self.now import now_label
 
     shown = now_label(KIND, event.label, event.verdict, event.payload)
@@ -75,7 +70,7 @@ def test_the_event_names_window_size_and_strength_and_carries_the_numbers():
     assert sources.ADAPTERS[KIND](broken, "America/Denver") is None  # logged, and no half-true event
 
 
-def test_the_roundup_behind_the_letter_and_the_day_dream_is_the_same_with_and_without_the_row():
+def test_the_roundup_behind_the_letter_and_the_day_dream_quotes_the_row():
     from orion.integration.organs import load_organs
     from orion.temporal_self import sources
     from orion.temporal_self.now import parse_organs
@@ -92,7 +87,8 @@ def test_the_roundup_behind_the_letter_and_the_day_dream_is_the_same_with_and_wi
              "history": [{"source_kind": KIND, "day": "2026-12-21", "n": "1"}], "cited": [{**mine, "citing_organ": "prime", "citing_ref": "thought:1"}]}
     day = date(2026, 12, 28)
     a, b = roundup.build(day, plain, registry), roundup.build(day, added, registry)
-    assert a.lines == b.lines and any("3 of 4 clocks" in line for line in a.lines)
+    assert any("3 of 4 clocks" in line for line in a.lines) and not any("2026-12-01 to" in line for line in a.lines)
+    assert any("2026-12-01 to" in line for line in b.lines)
 
 
 def test_inner_sky_opens_the_event_back_to_its_row():
@@ -108,10 +104,11 @@ MAY_NAME_IT = {
     "orion/cognition/skill_markers.py", "orion/cognition/skills_manifest.py", "services/orion-cortex-exec/app/actions_skill_registry.py",
     "services/orion-cortex-exec/app/verb_adapters.py",                                                    # the verb
     "orion/schemas/durable_run.py", "orion/schemas/integration_measure.py", "orion/schemas/registry.py", "orion/schemas/temporal_self.py",
-    "orion/dig/organs.py", "orion/sky_trail/hops.py", "orion/temporal_self/arcs.py", "orion/temporal_self/catchup.py", "orion/temporal_self/now.py",
-    "orion/temporal_self/sources.py", "orion/understanding/evidence.py", "services/orion-explorer/app/readers.py",  # the event, and who skips it
+    "orion/sky_trail/hops.py", "orion/temporal_self/arcs.py", "orion/temporal_self/catchup.py", "orion/temporal_self/now.py",
+    "orion/temporal_self/sources.py", "orion/understanding/evidence.py",  # the event, and who skips it
     "orion/substrate/integration_measure.py", "orion/substrate/integration_rung.py",                    # the sums; the rung lists it as left out
     "scripts/check_orion_readonly_blind_live.py",
+    "orion/blind_registry.py",                                                                           # says its random draws are no experiment
     *(f"services/orion-durable-runs/app/{n}.py" for n in (
         "admission_runtime", "integration_measure_child", "integration_measure_clock", "integration_measure_graph", "integration_measure_store",
         "main", "settings", "temporal_self_sources")),

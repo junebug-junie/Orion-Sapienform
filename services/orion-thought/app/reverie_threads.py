@@ -28,7 +28,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
-from typing import Any, Iterable, Mapping, Sequence
+from typing import Any, Collection, Iterable, Mapping, Sequence
 
 # reverie_question.offer_status
 OFFER_WAITING = "waiting"
@@ -224,7 +224,15 @@ class ThreadStatus:
 @dataclass
 class ThreadBook:
     statuses: list[ThreadStatus] = field(default_factory=list)
-    continuation: ThreadContinuation | None = None
+    # Every thread that wants to go on, oldest dig first.
+    continuations: list[ThreadContinuation] = field(default_factory=list)
+
+    @property
+    def continuation(self) -> ThreadContinuation | None:
+        return self.continuations[0] if self.continuations else None
+
+    def next_of(self, kinds: Collection[str]) -> ThreadContinuation | None:
+        return next((c for c in self.continuations if c.seed_kind in kinds), None)
 
 
 def _is_accepted(row: Mapping[str, Any]) -> bool:
@@ -327,7 +335,7 @@ def thread_book(
                 dug_question_id=str(d.get("question_id")), dug_at=_aware(d.get("outcome_at")) or _aware(d.get("created_at")),
             ))
     if candidates:
-        book.continuation = min(candidates, key=lambda c: (c.dug_at or now, c.thread_id))
+        book.continuations = sorted(candidates, key=lambda c: (c.dug_at or now, c.thread_id))
     return book
 
 

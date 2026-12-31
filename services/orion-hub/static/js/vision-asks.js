@@ -45,6 +45,7 @@
   // (scripts/ask_routes.py WHY_KINDS; sql-writer person_record apply_card_reasons).
   const RESOLVABLE_KINDS = ["memory_confirmation", "open_question"];
   const EVAL_LABEL_REVIEW_KIND = "eval_label_review";
+  const EMERGENCE_UNLOCK_KIND = "emergence_unlock";
   const WHY_MAX_CHARS = 1000;
 
   // The time a card was asked, on Juniper's clock ("Dec 16, 7:48 PM MST"). The raw value is UTC, which
@@ -92,6 +93,34 @@
   const WHO_IS_THIS_KIND = "vision_individual";
   // More than this many pictures would not fit a phone-width card.
   const MAX_IMAGES = 4;
+
+  // "Orion wants to know" (2026-12-25, scripts/curiosity_ask_juniper.py): the one question a day a curiosity
+  // run may leave for Juniper. It sits above the other cards, says why it matters and what Orion found, and
+  // takes a long answer. "Pass" is a dismissal; Orion is told she passed, never that she said no.
+  // A wonder sitting asks the same way (wonder_question). These cards stand in their own block above the checks.
+  //
+  // Orion may have guessed the answer first (2026-12-29, scripts/juniper_guess.py). Before she answers, the server
+  // says only that there is a guess. The answer's own response brings two guesses without names; she taps the
+  // closer one, and only then does the server say whose was whose.
+  const OWN_QUESTION_KINDS = ["curiosity_question", "wonder_question"];
+  const MAX_LONG_ANSWER = 2000;
+
+  function isCuriosityQuestion(ask) {
+    return !!ask && OWN_QUESTION_KINDS.indexOf(String(ask.source_kind || "")) >= 0;
+  }
+
+  const PICK_LINES = {
+    orion: "That was Orion. This one counts for them.",
+    stranger: "That was the stranger. Orion finds out they had you wrong.",
+    both: "Both were close, so it doesn't count either way.",
+    neither: "Neither was close. It doesn't count, but Orion still learns from it.",
+    skip: "Skipped. It doesn't count either way.",
+  };
+
+  // Whose guess stood on that side, once she has tapped.
+  function whoseGuess(side, leftIs) {
+    return (side === "left") === (leftIs === "orion") ? "Orion" : "The stranger";
+  }
 
   function isSamePerson(ask) {
     return !!ask && String(ask.source_kind || "") === SAME_PERSON_KIND;
@@ -173,6 +202,10 @@
       image: images[0] || { kind: "none", ref: "" },
       images: images,
       samePerson: isSamePerson(a),
+      curiosityQuestion: isCuriosityQuestion(a),
+      why: a.why ? String(a.why) : "",
+      found: a.found ? String(a.found) : "",
+      hasGuess: a.has_guess === true,
       personConfirm: isPersonConfirm(a),
       personName: isPersonConfirm(a) ? personConfirmName(a) : "",
       askedAt: askedAtText(a.created_at),
@@ -180,6 +213,8 @@
       resolvable: isResolvable(a),
       evalLabelReview: isEvalLabelReview(a),
       evalMeta: a.eval_label_review || null,
+      emergenceUnlock: String(a.source_kind || "") === EMERGENCE_UNLOCK_KIND,
+      emergenceMeta: a.emergence_unlock || null,
       statement: a.memory_statement ? String(a.memory_statement) : "",
     };
   }
@@ -208,10 +243,13 @@
     if (detail === "revised_needs_note") return "Write how I should remember it first.";
     if (detail === "revised_too_short") return "Write it as a full sentence (at least " + MIN_REVISION_WORDS + " words). To drop it, press Reject.";
     if (detail === "revised_unchanged") return "That is the same as what I have. Change it, or press Confirm.";
+    if (detail === "answer_too_long") return "That answer is too long for this card (500 characters at most).";
     if (detail === "answer_must_be_yes_or_no") return "Press Same person, Different people, or Not sure.";
     if (detail === "same_person_takes_one_name") return "Same person takes one name.";
     if (detail === "name_too_long") return "That name is too long (120 characters at most).";
     if (detail === "dont_know_only_on_who_is_this_cards") return "I don't know is only for \"who is this?\" questions.";
+    if (detail === "juniper_guess_off") return "Guessing is switched off right now, so there is nothing to tap.";
+    if (detail === "nothing_to_tap") return "That was tapped already, or the exchange was taken back.";
     if (detail === "pick_an_answer") return "Pick Same person, Different people, or Not sure first.";
     if (detail === "ask_not_open:withdrawn") return "I no longer ask this about them. Your answer was not kept.";
     if (status === 409) return "Someone already answered this one, or it expired.";
@@ -809,9 +847,179 @@
     return Promise.resolve(false);
   }
 
+  function renderCuriosityQuestion(doc, vm, onAction) {
+    const card = el(doc, "div", "rounded-lg border-2 border-amber-600 bg-gray-800 p-4 space-y-2");
+    card.setAttribute("data-ask-id", vm.askId);
+    card.setAttribute("data-ask-kind", "curiosity-question");
+    card.appendChild(el(doc, "h3", "text-sm font-semibold text-amber-300", "Orion wants to know"));
+    const id = nextId("ask-answer");
+    const question = el(doc, "label", "block text-base text-gray-100", vm.question);
+    question.setAttribute("for", id);
+    card.appendChild(question);
+    if (vm.why) card.appendChild(el(doc, "div", "text-xs text-gray-300", "Why it matters to Orion: " + vm.why));
+    if (vm.found) card.appendChild(el(doc, "div", "text-xs text-gray-300", "What Orion says they found so far: " + vm.found));
+    if (vm.askedAt) card.appendChild(el(doc, "div", "text-[11px] text-gray-500", "Asked " + vm.askedAt));
+    if (vm.hasGuess) {
+      const sealed = el(doc, "div", "text-sm text-amber-200", "Orion has a guess. It opens after you answer.");
+      sealed.setAttribute("data-ask-sealed", vm.askId);
+      card.appendChild(sealed);
+    }
+    const box = el(doc, "textarea", "w-full bg-gray-900 text-gray-100 text-sm rounded px-2 py-1 border border-gray-700");
+    // 16px: a phone's Safari zooms into any smaller box and stays there.
+    setStyle(box, { width: "100%", boxSizing: "border-box", minWidth: "0", fontSize: "16px" });
+    box.setAttribute("id", id);
+    box.setAttribute("rows", "4");
+    box.setAttribute("maxlength", String(MAX_LONG_ANSWER));
+    box.setAttribute("data-ask-input", vm.askId);
+    card.appendChild(box);
+    const row = el(doc, "div", "flex items-center gap-2");
+    const answerBtn = el(doc, "button", "text-xs bg-sky-700 hover:bg-sky-600 text-white rounded px-3 py-1", "Answer");
+    answerBtn.setAttribute("type", "button");
+    answerBtn.setAttribute("data-ask-action", "answer");
+    const passBtn = el(doc, "button", "text-xs bg-gray-800 hover:bg-gray-700 text-gray-200 rounded px-3 py-1 border border-gray-600", "Pass");
+    passBtn.setAttribute("type", "button");
+    passBtn.setAttribute("data-ask-action", "dismiss");
+    const note = el(doc, "div", "text-[11px] text-amber-300 hidden");
+    note.setAttribute("data-empty-hint", "Type an answer first, or press Pass.");
+    function run(action, text) {
+      answerBtn.disabled = true;
+      passBtn.disabled = true;
+      return Promise.resolve(onAction(vm.askId, action, text, note)).finally(function () {
+        answerBtn.disabled = false;
+        passBtn.disabled = false;
+      });
+    }
+    answerBtn.addEventListener("click", function () { return run("answer", box.value); });
+    passBtn.addEventListener("click", function () { return run("dismiss", ""); });
+    row.appendChild(answerBtn);
+    row.appendChild(passBtn);
+    card.appendChild(row);
+    card.appendChild(el(doc, "div", "text-[11px] text-gray-500",
+      "Orion is shown your exact words later and remembers them. No answer is fine; this goes away after a week."));
+    card.appendChild(note);
+    return card;
+  }
+
+  function renderEmergenceUnlock(doc, vm, onAction) {
+    const meta = vm.emergenceMeta || {};
+    const card = el(doc, "div", "rounded-lg border border-amber-700 bg-gray-800/60 p-3 space-y-2");
+    card.setAttribute("data-ask-id", vm.askId);
+    card.setAttribute("data-ask-kind", "emergence-unlock");
+    card.appendChild(el(doc, "div", "text-xs font-semibold text-amber-300", "Emergence locked-door request"));
+    card.appendChild(el(doc, "div", "text-sm text-gray-100", vm.question));
+    const scopeParts = [];
+    if (meta.seed_ref) scopeParts.push("Seed: " + meta.seed_ref);
+    if (meta.max_hops) scopeParts.push("Max hops: " + meta.max_hops);
+    if (meta.pursuit_id) scopeParts.push("Pursuit: " + meta.pursuit_id);
+    if (meta.unlock_id) scopeParts.push("Unlock id: " + meta.unlock_id);
+    if (scopeParts.length) card.appendChild(el(doc, "div", "text-[11px] text-gray-300", scopeParts.join(" · ")));
+    if (vm.askedAt) card.appendChild(el(doc, "div", "text-[11px] text-gray-500", "Asked " + vm.askedAt));
+    const row = el(doc, "div", "flex items-center gap-2");
+    const approveBtn = el(doc, "button", "text-xs rounded px-3 py-1 bg-emerald-700 hover:bg-emerald-600 text-white", "Approve & unlock");
+    approveBtn.setAttribute("type", "button");
+    approveBtn.setAttribute("data-ask-action", "emergence-approve");
+    const declineBtn = el(doc, "button", "text-xs rounded px-3 py-1 bg-gray-800 hover:bg-gray-700 text-gray-300 border border-gray-700", "Decline");
+    declineBtn.setAttribute("type", "button");
+    declineBtn.setAttribute("data-ask-action", "emergence-decline");
+    const note = el(doc, "div", "text-[11px] text-amber-300 hidden");
+    const buttons = [approveBtn, declineBtn];
+    function run(action) {
+      buttons.forEach(function (b) { b.disabled = true; });
+      return Promise.resolve(onAction(vm.askId, action, "", note)).finally(function () {
+        buttons.forEach(function (b) { b.disabled = false; });
+      });
+    }
+    approveBtn.addEventListener("click", function () { return run("emergence-approve"); });
+    declineBtn.addEventListener("click", function () { return run("emergence-decline"); });
+    row.appendChild(approveBtn);
+    row.appendChild(declineBtn);
+    card.appendChild(row);
+    card.appendChild(note);
+    return card;
+  }
+
+  // The two guesses, open after her answer. onDone puts the card away. Its element carries no data-ask-id: it is not an
+  // open question any more, and a refresh must not throw it out.
+  function renderEnvelope(doc, fetchFn, askId, guesses, onDone) {
+    const card = el(doc, "div", "rounded-lg border-2 border-amber-600 bg-gray-800 p-4 space-y-2");
+    card.setAttribute("data-guess-envelope", askId);
+    const alone = guesses.alone === true;
+    card.appendChild(el(doc, "h3", "text-sm font-semibold text-amber-300", alone ? "Orion's guess" : "Which guess came closer?"));
+    const said = el(doc, "div", "text-sm text-gray-100");
+    said.setAttribute("aria-live", "polite");
+    const button = function (label, cls) {
+      const b = el(doc, "button", "text-sm rounded px-3 py-2 border " + cls, label);
+      b.setAttribute("type", "button");
+      setStyle(b, { minHeight: "44px", overflowWrap: "anywhere" });
+      return b;
+    };
+    const close = button("Done", "bg-gray-800 border-gray-600 text-gray-200");
+    close.setAttribute("data-guess-done", askId);
+    close.addEventListener("click", onDone);
+    if (alone) {
+      card.appendChild(el(doc, "div", "text-base text-gray-100", String(guesses.orion || "")));
+      card.appendChild(el(doc, "div", "text-xs text-gray-400", "There was no second guess this time, so there is nothing to compare."));
+      card.appendChild(close);
+      return card;
+    }
+    const buttons = [];
+    const sides = {};
+    const pair = el(doc, "div", "space-y-2");
+    ["left", "right"].forEach(function (side) {
+      const wrap = el(doc, "div", "");
+      const b = button(String(guesses[side] || ""), "w-full text-left bg-gray-900 border-gray-600 text-gray-100");
+      b.setAttribute("data-guess-pick", side);
+      const name = el(doc, "div", "text-xs text-amber-200");
+      wrap.appendChild(b);
+      wrap.appendChild(name);
+      pair.appendChild(wrap);
+      buttons.push(b);
+      sides[side] = name;
+    });
+    card.appendChild(pair);
+    const row = el(doc, "div", "flex flex-wrap items-center gap-2");
+    [["both", "Both"], ["neither", "Neither"], ["skip", "Skip"]].forEach(function (o) {
+      const b = button(o[1], "bg-gray-800 border-gray-600 text-gray-200");
+      b.setAttribute("data-guess-pick", o[0]);
+      row.appendChild(b);
+      buttons.push(b);
+    });
+    card.appendChild(row);
+    card.appendChild(said);
+    buttons.forEach(function (b) {
+      b.addEventListener("click", async function () {
+        buttons.forEach(function (x) { x.disabled = true; });
+        let told = null;
+        let line = "Can't reach the Hub; your tap was not saved.";
+        try {
+          const resp = await fetchFn("/api/asks/" + encodeURIComponent(askId) + "/closer", {
+            method: "POST", headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ pick: b.getAttribute("data-guess-pick") }),
+          });
+          const body = await resp.json();
+          if (resp.ok) told = body;
+          else line = errorLine(resp.status, body && body.detail);
+          if (resp.status === 409) card.appendChild(close);
+        } catch (_e) { /* the line says it */ }
+        if (!told) {
+          said.textContent = line;
+          buttons.forEach(function (x) { x.disabled = false; });
+          return;
+        }
+        ["left", "right"].forEach(function (side) { sides[side].textContent = whoseGuess(side, told.left_is); });
+        said.textContent = (PICK_LINES[told.pick] || "") + " Later, when Orion has read it, their line shows up on the page of past questions.";
+        card.removeChild(row);
+        card.appendChild(close);
+      });
+    });
+    return card;
+  }
+
   function renderAsk(doc, ask, onAction, fetchFn, onDone) {
     const vm = askCardViewModel(ask);
+    if (vm.curiosityQuestion) return renderCuriosityQuestion(doc, vm, onAction);
     if (vm.evalLabelReview) return renderEvalLabelReview(doc, vm, fetchFn || global.fetch.bind(global), onDone);
+    if (vm.emergenceUnlock) return renderEmergenceUnlock(doc, vm, onAction);
     if (vm.resolvable) return renderResolvable(doc, vm, onAction);
     if (vm.samePerson) return renderSamePerson(doc, vm, onAction);
     if (vm.personConfirm) return renderPersonConfirm(doc, vm, onAction);
@@ -920,6 +1128,10 @@
   async function submitAction(fetchFn, askId, action, answerText, resolution, extra) {
     const url = "/api/asks/" + encodeURIComponent(askId) + "/" + action;
     const init = { method: "POST", headers: { "Content-Type": "application/json" } };
+    if (action === "emergence-approve" || action === "emergence-decline") {
+      init.headers["X-Requested-With"] = "orion-hub";
+      init.body = JSON.stringify(action === "emergence-decline" && answerText ? { reason: String(answerText).trim() } : {});
+    }
     if (action === "answer") {
       const body = { answer: String(answerText || "").trim() };
       if (extra && extra.names && Object.keys(extra.names).length) body.names = extra.names;
@@ -970,6 +1182,9 @@
     const list = doc.getElementById("visionAsksList");
     const status = doc.getElementById("visionAsksStatus");
     if (!list || !status) return null;
+    // Real questions sit above the checks, in their own block.
+    const own = doc.getElementById("ownQuestionsList") || list;
+    const envelopes = [];
 
     // True while Juniper is mid-answer: a box has focus or unsent text. The
     // timed poll skips then, because refresh() rebuilds every card and would
@@ -977,7 +1192,7 @@
     function isTyping() {
       const active = doc.activeElement;
       if (active && active.getAttribute && active.getAttribute("data-ask-input")) return true;
-      return hasText(list);
+      return hasText(list) || hasText(own);
     }
 
     // A picked choice counts too: a rebuild would clear it.
@@ -1002,8 +1217,10 @@
         const asks = (data && data.asks) || [];
         status.textContent = statusLine(asks);
         while (list.firstChild) list.removeChild(list.firstChild);
+        while (own.firstChild) own.removeChild(own.firstChild);
+        envelopes.forEach(function (node) { own.appendChild(node); });
         asks.forEach(function (ask) {
-          list.appendChild(renderAsk(doc, ask, onAction, fetchFn, refresh));
+          (isCuriosityQuestion(ask) ? own : list).appendChild(renderAsk(doc, ask, onAction, fetchFn, refresh));
         });
         if (doc.defaultView) capVisibleAsks(doc.defaultView, list);
       } catch (_e) {
@@ -1029,6 +1246,17 @@
           note.classList.remove("hidden");
           if (res.status !== 409 && res.status !== 404) return;
         }
+        const guesses = res.ok && res.body && res.body.guesses;
+        if (guesses) {
+          const envelope = renderEnvelope(doc, fetchFn, askId, guesses, function () {
+            envelopes.splice(envelopes.indexOf(envelope), 1);
+            own.removeChild(envelope);
+          });
+          envelopes.push(envelope);
+          // Before the refresh: if that one fails, her answered card is still gone and the guesses are still there.
+          Array.from(own.children || []).forEach(function (c) { if (c.getAttribute("data-ask-id") === askId) own.removeChild(c); });
+          own.appendChild(envelope);
+        }
       } catch (_e) {
         note.textContent = "Can't reach the Hub; your answer was not saved.";
         note.classList.remove("hidden");
@@ -1049,6 +1277,10 @@
     askImageViews: askImageViews,
     imageAlt: imageAlt,
     isSamePerson: isSamePerson,
+    isCuriosityQuestion: isCuriosityQuestion,
+    renderEnvelope: renderEnvelope,
+    whoseGuess: whoseGuess,
+    PICK_LINES: PICK_LINES,
     pairIds: pairIds,
     samePersonSubmission: samePersonSubmission,
     isPersonConfirm: isPersonConfirm,

@@ -71,9 +71,12 @@ $$;
 SELECT set_config('orion_d1.pw', '', true) = '' AS pw_cleared;
 
 GRANT CONNECT ON DATABASE conjourney TO orion_substrate_runtime;
+GRANT USAGE ON SCHEMA orion_scope TO orion_substrate_runtime;
 GRANT USAGE ON SCHEMA public TO orion_substrate_runtime;
 
+GRANT SELECT ON orion_scope.temporal_self_event TO orion_substrate_runtime;
 GRANT SELECT ON public.chat_history_log TO orion_substrate_runtime;
+GRANT SELECT ON public.experience_use TO orion_substrate_runtime;
 GRANT SELECT ON public.grammar_events TO orion_substrate_runtime;
 GRANT SELECT ON public.orion_ask TO orion_substrate_runtime;
 GRANT SELECT ON public.orion_biometrics_summary TO orion_substrate_runtime;
@@ -87,6 +90,7 @@ GRANT SELECT, INSERT, UPDATE ON public.substrate_active_node_pressure_projection
 GRANT SELECT, INSERT, DELETE ON public.substrate_attention_broadcast_log TO orion_substrate_runtime;
 GRANT SELECT, INSERT, UPDATE ON public.substrate_attention_broadcast_projection TO orion_substrate_runtime;
 GRANT SELECT ON public.substrate_attention_frames TO orion_substrate_runtime;
+GRANT SELECT ON public.substrate_attention_schema TO orion_substrate_runtime;
 GRANT SELECT, INSERT, DELETE ON public.substrate_attention_self_model TO orion_substrate_runtime;
 GRANT SELECT, INSERT, DELETE ON public.substrate_brain_frame_log TO orion_substrate_runtime;
 GRANT SELECT, INSERT, UPDATE ON public.substrate_chat_session_projection TO orion_substrate_runtime;
@@ -121,7 +125,7 @@ GRANT SELECT ON public.vision_rollup TO orion_substrate_runtime;
 COMMIT;
 
 -- Undo (after the service is back on another DSN):
---   REVOKE ALL ON public.chat_history_log, public.grammar_events, public.orion_ask, public.orion_biometrics_summary, public.person, public.person_link, public.reading_resonance, public.retro_sitting, public.retro_watch_look, public.retro_watch_preference, public.substrate_active_node_pressure_projection, public.substrate_attention_broadcast_log, public.substrate_attention_broadcast_projection, public.substrate_attention_frames, public.substrate_attention_self_model, public.substrate_brain_frame_log, public.substrate_chat_session_projection, public.substrate_coalition_dwell_log, public.substrate_codebase_delta_log, public.substrate_codebase_mass_baseline, public.substrate_endogenous_curiosity_candidates, public.substrate_episode_summaries, public.substrate_execution_trajectory_projection, public.substrate_field_applied_deltas, public.substrate_graph_journal, public.substrate_hub_presence, public.substrate_llm_inference_projection, public.substrate_node_biometrics_projection, public.substrate_node_prediction_error_history, public.substrate_node_signal_history, public.substrate_organ_emissions, public.substrate_perception_embedding_baseline, public.substrate_reducer_quarantine, public.substrate_reduction_cursor, public.substrate_reduction_receipts, public.substrate_route_arbitration_projection, public.substrate_storage_write_projection, public.substrate_system_one_appraisal, public.substrate_transport_bus_projection, public.substrate_turn_referent, public.substrate_vision_organ_projection, public.vision_individual, public.vision_individual_pair_verdict, public.vision_rollup FROM orion_substrate_runtime;
---   REVOKE USAGE ON SCHEMA public FROM orion_substrate_runtime;
+--   REVOKE ALL ON orion_scope.temporal_self_event, public.chat_history_log, public.experience_use, public.grammar_events, public.orion_ask, public.orion_biometrics_summary, public.person, public.person_link, public.reading_resonance, public.retro_sitting, public.retro_watch_look, public.retro_watch_preference, public.substrate_active_node_pressure_projection, public.substrate_attention_broadcast_log, public.substrate_attention_broadcast_projection, public.substrate_attention_frames, public.substrate_attention_schema, public.substrate_attention_self_model, public.substrate_brain_frame_log, public.substrate_chat_session_projection, public.substrate_coalition_dwell_log, public.substrate_codebase_delta_log, public.substrate_codebase_mass_baseline, public.substrate_endogenous_curiosity_candidates, public.substrate_episode_summaries, public.substrate_execution_trajectory_projection, public.substrate_field_applied_deltas, public.substrate_graph_journal, public.substrate_hub_presence, public.substrate_llm_inference_projection, public.substrate_node_biometrics_projection, public.substrate_node_prediction_error_history, public.substrate_node_signal_history, public.substrate_organ_emissions, public.substrate_perception_embedding_baseline, public.substrate_reducer_quarantine, public.substrate_reduction_cursor, public.substrate_reduction_receipts, public.substrate_route_arbitration_projection, public.substrate_storage_write_projection, public.substrate_system_one_appraisal, public.substrate_transport_bus_projection, public.substrate_turn_referent, public.substrate_vision_organ_projection, public.vision_individual, public.vision_individual_pair_verdict, public.vision_rollup FROM orion_substrate_runtime;
+--   REVOKE USAGE ON SCHEMA orion_scope, public FROM orion_substrate_runtime;
 --   REVOKE CONNECT ON DATABASE conjourney FROM orion_substrate_runtime;
 --   DROP ROLE orion_substrate_runtime;

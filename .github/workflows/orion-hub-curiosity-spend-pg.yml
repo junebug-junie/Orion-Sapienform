@@ -10,6 +10,29 @@ on:
     paths:
       - "services/orion-hub/scripts/curiosity_offer_decisions.py"
       - "services/orion-hub/tests/test_curiosity_self_inquiry_outcomes_pg.py"
+      - "services/orion-hub/tests/test_wonder_sitting_pg.py"
+      - "services/orion-hub/tests/test_wonder_rivals_pg.py"
+      - "services/orion-hub/scripts/wonder_run.py"
+      - "services/orion-hub/scripts/wonder_rivals.py"
+      - "services/orion-hub/scripts/curiosity_ask_juniper.py"
+      - "orion/curiosity/wonder*.py"
+      - "services/orion-sql-db/manual_migration_wonder*_v1.sql"
+      - "orion/curiosity/shown.py"
+      - "orion/curiosity/kickoff_prompt.py"
+      - "orion/curiosity/self_inquiry_prompt.py"
+      - "orion/curiosity/tests/test_shown.py"
+      - "orion/dig/shown.py"
+      - "config/curiosity/shown_settings.yaml"
+      - "services/orion-hub/scripts/shown_desk.py"
+      - "services/orion-hub/tests/test_shown_desk_pg.py"
+      - "orion/self_tests/**"
+      - "orion/dig/self_test.py"
+      - "services/orion-hub/scripts/self_test_desk.py"
+      - "services/orion-hub/scripts/curiosity_event_wants.py"
+      - "services/orion-hub/tests/test_self_test_desk_pg.py"
+      - "services/orion-sql-db/manual_migration_orion_self_test_v1.sql"
+      - "scripts/sql/2026-12-30_orion_scope_self_test.sql"
+      - "services/orion-sql-db/manual_migration_orion_shown_choice_v1.sql"
       - "services/orion-sql-db/manual_migration_curiosity_spend_v1.sql"
       - "services/orion-sql-db/manual_migration_curiosity_replica_plan_v1.sql"
       - "scripts/check_lived_block_health.py"
@@ -21,6 +44,29 @@ on:
     paths:
       - "services/orion-hub/scripts/curiosity_offer_decisions.py"
       - "services/orion-hub/tests/test_curiosity_self_inquiry_outcomes_pg.py"
+      - "services/orion-hub/tests/test_wonder_sitting_pg.py"
+      - "services/orion-hub/tests/test_wonder_rivals_pg.py"
+      - "services/orion-hub/scripts/wonder_run.py"
+      - "services/orion-hub/scripts/wonder_rivals.py"
+      - "services/orion-hub/scripts/curiosity_ask_juniper.py"
+      - "orion/curiosity/wonder*.py"
+      - "services/orion-sql-db/manual_migration_wonder*_v1.sql"
+      - "orion/curiosity/shown.py"
+      - "orion/curiosity/kickoff_prompt.py"
+      - "orion/curiosity/self_inquiry_prompt.py"
+      - "orion/curiosity/tests/test_shown.py"
+      - "orion/dig/shown.py"
+      - "config/curiosity/shown_settings.yaml"
+      - "services/orion-hub/scripts/shown_desk.py"
+      - "services/orion-hub/tests/test_shown_desk_pg.py"
+      - "orion/self_tests/**"
+      - "orion/dig/self_test.py"
+      - "services/orion-hub/scripts/self_test_desk.py"
+      - "services/orion-hub/scripts/curiosity_event_wants.py"
+      - "services/orion-hub/tests/test_self_test_desk_pg.py"
+      - "services/orion-sql-db/manual_migration_orion_self_test_v1.sql"
+      - "scripts/sql/2026-12-30_orion_scope_self_test.sql"
+      - "services/orion-sql-db/manual_migration_orion_shown_choice_v1.sql"
       - "services/orion-sql-db/manual_migration_curiosity_spend_v1.sql"
       - "services/orion-sql-db/manual_migration_curiosity_replica_plan_v1.sql"
       - "scripts/check_lived_block_health.py"
@@ -29,7 +75,7 @@ on:
       - ".github/workflows/orion-hub-curiosity-spend-pg.yml"
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
@@ -80,6 +126,32 @@ jobs:
           set -o pipefail
           python -m pytest -q -rs -p no:cacheprovider --timeout=180 tests/test_curiosity_self_inquiry_outcomes_pg.py | tee /tmp/spend_pg.out
           if grep -q "SKIPPED" /tmp/spend_pg.out; then echo "curiosity spend Postgres tests skipped" >&2; exit 1; fi
+      - name: Run wonder sittings stopped at every turn (must not skip)
+        working-directory: services/orion-hub
+        env:
+          ORION_TEST_PG_URI: postgresql://postgres:postgres@localhost:5432/conjourney
+          PYTHONPATH: ${{ github.workspace }}:${{ github.workspace }}/services/orion-hub
+        run: |
+          set -o pipefail
+          python -m pytest -q -rs -p no:cacheprovider --timeout=180 tests/test_wonder_sitting_pg.py tests/test_wonder_rivals_pg.py | tee /tmp/wonder_pg.out
+          if grep -q "SKIPPED" /tmp/wonder_pg.out; then echo "wonder sitting Postgres test skipped" >&2; exit 1; fi
+      - name: What Orion sets for the start of their own runs (the prompts, then Postgres; must not skip)
+        env:
+          ORION_TEST_PG_URI: postgresql://postgres:postgres@localhost:5432/conjourney
+          PYTHONPATH: ${{ github.workspace }}:${{ github.workspace }}/services/orion-hub
+        run: |
+          set -o pipefail
+          python -m pytest -q -rs -p no:cacheprovider --timeout=180 orion/curiosity/tests/test_shown.py | tee /tmp/shown.out
+          (cd services/orion-hub && python -m pytest -q -rs -p no:cacheprovider --timeout=180 tests/test_shown_desk_pg.py) | tee -a /tmp/shown.out
+          if grep -q "SKIPPED" /tmp/shown.out; then echo "shown choice tests skipped" >&2; exit 1; fi
+      - name: Orion's tests on their own mind, from Juniper's yes to Orion's stop and to an answer (must not skip)
+        env:
+          ORION_TEST_PG_URI: postgresql://postgres:postgres@localhost:5432/conjourney
+          PYTHONPATH: ${{ github.workspace }}:${{ github.workspace }}/services/orion-hub
+        run: |
+          set -o pipefail
+          (cd services/orion-hub && python -m pytest -q -rs -p no:cacheprovider --timeout=180 tests/test_self_test_desk_pg.py) | tee /tmp/self_tests.out
+          if grep -q "SKIPPED" /tmp/self_tests.out; then echo "self test desk skipped" >&2; exit 1; fi
       - name: Run the lived block definition count against Postgres (must not skip)
         env:
           ORION_TEST_PG_URI: postgresql+psycopg2://postgres:postgres@localhost:5432/conjourney

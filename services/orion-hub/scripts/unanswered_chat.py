@@ -24,6 +24,7 @@ from typing import Any, Mapping, Optional
 
 from orion.hub.chat_turn_path import mark_told, mark_unanswered, replies_to_save, unanswered_to_tell
 from scripts import durable_chat_delivery
+from scripts.autopilot_lines import autopilot_lines
 
 logger = logging.getLogger("orion-hub.unanswered_chat")
 
@@ -128,6 +129,7 @@ class UnansweredChatLoop:
                 continue
             await mark_told(self._pool, chat_correlation_id=message_id)
             told += 1
+        await autopilot_lines.sweep()    # after the marks above: a line of a message without a reply is closed with them
         return told
 
     async def _loop(self) -> None:

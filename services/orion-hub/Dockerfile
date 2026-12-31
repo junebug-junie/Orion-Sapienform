@@ -70,6 +70,9 @@ COPY config/field /app/config/field
 # enumerates organs from it (orion/integration/organs.py: parents[2]/config/integration, /app here).
 # Same COPY orion-durable-runs uses.
 COPY config/integration/organs.yaml /app/config/integration/organs.yaml
+# The Mind view (scripts/mind_view_routes.py): the map, and which service writes each table it draws.
+COPY config/mind_view/mind_map.yaml /app/config/mind_view/mind_map.yaml
+COPY config/integration/postgres_table_writers.yaml /app/config/integration/postgres_table_writers.yaml
 # Act-open helper (orion/grammar/output_used_families.py): hub.world_pulse_read and hub.retro_watch bet output_used
 # only when this file is in the image; without it they silently open artifact_produced.
 COPY config/grammar/output_used_families.yaml /app/config/grammar/output_used_families.yaml
@@ -79,6 +82,10 @@ COPY config/gpu_pool.yaml /app/config/gpu_pool.yaml
 # The experiment hold on world pulse reading (orion/world_pulse_read/run_cap_hold.py). Without it, no key is obeyed.
 COPY config/physiology/run_cap_overrides.yaml /app/config/physiology/run_cap_overrides.yaml
 COPY config/projects /app/config/projects
+# Wonder sittings: the questions Orion can be offered, and the voices and challenges (orion/curiosity/wonder_sitting.py,
+# wonder_anchors.py). Without them the wonder step raises inside curiosity's tick, and the lines after it do not run.
+COPY config/curiosity /app/config/curiosity
+RUN python3 -c "from orion.curiosity.wonder_sitting import THREADS_PATH; from orion.curiosity.wonder_anchors import load_anchors; assert THREADS_PATH.exists() and load_anchors()['voices']"
 # Orion's own pronouns line in WHO YOU ARE (orion/harness/prefix.py -> orion/person_model/person.py, which
 # resolves people.yaml as /app/config/person_model/people.yaml). Without the file the line is left out of every turn.
 COPY config/person_model/people.yaml /app/config/person_model/people.yaml

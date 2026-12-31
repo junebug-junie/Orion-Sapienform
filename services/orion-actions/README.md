@@ -9,7 +9,7 @@
 - dispatching scheduled workflow runs back into the normal Orch workflow lane,
 - schedule lifecycle management operations,
 - operational notifications (including recurring-schedule attention notifications),
-- bounded operational side effects (daily pulse/metacog, journaling triggers, collapse-response dispatch).
+- bounded operational side effects (daily pulse, journaling triggers, collapse-response dispatch).
 
 **Juniper Collapse Mirror chat reply:** when Juniper writes a Collapse Mirror, Actions publishes `collapse.mirror.chat_reply.request.v1` on `orion:hub:collapse_mirror:chat_reply` (`ACTIONS_COLLAPSE_MIRROR_CHAT_REPLY_CHANNEL`). Hub owns generation and the live chat You-bubble. Actions keeps the Juniper observer gate and `event_id` dedupe only.
 
@@ -68,20 +68,20 @@ Important clarification:
 
 ### Daily scheduler and restarts
 
-Daily Pulse and Daily Metacog generation is **paused** as of 2026-09-30: `ACTIONS_DAILY_PULSE_ENABLED` and `ACTIONS_DAILY_METACOG_ENABLED` default to `false` until they have a real consumer (the only live one was orion-self-experiments' `skill_probe` experiments from `focus_skill_id` — 6 created in 8 days, none observed concluding). Set either back to `true` to resume; when enabled they land in-app (Hub notification + async chat message). Their raw-JSON **emails are retired** as of 2026-09-30: `ACTIONS_DAILY_EMAIL_ENABLED` defaults to `false` and gates only those two emails (not Journal Pass, `world_pulse_digest`, workflow schedule alerts, or error/critical notifies). Note: the daily journal trigger reuses `ACTIONS_DAILY_PULSE_HOUR_LOCAL`/`_MINUTE_LOCAL` rather than its own window.
+Daily Pulse generation is **paused** as of 2026-09-30: `ACTIONS_DAILY_PULSE_ENABLED` defaults to `false` until it has a real consumer (the only live one was orion-self-experiments' `skill_probe` experiments from `focus_skill_id` — 6 created in 8 days, none observed concluding). Set it back to `true` to resume; when enabled it lands in-app (Hub notification + async chat message). Its raw-JSON **email is retired** as of 2026-09-30: `ACTIONS_DAILY_EMAIL_ENABLED` defaults to `false` and gates only that email (not Journal Pass, `world_pulse_digest`, workflow schedule alerts, or error/critical notifies). Note: the daily journal trigger reuses `ACTIONS_DAILY_PULSE_HOUR_LOCAL`/`_MINUTE_LOCAL` rather than its own window.
 
-Built-in daily triggers (daily pulse, world pulse, daily metacog, daily journal) compare local wall time in `ACTIONS_DAILY_TIMEZONE` to configured hour/minute windows. **Before durable cursors**, in-memory `last_*` maps reset on restart; if local time is already past the cutoff, the same calendar day can be **eligible again**, which can queue duplicate downstream work and notify/email bursts. **With cursors** (default path next to the workflow schedule JSON under the mounted `/data/orion-actions/` volume), a successful completion is persisted per job; restart hydrates from disk before the first scheduler tick. `ACTIONS_DAILY_RUN_ON_STARTUP` still allows an initial run when no completion is recorded for the process session, but **does not** bypass a cursor that already marks today complete. Tune `ACTIONS_DAILY_TIMEZONE`, per-job hours, and `ACTIONS_DAILY_RUN_ONCE_DATE` for operator overrides.
+Built-in daily triggers (daily pulse, world pulse, daily journal) compare local wall time in `ACTIONS_DAILY_TIMEZONE` to configured hour/minute windows. **Before durable cursors**, in-memory `last_*` maps reset on restart; if local time is already past the cutoff, the same calendar day can be **eligible again**, which can queue duplicate downstream work and notify/email bursts. **With cursors** (default path next to the workflow schedule JSON under the mounted `/data/orion-actions/` volume), a successful completion is persisted per job; restart hydrates from disk before the first scheduler tick. `ACTIONS_DAILY_RUN_ON_STARTUP` still allows an initial run when no completion is recorded for the process session, but **does not** bypass a cursor that already marks today complete. Tune `ACTIONS_DAILY_TIMEZONE`, per-job hours, and `ACTIONS_DAILY_RUN_ONCE_DATE` for operator overrides.
 
 ### State persistence volume (fixes restart-driven re-fires)
 
 Scheduler cursors (`ACTIONS_SCHEDULER_CURSOR_STORE_PATH`) and workflow schedules (`ACTIONS_WORKFLOW_SCHEDULE_STORE_PATH`) now persist under a host bind mount (`${ORION_DATA_ROOT:-/mnt/graphdb}/orion-actions/state` on the host, `/data/orion-actions` in the container) instead of ephemeral `/tmp`. `docker-compose.yml` previously had no `volumes:` entry at all, so every container recreate wiped both files; `SchedulerCursorStore._load()` treats a missing file as "nothing ran today" with no error, so the 3 built-in daily jobs (`daily_journal`, `daily_pulse_v1`, `world_pulse`) re-fired on every restart within the same calendar day. Confirmed live 2026-07-13 via cursor-file mtime matching a duplicate journal fire and `journal_entry_index` fire counts climbing from 1/day to 6-17/day as restarts became more frequent.
 
-Cursor JSON keys match the scheduler store: `daily_pulse_v1`, `world_pulse`, `daily_metacog_v1`, `daily_journal`, `autonomy_goal_archive`. **Single writer:** assume one `orion-actions` replica (same as the workflow schedule store); multiple replicas would race on the same cursor file unless you add coordination or split paths in a follow-up.
+Cursor JSON keys match the scheduler store: `daily_pulse_v1`, `world_pulse`, `daily_journal`, `autonomy_goal_archive`. **Single writer:** assume one `orion-actions` replica (same as the workflow schedule store); multiple replicas would race on the same cursor file unless you add coordination or split paths in a follow-up.
 
-**Bounded nightly retries for Daily Pulse / Daily Metacog** (2026-10-01): before this, a failed scheduled run re-ran on every 45s tick until local midnight (230-280 runs a night for metacog, 2026-09-03 to 09-30). Retries now depend on the kind of failure (`app/daily_retry_gate.py`, `classify_daily_failure`, built from real error strings):
+**Bounded retries for Daily Pulse** (2026-10-01): before this, a failed scheduled run re-ran on every 45s tick until local midnight (230-280 runs a night, 2026-09-03 to 09-30). Retries now depend on the kind of failure (`app/daily_retry_gate.py`, `classify_daily_failure`, built from real error strings):
 
-- deterministic (prompt over limit, JSON parse/validation errors, truncated output): at most 3 tries per scheduled local date, 10 then 30 minutes apart, then give up for that date;
-- transient (timeouts, `gpu_pool_unavailable`, `gateway_capacity_rejected`, notify down): one retry an hour until the local date ends, so an outage at 20:15 does not cost the night;
+- deterministic (JSON parse/validation errors, truncated output): at most 3 tries per scheduled local date, 10 then 30 minutes apart, then give up for that date;
+- transient (timeouts, `gpu_pool_unavailable`, `gateway_capacity_rejected`, notify down): one retry an hour until the local date ends, so an outage at the scheduled time does not cost the day;
 - unknown: hourly, capped at 6 tries.
 
 Giving up writes one audit row (`status=gave_up`, `reason` = the real error, `failure_class`) and sends one `severity=warning` notification (`event_kind=orion.daily.failed`, durable in `notify_requests`). A date that ends in transient failures is recorded the same way on the next date's first tick. The done-today cursor is still set only on success. The attempt state (counts per class, last failure time, gave_up) is persisted in `daily_attempts.json` next to the scheduler cursors, so a restart neither resets the counts nor reopens a date that gave up. Note: with `ACTIONS_DAILY_RUN_ON_STARTUP=true` and no completion recorded, a run is due immediately at startup, so those startup tries spend the same per-date budget before the scheduled hour. When a cortex-exec step fails, the error now names the step (`cortex_exec_missing_final_text step=... error=...`) instead of only `cortex_exec_missing_final_text`.
@@ -95,8 +95,6 @@ Giving up writes one audit row (`status=gave_up`, `reason` = the real error, `fa
 A failed read is still retried 3 ticks in a row and then given up, but not while a job that already failed has tries left (a database blip during a wait cannot drop it). With no `walkway_journal` cursor at all (first boot, lost file) a night already past its 6 hours is closed with no records; only the most recent missed night is ever closed this way.
 
 The `walkway_journal` cursor now means "this night is closed", not "this night fully succeeded"; the per-kind cursors (`walkway_day`, ...) still mean an entry was written. No env key changed. Read the last nights: `docker exec <orion-actions container> tail -n 20 /data/orion-actions/walkway_night_records.jsonl`.
-
-**Daily Metacog skills catalog** (2026-10-01): daily_metacog_v1 gets one line per read-only skill (`skill_id: purpose`, purpose <= 60 chars), sized from the prompt template and the recall profile's max digest (`orion/cognition/daily_metacog_budget.py`), because cortex-exec refuses that prompt over `CORTEX_DAILY_METACOG_PROMPT_MAX_CHARS`. Daily Pulse still gets the JSON catalog.
 
 **Code-level fallback defaults intentionally stay `/tmp`, not `/data/orion-actions`.** `settings.py`'s `actions_workflow_schedule_store_path` Field default, `workflow_schedule_store.py`'s `_resolve_path` blank-path fallback, and `scheduler_cursor_store.py`'s degenerate-path fallback all still resolve to `/tmp/orion-actions/...` when the env var is genuinely unset. This was tried the other way (defaulting the code-level fallback to `/data/orion-actions/...` to match `.env_example`) and reverted after it produced a real `FileNotFoundError` in a bare test run: `/data` only exists inside this container's bind mount, and a non-root process can't create a new top-level `/data` directory on a host that doesn't already have it. `/tmp` always exists and is always writable, so it's the correct last-resort default — it just means a genuinely-unset env var silently loses cursor durability again rather than crashing. The actual fix for the container-bounce bug is `.env_example` + the `docker-compose.yml` volume mount above; don't "fix" the code-level fallback to match it again without reading this note.
 
@@ -135,7 +133,7 @@ compose does.
 - Log line: `physiology_shadow_bid family=actions.journal want_id=... shadow=... real=...`.
   durable-runs writes the decision into `want_ledger`.
 - Durable `journal.compose` runs (world_pulse_digest) do not bid here; durable-runs admission
-  covers them. Daily metacog (`actions.daily_metacog`) is off live and has no shadow bid.
+  covers them.
 - Switch: `ACTIONS_PHYSIOLOGY_SHADOW_BID_ENABLED` (default on). The bid is a background task; the
   compose never waits on it. Code: `app/physiology_shadow.py`.
 
@@ -156,14 +154,11 @@ only a new job's first try is refused.
 
 ### Act ledger producers (2026-10-23, body economy A5)
 
-Two activities publish one act per attempt on `orion:grammar:event`, persisted to `grammar_acts`
+One activity publishes one act per attempt on `orion:grammar:event`, persisted to `grammar_acts`
 by orion-sql-writer (`app/act_emit.py`, flag `ACTIONS_ACT_EMIT_ENABLED`, default on):
 
-- `actions.daily_metacog` / `infer`: one `daily_metacog_v1` attempt. 1 when the report is
-  delivered, 0 on notify failure, exception or cancellation. The job itself is off live
-  (`ACTIONS_DAILY_METACOG_ENABLED=false`), so it emits nothing today. `daily_pulse_v1` is not an act.
 - `actions.journal` / `make`: one in-process journal compose (`_dispatch_journal`). 1 when the
-  draft came back and its `journal.entry.write.v1` was published, else 0.
+  draft came back and its `journal.entry.write.v1` was published, else 0. `daily_pulse_v1` is not an act.
 
 Ownership rule: the process that runs a journal's compose owns its act. Journals submitted as
 durable `journal.compose` runs (world_pulse_digest) are composed and counted by orion-durable-runs,
@@ -581,7 +576,7 @@ gates this: it fails if any `trigger_kind` in
 ## LLM route selection
 
 Actions names an upstream lane per workload, via `ACTIONS_LLM_ROUTE` (fallback),
-`ACTIONS_DAILY_LLM_ROUTE` (daily pulse/metacog plans), and `ACTIONS_JOURNAL_LLM_ROUTE`
+`ACTIONS_DAILY_LLM_ROUTE` (daily pulse plans), and `ACTIONS_JOURNAL_LLM_ROUTE`
 (`journal.compose`). The value is passed to orion-cortex-exec as an `llm_route` override; the
 executor honours it verbatim rather than applying its own verb-based default.
 

@@ -7,6 +7,7 @@ on:
       - "services/orion-vllm-host/**"
       - "orion/gpu_pool/**"
       - "orion/schemas/gpu_pool.py"
+      - "scripts/gpu_debug_lane.py"
       # the swap guard's thermal line is owned here (test_guard_thermal_line_pin.py)
       - "orion/autonomy/thermal_gate.py"
       - "orion/autonomy/cabinet_heat.py"
@@ -19,6 +20,18 @@ on:
       - "config/chat_templates/**"
       - "services/orion-llamacpp-host/**"
       - "services/orion-lapilli-host/**"
+      # its lane_requests.py runs these callers' real requests against Lapilli's rules
+      - "orion/cognition/compactor/map_reduce.py"
+      - "orion/embodiment/town_sim_bridge.py"
+      - "orion/fcc/context_budget.py"
+      - "orion/journaler/worker.py"
+      - "orion/memory/crystallization/concept_relation.py"
+      - "services/orion-cortex-exec/app/executor.py"
+      - "services/orion-cortex-orch/app/workflow_runtime.py"
+      - "services/orion-durable-runs/app/runner.py"
+      - "services/orion-hub/scripts/retro_planner.py"
+      - "services/orion-llm-gateway/app/**"
+      - "services/orion-thought/app/reverie.py"
       - "services/orion-llamacpp-bonsai-host/**"
       # bonsai is manual-only: its test guards the auto-rebuild host lists
       - "mesh-utilities/common/include_services*"
@@ -85,6 +98,7 @@ on:
       - "services/orion-cortex-exec/app/stance_prepare.py"
       - "services/orion-cortex-exec/app/executor.py"
       - "services/orion-cortex-exec/tests/test_stance_react_thinking_forwarding.py"
+      - "orion/cognition/prompts/stance_react.j2"
       - "services/orion-cortex-exec/tests/test_gpu_lease_forwarding.py"
       - "services/orion-harness-governor/app/bus_listener.py"
       - "services/orion-hub/scripts/curiosity_investigation.py"
@@ -109,6 +123,7 @@ on:
       - "services/orion-vllm-host/**"
       - "orion/gpu_pool/**"
       - "orion/schemas/gpu_pool.py"
+      - "scripts/gpu_debug_lane.py"
       # the swap guard's thermal line is owned here (test_guard_thermal_line_pin.py)
       - "orion/autonomy/thermal_gate.py"
       - "orion/autonomy/cabinet_heat.py"
@@ -121,6 +136,18 @@ on:
       - "config/chat_templates/**"
       - "services/orion-llamacpp-host/**"
       - "services/orion-lapilli-host/**"
+      # its lane_requests.py runs these callers' real requests against Lapilli's rules
+      - "orion/cognition/compactor/map_reduce.py"
+      - "orion/embodiment/town_sim_bridge.py"
+      - "orion/fcc/context_budget.py"
+      - "orion/journaler/worker.py"
+      - "orion/memory/crystallization/concept_relation.py"
+      - "services/orion-cortex-exec/app/executor.py"
+      - "services/orion-cortex-orch/app/workflow_runtime.py"
+      - "services/orion-durable-runs/app/runner.py"
+      - "services/orion-hub/scripts/retro_planner.py"
+      - "services/orion-llm-gateway/app/**"
+      - "services/orion-thought/app/reverie.py"
       - "services/orion-llamacpp-bonsai-host/**"
       # bonsai is manual-only: its test guards the auto-rebuild host lists
       - "mesh-utilities/common/include_services*"
@@ -167,6 +194,7 @@ on:
       - "services/orion-cortex-exec/app/stance_prepare.py"
       - "services/orion-cortex-exec/app/executor.py"
       - "services/orion-cortex-exec/tests/test_stance_react_thinking_forwarding.py"
+      - "orion/cognition/prompts/stance_react.j2"
       - "services/orion-cortex-exec/tests/test_gpu_lease_forwarding.py"
       - "services/orion-harness-governor/app/bus_listener.py"
       - "services/orion-hub/scripts/curiosity_investigation.py"
@@ -178,6 +206,12 @@ on:
       - "orion/situational/context.py"
       - "orion/weather/**"
       - "orion/schemas/situation.py"
+
+# A newer push to the same PR makes the older run pointless: cancel it.
+# Pushes to main are never cancelled, so every main commit keeps its result.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   pool:
@@ -255,7 +289,10 @@ jobs:
           python -m pip install -r services/orion-llamacpp-host/requirements.txt
           cd services/orion-llamacpp-host && python -m pytest tests/test_worker_announce.py tests/test_prism_seat.py tests/test_bonsai_chat_template.py tests/test_qwen35_9b_chat_template.py tests/test_qwen35_fast_profile.py tests/test_probe_slot_bleed.py tests/test_strata_apply_defaults.py tests/test_probe_structured_output.py tests/test_qwen35_fast_eval_leased.py tests/test_operator_scripts_leased.py -q -p no:cacheprovider
       - name: Lapilli challenger config, pack builder and engine exclusion (CPU only)
-        run: python -m pytest services/orion-lapilli-host/tests -q -p no:cacheprovider
+        # sqlalchemy and asyncpg: without them the callers in lane_requests.py cannot be imported and their checks skip.
+        run: |
+          python -m pip install sqlalchemy asyncpg
+          python -m pytest services/orion-lapilli-host/tests -q -p no:cacheprovider
       - name: Bonsai fork worker contract (runs the llamacpp-host wrapper)
         env:
           LLM_PROFILE_NAME: ci

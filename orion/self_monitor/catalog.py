@@ -18,6 +18,8 @@ from orion.self_monitor.record import Ungradeable
 NOT_GRADED_STATED_P: dict[str, str] = {
     "curiosity_finding_bet": "the clause a curiosity run stated (Hub's record, swing A); its grade is the "
                              "prediction_turn_self_bet row of faculty curiosity.finding, which turn_self_bet adapts",
+    "mind_expectation": "a guess Orion made from their standing picture, scored against the usual rate (orion/expecting). expectation_result "
+                        "is its one event; a grade here would tell the same result twice",
     "prediction_exceedance": "flat at p = 0 since 2026-11-15 (#3987): an adapter would hand out a near-perfect "
                              "Brier for nothing (shared bet primitives spec, Primitive 1)",
     "prediction_act_chain_forecast": "categorical (a distribution over next verbs), a model-selection grade in "

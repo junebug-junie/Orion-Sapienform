@@ -69,7 +69,8 @@ def test_the_real_queries_take_closed_chats_with_active_memories():
             with psycopg.connect(ADMIN_DSN.rsplit("/", 1)[0] + f"/{name}", autocommit=True) as db:
                 for f in ("memory_consolidation", "memory_episode", "episode_memory", "person_record", "person_merge"):
                     db.execute((SQL_DIR / f"manual_migration_{f}_v1.sql").read_text())
-                db.execute("CREATE TABLE chat_history_log (id serial, correlation_id text, prompt text, response text, created_at timestamp)")
+                db.execute("CREATE TABLE chat_history_log (id serial, correlation_id text, prompt text, response text, created_at timestamp, "
+                           "speaker text, speaker_basis text, door text)")
                 for p in PEOPLE:
                     db.execute("INSERT INTO person (person_id, display_name, role, merged_into) VALUES (%s, %s, %s, %s)",
                                (p["person_id"], p["display_name"], p["role"], p["merged_into"]))
@@ -77,15 +78,16 @@ def test_the_real_queries_take_closed_chats_with_active_memories():
                     db.execute("INSERT INTO person_fact (fact_id, person_id, category, value_text, voice, removed_at) VALUES (%s, 'juniper', 'pronouns', %s, 'hub_edit', %s)",
                                (str(i), text, NOW if gone else None))
 
-                def chat(eid, *, days=1.0, status="closed", kind="closed", room=None, memories=("active", "active")):
+                def chat(eid, *, days=1.0, status="closed", kind="closed", room=None, memories=("active", "active"), said=(None, None, None)):
                     at = NOW - timedelta(days=days)
                     turns = [f"{eid}-b", f"{eid}-a"]
                     db.execute("INSERT INTO memory_episode_shadow (episode_id, source_platform, status, episode_status, turns, started_at, last_turn_at) "
                                "VALUES (%s, %s, %s, %s, %s, %s, %s)", (eid, room, status, kind, json.dumps([{"correlation_id": t} for t in turns]), at, at))
                     for n, t in enumerate(reversed(turns)):
                         for _ in range(2):    # the log can hold a turn twice
-                            db.execute("INSERT INTO chat_history_log (correlation_id, prompt, response, created_at) VALUES (%s, %s, %s, %s)",
-                                       (t, f"prompt {t}", "ok", (at + timedelta(minutes=n)).replace(tzinfo=None)))
+                            db.execute("INSERT INTO chat_history_log (correlation_id, prompt, response, created_at, speaker, speaker_basis, door) "
+                                       "VALUES (%s, %s, %s, %s, %s, %s, %s)", (t, f"prompt {t}", "ok",
+                                       (at + timedelta(minutes=n)).replace(tzinfo=None), *(said if n else (None, None, None))))
                     for n, state in enumerate(memories):
                         mid = str(uuid.uuid4())
                         db.execute("INSERT INTO episode_memory (memory_id, episode_id, purpose, voice, channel, statement, stakes, confirmation_state, "
@@ -101,14 +103,20 @@ def test_the_real_queries_take_closed_chats_with_active_memories():
                 chat("a-room", room="elsewhere")
                 chat("long-ago", days=60)
                 chat("thin", memories=("active", "superseded"))
+                # One turn of each of these was spoken by somebody: hers, then two that are not known to be hers.
+                chat("hers", days=1.5, said=("juniper", "assumed", "hub"))
+                chat("a-guest", days=1.4, said=("unknown", "none", "game"))
+                chat("at-the-car", days=1.3, said=("juniper", "assumed", "car"))
+                chat("a-timer", days=1.2, said=("orion", "none", "car"))
 
                 def fetch(sql):
                     return db.execute(f"SELECT coalesce(json_agg(q), '[]'::json) FROM ({sql.strip()}) q").fetchone()[0]
                 pool = load_pool(fetch, days=30, min_details=2)
         finally:
             admin.execute(f'DROP DATABASE IF EXISTS "{name}" WITH (FORCE)')
-    assert [c.conversation_id for c in pool.conversations] == ["good", "newer"]
-    good, newer = pool.conversations
+    assert [c.conversation_id for c in pool.conversations] == ["good", "newer", "hers", "a-timer"]
+    good, newer, _, timer = pool.conversations
+    assert [t.prompt for t in timer.turns] == ["prompt a-timer-a", ""]                 # what woke Orion is nobody's words
     assert [t.turn_id for t in good.turns] == ["good-a", "good-b"]                      # once each, in time order
     assert abs((good.started_at - (NOW - timedelta(days=3))).total_seconds()) < 1       # the log's times are UTC
     assert [x.statement for x in newer.details] == ["newer fact 0", "newer fact 2"]

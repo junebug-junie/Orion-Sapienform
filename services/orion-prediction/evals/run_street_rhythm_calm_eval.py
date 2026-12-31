@@ -101,7 +101,8 @@ def load_live(days: float, until: datetime | None):
     until = until or datetime.now(timezone.utc)
     since = until - timedelta(days=days)
     store = PostgresStore(os.environ["POSTGRES_URI"])
-    rows = store.street_rhythm_outcomes(since, until)
+    rows = sorted(store.street_rhythm_outcomes(since, until) + store.street_band_outcomes(since, until),
+                  key=lambda r: (r["scored_at"], r["expectation_id"]))   # both feed the node
     with psycopg.connect(os.environ["POSTGRES_URI"], row_factory=dict_row, autocommit=True) as conn:
         conn.execute("SET default_transaction_read_only = on")
         signals = list(conn.execute(SIGNAL_SQL, ([WALKWAY, STREET], since, until)).fetchall())
@@ -244,6 +245,7 @@ def run(rows, signals, sightings, since, until) -> dict:
                                                           and lo <= o.key_age_days < hi])
               for lo, hi in KEY_AGE_BUCKETS]
     groups.append(("label (a class, no identity)", [o for o in outs if o.subject_kind == "label"]))
+    groups.append(("band (a kind, a part of the day)", [o for o in outs if o.subject_kind == "band"]))
     for name, g in groups:
         row = {"group": name, "n": len(g),
                "mean_excess": statistics.fmean(o.terms.excess for o in g) if g else None,

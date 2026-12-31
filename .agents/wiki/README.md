@@ -16,6 +16,7 @@ The rules that load on every turn are in [rules.md](../rules.md). These pages ho
 - [design-mode.md](design-mode.md): the headings a design must have.
 - [metrics.md](metrics.md): the gate for a new metric, and how to judge an old one.
 - [contracts.md](contracts.md): bus, schemas, the integration gate and cortex routing.
+- [mind-surfaces.md](mind-surfaces.md): Inner Sky, chronology arcs, Mind view and Body Atlas rollout gates.
 - [config.md](config.md): env keys and the sync script.
 - [testing.md](testing.md): tests, evals, and how to tell a real pass from a false one.
 - [touched-file-checklist.md](touched-file-checklist.md): the files a change may need.
@@ -27,6 +28,7 @@ The rules that load on every turn are in [rules.md](../rules.md). These pages ho
 - [debugging.md](debugging.md): finding live evidence, and tools that mislead.
 - [backfills.md](backfills.md): bulk data writes.
 - [graphify.md](graphify.md): the code knowledge graph.
+- [terminals.md](terminals.md): list, reopen and find Juniper's Claude terminals.
 
 ## Delivering
 

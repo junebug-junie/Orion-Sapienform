@@ -55,7 +55,7 @@ def make(answer=QUIET, *, held=True, on=True, lived=None, order="submitted", del
             return {"concern_id": CID, "status": "unavailable" if order == "off" else order, "detail": detail, "run_id": body["run_id"] if order == "submitted" else None,
                     **({"source": "letter_chore", "horizon_at": (T0 + timedelta(hours=24)).isoformat(),
                         "route": "letter_chore_pr", "route_target": DAY} if order == "submitted" else {})}
-        if url.endswith("/api/intention/deliver"):
+        if url.endswith("/api/intention/deliver?reads=found"):
             return {"concern_id": CID, **deliver}
         if url == f"{RUN}/cancel":
             return {"status": "cancelled"}

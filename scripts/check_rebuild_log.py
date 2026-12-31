@@ -17,7 +17,7 @@ too: its own stderr may have gone to a terminal that no longer exists (SIGHUP).
 
 It also reports a post-run step that failed, or skipped, the same way on its last STUCK_RUNS lines (Orion's review of
 #4236, question 4; round 2, questions 1-2). Such steps (READONLY_VIEW, CENSUS_VIEW, SANDBOX_SYNC, CONSULT_EXPORT, BLIND_GATE, GH_SHIM, PERMISSION_HOOK,
-MIGRATION_APPLY, SERVICE_GRANTS) never fail the run by design, so one log line each run would become wallpaper. A skip counts too, so a step that silently stops
+MIGRATION_APPLY, SERVICE_GRANTS, GRANT_CHECK) never fail the run by design, so one log line each run would become wallpaper. A skip counts too, so a step that silently stops
 running is reported; only the deliberate skips in EXPECTED_SKIPS do not count. The report stops by itself once the
 step logs anything else.
 
@@ -48,12 +48,18 @@ RUN = re.compile(r"^RUN base=\S* services=(?P<services>.*?)recreate=(?P<recreate
 CLOSED = re.compile(r"^DIED run=(?P<run>\S+)")
 # Post-run steps that log one "<STEP> ok|applied|failed|skipped ..." line per deploy run and never fail it.
 # SANDBOX_SYNC's detached retry appends "SANDBOX_SYNC retry <verdict> ..." later; it counts as that step's next line.
-STEP = re.compile(r"^(?P<step>READONLY_VIEW|CENSUS_VIEW|SANDBOX_SYNC|CONSULT_EXPORT|BLIND_GATE|GH_SHIM|PERMISSION_HOOK|MIGRATION_APPLY|SERVICE_GRANTS) (?:retry )?(?P<verdict>\S+)"
+STEP = re.compile(r"^(?P<step>READONLY_VIEW|CENSUS_VIEW|SANDBOX_SYNC|CONSULT_EXPORT|BLIND_GATE|GH_SHIM|PERMISSION_HOOK|MIGRATION_APPLY|SERVICE_GRANTS|GRANT_CHECK) (?:retry )?(?P<verdict>\S+)"
                   r"(?: reason=(?P<reason>\S+))?")
 STUCK_RUNS = 2
+# BLIND_GATE kinds that say Orion may be reading an experiment label right now. One line with one of them is enough to
+# report it, also when another kind comes first in the line.
+AT_ONCE = {"arm_column", "arm_key", "table_reopened", "view_unstripped", "fallback_text", "blind_mark"}
+# GRANT_CHECK kinds that say a blind table is open, orion_readonly holds a write right, or default privileges leak.
+GRANT_AT_ONCE = {"blind_grant_unfiled", "write_privilege", "default_privileges_leak", "default_privileges_wrong"}
+KINDS = re.compile(r"\b(?:kinds|reason)=(\S+)")
 REFUSED_DIRTY = re.compile(r"^REFUSED reason=dirty_main services=(?P<services>.*?) ?migrations=(?P<migrations>\d+) files=(?P<files>.*) "
                            r"finish=(?P<finish>.*)$")
-DONE = re.compile(r"^DONE rebuilt=(?P<rebuilt>\d+) failed=(?P<failed>.*)$")
+DONE = re.compile(r"^DONE rebuilt=(?P<rebuilt>\d+) failed=(?P<failed>.*?)(?: deferred=.*)?$")   # deferred=: lines up to 2026-10-21
 END_UP = re.compile(r"^END rc=0 seconds=\S+ (?P<svc>\S+) (?:.* )?up\b")   # a GPU-pool stack's `build` starts nothing
 END_REASON = re.compile(r"^END rc=[1-9]\d* .*? reason=(?P<reason>.*)$")
 # The applier read the live database and gave each file a verdict. exit_2 = it could not (no database, main not in sync).
@@ -217,13 +223,16 @@ def stuck_steps(lines, *, runs: int = STUCK_RUNS, now: float | None = None, max_
             seen.setdefault(s["step"], []).append((m["ts"], s["verdict"], s["reason"] or "", m["rest"]))
     out = []
     for step, rows in seen.items():
-        tail = rows[-runs:]
-        if (len(tail) == runs and tail[-1][1] in STUCK_VERDICTS and len({(v, r) for _, v, r, _ in tail}) == 1
+        kinds = {k for given in KINDS.findall(rows[-1][3]) for k in given.split(",")}
+        need = 1 if ((step == "BLIND_GATE" and kinds & AT_ONCE)
+                     or (step == "GRANT_CHECK" and kinds & GRANT_AT_ONCE)) else runs
+        tail = rows[-need:]
+        if (len(tail) == need and tail[-1][1] in STUCK_VERDICTS and len({(v, r) for _, v, r, _ in tail}) == 1
                 and tail[-1][2] not in EXPECTED_SKIPS):
             ts, verdict, reason, rest = tail[-1]
             if now is not None and _age_hours(ts, now) > max_age_hours:
                 continue
-            out.append(f"Post-pull step {step} {verdict} the same way (reason={reason or '-'}) on its last {runs} lines, "
+            out.append(f"Post-pull step {step} {verdict} the same way (reason={reason or '-'}) on its last {need} line(s), "
                        f"latest {ts}: {rest[:300]}. The step never fails the run, so nothing else reports it; it "
                        f"needs a human (.agents/wiki/deployments.md). This report clears when the next deploy run "
                        f"logs anything else for {step}; --mark does not clear it.")

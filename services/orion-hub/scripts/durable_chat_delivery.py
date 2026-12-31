@@ -33,6 +33,7 @@ from orion.hub.chat_turn_idempotency import shown_pictures_of
 from orion.hub.durable_chat_reply import attempt_run, run_with_text, saved_reply
 from orion.hub.durable_chat_submit import submit_durable_chat_turn
 from orion.schemas.chat_turn_run import CHAT_ORION_TURN_STEP_KEY, CHAT_ORION_TURN_WORKFLOW, ChatOrionTurnBriefV1, chat_turn_run_id
+from scripts.autopilot_lines import autopilot_lines
 from scripts.turn_cancel import cancel_in_flight_turn
 
 logger = logging.getLogger("orion-hub.durable_chat")
@@ -146,6 +147,12 @@ async def message_for(chat_id: str, session_id: str) -> AsyncIterator[ChatMessag
             _MESSAGES.pop(chat_id, None)
 
 
+def running_attempt(chat_id: str) -> Optional[str]:
+    """The turn id of the attempt that answers this message now, or None when it is not a durable one."""
+    message = _MESSAGES.get(chat_id)
+    return message.attempt_id if message is not None else None
+
+
 class AttemptPage:
     """The socket one attempt writes to (``run_unified_turn``)."""
 
@@ -213,16 +220,29 @@ class AttemptPage:
         reason = message.error.get("error") or message.error.get("reason")
         # The same test as durable-runs' harness_step.py: then it waits and runs this same attempt again.
         no_gpu = path.refused_for_no_gpu(reason, model_answered=message.error.get("model_answered"))
+        pool_unreachable = bool(no_gpu and path.refused_for_pool_unreachable(reason))
         if self._retry_remains or no_gpu:
             await message.send({
                 "type": "turn_retry", "correlation_id": message.chat_id, "attempt_correlation_id": self._attempt_id,
                 "attempt": self._attempt, "next_attempt": self._attempt + (0 if no_gpu else 1),
-                "max_attempts": self._max_attempts, "waits_for_gpu": no_gpu, "reason": reason})
+                "max_attempts": self._max_attempts, "waits_for_gpu": no_gpu,
+                "pool_unreachable": pool_unreachable, "reason": reason})
 
 
 def _final_frame(message: ChatMessage, text: str, *, turn_id: Optional[str], attempt: Optional[int], **extra: Any) -> dict[str, Any]:
     return {"type": "final", "correlation_id": message.chat_id, "attempt_correlation_id": turn_id, "attempt": attempt,
             "mode": "orion", "llm_response": text, "finalize_ran": True, **extra}
+
+
+async def _known_extras(pool: Any, turn_id: Optional[str]) -> dict[str, Any]:
+    """From the attempt's own record: which other messages this reply answers, or that it has nothing to add."""
+    from orion.hub.turn_orchestrator import reply_extras
+
+    try:
+        return reply_extras(await attempt_run(pool, turn_id))
+    except Exception:  # noqa: BLE001 -- the reply is shown all the same, and a message it read may get a turn of its own
+        logger.warning("durable_chat_reply_extras_unread turn=%s", turn_id, exc_info=True)
+        return {}
 
 
 async def show_saved(message: ChatMessage, pool: Any, bus: Any, text: str, *, turn_id: Optional[str], attempt: Optional[int],
@@ -231,7 +251,7 @@ async def show_saved(message: ChatMessage, pool: Any, bus: Any, text: str, *, tu
     async with message.deciding:
         if message.over:
             return
-        frame = _final_frame(message, text, turn_id=turn_id, attempt=attempt, **extra)
+        frame = _final_frame(message, text, turn_id=turn_id, attempt=attempt, **await _known_extras(pool, turn_id), **extra)
         pictures = await shown_pictures_of(bus, chat_correlation_id=message.chat_id)
         if pictures:
             frame["attachments"] = pictures
@@ -480,6 +500,8 @@ async def _end_with_run(message: ChatMessage, brief: ChatOrionTurnBriefV1, run: 
                                   bus=bus, pool=pool, reply_stamp=message.reply_stamp)
             except Exception:  # noqa: BLE001 -- she still sees it, and save_lost_reply tries again
                 logger.error("durable_chat_kept_text_not_saved corr=%s", message.chat_id, exc_info=True)
+                # She has the reply. No judge's answer reaches its quick ack now, and that is all that is known of it.
+                autopilot_lines.answered([message.chat_id], answered_in=message.chat_id, session_id=brief.session_id, seen=[message.chat_id])
         await show_saved(message, pool, bus, text, turn_id=turn_id, attempt=step.get("attempts"), cut_short=bool(step.get("cut_short")))
     else:
         await _fail(message, pool, str(run.get("error") or f"durable_run_{run.get('status')}"))

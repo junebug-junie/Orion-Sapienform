@@ -157,11 +157,11 @@ def test_stale_percept_is_withheld_entirely(monkeypatch) -> None:
 
 
 def test_age_boundary_is_inclusive_of_the_threshold(monkeypatch) -> None:
-    at_limit = NOW - timedelta(seconds=900)
+    # The clock is taken at the read, not when this file is loaded: a run that took a second to get here failed.
     monkeypatch.setattr(
         situation_mod,
         "fetch_latest_percept",
-        lambda **_: {"scene_summary": "A door.", "observed_at": at_limit},
+        lambda **_: {"scene_summary": "A door.", "observed_at": datetime.now(timezone.utc) - timedelta(seconds=900)},
     )
     ctx = asyncio.run(_build_perception_context(_cfg(perception_enabled=True, perception_max_age_seconds=900), _diag()))
     assert ctx.available is True, "exactly at the threshold is still fresh"

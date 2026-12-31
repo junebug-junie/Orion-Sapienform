@@ -45,7 +45,7 @@ from datetime import datetime, timezone
 from typing import Any, Callable, Optional
 
 from orion.cockpit.markers import COCKPIT_WORKING_NOTES_MARKER
-from orion.harness.step_summary import _extract_tool_name, summarize_harness_step
+from orion.harness.step_summary import _extract_tool_name, _summarize_content_blocks, summarize_harness_step
 from orion.llm.routes import is_agent_route_model_label
 
 logger = logging.getLogger("orion-hub.runtime_activity")
@@ -64,6 +64,7 @@ _WORK_STEP_TYPES = frozenset({"assistant", "user", "tool_progress"})
 
 _MAX_TRANSITIONS_PER_RUN = 40
 _RECENT_STEP_SUMMARIES = 5
+_RECENT_DETAILS = 8
 
 
 def _iso(ts: float | None) -> str | None:
@@ -116,6 +117,17 @@ def summarize_step(step: dict[str, Any], *, index: int) -> str:
     return text[:80] or "step"
 
 
+def step_detail(step: dict[str, Any]) -> str:
+    """What the motor did in this step, with the tool's arguments; also a tool that failed. "" for anything else. For the
+    small model that mutters (orion/hub/quick_ack.py) and never in snapshot(): arguments can hold private words."""
+    raw = step.get("raw") if isinstance(step.get("raw"), dict) else step
+    message = raw.get("message") if isinstance(raw, dict) else None
+    content = message.get("content") if isinstance(message, dict) else None
+    blocks = [b for b in content if isinstance(b, dict) and (
+        b.get("type") == "tool_use" or (b.get("type") == "tool_result" and b.get("is_error")))] if isinstance(content, list) else []
+    return _summarize_content_blocks(blocks, tool_result_cap=120)[:400]
+
+
 @dataclass
 class RunRecord:
     run_id: str
@@ -150,6 +162,9 @@ class TurnRecord:
     last_step_at: float | None = None
     step_count: int = 0
     recent_steps: list[str] = field(default_factory=list)
+    # step_detail of the last steps, and how many there were in all. Not in snapshot().
+    details: list[str] = field(default_factory=list)
+    details_seen: int = 0
     finished_at: float | None = None
     ok: bool | None = None
     error: str | None = None
@@ -402,6 +417,10 @@ class RuntimeActivity:
         rec.recent_steps.append(summarize_step(step, index=index))
         if len(rec.recent_steps) > _RECENT_STEP_SUMMARIES:
             del rec.recent_steps[: len(rec.recent_steps) - _RECENT_STEP_SUMMARIES]
+        detail = step_detail(step)
+        if detail:
+            rec.details_seen += 1
+            rec.details = [*rec.details, detail][-_RECENT_DETAILS:]
         raw = step.get("raw") if isinstance(step.get("raw"), dict) else step
         if rec.orphan and raw.get("type") == "result":
             # The CLI's "result" event ends the turn.
@@ -413,6 +432,22 @@ class RuntimeActivity:
             rec.finished_at = rec.ok = rec.error = None
         self._turns.move_to_end(cid)
         self._bump()
+
+    def work_of(self, correlation_id: str) -> tuple[int, list[str]]:
+        """How many steps of work this turn has done, and the last ones."""
+        rec = self._turns.get(str(correlation_id or ""))
+        return (rec.details_seen, list(rec.details)) if rec is not None else (0, [])
+
+    def doing_now(self) -> str:
+        """One line about what Orion is running now, or "" when nothing is known to run."""
+        running = [t for t in self._turns.values() if t.phase == "running"]
+        if not running:
+            return ""
+        turn = max(running, key=lambda t: t.last_step_at or 0.0)
+        label = self.__dict__.get("_source_labels", {}).get(turn.source, (None, None))[0]
+        what = label or {"chat": "answering an earlier message of Juniper's", "unknown": "something longer"}.get(
+            turn.source, turn.source.replace("_", " "))
+        return f"{what}; last step: {turn.details[-1]}" if turn.details else what
 
     def turn_finished(
         self,
@@ -566,13 +601,13 @@ class RuntimeActivity:
             "turn": self._turn_dict(turn, now) if turn is not None else None,
         }
 
-    def set_source_label(self, source: str, label: str) -> None:
-        """A readable name for a turn's source tag on the marquee (e.g. the PRs a session round-up reviews). Kept for
-        the newest 64 sources."""
+    def set_source_label(self, source: str, label: str, url: str | None = None) -> None:
+        """A readable name for a turn's source tag on the marquee (e.g. the PRs a session round-up reviews), and the Hub page
+        about it (``url``), when it has one. Kept for the newest 64 sources."""
         labels = self.__dict__.setdefault("_source_labels", {})
-        if labels.get(str(source)) == str(label):
+        if labels.get(str(source)) == (str(label), url):
             return
-        labels[str(source)] = str(label)
+        labels[str(source)] = (str(label), url)
         while len(labels) > 64:
             labels.pop(next(iter(labels)))
         self._bump()
@@ -589,7 +624,8 @@ class RuntimeActivity:
             "mode": t.mode,
             "model_label": t.model_label,
             "source": t.source,
-            "label": self.__dict__.get("_source_labels", {}).get(t.source),
+            "label": self.__dict__.get("_source_labels", {}).get(t.source, (None, None))[0],
+            "label_url": self.__dict__.get("_source_labels", {}).get(t.source, (None, None))[1],
             "phase": t.phase,
             "requested_at": _iso(t.requested_at),
             "first_step_at": _iso(t.first_step_at),

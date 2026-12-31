@@ -1,7 +1,7 @@
 {
  "captured_at": "2026-10-01T02:08:24+00:00",
  "lookback_days": 30,
- "source": "memory_consolidation_windows (chat, consolidated) + repair_pressure_appraisal_log",
+ "source": "memory_consolidation_windows (chat, consolidated) + repair_pressure_appraisal_log. Redacted: the messages of 2 turns are described in brackets; scores, lengths and counts as measured",
  "windows": [
   {
    "closed_at": "2026-09-01T18:40:11.853733+00:00",
@@ -3914,9 +3914,10 @@
     {
      "appraised": true,
      "correlation_id": "c15a7a3a-7c56-4982-be70-421ac65e5408",
+     "described": true,
      "memory_significance_score": 0.9472664530095235,
      "novelty_score": 0.999999999978735,
-     "prompt": "Thanks. Headed to Austin and will fly back on Wednesday.",
+     "prompt": "[thanks; leaving for a trip, says when she will be back]",
      "prompt_chars": 56,
      "redacted": false,
      "repair_level": 0.08706577244027125,
@@ -3942,9 +3943,10 @@
     {
      "appraised": true,
      "correlation_id": "c15a7a3a-7c56-4982-be70-421ac65e5408",
+     "described": true,
      "memory_significance_score": 0.0002263332132133385,
      "novelty_score": 0.07104244179726175,
-     "prompt": "Thanks. Headed to Austin and will fly back on Wednesday.",
+     "prompt": "[thanks; leaving for a trip, says when she will be back]",
      "prompt_chars": 56,
      "redacted": false,
      "repair_level": 0.08706577244027125,
@@ -3953,9 +3955,10 @@
     {
      "appraised": true,
      "correlation_id": "df63a23c-d397-45a4-a60b-b7bb7fbbf871",
+     "described": true,
      "memory_significance_score": 0.9178447670011238,
      "novelty_score": 0.9999999999802118,
-     "prompt": "It's a team offsite for AI/ML. I'll be meeting my peers for the first time. It's nice to meet people and get out of my project work, but its also super draining for me--I'm an introvert :)",
+     "prompt": "[says what the trip is for and who will be there, that it is a nice change from the project work but also tiring for her, and names a trait of her own as the reason; described, not quoted]",
      "prompt_chars": 188,
      "redacted": false,
      "repair_level": 0.08706577244027125,
@@ -3982,9 +3985,10 @@
     {
      "appraised": true,
      "correlation_id": "df63a23c-d397-45a4-a60b-b7bb7fbbf871",
+     "described": true,
      "memory_significance_score": 0.39938786467653004,
      "novelty_score": 0.9996692512834341,
-     "prompt": "It's a team offsite for AI/ML. I'll be meeting my peers for the first time. It's nice to meet people and get out of my project work, but its also super draining for me--I'm an introvert :)",
+     "prompt": "[says what the trip is for and who will be there, that it is a nice change from the project work but also tiring for her, and names a trait of her own as the reason; described, not quoted]",
      "prompt_chars": 188,
      "redacted": false,
      "repair_level": 0.08706577244027125,

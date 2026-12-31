@@ -34,7 +34,7 @@ def test_turn_orchestrator_import_is_guarded_and_reports_a_client_facing_error()
     import_stmt = "from orion.hub.turn_orchestrator import run_unified_turn"
     assert import_stmt in source
 
-    idx = source.index(import_stmt)
+    idx = source.index(import_stmt, source.index("async def _run_lane("))
     # The import must sit inside a try block, not be a bare statement --
     # look at what immediately precedes it.
     preceding = source[max(0, idx - 200) : idx]

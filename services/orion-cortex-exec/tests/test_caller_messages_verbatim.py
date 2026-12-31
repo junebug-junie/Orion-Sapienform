@@ -56,7 +56,7 @@ def test_lease_turn_id_is_forwarded_to_the_gateway() -> None:
 
 
 def test_new_verbs_skip_identity_injection() -> None:
-    for verb in ("memory_turn_classify", "topic_foundry_extract"):
+    for verb in ("memory_turn_classify", "topic_foundry_extract", "vision_council_interpret"):
         assert brain_reply_context_skipped(verb, {"mode": "brain"}) is True
 
 
@@ -88,7 +88,7 @@ def test_verbatim_options_return_json_is_seen_and_other_verbs_are_not() -> None:
 
 
 def test_new_verbs_stamp_background_even_on_a_chat_container() -> None:
-    for verb in ("memory_turn_classify", "topic_foundry_extract"):
+    for verb in ("memory_turn_classify", "topic_foundry_extract", "vision_council_interpret"):
         lane = resolve_llm_lane_for_step(
             step=SimpleNamespace(verb_name=verb),
             ctx={"mode": "brain", "options": {}},

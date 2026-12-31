@@ -34,6 +34,8 @@ Vocabulary found live (2026-11-03, 7 days), kept here so a reader can check the 
   ``answer_key`` = the bill (``record.py`` counts it once).
 * ``vision_percept_expectation`` (``services/orion-sql-writer/app/vision_rhythm.py``): ``status``
   ``met``/``missed``/``open``/``unscorable``; ``confidence`` stored at emit time.
+* ``street_band_forecast`` (``services/orion-prediction/app/street_bands.py``): the same four words; ``p`` is the
+  stated chance that a kind of thing comes by in a part of the day.
 * ``orion_ask`` camera guesses (``services/orion-sql-writer/app/vision_individuals.py``,
   ``_open_person_confirm_asks`` and ``_open_face_asks``): only two of the camera ask kinds carry a
   guess of Orion's. ``vision_person_confirm`` asks "Is this <name>?" (``source_ref`` =
@@ -69,6 +71,7 @@ from typing import Any, Mapping, NamedTuple, Optional, Union
 from orion.grammar.body_act_build import TRAVERSE_ACTOR, TRAVERSE_VERB
 from orion.grammar.camera_ask_acts import is_juniper_card
 from orion.grammar.promise_acts import is_shadow_signal, is_void_note
+from orion.prime.found import split_found
 from orion.prime.wake import split_wake
 from orion.schemas.self_monitor import SettledBetV1
 
@@ -165,7 +168,8 @@ def act_outcome(row: Row) -> Optional[str]:
     (censored: the outcome was never observable, so it is no grade at all). Also read by the body economy's
     weights (source (d), ``orion/physiology/weights.py``), so both organs grade an act alike."""
     source = (row.get("outcome_source") or "").strip()
-    note = split_wake(row.get("outcome_note"))[0].strip()
+    # What a run found comes after its note, and is no part of how the act ended.
+    note = split_found(split_wake(row.get("outcome_note"))[0])[0].strip()
     if is_void_note(note):
         return None
     value = _float(row.get("outcome_value"))
@@ -403,6 +407,25 @@ def percept_expectation(row: Row) -> Optional[SettledBetV1]:
         outcome="upheld" if status == "met" else "refuted",
         settled_by="world",
         evidence_ref=f"vision_percept_expectation:{row['expectation_id']}",
+    )
+
+
+def street_band(row: Row) -> Optional[SettledBetV1]:
+    scored = _aware(row.get("scored_at"))
+    status = row.get("status")
+    if scored is None or status not in ("met", "missed"):
+        return None
+    return SettledBetV1(
+        bet_id=f"street_band_forecast:{row['forecast_id']}",
+        faculty="vision.street_bands",
+        source="street_band_forecast",
+        made_at=_aware(row["issued_at"]),
+        settled_at=scored,
+        claim_kind="event",
+        stated=_float(row.get("p")),
+        outcome="upheld" if status == "met" else "refuted",
+        settled_by="world",
+        evidence_ref=f"street_band_forecast:{row['forecast_id']}",
     )
 
 

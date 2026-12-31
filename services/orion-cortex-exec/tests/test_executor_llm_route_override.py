@@ -90,8 +90,17 @@ def test_embodied_speech_route_is_accepted_as_an_override():
     assert _resolve_llm_route_override({"llm_route": "quick_embodied"}) == ("quick_embodied", "quick_embodied")
 
 
+def test_vision_perception_route_is_accepted_as_an_override():
+    # Vision council now names metacog_perception on the cortex hop. Dropped, the
+    # gateway would fall through to quick and lose perception priority.
+    assert _resolve_llm_route_override({"options": {"llm_route": "metacog_perception"}}) == (
+        "metacog_perception",
+        "metacog_perception",
+    )
+
+
 def test_other_system_routes_stay_refused_as_overrides():
-    assert _resolve_llm_route_override({"llm_route": "quick_turn"}) == (None, "quick_turn")
+    assert _resolve_llm_route_override({"llm_route": "metacog_turn"}) == (None, "metacog_turn")
 
 
 def test_finalize_judge_route_is_accepted_without_a_hold():

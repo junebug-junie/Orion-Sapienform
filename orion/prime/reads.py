@@ -21,9 +21,13 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Sequence
 
+from orion.act_consequence import readers_live
 from orion.prime.intention import ADAPTERS, FALLBACK
+from orion.prime.look import MOVE_KIND as LOOK
+from orion.prime.pursuits import MOVE_KIND as STOP_PURSUIT
 from orion.prime.state import MAX_CONCERNS, PrimeStateV1
-from orion.prime.thought import MOVE_KINDS, FrameInputs, frame_sections
+from orion.prime.wants_menu import MOVE_KIND as TAKE_UP_WANT
+from orion.prime.thought import MOVE_KINDS, FrameInputs, frame_sections, work_moves
 
 # name in the list -> the setting. These change what wakes Prime, or what the prompt says, without a section of their own.
 SWITCHES = {
@@ -33,6 +37,7 @@ SWITCHES = {
     "switch: the dream's day plan": "PRIME_DREAM_DAY_ENABLED",
     "switch: the day letter": "PRIME_DAY_LETTER_ENABLED",  # a letter counts as a move
     "switch: a fix from the daily letter": "PRIME_LETTER_CHORE_ENABLED",  # one concern a written letter
+    "switch: a need brings a want": "ORION_NEED_REACH_ENABLED",  # orion-durable-runs has it too; listed here only, once it is on
 }
 # The numbers that set how often Prime thinks, or how many of its questions are sent. Their value is in the name.
 AMOUNTS = ("PRIME_REFRACTORY_SEC", "PRIME_HUNGER_THRESHOLD", "PRIME_HUNGER_DAILY_BUDGET", "AGENDA_DAILY_BUDGET",
@@ -54,6 +59,7 @@ SERVICE_SWITCHES = (
     ("durable-runs: Prime's signals are charged", "physiology_prime_regulation", "ORION_PHYSIOLOGY_PRIME_REGULATION"),
     ("durable-runs: care in the event list", "physiology_personality_values", "PHYSIOLOGY_PERSONALITY_VALUES"),
     ("durable-runs: reads bid", "physiology_bid_reading", "ORION_PHYSIOLOGY_BID_READING"),
+    ("durable-runs: offers of wants Orion holds", "want_offers_enabled", "ORION_WANT_OFFERS_ENABLED"),
 )
 
 
@@ -64,6 +70,11 @@ def open_test_id() -> str:
     """The attention winner test now running. This file is the only place its id is set, so a new test can start only with the code
     that is deployed beside it."""
     return json.loads(TEST_FILE.read_text())["test_id"]
+
+
+def test_is_open() -> bool:
+    """False once the test was closed by hand (``open`` in the file). orion-durable-runs then judges no win and makes no offer."""
+    return bool(json.loads(TEST_FILE.read_text())["open"])
 
 
 def expected_reads() -> list[str]:
@@ -127,7 +138,13 @@ def possible_inputs(settings: Any) -> FrameInputs:
         stretch_on=_on(settings, "PRIME_CATCHUP_ENABLED"),
         needs=line if _on(settings, "PRIME_HUNGER_NEEDS_ENABLED") else None,
         attention_schema="x" if _on(settings, "PRIME_ATTENTION_SCHEMA_LINE_ENABLED") else None,
+        # Act-consequence Patch 3: the section is listed only while the code switch is on. Ships off.
+        act_track_record="x" if readers_live() else None,
+        told_juniper=line if _on(settings, "PRIME_GATE_ENABLED") else None,
         processes=line if _text(settings, "PRIME_EXPLORER_URL") else None,
+        looked=line if _on(settings, "PRIME_LOOK_ENABLED") else None,
+        wants_menu=line if _on(settings, "PRIME_WANTS_MENU_ENABLED") else None,
+        pursuits=line,  # no switch: shown whenever Orion has one, so it is always listed
     )
 
 
@@ -138,7 +155,11 @@ def prime_reads(settings: Any, state: PrimeStateV1, shown: Sequence[str] = ()) -
         if _on(settings, switch):
             names.update(headers)
     names.update(name for name, switch in SWITCHES.items() if _on(settings, switch))
-    names.update(f"move: {kind}" for kind in MOVE_KINDS)
+    names.update(f"move: {kind}" for kind in (*MOVE_KINDS, STOP_PURSUIT, *work_moves(settings)))
+    if _on(settings, "PRIME_LOOK_ENABLED"):  # orion/prime/look.py. Named only while it is on, so the switch itself is a change of the list
+        names.update((f"move: {LOOK}", f"PRIME_LOOK_DAILY_LIMIT={_amount(settings, 'PRIME_LOOK_DAILY_LIMIT')}"))
+    if _on(settings, "PRIME_WANTS_MENU_ENABLED"):  # orion/prime/wants_menu.py. Named only while it is on, as above
+        names.add(f"move: {TAKE_UP_WANT}")
     if _on(settings, "PRIME_INTENTION_TAKE_ON_ENABLED"):  # a new source changes what Prime can do about a concern, and opens no section
         names.update(f"take on: {prefix.rstrip(':')}" for prefix in ADAPTERS)
         names.add(f"take on: {FALLBACK.SOURCE}")  # every concern no prefix claims

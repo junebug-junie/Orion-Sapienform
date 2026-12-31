@@ -45,6 +45,12 @@ on:
       - '.github/workflows/retro-preflight.yml'
 permissions:
   contents: read
+# A newer push to the same PR makes the older run pointless: cancel it.
+# Pushes to main are never cancelled, so every main commit keeps its result.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   native-boundary:
     runs-on: ubuntu-latest
@@ -150,6 +156,11 @@ jobs:
         run: PYTHONPATH=. python services/orion-hub/evals/retro_browser.py --output /tmp/retro-browser-ci
       - name: Browser input remains live with delayed acknowledgments
         run: PYTHONPATH=. python services/orion-hub/evals/retro_browser.py --ack-delay-ms 350 --output /tmp/retro-browser-lag-ci
+      # npm ci rewrites this folder, and part of it is tracked. Put it back, so only a test's leftovers fail the job.
+      - name: Put the installed Node packages back as they were
+        run: |
+          git checkout -- services/orion-hub/node_modules
+          git clean -fdq services/orion-hub/node_modules
       - uses: actions/upload-artifact@v4
         if: always()
         with:

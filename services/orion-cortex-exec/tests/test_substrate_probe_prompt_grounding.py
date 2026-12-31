@@ -13,7 +13,7 @@ The fix wires ``ProposalCandidateV1.motivating_dimensions``/``priority_score``/
 ``orion/proposals/builder.py::_build_candidate()``) through
 ``orion/execution_dispatch/envelopes.py::build_cortex_request_envelope()``'s
 context dict, which flows unmodified all the way to this service's Jinja
-render context (see ``executor.py::_render_prompt`` / ``_prompt_render_ctx``).
+render context (see ``executor.py::_render_prompt``).
 This test renders the real templates the same way ``call_step_services`` does
 and checks the real numbers actually show up -- and that omission of
 ``motivating_dimensions`` (e.g. an older persisted envelope) degrades

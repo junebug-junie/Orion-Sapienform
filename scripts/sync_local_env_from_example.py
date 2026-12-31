@@ -207,6 +207,8 @@ SYNC_PREFIXES = (
     "PREDICTION_",
     # orion-explorer (issue #5157): new service, same dual-half rule; its SCOUTS_SHADOW is in SYNC_EXACT.
     "EXPLORER_",
+    # orion-body-roam (free roam planner, 2026-12-25): new service, every key is its own.
+    "BODY_ROAM_",
     "HARDWARE_WATCH_",
     "LLM_GATEWAY_POOL_",
     "LLM_GATEWAY_EXECUTOR_",
@@ -356,7 +358,6 @@ SYNC_PREFIXES = (
     "ACTIONS_SELF_EXPERIMENTS_",
     "CHANNEL_MEMORY_",
     "CORTEX_METACOG_",
-    "CORTEX_DAILY_METACOG_",
     "MEMORY_CONSOLIDATION_",
     "MEMORY_BOUNDARY_",
     "MEMORY_CLASSIFY_",
@@ -515,6 +516,8 @@ SYNC_PREFIXES = (
     "PR_FIELD_NOTES_",
     # Daily reminiscence Patch 2 (orion-durable-runs overnight tick + reminiscence.episode runs, 2026-11-07).
     "REMINISCENCE_",
+    # The daily look-back (orion-durable-runs tick + look_back.daily runs) and its story switch in orion-hub, 2026-12-29.
+    "LOOK_BACK_",
     # The day dream Patch 2 (orion-durable-runs night tick + dream.day runs, 2026-11-18).
     "DREAM_DAY_",
     # Understanding Step 1a, the shadow (orion-durable-runs, 2026-12-23).
@@ -706,6 +709,7 @@ DEFAULT_SERVICES = (
     "orion-prediction",
     "orion-explorer",
     "orion-hardware-watch",
+    "orion-body-roam",
     # Added 2026-09-08 with the claude_limit producer. Same blind spot as
     # orion-whisper-tts above (PR #1956): the service was absent here AND no
     # SYNC_PREFIXES entry matched any of its keys, so a default invocation
@@ -952,6 +956,14 @@ def _json_extra_lines(service: str, key: str, extras: list[tuple[str, object]] |
     ]
 
 
+def _list_extra_lines(service: str, key: str, template_raw: str, live_raw: str) -> list[str]:
+    """Entries a live JSON list has and the template does not, e.g. a channel of another open branch."""
+    want, live = structured_value(template_raw), structured_value(live_raw)
+    if not isinstance(want, list) or not isinstance(live, list):
+        return []
+    return [f"{service}: {key} entry {display_value(key, _json_entry_display(x))}" for x in live if x not in want]
+
+
 SHAPE_HELD = "the whole value (its shape changes)"
 
 
@@ -1086,6 +1098,7 @@ def plan_file(
         elif key in forced or force:
             res.dropped_on_force.extend(
                 _json_extra_lines(name, key, json_object_only_on_right(want, old))
+                or _list_extra_lines(name, key, want, old)
             )
             res.updated.append(f"{name}: {key} {display_value(key, old)} -> {display_value(key, want)}")
             if key not in res.overwritten:
@@ -1124,6 +1137,7 @@ def plan_file(
                             )
                     out_lines.append(keep)
             else:
+                res.live_only.extend(_list_extra_lines(name, key, want, old))
                 res.diverged.append(
                     f"{name}: {key} local={display_value(key, old)} example={display_value(key, want)}"
                 )

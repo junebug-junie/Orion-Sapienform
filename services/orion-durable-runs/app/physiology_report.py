@@ -1354,12 +1354,18 @@ def fold_holder(holder: Optional[str], workflow: Optional[str] = None) -> str:
     return "durable-runs:" + (m.group(1) if m else "run")
 
 
-#: Plain words for the two gateway HTTP holders (same map as orion/physiology/heat_archaeology.py
+#: Plain words for the gateway HTTP holders (same map as orion/physiology/heat_archaeology.py
 #: HOLDER_LABELS; orion-llm-gateway pool_placement.py names them). Exact keys only.
-#: ``http:openai/ai-town`` misses this map and the report prints the raw holder, so
-#: near-duplicate names become separate top-N rows. Widen before a client sends
-#: X-Orion-Caller. Issue #4616.
-HOLDER_WORDS = {"http:anthropic": "harness turns", "http:openai": "AI Town"}
+#: Keep the bare door label for unnamed calls. FCC chat sends X-Orion-Caller: fcc. Its words carry the
+#: name, so its row reads apart from the unnamed row and a borrowed ``fcc`` can be seen.
+#: AI Town does not send its name yet (issue #4616); its words are ready for that day.
+#: Any other named caller misses this map on purpose and prints as its raw holder, one row per spelling.
+HOLDER_WORDS = {
+    "http:anthropic": "harness turns",
+    "http:anthropic/fcc": "harness turns (fcc)",
+    "http:openai": "AI Town",
+    "http:openai/ai-town": "AI Town (ai-town)",
+}
 
 
 def holder_label(holder: str) -> str:

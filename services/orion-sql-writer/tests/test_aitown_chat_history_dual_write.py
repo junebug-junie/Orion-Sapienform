@@ -321,6 +321,10 @@ class TestApplySparkMetaPatchRouting:
         assert "pg_advisory_xact_lock" in str(sess.lock_calls[0][0]).lower()
 
 
+# Town rows get no speaker: the upsert strips these three (test_chat_speaker_pg.py lands a town row with them set).
+NOT_IN_THE_MIRROR = {"speaker", "speaker_basis", "door"}
+
+
 class TestMirrorTableSchemaParity:
     """Code review (2026-08-19, PR #1734): no gate ensures
     AitownChatHistoryLogSQL stays column-for-column identical to
@@ -334,7 +338,7 @@ class TestMirrorTableSchemaParity:
     """
 
     def test_column_names_match_exactly(self):
-        primary_cols = set(worker.ChatHistoryLogSQL.__table__.columns.keys())
+        primary_cols = set(worker.ChatHistoryLogSQL.__table__.columns.keys()) - NOT_IN_THE_MIRROR
         mirror_cols = set(worker.AitownChatHistoryLogSQL.__table__.columns.keys())
         assert mirror_cols == primary_cols, (
             f"aitown_chat_history_log has drifted from chat_history_log's columns -- "
@@ -349,7 +353,7 @@ class TestMirrorTableSchemaParity:
     def test_column_types_match(self):
         primary_table = worker.ChatHistoryLogSQL.__table__
         mirror_table = worker.AitownChatHistoryLogSQL.__table__
-        for name in primary_table.columns.keys():
+        for name in set(primary_table.columns.keys()) - NOT_IN_THE_MIRROR:
             primary_type = type(primary_table.c[name].type)
             mirror_type = type(mirror_table.c[name].type)
             assert primary_type is mirror_type, (

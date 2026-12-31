@@ -11,6 +11,8 @@ from psycopg.types.json import Jsonb
 
 ROOT = Path(__file__).resolve().parents[3]
 MIGRATION = ROOT / "services/orion-sql-db/manual_migration_understanding_v1.sql"
+LATER_MIGRATIONS = [ROOT / "services/orion-sql-db" / name for name in (
+    "manual_migration_understanding_v2_expecting.sql", "manual_migration_mind_expectation_v1.sql")]
 POOL_MIGRATION = ROOT / "services/orion-sql-db/manual_migration_gpu_pool_v1.sql"
 READ_TABLES = """
 CREATE TABLE temporal_self_event (event_id text PRIMARY KEY, source_kind text NOT NULL, occurred_at timestamptz NOT NULL,
@@ -34,6 +36,8 @@ async def make_tables(pool) -> None:
         await conn.execute(READ_TABLES, prepare=False)
         await conn.execute(MIGRATION.read_text(), prepare=False)
         await conn.execute(POOL_MIGRATION.read_text(), prepare=False)
+        for later in LATER_MIGRATIONS:
+            await conn.execute(later.read_text(), prepare=False)
 
 
 async def add_event(pool, event_id, kind="prime_thought", label=None, *, at, arrived=None, **columns) -> None:
@@ -82,7 +86,7 @@ class Model:
         self.answers, self.name, self.calls = list(answers), name, []
 
     async def __call__(self, verb, metadata, llm_route, **kwargs):
-        self.calls.append(SimpleNamespace(verb=verb, prompt=metadata.get("understanding_prompt"), route=llm_route, **kwargs))
+        self.calls.append(SimpleNamespace(verb=verb, prompt=metadata.get("understanding_prompt") or metadata.get("expecting_prompt"), route=llm_route, **kwargs))
         answer = self.answers.pop(0)
         if isinstance(answer, BaseException):
             raise answer

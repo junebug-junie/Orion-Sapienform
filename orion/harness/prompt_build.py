@@ -7,13 +7,14 @@ runner.py imports build_harness_prompt back, so runner.build_harness_prompt keep
 from __future__ import annotations
 
 import os
+from collections.abc import Sequence
 from typing import Any
 
 from orion.gpu_pool.placement import ServingPlacement
 from orion.harness.attachment_staging import describe_for_prompt
 from orion.harness.prefix import compile_harness_prefix, harness_motor_instruction
 from orion.schemas.cognition.answer_contract import AnswerContract
-from orion.schemas.harness_finalize import HarnessRepairOverlayV1
+from orion.schemas.harness_finalize import HarnessEarlierLineV1, HarnessRepairOverlayV1
 from orion.schemas.pre_turn_appraisal import TurnWindowMessageV1
 from orion.schemas.thought import ThoughtEventV1
 
@@ -32,8 +33,12 @@ def build_harness_prompt(
     situation_prompt_fragment: str | None = None,
     reading_binding: Any = None,
     reading_only: bool = False,
+    wonder_binding: dict[str, Any] | None = None,
     working_notes_block: str | None = None,
+    map_reminder_block: str | None = None,
     prime_block: str | None = None,
+    first_reply: str | None = None,
+    earlier_lines: Sequence[HarnessEarlierLineV1] = (),
 ) -> str:
     prefix = compile_harness_prefix(
         thought,
@@ -47,9 +52,15 @@ def build_harness_prompt(
         situation_prompt_fragment=situation_prompt_fragment,
         reading_binding=reading_binding,
         reading_only=reading_only,
+        wonder_binding=wonder_binding,
         working_notes_block=working_notes_block,
+        map_reminder_block=map_reminder_block,
         prime_block=prime_block,
+        first_reply=first_reply,
+        earlier_lines=earlier_lines,
     )
+    if wonder_binding is not None:
+        return prefix
     instruction = harness_motor_instruction(
         thought=thought,
         answer_contract=answer_contract,

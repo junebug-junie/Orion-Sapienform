@@ -30,6 +30,7 @@ from typing import Any, Iterable, Mapping
 
 from dataclasses import replace
 
+from orion.memory.episode.validate import quote_is_junipers_sql
 from orion.memory.pages.fold import (
     EPISODE_MEMORY_KIND, PERSON_FACT_KIND, PRODUCED_BY, STANCE_KIND, PageSource, juniper_words,
 )
@@ -81,7 +82,7 @@ RECORD_SQL: dict[str, str] = {
         "SELECT 'episode_memory:' || memory_id::text AS ref, statement AS text, created_at, "
         "CASE WHEN status = 'active' AND confirmation_state <> 'rejected' THEN NULL "
         "ELSE coalesce(invalid_at, updated_at, created_at) END AS gone_at, "
-        "(supersedes_memory_id IS NOT NULL) AS corrects "
+        "(supersedes_memory_id IS NOT NULL) AS corrects, (invalid_reason IS NOT DISTINCT FROM 'forgotten') AS taken_back "
         "FROM episode_memory WHERE memory_id = ANY(%(ids)s::uuid[])"
     ),
     STANCE_KIND: (
@@ -109,7 +110,8 @@ ON CONFLICT (concept_id, version) DO UPDATE SET
 # (the same evidence the supersede path calls juniper_quoted). Only a quote one of these holds is pinned.
 PROMPT_QUOTES_SQL = (
     "SELECT memory_id::text AS memory_id, quote FROM episode_memory_evidence "
-    "WHERE memory_id = ANY(%(ids)s::uuid[]) AND source_kind = 'chat_prompt' AND verified"
+    "WHERE memory_id = ANY(%(ids)s::uuid[]) AND source_kind IN ('chat_prompt', 'orion_ask') AND verified "      # orion_ask: her card answer (card_answer.py)
+    f"AND {quote_is_junipers_sql('episode_memory_evidence')}"
 )
 
 
@@ -237,7 +239,7 @@ def records_from_rows(refs: Iterable[str], rows: Iterable[Mapping[str, Any]]) ->
     reads a missing entry as servable."""
     found = {str(r["ref"]): RecordState(ref=str(r["ref"]), text=str(r.get("text") or ""),
                                         created_at=r.get("created_at"), gone_at=r.get("gone_at"),
-                                        corrects=bool(r.get("corrects")))
+                                        corrects=bool(r.get("corrects")), taken_back=bool(r.get("taken_back")))
              for r in rows}
     out: dict[str, RecordState] = {}
     for kind, ids in ids_by_kind(refs).items():
@@ -247,10 +249,19 @@ def records_from_rows(refs: Iterable[str], rows: Iterable[Mapping[str, Any]]) ->
     return out
 
 
-# Fold notes (memory_page_fold_attempt.error_kinds): stored sentences citing a removed person fact were
+# Fold notes (memory_page_fold_attempt.error_kinds): stored sentences citing a removed person fact, or a memory Juniper took
+# back, were
 # left out of the prompt (issue #5328), and whether that left nothing of the stored page.
 REMOVED_FACT_SENTENCES_DROPPED = "removed_fact_sentences_dropped"
 REMOVED_FACT_PAGE_ALL_DROPPED = "removed_fact_page_all_dropped"
+
+
+# Memories Juniper took back ("Forget this", orion/memory/episode/card_answer.py). Only these leave the stored page this way: a
+# memory that was superseded or rejected goes on as before.
+TAKEN_BACK_SQL = (
+    "SELECT 'episode_memory:' || memory_id::text AS ref FROM episode_memory "
+    "WHERE memory_id = ANY(%(ids)s::uuid[]) AND invalid_reason = 'forgotten'"
+)
 
 
 def facts_to_check(content: str, sources: Iterable[PageSource]) -> list[str]:
@@ -258,6 +269,12 @@ def facts_to_check(content: str, sources: Iterable[PageSource]) -> list[str]:
     removed. Look them up with ``RECORD_SQL[PERSON_FACT_KIND]``, then ``gone_refs``."""
     live = {src.ref for src in sources}
     return [r for r in page_refs(content) if r.startswith(f"{PERSON_FACT_KIND}:") and r not in live]
+
+
+def memories_to_check(content: str, sources: Iterable[PageSource]) -> list[str]:
+    """Ids of the memories a stored page cites that this fold did not read. Look them up with ``TAKEN_BACK_SQL``."""
+    live = {src.ref for src in sources}
+    return episode_ids(r for r in page_refs(content) if r not in live)
 
 
 def gone_refs(refs: Iterable[str], rows: Iterable[Mapping[str, Any]], at: datetime) -> set[str]:

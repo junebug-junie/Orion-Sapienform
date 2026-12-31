@@ -13,6 +13,7 @@
     tell "<PR number or words>" "<text>"  type a line to that one session; "prime" is the Prime seat
     digest [--since N] [--mark-read]      print Prime's digest (Prime's own read moves its cursor)
     prime start                           start the one Prime seat
+    touched [--days 5] [--orphans]        open terminals by when Juniper last typed in them (no control plane)
 
 Who is acting: the Prime seat (ORION_DEV_UNIVERSE_SEAT=prime) acts as prime with prime.token.
 Otherwise a Claude session acts as session:<id> (CLAUDE_CODE_SESSION_ID, or --session), and
@@ -40,6 +41,7 @@ import uuid
 from pathlib import Path
 from typing import Any
 
+from orion.dev_universe import touched as touched_mod
 from orion.dev_universe.control import find as find_mod
 from orion.dev_universe.control import flags as flags_mod
 from orion.dev_universe.control import handoff as handoff_mod
@@ -79,12 +81,12 @@ class Client:
     def __init__(self, url: str, token: str):
         self.url, self.token = url.rstrip("/"), token
 
-    def call(self, method: str, path: str, body: dict | None = None) -> dict:
+    def call(self, method: str, path: str, body: dict | None = None, timeout: float = 60) -> dict:
         data = json.dumps(body).encode() if body is not None else None
         req = urllib.request.Request(self.url + path, data=data, method=method,
                                      headers={"X-DU-Token": self.token, "Content-Type": "application/json"})
         try:
-            with urllib.request.urlopen(req, timeout=60) as resp:
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
                 return json.loads(resp.read() or b"{}")
         except TimeoutError:
             raise CliError(f"{method} {path}: no answer from the control plane within 60 s. It may still be "
@@ -202,8 +204,8 @@ def find_session(client: Client, state: Path, query: str, own: str | None = None
     seat = client.call("GET", "/prime")  # Prime is told by name only; its pane counts, because /clear renames it
     skip = {s["session_id"] for s in sessions if seat.get("running") and s.get("tmux") == seat.get("tmux")}
     got = find_mod.find(sessions, query, titles, frozenset(skip | {seat.get("session_id") or ""}), own)
-    if got["by_pr"] and not got["unsure"] and view.get("map_links_ok") is not True:  # a control plane with old code sends no answer
-        got["unsure"] = ("who touched a PR last cannot be trusted: Claude Code may write PR links in a new way, or the "
+    if not got["exact"] and not got["unsure"] and view.get("map_links_ok") is not True:  # a control plane with old code sends no answer
+        got["unsure"] = ("who did the work last cannot be trusted: Claude Code may write PR links in a new way, or the "
                          "map or control plane runs old code (orion/dev_universe/systemd/install.sh --check)")
     if not fresh and not got["unsure"]:
         got["unsure"] = (f"the map was built at {view.get('map_built_at') or 'an unknown time'} and no new one came, "
@@ -236,10 +238,11 @@ def pick_one(client: Client, state: Path, query: str, own: str | None = None) ->
     lines = [f"nothing sent: {got['unsure']}." if got["unsure"] else f"nothing sent: {len(live)} live sessions match "
              f"{query!r}." if live else f"nothing sent: no live session matches {query!r}."]
     if live:
-        lines += ["To send anyway, repeat with the first name on the right line:", _shown(live)]
+        lines += ["Ask Juniper which one it is. Then repeat with the first name on that line:", _shown(live)]
     if got["ended"]:
         lines.append(_ended(got["ended"]))
-    raise CliError("\n".join(lines))
+    raise CliError("\n".join(lines), body={"asked": {"query": query, "why": lines[0],
+                                                     "named": [s["session_id"] for s in live]}})
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -274,6 +277,10 @@ def build_parser() -> argparse.ArgumentParser:
     d.add_argument("--mark-read", action="store_true", help="move Prime's cursor even when you are not Prime")
     d.add_argument("--json", action="store_true")
     sub.add_parser("prime").add_subparsers(dest="sub", required=True).add_parser("start")
+    tc = sub.add_parser("touched", help="open terminals by when Juniper last typed in them")
+    tc.add_argument("--days", type=float, default=touched_mod.DEFAULT_DAYS)
+    tc.add_argument("--orphans", action="store_true", help="the ones not typed in for that long, or never")
+    tc.add_argument("--json", action="store_true")
     return ap
 
 
@@ -308,6 +315,11 @@ def run(argv: list[str] | None = None, *, env: dict[str, str] | None = None, cli
     state = state_dir()
     page: Path | None = None
     try:
+        if args.cmd == "touched":  # a local read: no actor, no control plane
+            if not args.days > 0:
+                raise CliError("--days must be more than 0")
+            print(touched_mod.report(state, args.days, orphans=args.orphans, as_json=args.json), file=out)
+            return 0
         actor, sid, token_name = who(args, env)
         if args.cmd == "handoff" and args.sub == "new":
             if not sid:
@@ -364,7 +376,19 @@ def run(argv: list[str] | None = None, *, env: dict[str, str] | None = None, cli
             if len(args.text) > MAX_TELL_CHARS:
                 raise CliError(f"nothing sent: the text has {len(args.text)} characters and the limit is "
                                f"{MAX_TELL_CHARS}. Put the rest in a file and name the file.")
-            to, name = pick_one(client, state, args.who, sid)
+            try:
+                to, name = pick_one(client, state, args.who, sid)
+            except CliError as exc:
+                if exc.body.get("asked"):
+                    # Counted only, so nothing that goes wrong here may hide or hold back the answer. The seat sends
+                    # no session id: after /clear it has a new one, and the control plane refuses an id it does not know.
+                    body = {"kind": "tell_asked", "session_id": None if actor == "prime" else sid, "actor": actor,
+                            "authority_class": "observe", "command_id": uuid.uuid4().hex, **exc.body["asked"]}
+                    try:
+                        client.call("POST", "/events", body, timeout=5)
+                    except Exception:
+                        pass
+                raise
             r = _post(client, f"/sessions/{urllib.parse.quote(to)}/message", actor, "coordinate", text=args.text)
             print(f"already typed into {name} in the last ten minutes; not repeated" if r.get("repeat") else
                   f"typed into {name}. Delivered does not mean read." if r.get("delivered") else

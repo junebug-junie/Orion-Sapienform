@@ -822,7 +822,7 @@ async def _run_turn_capturing_prime(*, enabled: bool, redis):
     return req, boot["raw"]["prompt"]
 
 
-async def _run_turn_capturing_boot(*, enabled: bool, redis, thought=None):
+async def _run_turn_capturing_boot(*, enabled: bool, redis, thought=None, **more):
     """The real execute_unified_turn; returns (harness request, motor_boot hop)."""
     _ensure_hub_paths()
     from types import SimpleNamespace
@@ -864,7 +864,7 @@ async def _run_turn_capturing_boot(*, enabled: bool, redis, thought=None):
               AsyncMock(return_value={"compact_text": "Situation: stub", "status": "ok"})),
     ):
         await execute_unified_turn(bus=bus, correlation_id=corr, session_id="sess-1", user_message="hello",
-                                   settings=settings, cockpit_sink=sink)
+                                   settings=settings, cockpit_sink=sink, **more)
     boot = [f["hop"] for f in collected if f.get("kind") == "cockpit_hop" and f["hop"].get("stage") == "motor_boot"]
     return seen["req"], boot[0]
 
@@ -1040,3 +1040,30 @@ def test_motor_boot_lived_summary_for_an_old_capsule_without_the_trace():
     thought = _live_thought().model_copy(update={"grounding_capsule": GroundingCapsuleV1(identity_summary=["x"])})
     assert motor_boot_lived_summary(thought) == {"carrier": "capsule", "reason": "trace_absent"}
     assert motor_boot_lived_summary(None) == {"carrier": "none"}
+
+
+def test_the_ingress_hop_says_when_the_harness_may_resume_a_session():
+    """temporal_self's name_told reads raw.may_resume. The harness resumes on a resume key, never for a reply Juniper typed."""
+    from types import SimpleNamespace
+
+    from orion.harness.runner import is_chat_reply_request
+    from orion.hub.turn_orchestrator import _cockpit_ingress_payload
+
+    def raw(payload, origin):
+        assert is_chat_reply_request(SimpleNamespace(utterance_origin=origin)) == (origin == "juniper")
+        return _cockpit_ingress_payload(user_message="hi", session_id="s", payload=payload, utterance_origin=origin)
+
+    for origin in ("orion", None):
+        assert raw({"resume_key": "run-1:x"}, origin)["may_resume"] is True
+    assert "may_resume" not in raw({"resume_key": "chat-1:chat"}, "juniper")
+    assert "may_resume" not in raw({}, "orion")
+
+
+@pytest.mark.asyncio
+async def test_a_look_back_turn_carries_no_prime_block():
+    """"Was it worth doing?": the block says how Prime's bets and asks did. Every other turn, and a chat that only claims the tag, keeps it."""
+    req, _boot = await _run_turn_capturing_boot(enabled=True, redis=_live_prime_redis(), payload={"source": "look_back_2", "no_write": True})
+    assert req.prime_block is None
+    for more in ({"payload": {"source": "self_inquiry", "no_write": True}}, {"payload": {"source": "look_back_2"}, "utterance_origin": "juniper"}):
+        req, _boot = await _run_turn_capturing_boot(enabled=True, redis=_live_prime_redis(), **more)
+        assert "PRIME (my slow loop" in req.prime_block

@@ -96,6 +96,18 @@ class HarnessGovernorSettings(BaseSettings):
         "orion:harness:run:cancel",
         alias="CHANNEL_HARNESS_RUN_CANCEL",
     )
+    # Hub hands over a message Juniper sent while a turn runs (app/interject_listener.py).
+    channel_harness_run_interject: str = Field(
+        "orion:harness:run:interject",
+        alias="CHANNEL_HARNESS_RUN_INTERJECT",
+    )
+    # A feeling that won Orion's attention reaches the run or chat they are in (app/feeling_offers.py). The motor's hook
+    # (orion/fcc/feeling_hook.py) reads the same switch from the environment.
+    feeling_noticed_enabled: bool = Field(True, alias="FEELING_NOTICED_ENABLED")
+    # Never in chat in these hours. The same keys, and the same rule, as Hub's outreach (orion/quiet_hours.py).
+    hub_endogenous_outreach_quiet_start_hour: int = Field(23, alias="HUB_ENDOGENOUS_OUTREACH_QUIET_START_HOUR")
+    hub_endogenous_outreach_quiet_end_hour: int = Field(8, alias="HUB_ENDOGENOUS_OUTREACH_QUIET_END_HOUR")
+    hub_endogenous_outreach_tz: str = Field("America/Denver", alias="HUB_ENDOGENOUS_OUTREACH_TZ")
     # Draft-first display (spec L8): the grounded draft, published before the
     # finalize judge when the Hub asks (HarnessRunRequestV1.draft_preview).
     channel_harness_run_draft_preview: str = Field(
@@ -262,6 +274,12 @@ class HarnessGovernorSettings(BaseSettings):
     # (D) embodiment: publish a deliberate approach intent on the turn correlation_id
     # after a finalized relational turn. Default-off, fail-open (never breaks a turn).
     embodiment_d_finalize_enabled: bool = Field(False, alias="EMBODIMENT_D_FINALIZE_ENABLED")
+
+    # Scratch wiki daily archive pass (Swing 3, spec 2026-12-25-orion-wiki-scratch-design.md).
+    # Deterministic, no LLM. Ships false until Swing 1 has live opens so new pages are not archived early.
+    orion_wiki_archive_enabled: bool = Field(False, alias="ORION_WIKI_ARCHIVE_ENABLED")
+    orion_wiki_archive_days: int = Field(30, ge=1, alias="ORION_WIKI_ARCHIVE_DAYS")
+    orion_wiki_archive_interval_sec: float = Field(86400.0, ge=0.0, alias="ORION_WIKI_ARCHIVE_INTERVAL_SEC")
 
 
 settings = HarnessGovernorSettings()

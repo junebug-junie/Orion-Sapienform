@@ -122,7 +122,7 @@ def test_runs_payload_joins_both_stores_and_excludes_reflect() -> None:
                                "decided_at": None, "sent_at": None, "composed_text": "", "reply": None,
                                "can_reply": False}
     assert payload["reach_outs"] == {"wanted": 1, "sent": 0, "blocked_by": {}, "top_block_reason": None, "not_recorded": 1}
-    assert payload["totals"] == {"investigate": 1, "self_inquiry": 1, "self_sense_eval": 0}
+    assert payload["totals"] == {"investigate": 1, "self_inquiry": 1, "self_sense_eval": 0, "wonder": 0}
     assert {r["plain_line_label"] for r in payload["runs"]} <= {"World question", "Self question", "Self-sense check"}
 
     # The window reached every store as a bound, not a row cap.
@@ -400,6 +400,8 @@ def test_the_budget_tiles_read_every_line_the_loop_keys(monkeypatch) -> None:
         HUB_CURIOSITY_SELF_INQUIRY_MIN_COOLDOWN_SEC=7200.0,
         HUB_CURIOSITY_SELF_SENSE_EVAL_ENABLED=True, HUB_CURIOSITY_SELF_SENSE_EVAL_DAILY_CAP=7,
         HUB_CURIOSITY_SELF_SENSE_EVAL_MIN_COOLDOWN_SEC=10800.0,
+        HUB_CURIOSITY_WONDER_ENABLED=True, HUB_CURIOSITY_WONDER_DAILY_CAP=3,
+        HUB_CURIOSITY_WONDER_MIN_COOLDOWN_SEC=14400.0,
         HUB_ENDOGENOUS_OUTREACH_TZ="UTC",
     )
     fake_settings = types.SimpleNamespace(get_settings=lambda: cfg)
@@ -409,14 +411,17 @@ def test_the_budget_tiles_read_every_line_the_loop_keys(monkeypatch) -> None:
     assert out["available"] is True
     lines = out["lines"]
     assert lines["investigate"]["daily_cap"] == 3 and lines["self_sense_eval"]["daily_cap"] == 7
+    assert lines["wonder"]["daily_cap"] == 3
     assert lines["investigate"]["runs_today"] == 2
     assert lines["investigate"]["next_eligible_at"] == "2026-09-22T14:00:00+00:00"
     assert lines["self_inquiry"]["next_eligible_at"] == "2026-09-22T12:00:00+00:00"
     keys = set(redis.gets)
     assert ci._COOLDOWN_KEY in keys and ci._SELF_COOLDOWN_KEY in keys and ci._SENSE_EVAL_COOLDOWN_KEY in keys
+    assert ci._WONDER_COOLDOWN_KEY in keys
     assert any(k.startswith(ci._DAILY_COUNT_KEY_PREFIX) for k in keys)
     assert any(k.startswith(ci._SELF_DAILY_COUNT_KEY_PREFIX) for k in keys)
     assert any(k.startswith(ci._SENSE_EVAL_DAILY_COUNT_KEY_PREFIX) for k in keys)
+    assert any(k.startswith(ci._WONDER_DAILY_COUNT_KEY_PREFIX) for k in keys)
     # Back-compat top-level fields describe the investigate line.
     assert out["runs_today"] == 2 and out["daily_cap"] == 3
 

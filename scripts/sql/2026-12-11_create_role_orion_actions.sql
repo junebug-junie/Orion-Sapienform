@@ -73,6 +73,7 @@ GRANT CONNECT ON DATABASE conjourney TO orion_actions;
 GRANT USAGE ON SCHEMA public TO orion_actions;
 
 GRANT SELECT ON public.grammar_acts TO orion_actions;
+GRANT SELECT ON public.street_band_forecast TO orion_actions;
 GRANT SELECT ON public.vision_percept_expectation TO orion_actions;
 GRANT SELECT ON public.vision_rollup TO orion_actions;
 GRANT SELECT ON public.vision_scene_inventory TO orion_actions;
@@ -81,7 +82,7 @@ GRANT SELECT ON public.vision_unresolved TO orion_actions;
 COMMIT;
 
 -- Undo (after the service is back on another DSN):
---   REVOKE ALL ON public.grammar_acts, public.vision_percept_expectation, public.vision_rollup, public.vision_scene_inventory, public.vision_unresolved FROM orion_actions;
+--   REVOKE ALL ON public.grammar_acts, public.street_band_forecast, public.vision_percept_expectation, public.vision_rollup, public.vision_scene_inventory, public.vision_unresolved FROM orion_actions;
 --   REVOKE USAGE ON SCHEMA public FROM orion_actions;
 --   REVOKE CONNECT ON DATABASE conjourney FROM orion_actions;
 --   DROP ROLE orion_actions;

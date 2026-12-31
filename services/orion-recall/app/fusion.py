@@ -14,11 +14,13 @@ from orion.memory.low_info_social import is_low_info_social as _shared_is_low_in
 try:
     from . import belief_authorship, continuity_authorship
     from .render import render_items
+    from .chat_source_tagging import SOMEONE_LABEL
     from .snippet_dedupe import duplicate_orion_reply_assistant, transcript_snippet_user_lean
 except ImportError:  # pragma: no cover - fallback when not in package context
     import belief_authorship  # type: ignore
     import continuity_authorship  # type: ignore
     from render import render_items  # type: ignore
+    from chat_source_tagging import SOMEONE_LABEL  # type: ignore
     from snippet_dedupe import duplicate_orion_reply_assistant, transcript_snippet_user_lean  # type: ignore
 
 DEFAULT_BACKEND_WEIGHTS = {
@@ -81,6 +83,8 @@ def _normalize_whitespace(text: Any) -> str:
 
 
 def _extract_transcript_parts(text: str) -> tuple[str, str]:
+    if str(text or "").startswith(SOMEONE_LABEL):
+        return "", ""  # not a Juniper/Orion pair, whatever they typed: it keeps its own label
     compact = _normalize_whitespace(text)
     exact = re.search(r'ExactUserText:\s*"(.*?)"\s*OrionResponse:\s*"(.*?)"', compact, flags=re.I)
     if exact:
@@ -884,8 +888,7 @@ ENTITY_INJECTED_TAG = "entity_relatedness_injected"
 # is talking about never renders (live: corr 21c8a610, 2026-10-14).
 # 4, not 2: a person is usually mentioned in passing, and which of their turns
 # says who they are cannot be known here. Live corr 21c8a610 found 4 turns
-# naming the child; with 2 slots the one saying "my son, ...'s 7th birthday"
-# was dropped.
+# naming the person; with 2 slots the one that says who they are was dropped.
 _BELIEF_ENTITY_RESERVED_SLOTS = 4
 _BELIEF_ENTITY_MIN_WORDS = 16
 
@@ -1049,6 +1052,8 @@ def _window_injected(cand: Dict[str, Any], word_cap: int) -> Dict[str, Any]:
     text, reattached, boundary = _window_with_boundary(
         raw, meta.get("entity_terms") or [], word_cap, pair_user_chars=meta.get("pair_user_chars")
     )
+    if raw.startswith(SOMEONE_LABEL) and not text.startswith(SOMEONE_LABEL):
+        text = f"{SOMEONE_LABEL} and Orion: {text}"
     tags = [t for t in (cand.get("tags") or []) if not str(t).startswith("belief_path:")]
     tags.append(belief_authorship.BELIEF_PATH_INJECTED_TAG)
     if reattached:

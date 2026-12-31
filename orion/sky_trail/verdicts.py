@@ -21,6 +21,8 @@ VERDICT_SEVERITY: dict[str, str] = {
     "miscalibrated": "amber",
     "unreliable": "amber",
     "abandoned": "amber",
+    # pursuit_moment: a due turn got no place for a day. The house held Orion back; Orion did not choose it
+    "starved": "amber",
     # intention_close (integration patch 7a): a promise Prime took on was not carried
     "not_produced": "amber",
 }
@@ -40,7 +42,7 @@ VERDICT_NORMAL = frozenset({
     # personality_choice (integration patch 7a): Prime chose an option, or chose to wait; both are normal
     "chose", "declined_all",
     # goal_episode (act consequence bets Patch 2): a want's acts landed, did not land, or could not be graded. An
-    # outcome of wanting, not breakage. "failed" is neutral only while the row says its discount is in shadow; see
+    # outcome of wanting, not breakage. "failed" is neutral unless the row set a live cut on attention; see
     # VERDICT_SEVERITY_WHEN_LIVE.
     "completed", "failed", "void",
     # replica_thought (issue #4257): the curiosity replica's answer to Prime. Supporting, challenging and refusing are
@@ -48,14 +50,44 @@ VERDICT_NORMAL = frozenset({
     "support", "challenge", "refuse",
     # body_change_review: Orion wrote an impact, or the brief is a code record. Neither is breakage.
     "impact", "code_record",
+    # orion_want: Orion said, changed or let go of a want
+    "spoke", "changed", "dropped",
+    # feeling_transition: a mood moving is not a fault, whichever way it moves
+    "onset", "escalation", "valence_up", "valence_shift", "stagnation", "recovered",
+    # finding_bet: a bet about a finding held or missed; like expectation_verdict, a miss is learning
+    "held", "missed",
+    # chore and letter_chore: offered, taken, or nothing needed. "unclear" stays unsorted: the run's end is not known
+    "offered", "taken", "nothing_to_fix",
+    # camera_switch
+    "on", "off",
+    # an action_outcome whose act Orion is being asked about today: its mark is covered until they answered, whichever way it went
+    "covered_while_looking_back",
+    # camera_answer: the picture held the answer, or it did not. Neither is breakage; a look that failed leaves no row
+    "answered", "cannot_tell",
+    # pursuit_moment: what Orion chose, and what followed. Letting go, pausing and being stopped are endings, not breakage
+    "opened", "picked_up", "turn_ended", "waiting", "paused", "finished", "let_go", "stopped",
 })
 # Verdicts whose colour depends on the row (Orion r4 on #4106): a goal_episode "failed" is amber once the payload says
-# discount_shadow is False (the failure is cutting attention), and neutral while it is in shadow or unrecorded.
+# discount_shadow is False and failure_discount_after is above 0 (the failure set a cut on attention). It is neutral in
+# shadow, unrecorded, or with no cut set: a first or second miss changes nothing (Orion r2 on PR #5980).
 VERDICT_SEVERITY_WHEN_LIVE: dict[str, str] = {"failed": "amber"}
+
+# prediction_surprise "crossed": a forecast line was really passed. The "shed" line (the critical heat line, 34 C in the
+# cabinet) is trouble; "experiment_guard" (32 C) only says an experiment may not start now, so it stays neutral.
+TROUBLE_LINES = ("shed",)  # a tuple: a payload value of any type can be compared, a set would need it hashable
+# Normal words that say nobody could tell. They colour nothing, and they are no proof that a part is well.
+VERDICT_NOT_JUDGED = frozenset({"unknown", "void", "unscored", "covered_while_looking_back"})
+
+
+def _crossed_trouble(v: str, payload: Any) -> bool:
+    return v == "crossed" and isinstance(payload, Mapping) and payload.get("name") in TROUBLE_LINES
 
 
 def _live(payload: Any) -> bool:
-    return isinstance(payload, Mapping) and payload.get("discount_shadow") is False
+    if not isinstance(payload, Mapping) or payload.get("discount_shadow") is not False:
+        return False
+    cut = payload.get("failure_discount_after")
+    return isinstance(cut, (int, float)) and cut > 0
 
 
 def severity_of(verdict: Any, payload: Any = None) -> Optional[str]:
@@ -64,6 +96,8 @@ def severity_of(verdict: Any, payload: Any = None) -> Optional[str]:
         return None
     if v in VERDICT_SEVERITY_WHEN_LIVE and _live(payload):
         return VERDICT_SEVERITY_WHEN_LIVE[v]
+    if _crossed_trouble(v, payload):
+        return "amber"
     if v in VERDICT_SEVERITY:
         return VERDICT_SEVERITY[v]
     for head, sev in VERDICT_SEVERITY_PREFIX.items():
@@ -80,6 +114,8 @@ def rule_of(verdict: Any, payload: Any = None) -> tuple[str, str]:
         return "normal", "no verdict on this row"
     if v in VERDICT_SEVERITY_WHEN_LIVE and _live(payload):
         return VERDICT_SEVERITY_WHEN_LIVE[v], f"{v} (discount live)"
+    if _crossed_trouble(v, payload):
+        return "amber", f"crossed the {payload['name']} line"
     if v in VERDICT_SEVERITY:
         return VERDICT_SEVERITY[v], v
     for head, sev in VERDICT_SEVERITY_PREFIX.items():

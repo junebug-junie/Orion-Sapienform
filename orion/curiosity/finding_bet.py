@@ -64,7 +64,12 @@ CURIOSITY_LANE_TABLES = frozenset({
     # direct SQL writers (Hub curiosity_*.py, orion/curiosity, the self-question door)
     "curiosity_compaction", "curiosity_finding_register", "curiosity_focus_request", "curiosity_novelty_corpus",
     "curiosity_offer_decisions", "curiosity_offer_plans", "curiosity_run_outcomes", "curiosity_self_questions",
-    "curiosity_finding_bet", "self_now_sitting",
+    "curiosity_finding_bet", "self_now_sitting", "self_answer_check",
+    "wonder_thread", "wonder_sitting", "wonder_turn", "wonder_page", "wonder_stand", "wonder_meeting", "wonder_line_state",
+    # a run's question for Juniper (Hub curiosity_ask_juniper.py). The table also holds the camera and memory
+    # cards, so a bet on orion_scope.vision_naming_answer is refused with it: a plan names the table, not the kind
+    # of card. None of the 227 bets on 2026-12-25 read either one.
+    "orion_ask",
     # bus-mediated (sql-writer writes them from envelopes the curiosity lane publishes)
     "journal_entries", "substrate_attention_schema", "self_concept_history", "orion_disposition_naming",
     "self_sense_eval_log",
@@ -75,12 +80,15 @@ INTENTION_LANE_TABLES = frozenset({
     "orion_project", "orion_project_step", "orion_project_session",
     # Prime's intentions and concerns are acts on the act ledger (intention_close reads grammar_acts)
     "grammar_acts", "substrate_action_outcomes",
+    # was an act used later: worked out from the act ledger and experience_use, both on these lists. Its rows are also covered while Orion
+    # looks back at an act (orion_scope.act_downstream_use), and a covered act must not decide a bet
+    "act_downstream_use",
 })
 # The bet's own record and the rows it becomes, and Orion's own turn records: a bet on them is self-reference.
 # Known gap: chat_history_log holds Juniper's messages (the world) AND Orion's replies in the same rows, so it is
 # not denied; a bet on Orion's own reply count there is not caught (PR report, Risks).
 SELF_REFERENCE_TABLES = frozenset({"prediction_turn_self_bet", "temporal_self_event", "experience_use",
-                                   "thought_decision", "harness_turn_trace"})
+                                   "thought_decision", "harness_turn_trace", "self_answer_check_reading"})
 SELF_GRADING_TABLES = CURIOSITY_LANE_TABLES | INTENTION_LANE_TABLES | SELF_REFERENCE_TABLES
 
 # --- the observable ---------------------------------------------------------------------------------------
@@ -385,8 +393,8 @@ def bet_cypher(run_id: str) -> str:
 
 
 def named_priors(raw: Any) -> tuple[str, ...]:
-    """The belief ids written in t.bet_prior_ids, in order, without repeats. FalkorDB hands a list back as the text
-    ``[a, b]``, and a run may write one bare id. This only splits; ``link_priors`` decides what is real."""
+    """The belief ids written in t.bet_prior_ids, in order, without repeats. A run may write a list,
+    the text ``[a, b]`` or one bare id. This only splits; ``link_priors`` decides what is real."""
     parts = raw if isinstance(raw, (list, tuple)) else str(raw or "").strip().removeprefix("[").removesuffix("]").split(",")
     ids = (str(p).strip().strip("\"'") for p in parts)
     return tuple(dict.fromkeys(i for i in ids if i))

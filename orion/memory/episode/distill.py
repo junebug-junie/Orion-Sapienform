@@ -16,6 +16,7 @@ from zoneinfo import ZoneInfo
 
 from orion.memory.episode.validate import DEFAULT_TZ, EpisodeTurn
 from orion.schemas.memory_episode import EpisodeDistillationV1
+from orion.schemas.said import SPEAKER_ORION, SPEAKER_UNKNOWN
 
 PROMPT_PATH = Path(__file__).resolve().parents[2] / "cognition" / "prompts" / "memory_episode_distill.j2"
 # The template states its own version in its first line. Templates from before the marker existed
@@ -42,7 +43,7 @@ def template_prompt_version(path: Path | None = None) -> str:
 _WORKFLOW_REPLY = re.compile(r"^\s*Workflow\b")
 
 LOAD_TURNS_SQL = """
-SELECT correlation_id, prompt, response, created_at
+SELECT correlation_id, prompt, response, created_at, speaker, speaker_basis, door
 FROM chat_history_log
 WHERE correlation_id = ANY(%s)
 ORDER BY created_at ASC
@@ -66,7 +67,7 @@ def _utc(value: Any) -> Optional[datetime]:
 
 
 def turns_from_rows(rows: Iterable[dict[str, Any]]) -> list[EpisodeTurn]:
-    """Rows (correlation_id, prompt, response, created_at) -> labelled turns t1..tN in time order."""
+    """Rows of LOAD_TURNS_SQL -> labelled turns t1..tN in time order."""
     ordered = sorted(rows, key=lambda r: (_utc(r.get("created_at")) or datetime.min.replace(tzinfo=timezone.utc)))
     return [
         EpisodeTurn(
@@ -76,6 +77,7 @@ def turns_from_rows(rows: Iterable[dict[str, Any]]) -> list[EpisodeTurn]:
             response=str(r.get("response") or ""),
             created_at=_utc(r.get("created_at")),
             is_command=is_workflow_command_reply(r.get("response")),
+            speaker=r.get("speaker"), speaker_basis=r.get("speaker_basis"), door=r.get("door"),
         )
         for i, r in enumerate(ordered, start=1)
     ]
@@ -90,6 +92,9 @@ def turns_to_state(turns: list[EpisodeTurn]) -> list[dict[str, Any]]:
             "response": t.response,
             "created_at": t.created_at.isoformat() if t.created_at else None,
             "is_command": t.is_command,
+            "speaker": t.speaker,
+            "speaker_basis": t.speaker_basis,
+            "door": t.door,
         }
         for t in turns
     ]
@@ -104,9 +109,19 @@ def turns_from_state(items: list[dict[str, Any]]) -> list[EpisodeTurn]:
             response=str(i.get("response") or ""),
             created_at=_utc(i.get("created_at")),
             is_command=bool(i.get("is_command")),
+            speaker=i.get("speaker"), speaker_basis=i.get("speaker_basis"), door=i.get("door"),
         )
         for i in items
     ]
+
+
+def _speaker_label(turn: EpisodeTurn) -> str:
+    who = turn.said_by
+    if who is None:
+        return "Juniper"
+    if who == SPEAKER_UNKNOWN:
+        return "Someone at the car, not known who" if turn.door == "car" else "Someone, not known who"
+    return f"Someone who is not Juniper, {who}"
 
 
 def render_prompt(
@@ -137,11 +152,14 @@ def render_prompt(
                 "label": t.label,
                 "local_time": local(t.created_at),
                 "is_command": t.is_command,
-                "prompt": t.prompt,
+                # A prompt nobody spoke (the car's timer) is not shown: the turn reads as Orion speaking first.
+                "prompt": "" if t.said_by == SPEAKER_ORION else t.prompt,
+                "speaker_label": _speaker_label(t),
                 "response": t.response,
             }
             for t in turns
         ],
+        somebody_else=any(t.said_by not in (None, SPEAKER_ORION) for t in turns),
     )
 
 
@@ -177,6 +195,31 @@ def parse_distillation(text: str) -> EpisodeDistillationV1:
         except Exception:  # noqa: BLE001
             continue
     return EpisodeDistillationV1(memories=memories, questions=questions)
+
+
+def split_point(turns: list[EpisodeTurn]) -> int:
+    """Where to cut a conversation in two: the turn boundary that leaves the halves closest in length.
+    Always 1..len-1, so neither half is empty. Needs at least two turns."""
+    if len(turns) < 2:
+        raise ValueError("cannot_split_one_turn")
+    sizes = [len(t.prompt) + len(t.response) for t in turns]
+    total, before, best, best_gap = sum(sizes), 0, 1, None
+    for i in range(1, len(turns)):
+        before += sizes[i - 1]
+        gap = abs(total - 2 * before)
+        if best_gap is None or gap < best_gap:
+            best, best_gap = i, gap
+    return best
+
+
+def merge_answers(texts: list[str]) -> str:
+    """The answers for consecutive parts of one conversation as one answer. One answer is returned as it was
+    written. The validator still checks every quote and drops a statement two parts both made."""
+    if len(texts) == 1:
+        return texts[0]
+    parts = [parse_distillation(t) for t in texts]
+    return EpisodeDistillationV1(memories=[m for p in parts for m in p.memories],
+                                 questions=[q for p in parts for q in p.questions]).model_dump_json()
 
 
 def malformed_item_count(text: str) -> int:

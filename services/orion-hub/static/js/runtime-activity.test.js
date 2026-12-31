@@ -205,3 +205,10 @@ test('a turn Hub did not see start reads "seen for", not a full running time', (
   assert.strictEqual(marqueeItems(s, NOW, NOW)[0].text, 'unknown lane · unknown running, seen for 1m 00s');
   assert.ok(renderModalBody(s, NOW, NOW).includes('seen for 1m 00s'));
 });
+
+test('a turn with a page of its own is a link to it, and nothing off this Hub ever is', () => {
+  const { turnRows } = require('./runtime-activity.js');
+  const row = (label_url) => turnRows([{ phase: 'running', label: 'Carrying out a promise: <b>', label_url, source: 'intention_carry:1', correlation_id: 'c' }], NOW, NOW);
+  assert.ok(row('/prime/gate/act_1').includes('<a href="/prime/gate/act_1" target="_blank" rel="noopener">Carrying out a promise: &lt;b&gt;</a>'));
+  for (const url of [null, '//evil.example', 'javascript:alert(1)', 'https://evil.example']) assert.ok(!row(url).includes('<a '));
+});

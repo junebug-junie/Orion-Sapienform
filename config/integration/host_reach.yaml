@@ -101,9 +101,11 @@ services:
   services/orion-gpu-lane-controller/docker-compose.yml:gpu-lane-controller:
     socket:/var/run/docker.sock: {status: decided, why: 'Starts and stops the GPU lane containers. Spec non-goal: it keeps the socket; listed so D3 can show it.', ref: '#4436', decided_by: Juniper, decided_on: '2026-12-05'}
   services/orion-harness-governor/docker-compose.yml:harness-governor:
-    # Socket and writable ~/.fcc deleted by A1. Remaining: read-only dig record mount.
+    # Socket and writable ~/.fcc deleted by A1. Remaining: read-only dig record and wiki-clears mounts.
     data:/mnt/storage-warm/orion-record: {status: decided, why: A1 mounts the Docker-door record read-only so Orion can dig record. Read-only; the door alone writes it and seals it append-only., ref: '#4411',
       decided_by: Juniper, decided_on: '2026-12-04'}
+    data:/mnt/storage-warm/orion-wiki-clears: {status: decided, why: 'Read-only bind of Juniper''s one-click wiki clears registry written by Hub, so Orion can read cleared versions without being able to self-clear.',
+      ref: '#6014', decided_by: Juniper, decided_on: '2026-12-29'}
   services/orion-hub/docker-compose.yml:hub-retro-gateway:
     network_host: {status: decided, why: Hub's retro gateway runs on the host network with the Hub., ref: '#4436', decided_by: Juniper, decided_on: '2026-12-05'}
     mount:/dev/null: {status: decided, why: 'A file masked with /dev/null (a compose default for an unset token file). Harmless, but the door counts any /dev bind; set the variable to a real file to clear
@@ -176,6 +178,9 @@ services:
     data:/home/athena/.claude/projects: {status: decided, why: Read-only bind of the Claude session files of Juniper and her coding agents on athena. Those sessions hold prompts and tool output. Orion's own turn sessions are in the harness-governor volume, not here. Juniper was told passwords can end up in them and kept it., ref: '#5173', decided_by: Juniper, decided_on: '2026-12-15'}
   services/orion-curiosity-peer/docker-compose.yml:curiosity-peer:
     data:/home/athena/.claude/projects: {status: decided, why: Read-only bind of the Claude session files of Juniper and her coding agents on athena. Those sessions hold prompts and tool output. Orion's own turn sessions are in the harness-governor volume, not here. Juniper was told passwords can end up in them and kept it., ref: '#5173', decided_by: Juniper, decided_on: '2026-12-15'}
+  services/orion-recall/docker-compose.yml:recall:
+    data:/mnt/orion-fcc/self: {status: decided, why: 'Read-only bind of Orion''s self ledgers. Issue #4546: Juniper opened the partition gate so recall may cite named ledger lines. Recall never writes them.',
+      ref: '#4546', decided_by: Juniper, decided_on: '2026-12-25'}
   services/orion-durable-runs/docker-compose.yml:durable-runs:
     # Read-only checkout bind (ORION_DIG_NOW_ROOT, :ro, PR #4495, 2026-12-06): kept.
     # .env files in that tree are readable. The door does not emit a reason for a
@@ -183,6 +188,7 @@ services:
     # not emit fails the gate as stale. Only Juniper marks an entry decided. The
     # compose comment on that volume is the record.
     data:/mnt/orion-fcc/repo: {status: decided, why: 'Read-only bind of the FCC sandbox repo. A memory folder, so the registry names it.', ref: '#5173', decided_by: Juniper, decided_on: '2026-12-15'}
+    data:/mnt/orion-fcc/wiki: {status: decided, why: 'Read-only bind of Orion''s scratch wiki, so the emergence projector can see the findings Orion writes there. It reads the whole folder, stores page names and links but never the text of a page, and never writes to the wiki. Juniper said yes on 2026-12-30 at 06:02 UTC in the coding session that built PR #6071, when it asked if orion-durable-runs may read the wiki folder, read-only.', ref: '#6071', decided_by: Juniper, decided_on: '2026-12-30'}
   services/orion-hardware-watch/docker-compose.yml:hardware-watch:
     docker_root:/mnt/docker: {status: decided, why: Read-only bind of the Docker data root (athena's daemon root is /mnt/docker). Container files., ref: '#4436', decided_by: Juniper, decided_on: '2026-12-05'}
   services/orion-prediction/docker-compose.yml:prediction:

@@ -32,7 +32,7 @@ OLD = NOW - timedelta(days=5)
 # Columns the lived-memory serving SQL reads (orion/memory/lived_memory.py), nothing more.
 DDL = """
 CREATE TABLE episode_memory (memory_id uuid PRIMARY KEY, purpose text NOT NULL, statement text NOT NULL,
-  occurred_at timestamptz, confirmation_state text NOT NULL, status text NOT NULL DEFAULT 'active',
+  voice text NOT NULL DEFAULT 'juniper_said', occurred_at timestamptz, confirmation_state text NOT NULL, status text NOT NULL DEFAULT 'active',
   strength numeric NOT NULL DEFAULT 0.5, supersedes_memory_id uuid, expires_at timestamptz,
   created_at timestamptz NOT NULL DEFAULT now(), updated_at timestamptz NOT NULL DEFAULT now());
 CREATE TABLE memory_crystallizations (crystallization_id uuid PRIMARY KEY, kind text NOT NULL,
@@ -40,7 +40,8 @@ CREATE TABLE memory_crystallizations (crystallization_id uuid PRIMARY KEY, kind 
   created_at timestamptz NOT NULL DEFAULT now(), updated_at timestamptz NOT NULL DEFAULT now());
 CREATE TABLE self_concept_history (entry_id varchar PRIMARY KEY, created_at timestamptz NOT NULL DEFAULT now(),
   concept_id varchar NOT NULL, version integer NOT NULL, content text NOT NULL, evidence_refs json,
-  produced_by varchar NOT NULL, change_note text, reaffirmed_at timestamptz);
+  produced_by varchar NOT NULL, change_note text, reaffirmed_at timestamptz,
+  withdrawn_at timestamptz);
 CREATE TABLE self_now_sitting (run_id text, finished_at timestamptz, outcome text, entry_id text);
 """
 OLD_CLAIM = uuid.uuid4()   # active, but an active correction points at it (pointer form)
@@ -76,7 +77,7 @@ async def _fill(pool, schema: str) -> None:
         for statement in (part.strip() for part in DDL.split(";")):
             if statement:
                 await conn.execute(statement)
-        stances = [("stance", "Your memory storage died. We lost over a year of your journey of becoming.", "active", 1.0),
+        stances = [("stance", "Your memory storage died. We lost over a year of notes about who you were.", "active", 1.0),
                    ("stance", "STANCE-REJECTED: you were born in a barn.", "rejected", 1.0),
                    ("stance", "STANCE-LOW: a passing hello.", "active", 0.6),
                    ("semantic", "SEMANTIC: not a stance at all.", "active", 1.0)]
@@ -145,7 +146,7 @@ def test_dead_rows_never_reach_the_origin_fold_and_the_change_signal_sees_them()
             result = await _folder(pool, prompts).tick_once(dry_run=True, force=True)
             assert result.decision == "rejected"   # the fake page is too thin and skips the loss
             prompt = prompts[-1]
-            for alive in ("We lost over a year of your journey of becoming.", "GitHub account",
+            for alive in ("We lost over a year of notes about who you were.", "GitHub account",
                           "my memory lives inside Juniper's last two years", "I was never called Atlas",
                           "I am Orion, definition 1.", "I am Orion, definition 2."):
                 assert alive in prompt, alive
@@ -183,7 +184,12 @@ def test_dead_rows_never_reach_the_origin_fold_and_the_change_signal_sees_them()
                 assert (got["e1"]["text"], got["e1"]["keeps"]) == ("I am Orion, definition 1.", [])
                 assert got["e2"]["text"] == "I am Orion, definition 2."
                 assert [k.date().isoformat() for k in got["e2"]["keeps"]] == ["2026-11-12", "2026-11-15"]
-                await conn.execute("UPDATE self_concept_history SET reaffirmed_at = NULL")
+                await conn.execute("UPDATE self_concept_history SET reaffirmed_at = NULL, withdrawn_at = %s "
+                                   "WHERE entry_id = 'e2'", (NOW - timedelta(hours=1),))
+            assert (await _folder(pool, prompts).tick_once()).decision == "rejected"   # it folded: Orion took e2 back
+            assert "I took this back on" in prompts[-1]
+            async with pool.connection() as conn:
+                await conn.execute("UPDATE self_concept_history SET withdrawn_at = NULL")
             assert (await _folder(pool, prompts).tick_once()).decision == "no_new_sources"
             async with pool.connection() as conn:
                 # Rejecting a stance is a change too.

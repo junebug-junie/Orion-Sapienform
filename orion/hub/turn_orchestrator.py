@@ -12,6 +12,7 @@ from orion.schemas.cognition.answer_contract import AnswerContract
 from orion.hub.association import build_hub_association_bundle
 from orion.hub.chat_route import CHAT_ROUTE_UNIFIED_TURN_HARNESS
 from orion.hub.chat_turn_path import refused_for_no_gpu
+from orion.hub.durable_chat_reply import ATTEMPT_RECORD_MISSING
 from orion.cockpit.builders import extract_mind_quality_fields
 from orion.cockpit.markers import COCKPIT_MOTOR_BOOT_MARKER, COCKPIT_WORKING_NOTES_MARKER
 from orion.hub.cockpit_emit import (
@@ -30,7 +31,7 @@ from orion.hub.cockpit_emit import (
     publish_cockpit_frames,
     timeline_complete_frame,
 )
-from orion.hub import turn_pictures
+from orion.hub import live_turns, turn_pictures
 from orion.hub.turn_request import build_orion_turn_request
 from orion.harness.cut_short import GOVERNOR_RESTART_CUT_CODE, GOVERNOR_RESTART_CUT_TEXT, is_cut_short_code
 from orion.schemas.context_exec import ContextExecPermissionV1
@@ -54,6 +55,10 @@ from orion.schemas.harness_finalize import (
     HarnessRunRequestV1,
     HarnessRunV1,
 )
+from orion.prime.handback import PLAY_GUEST_SOURCE, PLAY_LINE_SOURCE
+from orion.schemas.look_back_run import is_look_back_turn
+from orion.schemas.said import said_at_door, speaker_is_juniper
+from orion.schemas.self_sense import SELF_SENSE_SESSION_ID
 from orion.schemas.pre_turn_appraisal import (
     PreTurnAppraisalOptionsV1,
     PreTurnAppraisalRequestV1,
@@ -132,6 +137,38 @@ def _resolve_fcc_model_label(payload: dict[str, Any], mode_tag: str) -> str:
 
 
 EmitObservationFn = Callable[..., Any]
+
+
+def recent_turns_before(
+    message: str, continuity_messages: Sequence[dict[str, Any]] | None, *, max_messages: int = HARNESS_RECENT_TURNS_MAX,
+) -> list[Any]:
+    """The conversation before ``message``. Hub's own history ends with the message itself; a prompt that also shows
+    it as "User message" must not carry it twice (live review 2026-08-20)."""
+    history = list(continuity_messages or [])
+    last = history[-1] if history else None
+    if isinstance(last, dict) and str(last.get("content") or "").strip() == message.strip():
+        history = history[:-1]
+    return build_turn_window(history, max_turns=max_messages, keep_timestamps=True)
+
+
+def build_stance_inputs(
+    *, user_message: str, utterance_origin: str | None, turn_origin: str | None,
+) -> dict[str, Any]:
+    """What the stance reads beside the turn."""
+    inputs: dict[str, Any] = {"user_message": user_message}
+    if utterance_origin in ("juniper", "orion"):
+        inputs["utterance_origin"] = utterance_origin
+    if turn_origin:
+        inputs["turn_origin"] = turn_origin    # car_clock / car_voice / typed; a browser turn has none
+    return inputs
+
+
+def add_recent_conversation(stance_inputs: dict[str, Any], recent_turns: list[Any]) -> None:
+    """The stance writes the imperative and tone the motor follows, so it reads the message against the thread too.
+    Without it, "That was on Sunday. Today is Monday" became "meet Juniper's Monday update" (live 2026-10-20)."""
+    if recent_turns:
+        stance_inputs["recent_conversation"] = format_recent_turns(
+            recent_turns, now=datetime.now(timezone.utc), max_content_chars=STANCE_RECENT_TURN_MAX_CHARS)
 
 
 def _attachment_meta_for_cockpit(raw_attachments: Any) -> list[dict[str, Any]]:
@@ -262,6 +299,7 @@ def _cockpit_ingress_payload(
     user_message: str,
     session_id: str | None,
     payload: dict[str, Any],
+    utterance_origin: str | None = None,
 ) -> dict[str, Any]:
     """Build the Soft HUD ingress bead payload from turn intake facts."""
     raw_attachments = payload.get("attachments") or []
@@ -297,6 +335,10 @@ def _cockpit_ingress_payload(
     attachment_meta = _attachment_meta_for_cockpit(raw_attachments)
     if attachment_meta:
         ingress["attachments"] = attachment_meta
+    # Hub's own word that the harness may pick up an old session here (orion/harness/fcc_motor.py; never for a typed reply).
+    # temporal_self's name_told holds it against the harness's word: a record without its reason is then no proof.
+    if payload.get("resume_key") and utterance_origin != "juniper":
+        ingress["may_resume"] = True
     return ingress
 
 
@@ -572,6 +614,18 @@ def _harness_error_frame(
     return base
 
 
+def reply_extras(run: HarnessRunV1 | None) -> dict[str, Any]:
+    """What the final frame says about the reply beside its words, also when a saved reply is shown again."""
+    interjections = list(getattr(run, "interjections", None) or [])
+    if interjections:
+        # Messages of hers that this reply answers too. Hub starts no turn for them (scripts/interjections.py).
+        return {"interjections": [m.model_dump(mode="json") for m in interjections]}
+    if getattr(getattr(run, "reflection", None), "adds_to_first_reply", None) is False:
+        # The judge says that the quick ack was enough. The page shows a small note, and nothing is spoken.
+        return {"adds_to_first_reply": False}
+    return {}
+
+
 def _success_frames(
     run: HarnessRunV1,
     *,
@@ -579,6 +633,7 @@ def _success_frames(
     fcc_model_label: str | None = None,
     mode_tag: str = "orion",
     retain_fetch_text: bool = False,
+    prompt_felt_lane: list[str] | None = None,
 ) -> list[dict[str, Any]]:
     frames: list[dict[str, Any]] = []
     if run.substrate_appraisal is not None:
@@ -614,6 +669,7 @@ def _success_frames(
         # legs on either side of this one.
         "harness_fcc_elapsed_sec": run.fcc_elapsed_sec,
     }
+    final_frame.update(reply_extras(run))
     if run.self_definition_entry_id:
         final_frame["self_definition_entry_id"] = run.self_definition_entry_id
     if run.self_definition_hydrated_version is not None:
@@ -659,8 +715,25 @@ def _success_frames(
         final_frame["recall_debug"] = run.recall_debug
     if run.memory_digest:
         final_frame["memory_digest"] = run.memory_digest
+    if prompt_felt_lane is not None:
+        final_frame["prompt_felt_lane"] = prompt_felt_lane
     frames.append(final_frame)
     return frames
+
+
+def _prompt_felt_lane(session_id: str | None, prompt: str) -> list[str] | None:
+    """The felt-lane records a self-sense turn's own prompt already names, so the eval row can tell
+    a looked-up name from an echo (PR #6023, Orion's review 2). None for any other turn, and when
+    the prompt could not be built or the scorer could not be loaded: nobody looked. Never raises."""
+    if session_id != SELF_SENSE_SESSION_ID or not prompt:
+        return None
+    try:
+        from orion.evals.self_sense import felt_lane_records
+
+        return list(felt_lane_records(prompt))
+    except Exception:  # noqa: BLE001 -- a note on an eval row never costs the turn
+        logger.warning("prompt_felt_lane_unread", exc_info=True)
+        return None
 
 
 async def _run_pre_turn_appraisal(
@@ -700,10 +773,6 @@ async def _run_pre_turn_appraisal(
         texture["skipped_reason"] = "disabled"
         return None, texture
     from scripts.pre_turn_appraisal_client import PreTurnAppraisalClient
-    from scripts.pre_turn_appraisal_wiring import (
-        _publish_repair_pressure_appraisal,
-        build_repair_pressure_summary,
-    )
 
     turn_window = build_turn_window(
         continuity_messages or [{"role": "user", "content": user_message}]
@@ -770,14 +839,16 @@ async def _run_pre_turn_appraisal(
     # 2026-07-21: this path was the one skipping it, so every real
     # orion-mode/journal turn since deploy had a computed repair_pressure
     # result that never reached the bus.
+    await _publish_appraisal(bus, correlation_id=correlation_id, bundle=bundle)
+    return bundle, texture
+
+
+async def _publish_appraisal(bus: Any, *, correlation_id: str, bundle: TurnAppraisalBundleV1 | None) -> None:
+    from scripts.pre_turn_appraisal_wiring import _publish_repair_pressure_appraisal, build_repair_pressure_summary
+
     summary = build_repair_pressure_summary(bundle)
     if summary is not None:
-        await _publish_repair_pressure_appraisal(
-            bus,
-            correlation_id=correlation_id,
-            summary=summary,
-        )
-    return bundle, texture
+        await _publish_repair_pressure_appraisal(bus, correlation_id=correlation_id, summary=summary)
 
 
 def fetch_latest_outreach_provenance(
@@ -917,8 +988,9 @@ def _with_staged_count(frames: list[dict[str, Any]], staged: Any) -> list[dict[s
 
 
 # The pages that draw a reply's pictures (static/js/orion-picture.js, called by app.js). A page that learns to
-# draw them is added here; any other surface, and a caller that names none, cannot show one.
-_SURFACES_THAT_DRAW_PICTURES = frozenset({"hub_desktop"})
+# draw them is added here; any other surface, and a caller that names none, cannot show one. The Embodiment panel is a
+# window over the Hub page, and its turns are drawn in the same Hub thread.
+_SURFACES_THAT_DRAW_PICTURES = frozenset({"hub_desktop", "hub_embodiment"})
 
 
 def _reply_can_draw_a_picture(payload: dict[str, Any], turn_origin: str | None) -> bool:
@@ -1064,6 +1136,9 @@ async def _build_situation_prompt_fragment(
                 presence_context = None
         if isinstance(presence_context, dict):
             situation_ctx["presence_context"] = presence_context
+        # A game line, or a guest's message on the game page: whoever plays reads the reply, so no names from the cameras.
+        if payload.get("source") == PLAY_LINE_SOURCE or payload.get("chat_history_source") == PLAY_GUEST_SOURCE:
+            situation_ctx["leave_names_out"] = True
         gpu_placement = _turn_gpu_placement(payload)
         if gpu_placement is not None:
             situation_ctx["gpu_placement"] = gpu_placement
@@ -1341,10 +1416,11 @@ async def _execute_unified_turn_body(
     handed back or persisted.
 
     `urgent=True` is an operator-assigned run (a typed `CuriosityUrgentSeedV1`
-    on the turn request, never inferred from message text): a stance
-    defer/refuse is overridden to proceed with an `urgent_override:<original>`
-    reason, and an unavailable stance is a `turn_error` (the run fails), never
-    a deferral.
+    on the turn request, never inferred from message text): a stance defer is
+    overridden to proceed with an `urgent_override:defer` reason, and an
+    unavailable stance is a `turn_error` (the run fails), never a deferral. A
+    refuse is Orion's no and ends an urgent turn like any other (Juniper,
+    2026-12-26).
 
     `retrieval_query` is what recall should search for on this turn (a
     self-initiated turn's standing question, a reading's source and claim).
@@ -1398,7 +1474,8 @@ async def _execute_unified_turn_body(
     # A durable chat message can take several attempts. It is heard once (issue #5669).
     from orion.hub.chat_turn_idempotency import (
         EFFECT_HEARD_TRACE, EFFECT_HEARD_TURN, FACT_CONVERSATION_PHASE,
-        FACT_SHOWN_PICTURES, chat_turn_effect_done, chat_turn_fact, claim_chat_turn_effect, keep_chat_turn_fact, shown_pictures_of,
+        FACT_FIRST_REPLY, FACT_SHOWN_PICTURES, chat_turn_effect_done, chat_turn_fact, claim_chat_turn_effect,
+        keep_chat_turn_fact, shown_pictures_of,
     )
 
     heard_before = bool(persist_correlation_id) and await chat_turn_effect_done(
@@ -1422,7 +1499,8 @@ async def _execute_unified_turn_body(
         begin_cockpit_timeline(
             correlation_id,
             ingress={
-                **_cockpit_ingress_payload(user_message=heard_message, session_id=session_id, payload=payload),
+                **_cockpit_ingress_payload(user_message=heard_message, session_id=session_id, payload=payload,
+                                           utterance_origin=utterance_origin),
                 # An attempt has its own id and starts later than she sent: the act resolver counts messages, not attempts.
                 **({"chat_correlation_id": persist_correlation_id, "sent_at": user_sent_at}
                    if persist_correlation_id else {}),
@@ -1551,15 +1629,7 @@ async def _execute_unified_turn_body(
     # the current question twice (once under RECENT CONVERSATION, once as
     # "User message: ..."). _run_pre_turn_appraisal's turn_window above is left
     # alone -- that RPC may legitimately want the current message included.
-    history_only = list(continuity_messages or [])
-    if history_only:
-        last = history_only[-1]
-        last_content = str(last.get("content") or "").strip() if isinstance(last, dict) else None
-        if last_content is not None and last_content == heard_message.strip():
-            history_only = history_only[:-1]
-    recent_turns = build_turn_window(
-        history_only, max_turns=HARNESS_RECENT_TURNS_MAX, keep_timestamps=True
-    )
+    recent_turns = recent_turns_before(heard_message, continuity_messages)
 
     appraisal = (mind_appraisal_text or "").strip()
     # stance_inputs["harness_user_message"] below also takes the stance view:
@@ -1567,34 +1637,16 @@ async def _execute_unified_turn_body(
     # message is exactly what a stance view leaves out.
     stance_view = (stance_view_message or stored_user_message or "").strip()    # a chat retry: judge her message
     stance_user_message = appraisal or stance_view or user_message
-    stance_inputs: dict[str, Any] = {"user_message": stance_user_message}
-    if utterance_origin in ("juniper", "orion"):
-        stance_inputs["utterance_origin"] = utterance_origin
-    if turn_origin:
-        # car_clock / car_voice / typed. Every stance_inputs key is rendered
-        # into the stance LLM prompt (services/orion-thought/app/bus_listener.py
-        # "stance_react.j2 renders every stance_inputs key"), so a clock line
-        # reaches stance as Orion's own speaking, not as her request. No lane
-        # branches on it durably -- the durable record is the chat row column
-        # (sql-writer _memory_turn_initiator reads THAT, not stance). Browser
-        # turns omit it.
-        stance_inputs["turn_origin"] = turn_origin
+    # Every stance_inputs key is rendered into the stance prompt (services/orion-thought "stance_react.j2 renders every
+    # stance_inputs key"), so a clock line reaches stance as Orion's own speaking, not as her request.
+    stance_inputs = build_stance_inputs(
+        user_message=stance_user_message, utterance_origin=utterance_origin, turn_origin=turn_origin)
     if appraisal:
         # The task the motor gets, as the stance may read it (the stance view when one
         # was given). stance_inputs["user_message"] must match
         # StanceReactRequestV1.user_message (Mind snapshot user_text).
         stance_inputs["harness_user_message"] = stance_view or user_message
-    if recent_turns:
-        # The stance pass writes the imperative and tone the motor follows, so
-        # it must read the message against the thread too. Without this it saw
-        # only "That was on Sunday. Today is Monday :) It was eventful" and
-        # told the motor to "meet Juniper's Monday update" -- the motor had the
-        # history but followed the stance (live 2026-10-20, corr=98bde7cf).
-        stance_inputs["recent_conversation"] = format_recent_turns(
-            recent_turns,
-            now=datetime.now(timezone.utc),
-            max_content_chars=STANCE_RECENT_TURN_MAX_CHARS,
-        )
+    add_recent_conversation(stance_inputs, recent_turns)
     # Not copied into stance_inputs: stance_react.j2 renders every stance_inputs
     # key into the stance LLM prompt as "additional context". This is recall's
     # search text, not something stance should read (PR #2423 review).
@@ -1773,15 +1825,12 @@ async def _execute_unified_turn_body(
                 "reason": timeout_reason,
             }
         ]
-    if urgent and thought.disposition in ("defer", "refuse"):
-        original = thought.disposition
-        logger.info(
-            "urgent_stance_override correlation_id=%s original=%s", correlation_id, original
-        )
+    if urgent and thought.disposition == "defer":    # never a refuse: that is Orion's no
+        logger.info("urgent_stance_override correlation_id=%s original=defer", correlation_id)
         thought = thought.model_copy(
             update={
                 "disposition": "proceed",
-                "disposition_reasons": [*thought.disposition_reasons, f"urgent_override:{original}"],
+                "disposition_reasons": [*thought.disposition_reasons, "urgent_override:defer"],
             }
         )
     if thought.disposition in ("defer", "refuse"):
@@ -1806,7 +1855,9 @@ async def _execute_unified_turn_body(
     )
 
     # The Prime read (two Redis GETs plus the tending GET, concurrent, each <= 1 s) runs alongside the situation build, not after it.
-    prime_task = asyncio.create_task(_build_prime_block(bus, settings=cfg, correlation_id=correlation_id))
+    # Left out of a look-back: it says how Prime's bets and asks did, and the question is what one act was worth.
+    prime_task = None if is_look_back_turn(turn_workflow_label(payload, utterance_origin=utterance_origin)) else asyncio.create_task(
+        _build_prime_block(bus, settings=cfg, correlation_id=correlation_id))
     situation_bundle = await _build_situation_prompt_fragment(
         session_id=session_id,
         user_message=heard_message,
@@ -1835,7 +1886,7 @@ async def _execute_unified_turn_body(
     situation_prompt_fragment = await _situation_with_game_sitting(
         situation_prompt_fragment, bus, settings=cfg, correlation_id=correlation_id
     )
-    prime_block = await prime_task
+    prime_block = await prime_task if prime_task is not None else None
     # Map builder statuses onto CockpitHopStatusV1 (no "empty" in the schema).
     situation_hop_status = str(situation_bundle.get("status") or "ok")
     if situation_hop_status == "empty":
@@ -1960,13 +2011,25 @@ async def _execute_unified_turn_body(
     # Intention ledger D1 (shadow): the 5b judge sees Orion's open promises and the previous reply's
     # offers, so it can mark one kept or accepted. Judge only, never the motor. Only a turn that gets
     # this view can open promise acts (``_publish_promise_acts``), so this one test is the act-opening
-    # rule too: Juniper's own turn, sent from a Hub browser surface (``_promise_ledger_applies``).
+    # rule too: Juniper's own turn, from a Hub browser surface or said at the car (``_promise_ledger_applies``).
     promise_view = None
-    if _promise_ledger_applies(utterance_origin, payload, cfg):
+    if _promise_ledger_applies(utterance_origin, payload, cfg, turn_origin=turn_origin):
         from orion.hub.promise_ledger import promise_view_for_turn
 
         promise_view = await promise_view_for_turn(session_id, persist_correlation_id or correlation_id)
         _promise_turn_mark("viewed", correlation_id)
+    # What Orion said to this message on autopilot (orion/hub/quick_ack.py). Read here and not at the start: the line comes
+    # some seconds after the turn began. Kept under the message's own id, so every attempt reads it.
+    first_reply = None
+    earlier_lines = []
+    if utterance_origin == "juniper":
+        first_reply = await chat_turn_fact(
+            bus, fact=FACT_FIRST_REPLY, chat_correlation_id=persist_correlation_id or correlation_id)
+        if _settles_earlier_lines(payload, turn_origin):
+            # What Orion said on autopilot before in this thread and no reply settled. This turn settles it.
+            from scripts.autopilot_lines import autopilot_lines
+
+            earlier_lines = await autopilot_lines.to_settle(session_id=session_id, message_id=persist_correlation_id or correlation_id)
     harness_req = HarnessRunRequestV1(
         gpu_lease=payload.get("gpu_lease"),
         resume_key=payload.get("resume_key"),
@@ -2001,8 +2064,11 @@ async def _execute_unified_turn_body(
         mode=mode_tag,
         utterance_origin=utterance_origin,
         workflow=turn_workflow_label(payload, reading_only=reading_only, utterance_origin=utterance_origin),
+        no_write=bool(payload.get("no_write") or payload.get("x_no_write")),
         chat_correlation_id=persist_correlation_id,
         heard_message=stored_user_message,
+        first_reply=first_reply,
+        earlier_lines=earlier_lines,
         situation_prompt_fragment=situation_prompt_fragment,
         prime_block=prime_block.text if prime_block is not None else None,
         **_prime_block_counts(prime_block),
@@ -2035,6 +2101,8 @@ async def _execute_unified_turn_body(
             recent_turns=list(harness_req.recent_turns or []),
             situation_prompt_fragment=harness_req.situation_prompt_fragment,
             prime_block=harness_req.prime_block,
+            first_reply=harness_req.first_reply,
+            earlier_lines=harness_req.earlier_lines,
         )
     except Exception:
         logger.warning(
@@ -2072,6 +2140,7 @@ async def _execute_unified_turn_body(
     )
     if cockpit_run_holder is not None:
         cockpit_run_holder["motor_boot_recorded"] = True
+    prompt_felt_lane = _prompt_felt_lane(session_id, motor_boot_prompt)
     # Hub's "what is running right now" surface (orion/hub/runtime_activity.py):
     # the turn is *queued* on its governor lane from here until the first
     # harness step arrives, and finished when this RPC returns or is torn
@@ -2114,6 +2183,7 @@ async def _execute_unified_turn_body(
             utterance_origin=utterance_origin,
             turn_source=str((payload or {}).get("source") or "").strip() or None,
         )
+        live_turns.saw_run(correlation_id, run)
         activity_outcome = {"run": run, "error": None if run is not None else "rpc_timeout"}
         # `run is None` means an RPC timeout with no cancel published -- the
         # motor may still be mid-turn, so this stays False and we leave the
@@ -2207,6 +2277,7 @@ async def _execute_unified_turn_body(
             chat_retry_remains=chat_retry_remains,
             persist_attempt=persist_attempt,
             user_sent_at=user_sent_at,
+            knew_first_reply=bool(first_reply),
         )
         degraded_frame = {
             "type": "turn_degraded",
@@ -2222,6 +2293,7 @@ async def _execute_unified_turn_body(
                 fcc_model_label=resolved_model_label,
                 mode_tag=mode_tag,
                 retain_fetch_text=reading_only,
+                prompt_felt_lane=prompt_felt_lane,
             ),
         ], staged_attachments if staging_attempted else None), shown_pictures),
             run, durable=persist_correlation_id is not None, retry_remains=chat_retry_remains)
@@ -2251,6 +2323,7 @@ async def _execute_unified_turn_body(
         chat_retry_remains=chat_retry_remains,
         persist_attempt=persist_attempt,
         user_sent_at=user_sent_at,
+        knew_first_reply=bool(first_reply),
     )
     await _finish_cockpit(run, success=True)
     return _with_withheld_mark(_with_shown_pictures(_with_staged_count(_success_frames(
@@ -2259,6 +2332,7 @@ async def _execute_unified_turn_body(
         fcc_model_label=resolved_model_label,
         mode_tag=mode_tag,
         retain_fetch_text=reading_only,
+        prompt_felt_lane=prompt_felt_lane,
     ), staged_attachments if staging_attempted else None), shown_pictures),
         run, durable=persist_correlation_id is not None, retry_remains=chat_retry_remains)
 
@@ -2279,6 +2353,16 @@ def _durable_chat_withhold_reason(run: HarnessRunV1, text: str, *, retry_remains
     if retry_remains and is_cut_short_code(run.grounding_status):
         return "cut_short_will_retry"
     return None
+
+
+def _settles_earlier_lines(payload: Mapping[str, Any], turn_origin: str | None) -> bool:
+    """Is this turn an answer to Juniper in her chat, so that it can settle what was said on autopilot before in the thread? Not a
+    clock line, a rest note, the game panel, or a turn that is not saved."""
+    from orion.rest_mode.notes import note_meta
+
+    surface = payload.get("surface_context")
+    return not (turn_origin == "car_clock" or payload.get("no_write") or payload.get("x_no_write") or note_meta(payload)
+                or (isinstance(surface, Mapping) and surface.get("surface") == "retro"))
 
 
 async def _publish_unified_turn_chat_history(
@@ -2302,6 +2386,7 @@ async def _publish_unified_turn_chat_history(
     persist_attempt: int | None = None,
     user_sent_at: str | None = None,
     open_say_act: bool = True,
+    knew_first_reply: bool = False,
 ) -> None:
     """Orion capability: unified-turn persistence after successful handoff.
 
@@ -2430,7 +2515,23 @@ async def _publish_unified_turn_chat_history(
         if persist_correlation_id else {}
     )
     persisted_user_message = user_message if stored_user_message is None else stored_user_message
-    stored_prompt = "" if clock_line else persisted_user_message
+    # What she said while the turn ran and Orion read in it: one row, her messages under each other.
+    later = [] if clock_line else list(getattr(run, "interjections", None) or [])
+    asked_in_all = "\n\n".join([persisted_user_message, *(m.text for m in later)])
+    client_meta = dict(client_meta or {})
+    if reply_extras(run).get("adds_to_first_reply") is False:
+        client_meta["note_only"] = True    # the page showed a small note in place of this reply, and spoke nothing
+    if later:
+        # Where each of them stands in ``prompt``, counted in characters from 0. What was said to it on autopilot is in
+        # chat_autopilot_line under its id.
+        starts, at = [], len(persisted_user_message)
+        for message in later:
+            starts.append(at + 2)
+            at += 2 + len(message.text)
+        client_meta["interjections"] = [
+            {"id": m.id, "said_at": m.said_at, "prompt_start": start, "prompt_chars": len(m.text)}
+            for m, start in zip(later, starts)]
+    stored_prompt = "" if clock_line else asked_in_all
     envelopes = []
     if not clock_line:
         envelopes.append(
@@ -2446,9 +2547,18 @@ async def _publish_unified_turn_chat_history(
                 memory_tier="ephemeral",
                 client_meta=dict(client_meta) if client_meta else None,
                 timestamp=user_sent_at,
+                turn_origin=turn_origin, source_label=source_label,
                 **reply_writer,
             )
         )
+    for message in later:
+        # Its own line in the message log. Under this turn's id, so that no row without a reply is made for it.
+        envelopes.append(
+            build_chat_history_envelope(
+                content=message.text, role="user", session_id=session, correlation_id=persist_id,
+                speaker=str(user_id or "user"), tags=[mode_tag], message_id=f"{message.id}:user",
+                memory_status="accepted", memory_tier="ephemeral", client_meta=dict(client_meta) if client_meta else None,
+                timestamp=message.said_at, turn_origin=turn_origin, source_label=source_label, **reply_writer))
     envelopes.append(
         build_chat_history_envelope(
             content=response_text,
@@ -2484,12 +2594,14 @@ async def _publish_unified_turn_chat_history(
     # A durable turn (persist_correlation_id) can be sent again after Hub died or a publish failed. It is
     # marked done only AFTER both publishes, so a failed or cancelled one is written by the retry, never
     # lost. Once done, the first saved reply stays: the history row and the turn envelope never disagree.
+    saved_now = True
     if not persist_correlation_id:
         await publish_chat_history(bus, envelopes)
         await publish_chat_turn(bus, env_turn)
     elif await chat_turn_effect_done(bus, effect=EFFECT_CHAT_TURN, chat_correlation_id=persist_id):
         logger.info("unified_turn chat_history_skipped_already_done corr=%s", persist_id)
         # The saved reply is an earlier attempt's. This one is never shown, so it must not open promises.
+        saved_now = False
         _log_promise_ledger_skip(promise_view, persist_id, "reply_already_saved")
         promise_view = None
     else:
@@ -2498,6 +2610,10 @@ async def _publish_unified_turn_chat_history(
         await publish_chat_turn(bus, env_turn, raise_on_error=True)
         await keep_chat_turn_fact(bus, fact=FACT_SAVED_TURN, chat_correlation_id=persist_id, value=correlation_id)
         await claim_chat_turn_effect(bus, effect=EFFECT_CHAT_TURN, chat_correlation_id=persist_id)
+
+    # Not from this run when an earlier attempt's reply was saved: its judge spoke about another text. A quick ack that came after
+    # the motor was asked was never settled: this reply did not know of it.
+    _close_autopilot_lines(run, later, persist_id=persist_id, session_id=session_id, saved_now=saved_now, knew_first_reply=knew_first_reply)
 
     # 2026-08-14: the third, raw-dict legacy publish to `chat_history_channel`
     # was deleted here (the WS twin of the one in
@@ -2527,6 +2643,8 @@ async def _publish_unified_turn_chat_history(
             correlation_id=persist_id,
             session_id=session,
             source_label=source_label,
+            prompt=stored_prompt,
+            turn_origin=turn_origin,
             client_meta=client_meta,
             durable=bool(persist_correlation_id),
         )
@@ -2545,6 +2663,22 @@ async def _publish_unified_turn_chat_history(
         _PROMISE_ACT_TASKS.add(task)
         task.add_done_callback(_PROMISE_ACT_TASKS.discard)
         _promise_turn_mark("logged")  # the task logs this turn's one promise_ledger line
+
+
+def _close_autopilot_lines(
+    run: HarnessRunV1, later: Sequence[Any], *, persist_id: str, session_id: str | None, saved_now: bool = True, knew_first_reply: bool = False,
+) -> None:
+    """The reply is saved: say what became of the lines that its turn knew of. A repeat of the same reply changes nothing."""
+    from scripts.autopilot_lines import autopilot_lines
+
+    # Without the attempt's record nobody knows if the motor was told of the earlier lines. It counts as told and not checked.
+    told = 1 if run.grounding_status == ATTEMPT_RECORD_MISSING else run.earlier_lines_told or 0
+    autopilot_lines.answered(
+        [persist_id, *(m.id for m in later)], answered_in=persist_id, session_id=session_id,
+        seen=[*([persist_id] if knew_first_reply or not saved_now else []), *(m.id for m in later if m.ack)],
+        settled=getattr(run.reflection, "settles_first_reply", None) if saved_now else None,
+        told=told if saved_now else None,
+        told_settled=getattr(run.reflection, "settles_earlier_lines", None))
 
 
 async def settle_saved_reply(
@@ -2578,7 +2712,7 @@ async def settle_saved_reply(
 
     source_label = str(payload.get("chat_history_source") or "hub_orion")
     promise_view = None
-    if open_acts and run is not None and _promise_ledger_applies(utterance_origin, payload, hub_settings):
+    if open_acts and run is not None and _promise_ledger_applies(utterance_origin, payload, hub_settings, turn_origin=turn_origin):
         from orion.hub.promise_ledger import promise_view_for_turn
 
         promise_view = await promise_view_for_turn(session_id, persist_correlation_id)
@@ -2596,11 +2730,17 @@ async def settle_saved_reply(
             conversation_phase=await chat_turn_fact(
                 bus, fact=FACT_CONVERSATION_PHASE, chat_correlation_id=persist_correlation_id),
             turn_origin=turn_origin, persist_correlation_id=persist_correlation_id, persist_attempt=persist_attempt,
-            user_sent_at=user_sent_at, open_say_act=open_acts)
+            user_sent_at=user_sent_at, open_say_act=open_acts,
+            # If that attempt knew of the quick ack is not known here. Then "not checked" is true, and "did not know of it" may be false.
+            knew_first_reply=True)
         return
+    if run is not None:
+        # The attempt can have died between its publish and this.
+        _close_autopilot_lines(run, run.interjections or [], persist_id=persist_correlation_id, session_id=session_id, knew_first_reply=True)
     session = str(session_id or "anonymous")
     await _publish_reply_say_act(bus, correlation_id=persist_correlation_id, session_id=session,
-                                 source_label=source_label, client_meta=client_meta, durable=True)
+                                 source_label=source_label, prompt=user_message, turn_origin=turn_origin,
+                                 client_meta=client_meta, durable=True)
     if promise_view is not None:
         await _publish_promise_acts(
             bus, correlation_id=persist_correlation_id, session_id=session, source_label=source_label,
@@ -2613,6 +2753,8 @@ async def _publish_reply_say_act(
     correlation_id: str,
     session_id: str | None,
     source_label: str,
+    prompt: str,
+    turn_origin: str | None,
     client_meta: Mapping[str, Any] | None,
     durable: bool = False,
 ) -> bool:
@@ -2622,7 +2764,7 @@ async def _publish_reply_say_act(
     chat turn within JUNIPER_REPLY_HORIZON_SEC; orion-sql-writer's resolver
     closes it from chat_history_log (this turn's own row excluded by
     correlation id). Only Juniper's own hub turns: other chat_history sources
-    and unsolicited rows are not replies to her. Best-effort, never raises.
+    and rows somebody else spoke (Orion too) are not replies to her. Best-effort, never raises.
     Gated by HUB_ACT_LEDGER_ENABLED. ``durable`` (chat.orion_turn): the turn can be sent again, so it is
     marked done AFTER the publish. A Hub killed in between opens the act twice, and the ledger keeps the
     first open of an act id; claimed first, the act would be lost. Live chat never touches the claims.
@@ -2636,9 +2778,8 @@ async def _publish_reply_say_act(
 
     if not bool(getattr(hub_settings, "HUB_ACT_LEDGER_ENABLED", True)):
         return False
-    if bus is None or source_label != "hub_orion":
-        return False
-    if str((client_meta or {}).get("unsolicited") or "").lower() == "true" or (client_meta or {}).get("unsolicited") is True:
+    said = said_at_door(source=source_label, prompt=prompt, turn_origin=turn_origin, client_meta=client_meta)
+    if bus is None or source_label != "hub_orion" or not speaker_is_juniper(said.speaker):
         return False
     if durable and await chat_turn_effect_done(bus, effect=EFFECT_REPLY_SAY_ACT, chat_correlation_id=correlation_id):
         logger.info("reply_say_act_skipped_already_done corr=%s", correlation_id)
@@ -2678,17 +2819,26 @@ async def _publish_reply_say_act(
         return False
 
 
-def _promise_ledger_applies(utterance_origin: str | None, payload: Mapping[str, Any] | None, cfg: Any) -> bool:
+# What Hub stamps on a message of hers from the car's checked socket: spoken, or typed there. Not ``car_clock``: Orion's own line.
+_HER_WORDS_AT_THE_CAR = frozenset({"car_voice", "typed"})
+
+
+def _promise_ledger_applies(utterance_origin: str | None, payload: Mapping[str, Any] | None, cfg: Any,
+                            *, turn_origin: str | None = None) -> bool:
     """Whether this turn gets the pre-turn promise view, and so whether its reply can open promise acts.
 
     Juniper's own turn (``utterance_origin == "juniper"``) sent from a Hub browser surface
     (``is_browser_surface_turn``: the payload carries ``surface_context``, the rule the report's guard
     counts by, ``JUNIPER_INGRESS_PREDICATE``), with both ledger flags on. Orion's own turns (curiosity,
     session round-ups, Prime's ``intention.carry``) are ``utterance_origin="orion"``; ``/api/chat`` turns
-    (a coding session's note, an eval) carry no surface. Neither is a promise made to Juniper."""
+    (a coding session's note, an eval) carry no surface. Neither is a promise made to Juniper.
+
+    What she says at the car counts too (Orion's third review, PR #6001): the car names no surface, but Hub stamps
+    ``turn_origin`` on that socket only. This gives the turn no right over the car or a pursuit: those are
+    ``live_turns.LiveTurn``, where such a turn stays ``at_the_car``."""
     from orion.regulation.juniper_turns import is_browser_surface_turn
 
-    return (utterance_origin == "juniper" and is_browser_surface_turn(payload)
+    return (utterance_origin == "juniper" and (is_browser_surface_turn(payload) or turn_origin in _HER_WORDS_AT_THE_CAR)
             and bool(getattr(cfg, "HUB_PROMISE_LEDGER_ENABLED", True))
             and bool(getattr(cfg, "HUB_ACT_LEDGER_ENABLED", True)))
 
@@ -2719,7 +2869,6 @@ async def execute_unified_turn(**kwargs: Any) -> list[dict[str, Any]]:
     turn that read the promise view and ends by a raise or a cancel anywhere before its ledger line (the
     browser left, Hub shut down, a request that fails validation) logs ``outcome=skipped
     reason=interrupted``, so no viewed turn ends silent (Orion's PR #3598 third-round question 1)."""
-    from orion.hub import live_turns
     from orion.regulation.juniper_turns import is_browser_surface_turn
 
     state: dict[str, Any] = {"viewed": False, "logged": False, "corr": None}
@@ -2733,18 +2882,29 @@ async def execute_unified_turn(**kwargs: Any) -> list[dict[str, Any]]:
     surface = (payload or {}).get("surface_context") if isinstance(payload, Mapping) else None
     # The retro game panel's chat box is a game sitting, not a chat about the car (Orion's review, PR #4960).
     retro = isinstance(surface, Mapping) and surface.get("surface") == "retro"
+    # Only a turn of the car's socket has a turn_origin (Hub stamps it there). What was said at the car moves nothing,
+    # whatever surface the message claims.
+    at_the_car = bool(kwargs.get("turn_origin"))
     browser_turn_outside_docker = (caller_outside_docker and kwargs.get("utterance_origin") == "juniper"
-                                   and is_browser_surface_turn(payload) and not retro)
+                                   and is_browser_surface_turn(payload) and not retro and not at_the_car)
+    frames: list[dict[str, Any]] = []
     try:
         with live_turns.opened(kwargs.get("correlation_id"), browser_turn_outside_docker=browser_turn_outside_docker,
-                               origin=kwargs.get("utterance_origin")):
-            return await _execute_unified_turn_body(**kwargs)
+                               at_the_car=at_the_car, origin=kwargs.get("utterance_origin")):
+            frames = await _execute_unified_turn_body(**kwargs)
+            return frames
     except BaseException:
         if state["viewed"] and not state["logged"]:
             logger.info("promise_ledger corr=%s outcome=skipped reason=interrupted", state["corr"])
         raise
     finally:
         _PROMISE_TURN.reset(token)
+        message_id = kwargs.get("persist_correlation_id") or kwargs.get("correlation_id")
+        if kwargs.get("utterance_origin") == "juniper" and message_id and not any(f.get("type") == "final" for f in frames):
+            # On every way in, also one that keeps no quick ack of its own (the page's HTTP way): the next turn is told instead.
+            from scripts.autopilot_lines import autopilot_lines
+
+            autopilot_lines.give_back(str(message_id))
 
 
 # Background promise-act publishes (held so a task is not garbage-collected mid-flight).
@@ -2766,7 +2926,7 @@ async def _publish_promise_acts(
     """Intention ledger D2 (shadow until #3531): the promise acts of the reply Juniper just got.
 
     Only Juniper's own turns: the caller passes the pre-turn ``promise_view`` only when
-    ``_promise_ledger_applies`` (Juniper's turn from a Hub browser surface, the same rule as the judge's
+    ``_promise_ledger_applies`` (Juniper's turn from a Hub browser surface or the car, the same rule as the judge's
     view and the report's guard), and the reply act's guards
     (hub_orion, not unsolicited) apply too, except that a rest note's reply counts (orion/rest_mode/notes.py). Opens one ``hub.promise``
     act per firm promise in this reply and one per earlier offer this message accepted; closes each

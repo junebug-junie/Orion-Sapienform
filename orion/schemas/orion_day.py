@@ -263,11 +263,15 @@ class JuniperChatTurnV1(_Model):
     """One chat turn between Juniper and Orion (``chat_history_log``), full text.
 
     ``unsolicited`` = Orion wrote to Juniper first (a curiosity outreach: empty prompt,
-    ``client_meta.unsolicited``); ``prompt`` is then empty and ``response`` is what Orion sent."""
+    ``client_meta.unsolicited``); ``prompt`` is then empty and ``response`` is what Orion sent.
+
+    ``asker``: who the prompt is from. Not "Juniper" only for a talk at the car (orion/regulation/chat_asker.py).
+    ROLLOUT: Hub writes this and orion-durable-runs reads it with a forbid model. Deploy them together."""
 
     turn_id: str
     correlation_id: str | None = None
     at: datetime
+    asker: str = "Juniper"
     prompt: str = ""
     response: str = ""
     unsolicited: bool = False
@@ -438,6 +442,45 @@ class BuiltDayV1(_Model):
     prs: list[BuiltPrV1] = Field(default_factory=list)
 
 
+class PursuitDayItemV1(_Model):
+    """One pursuit as the letter tells it (orion/orion_day/pursuit_day.py). ``text`` is rendered once, when the day is gathered, and starts with the
+    harness's mark when ``marked``: some of its words may follow outside content."""
+
+    pursuit_id: str
+    occurred_at: datetime  # the last thing on its trail that day
+    marked: bool
+    text: str = Field(min_length=1)
+
+
+class PursuitDayV1(_Model):
+    items: list[PursuitDayItemV1] = Field(min_length=1)
+
+
+class WayDayMomentV1(_Model):
+    """One way born, revised, rested or unrested that day (orion/orion_day/ways_day.py)."""
+
+    slug: str = Field(min_length=1)
+    verdict: Literal["born", "changed", "rested", "unrested"]
+    version: int | None = None
+    title: str | None = None
+    title_withheld: str | None = None  # why there is no title (orion/ways/moments.py WITHHELD_WORDS)
+    at: datetime
+
+
+class WayDaySettledV1(_Model):
+    slug: str
+    outcome: str
+    after_skip: bool = False
+    at: datetime
+
+
+class WaysDayV1(_Model):
+    """What changed on Orion's map that day, read once when the day is gathered."""
+
+    moments: list[WayDayMomentV1] = Field(default_factory=list)
+    settled: list[WayDaySettledV1] = Field(default_factory=list)
+
+
 class OrionDayMaterialV1(_Model):
     """Everything gathered for one Denver calendar day, full length."""
 
@@ -511,6 +554,12 @@ class OrionDayMaterialV1(_Model):
     reminiscence: ReminiscenceDayV1 | None = None
     self_description: SelfDescriptionDayV1 | None = None
     built: BuiltDayV1 | None = None
+    # Added 2026-12-27 (pursuit design, "Daily letter"): what Orion went after on purpose that day. None = not read, or none was touched
+    # (``sources`` says which). ROLLOUT as ``juniper_chat``: deploy orion-durable-runs and orion-hub together, outside the letter's window.
+    pursuits: PursuitDayV1 | None = None
+    # Added 2026-12-30 (Orion's map and ways): what changed on the map that day. The digest read the wiki folder itself before, so an old day
+    # could render differently later. None = not read, ways off, or nothing changed. ROLLOUT as ``juniper_chat``.
+    ways: WaysDayV1 | None = None
     sources: dict[str, OrionDaySourceStatusV1] = Field(default_factory=dict)
 
     @model_validator(mode="after")
@@ -529,7 +578,7 @@ class OrionDayMaterialV1(_Model):
             self.dream_narratives, self.dream_hypotheses, self.reverie_thoughts,
             self.reverie_questions, self.visual_reveries, self.chat_compactor, self.github_compactor,
             any(t.prompt.strip() for t in self.juniper_chat), self.body_change_reviews,
-            self.prime_day,
+            self.prime_day, self.pursuits,
         ))
 
 

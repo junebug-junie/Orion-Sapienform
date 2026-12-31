@@ -90,6 +90,13 @@ ARC_SOURCE_TABLES = (
     "retro_watch_look",
     # Body car Phase 4: consequential drives and now-worthy body events bind to arcs as context.
     "embodied_action", "embodied_body_event",
+    # Free roam (spec 2026-12-25): one ended roam binds to arcs as context. Its ref is the roam id.
+    "embodied_roam_segment",
+    # A pursuit's moments are its arc's evidence. ``pursuit:<id>`` is only that arc's subject: a pursuit act carries it as
+    # object_ref, and listing it here would call each one linked and never used, when its use cannot be measured.
+    "orion_pursuit_moment",
+    # Missing chronology arcs (spec 2026-12-27, PR 2): review, carry, and Expecting expectation_result rows.
+    "body_change_review_event", "grammar_acts", "hub", "mind_expectation_result", "orion_project_step",
 )
 
 # Families with an explicit (non-direct) join path. Any other actor links only through a

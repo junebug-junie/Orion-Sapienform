@@ -837,6 +837,7 @@ async def test_a_resent_turn_never_opens_promises_from_a_reply_nobody_saw(monkey
 
 
 _ACT_KW = dict(session_id="sess-1", source_label="hub_orion", client_meta=None)
+_SAY_KW = dict(_ACT_KW, prompt="hi", turn_origin=None)
 
 
 @pytest.mark.asyncio
@@ -901,7 +902,7 @@ async def test_an_act_is_marked_done_only_after_it_is_published(monkeypatch, eff
     if effect == "say":
         monkeypatch.setattr("orion.grammar.publish.publish_grammar_event", _publish)
         run = lambda: turn_orchestrator._publish_reply_say_act(    # noqa: E731
-            _FakeBus(redis=redis), correlation_id=chat_corr, durable=True, **_ACT_KW)
+            _FakeBus(redis=redis), correlation_id=chat_corr, durable=True, **_SAY_KW)
     else:
         monkeypatch.setattr("orion.hub.promise_ledger.publish_promise_acts", _publish)
         run = lambda: turn_orchestrator._publish_promise_acts(    # noqa: E731
@@ -926,7 +927,7 @@ async def test_live_chat_never_touches_the_claims(monkeypatch):
     monkeypatch.setattr("orion.grammar.publish.publish_grammar_event", AsyncMock())
     monkeypatch.setattr("orion.hub.promise_ledger.publish_promise_acts", AsyncMock(return_value={"published": 1}))
     bus, corr = _FakeBus(redis=_NoRedis()), str(uuid4())
-    assert await turn_orchestrator._publish_reply_say_act(bus, correlation_id=corr, **_ACT_KW)
+    assert await turn_orchestrator._publish_reply_say_act(bus, correlation_id=corr, **_SAY_KW)
     assert await turn_orchestrator._publish_promise_acts(
         bus, correlation_id=corr, reflection=object(), promise_view=SimpleNamespace(offers=[], open_promises=[]), **_ACT_KW)
     import ast, inspect

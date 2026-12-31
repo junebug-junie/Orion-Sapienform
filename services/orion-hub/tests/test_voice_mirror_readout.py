@@ -227,6 +227,10 @@ def test_build_voice_readout_uses_cleared_habits_and_previous_choices(monkeypatc
     monkeypatch.setattr(ci, "cleared_habit_names", lambda *_a, **_k: ())
     r = asyncio.run(loop._build_voice_readout(now=NOW, previous=None))
     assert r.shown_habits == () and r.rates is None and r.choices == {"contrast_not": "no_choice"}
+    assert r.has_note is False
+    unread = PreviousLivedAnswer(content="", evidence=[], unreadable=True)
+    r = asyncio.run(loop._build_voice_readout(now=NOW, previous=unread))
+    assert r.has_note is None  # unknown, never "you have not written one"
 
 
 def test_voice_note_mirror_drops_a_readout_ref_from_another_run_and_cites_its_own() -> None:

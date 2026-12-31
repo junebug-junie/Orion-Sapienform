@@ -694,10 +694,9 @@ def test_action_outcome_source_reads_act_rows_only():
     with_db(scenario_fn)
 
 
-def test_replica_thought_sql_drops_plans_and_held_back_answers():
-    """Issue #4257 on real Postgres: the replica_thought SQL itself (not only the adapter) never returns a plan act
-    or a held-back (control) answer. Live had no control row yet when this shipped, so this is the only place the
-    ``holdback:control`` clause runs."""
+def test_replica_thought_sql_drops_plans_and_reads_every_answer_and_reply():
+    """Issue #4257 on real Postgres: the replica_thought SQL itself (not only the adapter) never returns a plan act, and
+    leaves out no answer and no reply thought, stamped by the old answer test or not."""
     async def scenario_fn(pool):
         at = T0 + timedelta(minutes=10)
         def act(act_id, actor, obj, note, test_before=None):
@@ -707,28 +706,17 @@ def test_replica_thought_sql_drops_plans_and_held_back_answers():
                     "test_before": test_before}
         rows = [
             act("plan", "curiosity.replica", "curiosity_replica_plan:p1", "plan for run r1 | ok"),
-            act("ctl", "curiosity.replica.answer", "curiosity_focus:f1",
-                "challenge: vague | focus f1 | held back (control): not shown to Prime", "holdback:control"),
-            act("trt", "curiosity.replica.answer", "curiosity_focus:f2",
-                "challenge: vague | focus f2 | delivered", "holdback:treated"),
-            act("reply", "curiosity.replica", "curiosity_replica_reply:r2",
-                "answered Prime's focus f2: challenge (treated, delivered)"),
-            act("reply_ctl", "curiosity.replica", "curiosity_replica_reply:r3",
-                "answered Prime's focus f1: challenge", "holdback:control"),
-            act("reply_new", "curiosity.replica", "curiosity_replica_reply:r4",
-                "answered Prime's focus f2: challenge, delivered", "holdback:treated"),
-            act("reply_open", "curiosity.replica", "curiosity_replica_reply:r5",
-                "answered Prime's focus f2: challenge, delivered"),
-            act("reply_old_ctl", "curiosity.replica", "curiosity_replica_reply:r6",
-                "answered Prime's focus f1: challenge (control)"),
-            act("reply_fail", "curiosity.replica", "curiosity_replica_reply:r7",
+            act("answer", "curiosity.replica.answer", "curiosity_focus:f1", "challenge: vague | focus f1 | delivered"),
+            act("answer_old", "curiosity.replica.answer", "curiosity_focus:f2", "support: ok | focus f2 | recorded", "holdback:treated"),
+            act("reply", "curiosity.replica", "curiosity_replica_reply:r1", "answered Prime's focus f1: challenge, delivered"),
+            act("reply_old", "curiosity.replica", "curiosity_replica_reply:r2", "answered Prime's focus f2: support, delivered",
+                "holdback:treated"),
+            act("reply_fail", "curiosity.replica", "curiosity_replica_reply:r3",
                 "woke: Prime's new focus f2 (act act_p) | failed: invalid_answer"),
-            act("reply_none", "curiosity.replica", "curiosity_replica_reply:r8",
-                "woke: Prime's new focus f2 (act act_p) | answered Prime's focus f2: no answer made (see notes)"),
             act("other", "prime", "curiosity_focus:f3", "not the replica"),
         ]
         async with pool.connection() as conn:
-            assert await fdb.insert(conn, "grammar_acts", rows) == 11
+            assert await fdb.insert(conn, "grammar_acts", rows) == 7
         import app.temporal_self_sources as sources_mod
         seen: list[str] = []
         adapter = sources_mod.ADAPTERS["replica_thought"]
@@ -737,12 +725,9 @@ def test_replica_thought_sql_drops_plans_and_held_back_answers():
             _, events = await SourceReader(pool, TZ).read(T0, T0 + timedelta(hours=1), kinds=["replica_thought"])
         finally:
             sources_mod.ADAPTERS["replica_thought"] = adapter
-        # the SQL alone: no plan, no held-back answer, no held-back reply, no unstamped clean reply,
-        # no old control sentence, no other actor. An old treated sentence and a stamped treated reply stay.
-        assert sorted(seen) == ["reply", "reply_fail", "reply_new", "reply_none", "trt"]
-        got = sorted(e.source_ref for e in events if e.source_kind == "replica_thought")
-        assert got == ["reply", "reply_fail", "reply_new", "reply_none", "trt"]
-        assert all("treated" not in e.label for e in events if e.source_kind == "replica_thought")
+        want = ["answer", "answer_old", "reply", "reply_fail", "reply_old"]
+        assert sorted(seen) == want  # the SQL alone
+        assert sorted(e.source_ref for e in events if e.source_kind == "replica_thought") == want
 
     with_db(scenario_fn)
 
@@ -792,6 +777,55 @@ def test_a_late_ack_revises_the_stored_drive_through_the_chronicle():
         (old,) = after["payload_json"]["supersedes"]
         assert old["verdict"] == "timeout" and old["label"] == first["label"]
         assert ch.moved_total == 0 and ch.revision_candidates_total == 1
+
+    with_db(scenario_fn)
+
+
+def test_a_pick_saved_late_takes_back_the_not_saved_note():
+    """Issue #5348 (Orion's review of PR #5876, round 2): the sitting is stored one pick short, then the row lands."""
+    from app.temporal_self_chronicle import ChronicleConfig
+    from app.temporal_self_store import INSERT_EVENT_SQL, event_row
+    from orion.temporal_self import ReducerConfig
+    from orion.temporal_self.sources import choice_sitting
+
+    def sitting(n, stored_at):
+        return {"sitting": "reading:reading:s1", "lane": "reading", "occurred_at": T0 + timedelta(minutes=5),
+                "last_row_at": stored_at, "declined_all": False, "picks_expected": 2, "turned_down": 3,
+                "correlation_id": "turn-1", "picks": [{"choice_id": f"reading:reading:s1:{i}", "text": f"page {i}"} for i in range(n)]}
+
+    async def scenario_fn(pool):
+        w = scenario()
+        short = sitting(1, T0 + timedelta(minutes=5))
+        w.add("choice_sitting", short)
+        eid = choice_sitting(short, TZ).event_id
+        ch = Chronicler(store=ChronicleStore(pool), reader=FakeReader(w), now=lambda: w.now,
+                        cfg=ChronicleConfig(reducer=ReducerConfig(tz_name=TZ), read_lag_sec=300.0, backfill_days=0))
+
+        async def until(t):
+            while w.now < t:
+                w.now += STEP
+                assert (await ch.step())["error"] is None
+
+        async def row():
+            async with pool.connection() as conn:
+                return await (await conn.execute(
+                    "SELECT label, related_refs, payload_json AS p FROM temporal_self_event WHERE event_id = %s", (eid,))).fetchone()
+
+        await until(T0 + timedelta(minutes=40))
+        first = await row()
+        assert "(1 not saved)" in first["label"] and first["p"]["not_saved"] == 1
+        w.rows = [r for r in w.rows if r.kind != "choice_sitting"]
+        w.add("choice_sitting", sitting(2, T0 + timedelta(minutes=50)))
+        await until(T0 + timedelta(hours=1, minutes=30))
+        after = await row()
+        assert after["label"] == "chose 2 links to read next, passed on 3: page 0; page 1"
+        assert after["related_refs"][1:] == ["personality_choice:reading:reading:s1:0", "personality_choice:reading:reading:s1:1"]
+        assert after["p"]["not_saved"] == 0 and len(after["p"]["choice_ids"]) == 2
+        assert [s["label"] for s in after["p"]["supersedes"]] == [first["label"]]
+        assert ch.moved_total == 0 and ch.revision_candidates_total == 1
+        async with pool.connection() as conn:  # a shorter copy never replaces a fuller one
+            await conn.execute(INSERT_EVENT_SQL, event_row(choice_sitting(short, TZ)))
+        assert (await row()) == after
 
     with_db(scenario_fn)
 

@@ -65,6 +65,7 @@ from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime, timedelta, timezone
 from typing import Any, Awaitable, Callable, Iterable, Mapping, Optional, Sequence
 
+from orion.memory.episode.validate import SOMEONE_VOICE
 from orion.memory.lived_memory import EPISODE_SQL
 
 logger = logging.getLogger(__name__)
@@ -113,7 +114,7 @@ LIVE_ROWS_SQL = f"""
 SELECT l.record_id AS memory_id, l.text AS statement, l.purpose, l.created_at, l.occurred_at,
        m.episode_id, m.confirmation_state, m.supersedes_memory_id::text AS supersedes_memory_id, m.voice,
        (m.voice = 'juniper_said' AND EXISTS (SELECT 1 FROM episode_memory_evidence e
-            WHERE e.memory_id = m.memory_id AND e.source_kind = 'chat_prompt' AND e.verified)) AS juniper_quoted,
+            WHERE e.memory_id = m.memory_id AND e.source_kind IN ('chat_prompt', 'orion_ask') AND e.verified)) AS juniper_quoted,
        coalesce((SELECT array_agg(DISTINCT r.referent_key) FROM episode_memory_referent r
                  WHERE r.memory_id = m.memory_id), ARRAY[]::text[]) AS referents
 FROM ({EPISODE_SQL}) l
@@ -158,7 +159,7 @@ class MemoryRow:
     occurred_at: Optional[datetime] = None
     voice: str = ""
     # Juniper's own words back this row: voice juniper_said with a verified quote from her chat
-    # prompt (episode_memory_evidence source_kind chat_prompt). Her explicit correction outranks
+    # prompt (episode_memory_evidence source_kind chat_prompt) or her card answer (orion_ask). Her explicit correction outranks
     # a model's abstention (issue #3659).
     juniper_quoted: bool = False
 
@@ -260,7 +261,8 @@ def row_supersede_blocked(row: MemoryRow, allow_purposes: Iterable[str] = ()) ->
 
 
 def can_correct(row: MemoryRow) -> bool:
-    return (row.purpose not in SKIPPED_PURPOSES and bool(row.statement)
+    # Somebody else's words never retire what Juniper said.
+    return (row.purpose not in SKIPPED_PURPOSES and row.voice != SOMEONE_VOICE and bool(row.statement)
             and row.confirmation_state in CORRECTION_STATES)
 
 

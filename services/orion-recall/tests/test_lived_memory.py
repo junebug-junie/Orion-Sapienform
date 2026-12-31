@@ -86,11 +86,11 @@ def no_dense(monkeypatch):
 
 
 def test_tokenize_drops_stopwords_and_possessives():
-    assert tokenize("Juniper's dog had his STITCHES removed") == ["juniper", "dog", "stitches", "removed"]
+    assert tokenize("Juniper's dog had his RIBBON framed") == ["juniper", "dog", "ribbon", "framed"]
 
 
 def test_name_tokens_are_capitalized_mid_sentence_or_known_people():
-    assert name_tokens("my pup Biscuit had stitches. Then we walked") == {"biscuit"}
+    assert name_tokens("my pup Biscuit had a ribbon. Then we walked") == {"biscuit"}
     assert name_tokens("talked with robin today", ["Robin Vale"]) == {"robin"}
 
 
@@ -134,7 +134,7 @@ def test_rank_caps_lines():
 
 
 def test_render_line_names_kind_record_id_and_date():
-    line = render_line(_rec("8b51", "Robin's dog had a small surgery.", days_ago=5))
+    line = render_line(_rec("8b51", "Robin's dog won a small ribbon.", days_ago=5))
     assert line.startswith("- (episode_memory/happened · episode_memory:8b51 · 2026-11-11) Robin")
 
 
@@ -415,26 +415,26 @@ def test_serving_sql_excludes_superseded_rejected_and_expired_memories():
 
 def test_recall_finds_by_exact_words_reranks_and_renders(no_dense):
     pool = FakePool({"episode_memory": [
-        _row("m1", "Juniper told me Biscuit had surgery and got stitches."),
+        _row("m1", "Juniper told me Biscuit did a trick and got a ribbon."),
         _row("m2", "The office was loud all evening."),
     ]})
     reader = LivedMemoryRecall(pool, _cfg(min_fit=0.5), reranker=_overlap_reranker, clock=lambda: NOW)
-    out = asyncio.run(reader.recall("Biscuit got his stitches out today!"))
+    out = asyncio.run(reader.recall("Biscuit got his ribbon framed today!"))
     assert [s.rec.record_id for s in out.chosen] == ["m1"]
     assert out.rendered.startswith(lm.HEADER) and "episode_memory:m1" in out.rendered
     assert lm.items_for(out.chosen)[0]["id"] == "episode_memory:m1"
 
 
 def test_short_messages_inject_nothing_at_the_content_word_floor(no_dense):
-    pool = FakePool({"episode_memory": [_row("m1", "Juniper told me Biscuit had surgery and got stitches.")]})
+    pool = FakePool({"episode_memory": [_row("m1", "Juniper told me Biscuit did a trick and got a ribbon.")]})
     reader = LivedMemoryRecall(pool, _cfg(min_fit=0.0), reranker=_overlap_reranker, clock=lambda: NOW)
     reader.cfg = LivedMemoryConfig(**{**reader.cfg.__dict__, "min_query_tokens": 5})
     assert asyncio.run(reader.recall("thanks, appreciate it")).debug["skipped"] == "few_content_words"
-    assert asyncio.run(reader.recall("Biscuit finally got his surgery stitches removed today")).lines
+    assert asyncio.run(reader.recall("Biscuit finally got his trick ribbon framed today")).lines
 
 
 def test_small_talk_injects_nothing(no_dense):
-    pool = FakePool({"episode_memory": [_row("m1", "Juniper told me Biscuit had surgery and got stitches.")]})
+    pool = FakePool({"episode_memory": [_row("m1", "Juniper told me Biscuit did a trick and got a ribbon.")]})
     reader = LivedMemoryRecall(pool, _cfg(min_fit=0.5), reranker=_overlap_reranker, clock=lambda: NOW)
     out = asyncio.run(reader.recall("hey, how are you?"))
     assert out.lines == [] and out.rendered == ""
@@ -449,27 +449,27 @@ def test_a_dense_hit_for_a_record_no_longer_live_is_never_served(monkeypatch):
 
     monkeypatch.setattr(lm, "embed", embed)
     monkeypatch.setattr(lm, "nearest", nearest)
-    pool = FakePool({"episode_memory": [_row("m1", "Biscuit had stitches.")]})
+    pool = FakePool({"episode_memory": [_row("m1", "Biscuit had a ribbon.")]})
     reader = LivedMemoryRecall(pool, _cfg(min_fit=0.0), reranker=_overlap_reranker, clock=lambda: NOW)
-    out = asyncio.run(reader.recall("Biscuit stitches"))
+    out = asyncio.run(reader.recall("Biscuit ribbon"))
     assert [s.rec.doc_id for s in out.chosen] == ["episode_memory:m1"]
     assert out.debug["candidates"]["dense_not_live"] == 1
 
 
 def test_a_record_superseded_after_the_snapshot_is_dropped_at_recheck(no_dense):
-    pool = FakePool({"episode_memory": [_row("m1", "Biscuit had stitches.")]})
+    pool = FakePool({"episode_memory": [_row("m1", "Biscuit had a ribbon.")]})
     reader = LivedMemoryRecall(pool, _cfg(min_fit=0.0), reranker=_overlap_reranker, clock=lambda: NOW)
     asyncio.run(reader.snapshot(force=True))
     pool.live["episode_memory"] = []  # a correction landed: the serving query no longer returns it
-    out = asyncio.run(reader.recall("Biscuit stitches"))
+    out = asyncio.run(reader.recall("Biscuit ribbon"))
     assert out.lines == [] and out.debug["recheck_dropped"] == ["episode_memory:m1"]
 
 
 def test_as_of_hides_records_stored_after_the_replayed_message(no_dense):
-    later = _row("m2", "Biscuit had stitches removed.", at=NOW + timedelta(hours=1))
-    pool = FakePool({"episode_memory": [_row("m1", "Biscuit had surgery and stitches."), later]})
+    later = _row("m2", "Biscuit had his ribbon framed.", at=NOW + timedelta(hours=1))
+    pool = FakePool({"episode_memory": [_row("m1", "Biscuit had a trick and a ribbon."), later]})
     reader = LivedMemoryRecall(pool, _cfg(min_fit=0.0), reranker=_overlap_reranker, clock=lambda: NOW)
-    out = asyncio.run(reader.recall("Biscuit stitches removed", as_of=NOW))
+    out = asyncio.run(reader.recall("Biscuit ribbon framed", as_of=NOW))
     assert {r.record_id for r, _ in out.reranked} == {"m1"}
 
 
@@ -480,9 +480,9 @@ def test_embedder_down_still_serves_exact_word_matches(monkeypatch):
         raise SearchUnavailableError("embedder unavailable: ConnectError")
 
     monkeypatch.setattr(lm, "embed", embed)
-    pool = FakePool({"episode_memory": [_row("m1", "Biscuit had surgery and stitches.")]})
+    pool = FakePool({"episode_memory": [_row("m1", "Biscuit had a trick and a ribbon.")]})
     reader = LivedMemoryRecall(pool, _cfg(min_fit=0.5), reranker=_overlap_reranker, clock=lambda: NOW)
-    out = asyncio.run(reader.recall("Biscuit stitches"))
+    out = asyncio.run(reader.recall("Biscuit ribbon"))
     assert out.lines and "dense_error" in out.debug
 
 
@@ -490,12 +490,12 @@ def test_worker_appends_lived_lines_to_the_continuity_digest(monkeypatch, no_den
     from app import worker
     from orion.core.contracts.recall import MemoryBundleV1, MemoryBundleStatsV1, RecallQueryV1
 
-    pool = FakePool({"episode_memory": [_row("m1", "Juniper told me Biscuit had surgery and got stitches.")]})
+    pool = FakePool({"episode_memory": [_row("m1", "Juniper told me Biscuit did a trick and got a ribbon.")]})
     worker.set_lived_memory(LivedMemoryRecall(pool, _cfg(min_fit=0.5), reranker=_overlap_reranker, clock=lambda: NOW))
     try:
         bundle = MemoryBundleV1(rendered="[Recent thread — continuity only]\nUser: hi", items=[],
                                 stats=MemoryBundleStatsV1())
-        q = RecallQueryV1(fragment="Biscuit got his stitches out!", verb="chat_general")
+        q = RecallQueryV1(fragment="Biscuit got his ribbon framed!", verb="chat_general")
 
         async def go():
             task = worker._start_lived_recall(q.fragment)
@@ -529,13 +529,39 @@ def test_index_pass_deletes_docs_whose_record_is_no_longer_servable(monkeypatch)
     monkeypatch.setattr(lm, "index_docs", index_docs)
     monkeypatch.setattr(lm, "indexed_ids", indexed_ids)
     monkeypatch.setattr(lm, "delete_ids", delete_ids)
-    pool = FakePool({"episode_memory": [_row("m1", "Biscuit had stitches.")]})
+    pool = FakePool({"episode_memory": [_row("m1", "Biscuit had a ribbon.")]})
     out = asyncio.run(lm.run_index_pass(pool, _cfg().search, client=None, bus=None, source=None, batch=5))
     assert calls["deleted"] == ["episode_memory:superseded", "person_fact:removed"] and out.removed == 2
     # An empty live read (likely an outage) deletes nothing.
     calls.clear()
     asyncio.run(lm.run_index_pass(FakePool({}), _cfg().search, client=None, bus=None, source=None, batch=5))
     assert "deleted" not in calls
+
+
+@pytest.mark.parametrize("name,own", [("orion_lived_memory", True), ("orion_lived_memory_v2", True), ("orion_main_store", False), ("orion_chat", False),
+                                      ("orion_lived_memoryx", False), ("", False)])
+def test_the_index_never_runs_on_a_collection_that_is_not_its_own(monkeypatch, name, own):
+    """It deletes every id it does not know, so in a shared collection it would empty it."""
+    asked = []
+
+    async def noted(*_a, **_k):
+        asked.append(1)
+        return []
+
+    monkeypatch.setattr(lm, "fetch_live_records", noted)
+    monkeypatch.setattr(lm, "delete_ids", noted)
+    assert lm.owns_collection(name) is own
+    if not own:
+        with pytest.raises(ValueError, match="not a collection"):
+            asyncio.run(lm.run_index_pass(None, SearchConfig("http://chroma", "http://embed", name, 0.0), client=None, bus=None, source=None, batch=5))
+        assert asked == []
+
+
+def test_recall_does_not_start_lived_memory_on_a_shared_collection(monkeypatch, caplog):
+    from app import main
+
+    monkeypatch.setattr(main.settings, "RECALL_LIVED_MEMORY_COLLECTION", "orion_main_store")
+    assert main._start_lived_memory(None, None, None) is None and "not_its_own_collection" in caplog.text
 
 
 def test_worker_skips_lived_memory_past_the_deadline():
@@ -579,7 +605,7 @@ def test_ended_sql_serves_past_end_date_rows_but_never_an_expired_follow_up():
 
 
 def test_fetch_live_records_adds_ended_rows_only_when_asked():
-    pool = FakePool({"episode_memory": [_row("m1", "Biscuit had stitches.")],
+    pool = FakePool({"episode_memory": [_row("m1", "Biscuit had a ribbon.")],
                      "episode_ended": [_ended_row("trip", "Juniper is going to Springfield and is back by Friday.")]})
     plain = asyncio.run(store.fetch_live_records(pool))
     assert [r.record_id for r in plain] == ["m1"]
@@ -622,7 +648,7 @@ def test_index_pass_keeps_a_memory_past_its_end_date(monkeypatch):
     monkeypatch.setattr(lm, "index_docs", index_docs)
     monkeypatch.setattr(lm, "indexed_ids", indexed_ids)
     monkeypatch.setattr(lm, "delete_ids", delete_ids)
-    pool = FakePool({"episode_memory": [_row("m1", "Biscuit had stitches.")],
+    pool = FakePool({"episode_memory": [_row("m1", "Biscuit had a ribbon.")],
                      "episode_ended": [_ended_row("trip", "Juniper is headed to Springfield.")]})
     asyncio.run(lm.run_index_pass(pool, _cfg().search, client=None, bus=None, source=None, batch=5))
     assert calls["upserted"] == ["episode_memory:m1", "episode_memory:trip"] and calls["deleted"] == []

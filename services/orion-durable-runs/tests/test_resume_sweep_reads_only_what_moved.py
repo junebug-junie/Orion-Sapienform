@@ -1,7 +1,7 @@
-"""The resume sweep reads one checkpoint per thread, and only for threads that moved since the last sweep.
+"""The resume sweep opens unfinished run ids from the short list. It does not list checkpoint threads.
 
-Live 2026-12-22 (issue #5219): the sweep listed every checkpoint of every thread (125k rows, with blobs and
-writes) and decoded them on the event loop. The whole service froze for ~19 s about every 4 minutes.
+Issue #5219 stopped listing every checkpoint of every thread. Issue #5903 stopped listing threads at all:
+after a restart the old walk opened every saved head before the port opened.
 """
 
 from __future__ import annotations
@@ -26,6 +26,7 @@ from langgraph.checkpoint.memory import InMemorySaver  # noqa: E402
 from test_curiosity_graph_resume import _World, _request, _swap_fake_graph  # noqa: E402
 
 DSN = os.getenv("ORION_ADMISSION_TEST_DSN")
+OPEN_RUNS_SQL = REPO_ROOT / "services/orion-sql-db/manual_migration_durable_runner_open_runs_v1.sql"
 
 
 def _runner(monkeypatch, saver, world, sweep_saver=None):
@@ -46,7 +47,7 @@ def _count_reads(saver) -> list[str]:
 
     async def counted(config):
         reads.append(config["configurable"]["thread_id"])
-        await asyncio.sleep(0)   # a real read gives way here, so two sweeps at once would both get this far
+        await asyncio.sleep(0)
         return await real(config)
 
     saver.aget_tuple = counted
@@ -64,22 +65,20 @@ async def _check_sweeps(runner, reads, world) -> None:
     reads.clear()
     first = await runner.unfinished_threads()
     assert [(t, n, w) for t, n, _ts, w in first] == [("run-stuck", "journal", "curiosity.investigate")]
-    assert first[0][2] is not None             # the checkpoint's own time: the age rule needs it
-    assert sorted(reads) == ["run-done", "run-stuck"]      # one read per thread, not one per checkpoint
+    assert first[0][2] is not None             # started_at: the age rule needs a time
+    opened = set(reads)
+    assert "run-stuck" in opened
+    assert "run-done" not in opened            # finished: off the list, checkpoint not opened
 
     reads.clear()
-    assert await runner.unfinished_threads() == first      # still reported from what is remembered
-    assert reads == []                                     # and nothing that stood still is read again
-    seen = {k: v for k, v in runner._sweep_stats.items() if k != "list_ms"}
-    assert seen == {"threads": 2, "moved": 0, "finished_cached": 1, "not_ours": 0, "unfinished": 1}
-
+    assert await runner.unfinished_threads() == first
     counts = await runner.resume_unfinished()
     await asyncio.gather(*runner._active.values(), return_exceptions=True)
     assert runner.last_sweep["unfinished"] == 1 and runner.last_sweep["list_ms"] >= 0
-    assert counts["resumed"] == 1 and world.calls.count("turn:1") == 2   # one turn per run, none re-issued
+    assert counts["resumed"] == 1 and world.calls.count("turn:1") == 2
     reads.clear()
-    assert await runner.unfinished_threads() == []         # it moved to its end, and the sweep saw that
-    assert reads == ["run-stuck"]
+    assert await runner.unfinished_threads() == []
+    assert "run-done" not in set(reads)
 
 
 def test_a_sweep_reads_each_thread_once_and_again_only_when_it_moves(monkeypatch) -> None:
@@ -88,63 +87,50 @@ def test_a_sweep_reads_each_thread_once_and_again_only_when_it_moves(monkeypatch
         sweep.storage, sweep.writes, sweep.blobs = main.storage, main.writes, main.blobs
         world = _World(fail_journal_once=True)
         runner = _runner(monkeypatch, main, world, sweep)
-        await _check_sweeps(runner, _count_reads(sweep), world)
-        await main.adelete_thread("run-done")              # pruned: forgotten, not kept forever
-        await runner.unfinished_threads()
-        assert set(runner._sweep_heads) == {"run-stuck"}
+        await _check_sweeps(runner, _count_reads(main), world)
+        await main.adelete_thread("run-done")
+        assert await runner.unfinished_threads() == []
+        assert [row["run_id"] for row in await runner._open_runs.list_unfinished()] == []
 
     asyncio.run(scenario())
 
 
 def test_finished_belongs_to_the_checkpoint_not_the_thread(monkeypatch) -> None:
-    """A sweep that lists just before a run ends marks the OLD checkpoint finished. A thread that later gets a next
-    node again must still be found: "finished" remembered per thread would skip it forever."""
+    """A finished row leaves the list. A later start_run of a new id is a new row, not a remembered head."""
     async def scenario():
         saver, world = InMemorySaver(), _World(fail_journal_once=True)
         runner = _runner(monkeypatch, saver, world)
         await _run(runner, "run-stuck")
-        stale = await runner._newest_checkpoints()
         assert len(await runner.unfinished_threads()) == 1
         await runner.resume_unfinished()
         await asyncio.gather(*runner._active.values(), return_exceptions=True)
+        assert await runner.unfinished_threads() == []
+        assert await runner._open_runs.list_unfinished() == []
 
-        async def listed_before_it_ended():
-            return stale
-
-        with monkeypatch.context() as m:
-            m.setattr(runner, "_newest_checkpoints", listed_before_it_ended)
-            assert await runner.unfinished_threads() == []
-        assert runner._sweep_heads["run-stuck"].finished
-
-        spec = runner._spec_for("curiosity.investigate")
-        await spec.graph.aupdate_state(runner._config("run-stuck"), {"status": "running"}, as_node=spec.nodes[-2])
-        reads = _count_reads(saver)
+        world.fail_journal_once = True
+        await _run(runner, "run-again")
         a, b = await asyncio.gather(runner.unfinished_threads(), runner.unfinished_threads())
-        assert a == b and [t for t, *_ in a] == ["run-stuck"]
-        # Two callers at once: one checkpoint read for the move, then one aget_state each.
-        assert len(reads) == 3
+        assert a == b and [t for t, *_ in a] == ["run-again"]
 
     asyncio.run(scenario())
 
 
 def test_late_writes_on_a_finished_checkpoint_do_not_bring_it_back(monkeypatch) -> None:
-    """Orion, PR #5757 r2 Q1: `aput_writes` adds to an id that already exists, so the sweep never re-reads it. That is
-    safe because such a write cannot give the thread a next node: a fresh read of the graph says the same."""
+    """A finished run is off the list. Late writes on its checkpoint do not put it back."""
     async def scenario():
         saver, world = InMemorySaver(), _World()
         runner = _runner(monkeypatch, saver, world)
         await _run(runner, "run-done")
         assert await runner.unfinished_threads() == []
-        (ns, checkpoint_id), = (await runner._newest_checkpoints()).values()
-        cfg = {"configurable": {"thread_id": "run-done", "checkpoint_ns": ns, "checkpoint_id": checkpoint_id}}
+        tup = await saver.aget_tuple({"configurable": {"thread_id": "run-done"}})
+        cfg = {"configurable": {"thread_id": "run-done", "checkpoint_ns": "",
+                                "checkpoint_id": tup.checkpoint["id"]}}
         spec = runner._spec_for("curiosity.investigate")
-        # A late worker's node writes, and writes under LangGraph's own "no task" id (what a Command leaves).
         for task_id in ("late-worker", "00000000-0000-0000-0000-000000000000"):
             await saver.aput_writes(cfg, [("status", "running"), (f"branch:to:{spec.nodes[0]}", None)], task_id)
-        assert (await runner._newest_checkpoints())["run-done"][1] == checkpoint_id
-        assert len((await saver.aget_tuple(cfg)).pending_writes) >= 4
-        assert (await spec.graph.aget_state(runner._config("run-done"))).next == ()     # nothing remembered here
+        reads = _count_reads(saver)
         assert await runner.unfinished_threads() == []
+        assert "run-done" not in set(reads)
 
     asyncio.run(scenario())
 
@@ -169,6 +155,8 @@ def test_on_postgres_the_sweep_never_lists_every_checkpoint(monkeypatch) -> None
                     "options": f"-c search_path={schema}"}) as pool:
                 main = AsyncPostgresSaver(pool)
                 await main.setup()
+                async with pool.connection() as conn:
+                    await conn.execute(OPEN_RUNS_SQL.read_text(), prepare=False)
                 sweep = main_mod._sweep_saver(main)
 
                 def listed(*_a, **_k):
@@ -177,10 +165,11 @@ def test_on_postgres_the_sweep_never_lists_every_checkpoint(monkeypatch) -> None
                 sweep.alist = main.alist = listed
                 world = _World(fail_journal_once=True)
                 runner = _runner(monkeypatch, main, world, sweep)
-                await _check_sweeps(runner, _count_reads(sweep), world)
+                await runner._open_runs.ensure_ready()
+                await _check_sweeps(runner, _count_reads(main), world)
                 async with pool.connection() as conn:
                     n = (await (await conn.execute("SELECT count(*) AS n FROM checkpoints")).fetchone())["n"]
-                assert n > 4                               # each thread really had a history to skip
+                assert n > 4
         finally:
             async with await AsyncConnection.connect(DSN, autocommit=True) as conn:
                 await conn.execute(f'DROP SCHEMA "{schema}" CASCADE')

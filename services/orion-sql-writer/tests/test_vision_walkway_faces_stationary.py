@@ -356,7 +356,7 @@ def test_ask_candidates_count_only_non_stationary_sightings() -> None:
 
 def test_rhythm_subjects_skip_stationary_individuals_and_sightings() -> None:
     conn = _RecConn({"FROM vision_individual WHERE": [("A", "walkway", "person", None)]})
-    cfg = vr.RhythmConfig(label_streams=())
+    cfg = vr.RhythmConfig()
     vr._load_subjects(conn, T0, cfg)
     assert any("FROM vision_individual WHERE" in q and "NOT stationary" in q for q in conn.sql)
     assert any("FROM vision_individual_sighting" in q and "NOT stationary" in q for q in conn.sql)

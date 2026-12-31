@@ -20,7 +20,6 @@ SelfExperimentType = Literal[
 
 SelfExperimentSource = Literal[
     "daily_pulse_v1",
-    "daily_metacog_v1",
     "manual",
     "journal",
     "world_pulse",

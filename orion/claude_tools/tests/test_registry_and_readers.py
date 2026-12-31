@@ -29,7 +29,7 @@ from orion.schemas.claude_tools import CLAUDE_TOOL_CATEGORIES
 # Every dig subcommand that writes, every introspect write tool, and Hub's debug surface.
 DIG_WRITES = {"name", "capacity", "portrait write", "field-note write", "field-note rewrite", "reminisce write",
               "reminisce rewrite", "notes append", "open", "close", "claude-grants set"}
-INTROSPECT_WRITES = {"record_correction", "queue_curiosity_focus"}
+INTROSPECT_WRITES = {"record_correction", "queue_curiosity_focus", "withdraw_self_answer"}
 
 
 def test_tool_table_names_and_categories():

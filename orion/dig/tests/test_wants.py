@@ -14,7 +14,7 @@ import pytest
 
 from orion.dig import wants as W
 from orion.dig.__main__ import main
-from orion.schemas.orion_want import OrionWantEventV1
+from orion.schemas.orion_want import OrionWantEventV1, OrionWantTouchMarkV1
 
 T = datetime(2026, 12, 9, 15, 0, tzinfo=timezone.utc)
 CHAT_TURN = "74e983da-9977-4f8f-86f4-59a7b2b293f8"
@@ -31,9 +31,19 @@ class Store:
         self.events: list[dict] = []
         self.lag = lag
         self.sql: list[str] = []
+        # The life of a want: rows per table, the refs on record, and tables that can not be read.
+        self.life: dict[str, list[dict]] = {}
+        self.refs: list[dict] = []
+        self.denied: set[str] = set()
+        self.ready = True  # False: the live tables from before the migration
+        self.needs_ready = True  # False: the life of a want is live, the needs of a want are not
+        self.records: set[str] = set()
 
-    def publish(self, ev: OrionWantEventV1) -> None:
-        if not self.lag:
+    def publish(self, ev, *_channel) -> None:
+        if isinstance(ev, OrionWantTouchMarkV1):
+            if not self.lag:
+                self.life.setdefault("orion_want_touch_mark", []).append(ev.model_dump(mode="json"))
+        elif not self.lag:
             # stored_at: Postgres's clock at insert (DEFAULT now()), here one tick per stored row.
             stored = (T + timedelta(seconds=len(self.events))).isoformat()
             self.events.append({**ev.model_dump(mode="json"), "stored_at": stored})
@@ -41,7 +51,43 @@ class Store:
     def run(self, sql: str, flags: list[str]) -> tuple[str, int]:
         self.sql.append(sql)
         assert "\\" not in sql  # ReadOnlyPsql refuses any backslash
-        if m := re.search(r"FROM orion_want_event WHERE event_id = '([^']+)'", sql):
+        if "pg_get_constraintdef" in sql:
+            old = {"events": ["event_id", "want_id"], "marks": [], "projects": [], "checks": "CHECK (action IN ('spoke', 'changed', 'dropped'))"}
+            new = {k: sorted(v) for k, v in W.LIFE_COLUMNS.items()} | {"checks": " ".join(f"'{a}'" for a in W.LIFE_ACTIONS)}
+            if not self.needs_ready:
+                new |= {"needs": ["event_id", "want_id"], "reaches": []}
+            return json.dumps(new if self.ready else old) + "\n", 0
+        if "SELECT 1 AS stored" in sql:
+            return ('{"stored":1}\n' if any(f"'{r}'" in sql for r in self.records) else ""), 0
+        for other in ("prime_thought_attention", "orion_need_refusal"):
+            if other in sql:
+                if other in self.denied:
+                    return f'ERROR:  relation "{other}" does not exist', 1
+                return "".join(json.dumps(r) + "\n" for r in getattr(self, f"_{other}")(sql)), 0
+        table = re.search(r"FROM (orion_want_touch_mark|orion_want_touch|orion_want_offer|orion_need_reach|grammar_acts|orion_project|orion_pursuit)\b", sql)
+        if table and table.group(1) in self.denied:
+            return f'ERROR:  relation "{table.group(1)}" does not exist', 1
+        if table:
+            rows = self.life.get(table.group(1), [])
+            key, _, value = re.search(r"WHERE (?:\w\.)?(\w+)( = )'([^']+)'", sql).groups()
+            ids = {t["touch_id"] for t in self.life.get("orion_want_touch", []) if t["want_id"] == value}
+            joined = table.group(1) == "orion_want_touch_mark" and key == "want_id"
+            ids |= {r["touch_id"] for r in rows if joined and r.get("want_id") == value}
+            rows = [r for r in rows if (r["touch_id"] in ids if joined else r.get(key) == value)]
+            if table.group(1) == "orion_need_reach" and key == "want_id":
+                answered = {e.get("from_need") for e in self.events if e["want_id"] == value} - {None}
+                rows += [r for r in self.life["orion_need_reach"] if r["reach_id"] in answered] if answered else []
+            if "record_ref IS NOT NULL" in sql:
+                rows = [r for r in rows if r.get("record_ref")]
+        elif "episode_memory_referent" in sql:
+            rows = [r for r in self.refs if f"'{r['ref']}'" in sql or "strpos" in sql]
+        elif "x.action = 'held'" in sql:
+            ever = {e["want_id"] for e in self.events if e["action"] == "held"}
+            rows = [e for e in self.events if e["want_id"] in ever]
+        elif m := re.search(r"WHERE '(\w+)' = ANY \(x.serves\)", sql):
+            named = {e["want_id"] for e in self.events if m.group(1) in e["serves"]}
+            rows = [e for e in self.events if e["want_id"] in named]
+        elif m := re.search(r"FROM orion_want_event WHERE event_id = '([^']+)'", sql):
             rows = [e for e in self.events if e["event_id"] == m.group(1)]
         elif m := re.search(r"FROM heads h WHERE h.want_id = '([^']+)'", sql):
             rows = [{**w["current"], "n_heads": w["heads"],
@@ -68,6 +114,20 @@ class Store:
         else:
             raise AssertionError(f"unexpected SQL: {sql[:200]}")
         return "".join(json.dumps(r) + "\n" for r in rows), 0
+
+    def _prime_thought_attention(self, sql: str) -> list[dict]:
+        """What shown_sql answers (the SQL itself runs in test_need_refusal_postgres.py of orion-durable-runs)."""
+        thoughts, out = self.life.get("prime_thought_attention", []), []
+        for row_id, ref, at in re.findall(r"\('([^']+)', '([^']+)', '([^']+)'::timestamptz\)", sql):
+            at = datetime.fromisoformat(at)
+            out.append({"id": row_id, "seen": sum(ref in (t["event_refs"] or ()) for t in thoughts),
+                        "no_list": sum(t["event_refs"] is None and at <= t["thought_at"] < at + timedelta(days=1) for t in thoughts),
+                        "before_records": not thoughts or at < min(t["thought_at"] for t in thoughts)})
+        return out
+
+    def _orion_need_refusal(self, sql: str) -> list[dict]:
+        rows = [r for r in self.life.get("orion_need_refusal", []) if f"'{r['need']}'" in sql]
+        return [{**r, "of_all": len(rows)} for r in rows][:W.REFUSALS_SHOWN]
 
 
 def _kw(store, turn=CHAT_TURN, at=T):
@@ -147,7 +207,8 @@ def test_wants_lists_active_and_search_finds_dropped_ones():
     _l, b = W.cmd_write("a quiet hour", "tired", s, **_kw(s, at=T + timedelta(minutes=5)))
     W.cmd_drop(b["want_id"], "rested now", s, **_kw(s, at=T + timedelta(hours=1)))
     lines, _ = W.cmd_list([], s, now=T + timedelta(hours=2))
-    assert lines[0] == "1 active want(s), newest first" and a["want_id"] in lines[1]
+    assert lines[0] == "1 active want(s), newest first" and a["want_id"] in lines[2]
+    assert "no want is held now. None ever is unless you hold it" in lines[1] and "want hold <want_id>" in lines[1]
     lines, _ = W.cmd_list(["quiet"], s, now=T + timedelta(hours=2))
     assert b["want_id"] in lines[1] and "dropped" in lines[1]
     lines, _ = W.cmd_list(["rested"], s, now=T)  # the reason is searched too
@@ -276,7 +337,7 @@ def test_a_change_racing_a_drop_never_undoes_the_drop():
     (w,) = W.fold_wants(s.events)
     assert w["current"]["status"] == "dropped"
     # The SQL head uses the same rule (pinned live by the eval's race replay).
-    assert "(e.status = 'dropped') DESC, e.stored_at DESC" in W.head_sql(wid)
+    assert "(e.status = 'dropped') DESC, (e.status = 'met') DESC, e.stored_at DESC" in W.head_sql(wid)
 
 
 def test_the_same_want_check_sees_every_active_want_and_ignores_case():

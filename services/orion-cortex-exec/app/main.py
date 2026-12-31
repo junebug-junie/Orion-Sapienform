@@ -30,11 +30,13 @@ from orion.core.bus.rpc_degraded import (
 from orion.core.bus.rpc_health_publish import rpc_health_publish_loop
 from orion.core.verbs import VerbRequestV1, VerbResultV1, VerbEffectV1, VerbRuntime
 
+from orion.prime.look_verb import without_words
 from orion.schemas.cortex.exec import CortexExecResultPayload
 from orion.schemas.cortex.schemas import PlanExecutionRequest, PlanExecutionResult
 from orion.schemas.platform import CoreEventV1
 from orion.schemas.telemetry.cognition_trace import CognitionTracePayload
-from orion.cognition.cortex_payload_extract import looks_like_error_text
+from orion.cognition.autopilot import is_autopilot_verb
+from orion.cognition.cortex_payload_extract import cortex_payload_truncated, looks_like_error_text
 from orion.schemas.metacognitive_trace import MetacognitiveTraceEnvelope, MetacognitiveTraceV1
 from orion.observability.otel_ids import valid_trace_id
 from orion.substrate.appraisal.contract import REPAIR_PRESSURE_CONTRACT_METADATA_KEY
@@ -164,6 +166,9 @@ def build_cognition_trace_metadata(
         "reasoning_present": reasoning_present,
         "thinking_present": thinking_present,
         "final_text_present": bool((res.final_text or "").strip()),
+        # The model ran out of tokens. The status stays "success": the caller decides whether a cut answer is
+        # usable (vision-council throws it away), so a reader of the trace needs this to tell.
+        "cut_short": cortex_payload_truncated({"steps": [{"result": s.result} for s in steps]}),
         "canonical_final_step_name": last_step,
         "canonical_thought_source": thought_source,
         "session_id": extra.get("session_id") or extra.get("sessionId") or (ctx or {}).get("session_id"),
@@ -195,14 +200,15 @@ async def _publish_cognition_trace_for_plan_result(
     if isinstance(packs_used, str):
         packs_used = [packs_used]
 
+    redact_wonder = res.verb_name == "wonder_move"
     trace_payload = CognitionTracePayload(
         correlation_id=corr_id,
         mode=res.mode or "brain",
         verb=res.verb_name,
         packs=packs_used if isinstance(packs_used, list) else [],
         options=extra.get("options", {}) if isinstance(extra, dict) else {},
-        final_text=res.final_text,
-        steps=res.steps,
+        final_text="wonder_move:redacted" if redact_wonder else res.final_text,
+        steps=[] if redact_wonder else without_words(res.steps),  # wonder and camera words stay out of traces
         timestamp=time.time(),
         source_service=settings.service_name,
         source_node=settings.node_name,
@@ -222,6 +228,8 @@ async def _publish_cognition_trace_for_plan_result(
 
     await svc.bus.publish(settings.channel_cognition_trace_pub, trace_envelope)
     logger.info("Published CognitionTrace to %s", settings.channel_cognition_trace_pub)
+    if is_autopilot_verb(res.verb_name):
+        return    # stored and embedded below as Orion's reasoning, and it is not
 
     reasoning_trace = next(
         (
@@ -244,7 +252,11 @@ async def _publish_cognition_trace_for_plan_result(
         message_id=str(message_id) if message_id is not None else None,
         trace_role="reasoning",
         trace_stage="pre_answer",
-        content=(reasoning_trace.content if reasoning_trace is not None else (res.final_text or "")).strip(),
+        content=(
+            "wonder_move:redacted"
+            if redact_wonder
+            else (reasoning_trace.content if reasoning_trace is not None else (res.final_text or "")).strip()
+        ),
         model=(reasoning_trace.model if reasoning_trace is not None else "unknown"),
         token_count=reasoning_trace.token_count if reasoning_trace is not None else None,
         confidence=reasoning_trace.confidence if reasoning_trace is not None else None,
@@ -789,7 +801,9 @@ async def handle_trace(env: BaseEnvelope) -> None:
                 source_service=env.source.name,
                 source_node=env.source.node,
             )
-        get_trace_cache().append(trace)
+        # The last few of these are read back to Orion as what they just thought.
+        if not is_autopilot_verb(trace.verb):
+            get_trace_cache().append(trace)
     except Exception as e:
         logger.warning(f"Failed to cache trace: {e}")
 

@@ -48,16 +48,33 @@ def _text_of(content):
     return "\n".join(parts)
 
 
+REMINDER_OPEN = "<system-reminder>\n"
+REMINDER_CLOSE = "\n</system-reminder>"
+
+
+def _is_reminder_turn(message):
+    """A user turn that is nothing but one reminder, as `_as_reminder_turn` writes it."""
+    text = _text_of(_field(message, "content"))
+    return text.startswith(REMINDER_OPEN) and text.find(REMINDER_CLOSE) == len(text) - len(REMINDER_CLOSE)
+
+
+def _compaction_index(request_data):
+    """Where the CLI's compaction prompt stands: the last turn, not counting reminders after it."""
+    messages = getattr(request_data, "messages", None) or []
+    for index in range(len(messages) - 1, -1, -1):
+        message = messages[index]
+        if getattr(message, "role", None) != "user":
+            return None
+        if _is_reminder_turn(message):
+            continue
+        text = _text_of(getattr(message, "content", None))
+        return index if any(mark in text for mark in COMPACTION_PROMPT_MARKS) else None
+    return None
+
+
 def is_compaction_request(request_data):
     """True when the last turn is the CLI's own compaction prompt from the user role."""
-    messages = getattr(request_data, "messages", None) or []
-    if not messages:
-        return False
-    last = messages[-1]
-    if getattr(last, "role", None) != "user":
-        return False
-    text = _text_of(getattr(last, "content", None))
-    return any(mark in text for mark in COMPACTION_PROMPT_MARKS)
+    return _compaction_index(request_data) is not None
 
 
 def _field(block, name):
@@ -146,9 +163,12 @@ def prepare_request(request_data):
     this request, and its title detector DOES match the CLI's system prompt -- see
     `guard_local_optimizations`, which must be installed alongside this.
     Every other request is returned unchanged (same object)."""
-    if not is_compaction_request(request_data):
+    index = _compaction_index(request_data)
+    if index is None:
         return request_data
     messages = request_data.messages
+    # The prompt goes last; a reminder that came after it belongs to the transcript.
+    messages = [*messages[:index], *messages[index + 1:], messages[index]]
     logger.info(
         "fcc_compaction_flattened model=%s tools=%d messages=%d",
         getattr(request_data, "model", None), len(getattr(request_data, "tools", None) or ()),
@@ -182,11 +202,97 @@ def guard_local_optimizations():
     handlers.try_optimizations = guarded
 
 
+def _as_reminder_turn(content):
+    """A mid-conversation system message as a user turn; None when it says nothing.
+
+    Same bytes as llm-gateway's `_system_message_as_reminder`. The tags go inside the first and
+    last text block, because Claude Code sends the same reminder first as a block list (with
+    cache_control) and on later calls as a plain string: both must render the same."""
+    blocks = [{"type": "text", "text": b} if isinstance(b, str) else dict(b) for b in _blocks(content) if b != ""]
+    if not blocks:
+        return None
+    if _field(blocks[0], "type") != "text":
+        blocks.insert(0, {"type": "text", "text": ""})
+    if _field(blocks[-1], "type") != "text":
+        blocks.append({"type": "text", "text": ""})
+    blocks[0]["text"] = REMINDER_OPEN + str(blocks[0].get("text") or "")
+    blocks[-1]["text"] = str(blocks[-1].get("text") or "") + REMINDER_CLOSE
+    return {"role": "user", "content": blocks}
+
+
+def _block_ids(message, kind, key):
+    content = _field(message, "content")
+    if not isinstance(content, list):
+        return set()
+    return {_field(b, key) for b in content if _field(b, "type") == kind}
+
+
+def place_system_messages(messages):
+    """Every system message after the conversation has started becomes a user turn where it stands.
+
+    Leading ones stay as they are. One that lands between a tool call and its result waits
+    until the last result is in, so call and result stay next to each other."""
+    placed, waiting, open_calls, started = [], [], set(), False
+    for message in messages:
+        role = _field(message, "role")
+        if role == "system" and started:
+            turn = _as_reminder_turn(_field(message, "content"))
+            if turn is not None:
+                (waiting if open_calls else placed).append(turn)
+            continue
+        if role != "system":
+            started = True
+            results = _block_ids(message, "tool_result", "tool_use_id")
+            if waiting and not results:  # the calls were never answered
+                placed.extend(waiting)
+                waiting = []
+            open_calls = open_calls - results if results else set()
+            if role == "assistant":
+                open_calls = _block_ids(message, "tool_use", "id")
+        placed.append(message)
+        if waiting and not open_calls:
+            placed.extend(waiting)
+            waiting = []
+    return placed + waiting
+
+
+def _forces_web_tool(data):
+    """FCC answers these itself and reads the query from the LAST user turn (api/web_tools)."""
+    choice = data.get("tool_choice")
+    return isinstance(choice, dict) and choice.get("name") in ("web_search", "web_fetch")
+
+
+def keep_system_messages_in_place():
+    """Stop FCC from moving mid-conversation system messages to the top of the prompt.
+
+    Upstream merges every one into ``system`` while it parses the request. Then each new
+    reminder changes the start of the prompt, the model reads all of it again, and the text loses
+    its place in time. Upstream still merges the leading ones. Idempotent; fails loudly if
+    upstream moves the hook."""
+    import api.models.anthropic as models
+
+    original = models._normalize_system_role_messages
+    if getattr(original, "orion_in_place", False):
+        return
+
+    def in_place(data):
+        if isinstance(data, dict) and isinstance(data.get("messages"), list) and not _forces_web_tool(data):
+            data = {**data, "messages": place_system_messages(data["messages"])}
+        return original(data)
+
+    in_place.orion_in_place = True
+    models._normalize_system_role_messages = in_place
+
+
 # The harness turn id. Claude Code sends it on every model call (ANTHROPIC_CUSTOM_HEADERS, set by
 # orion/harness/fcc_motor._build_subprocess_env); FCC builds a brand-new upstream request, so
 # without this the header stops here and llm-gateway's per-call token ledger (llm_call_usage)
 # records every harness call with correlation_id NULL -- live 2026-10-29: 17 of 17 rows.
 CORRELATION_HEADER = "X-Orion-Correlation-Id"
+# FCC rebuilds the upstream request, so the caller's X-Orion-Caller would stop here.
+# Stamp the stable name `fcc` on every gateway hop (issue #4260).
+CALLER_HEADER = "X-Orion-Caller"
+CALLER_NAME = "fcc"
 _CORRELATION_MAX = 128  # llm-gateway clips to the GPU pool lease's turn_correlation_id limit
 _correlation = contextvars.ContextVar("orion_correlation_id", default=None)
 
@@ -218,6 +324,7 @@ def forward_correlation_header():
 
     def with_correlation(self):
         headers = dict(original(self))
+        headers[CALLER_HEADER] = CALLER_NAME
         corr = _correlation.get()
         if corr:
             headers[CORRELATION_HEADER] = corr

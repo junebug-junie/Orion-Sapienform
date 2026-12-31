@@ -13,11 +13,36 @@
 # 3. Apply the chain.
 # 4. Regenerate convex/_generated/ so the image build sees new modules.
 #
+# Before any of that it refuses unless athena's nightly job saved and checked a copy
+# of the town's world in the last 24 hours: reverting code does not undo what a rule
+# did to the world. The job is scripts/backup/orion_backup_ai_town.py.
+#
 # Override: AITOWN_ALLOW_EXAMPLE_CARDS=1 (deploy with the redacted example
 # cards), AITOWN_BACKUP_ROOT (default ~/.orion).
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 UPSTREAM="${ROOT}/upstream"
+
+# There is no override: a fresh copy takes about 9 minutes, and going without one is Juniper's call.
+MARKER="${AITOWN_TEST_BACKUP_MARKER:-/mnt/telemetry/orion-circe/ai-town/backup-checked.txt}"
+if [[ -n "${AITOWN_TEST_BACKUP_MARKER:-}" ]]; then
+  echo "pre_rebuild: AITOWN_TEST_BACKUP_MARKER is set -- NOT reading the town's real backup time" >&2
+fi
+FRESH_COPY="take one first, on athena, from the primary checkout: PYTHONPATH=. venv/bin/python scripts/backup/orion_backup_ai_town.py (it needs the town's backend up; if it is stopped, on circe: scripts/safe_docker_build.sh orion-ai-town up -d --wait backend)"
+TAKEN="" COPY=""
+if [[ -f "${MARKER}" ]]; then
+  read -r TAKEN COPY < "${MARKER}" || true
+fi
+if [[ ! "${TAKEN}" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]] || ! TAKEN_S="$(date -u -d "${TAKEN}" +%s)"; then
+  echo "pre_rebuild: no checked backup of the town on record (${MARKER}) -- ${FRESH_COPY}" >&2
+  exit 1
+fi
+AGE_S=$(( $(date -u +%s) - TAKEN_S ))
+if (( AGE_S > 86400 || AGE_S < -300 )); then
+  echo "pre_rebuild: the newest checked backup of the town is from ${TAKEN}, not the last 24 hours -- ${FRESH_COPY}" >&2
+  exit 1
+fi
+echo "pre_rebuild: town backup from ${TAKEN} (${COPY})"
 
 if [[ ! -d "${UPSTREAM}/.git" ]]; then
   echo "pre_rebuild: missing ${UPSTREAM} -- clone upstream first (README.md)" >&2

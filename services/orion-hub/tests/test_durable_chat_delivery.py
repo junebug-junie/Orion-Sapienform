@@ -33,14 +33,32 @@ from test_turn_lanes import _msg, _Page, _quiet, _until, hub  # noqa: F401 -- hu
 _SCRIPTS = {name: module for name, module in sys.modules.items() if name.split(".")[0] == "scripts"}
 
 
+def _forget_the_rest() -> None:
+    """Drop every ``scripts.*`` module outside this set, also from its package: a patch by dotted name looks there."""
+    for name in [n for n in sys.modules if n.split(".")[0] == "scripts" and n not in _SCRIPTS]:
+        del sys.modules[name]
+    for package in [m for m in _SCRIPTS.values() if hasattr(m, "__path__")]:
+        for attr, value in list(vars(package).items()):
+            if getattr(value, "__name__", None) == f"{package.__name__}.{attr}" and value.__name__ not in _SCRIPTS:
+                delattr(package, attr)
+
+
 @pytest.fixture(autouse=True)
-def _one_set_of_modules(monkeypatch):
+def _one_set_of_modules():
     """Some test files drop ``scripts.*`` from sys.modules when they are collected. An import inside Hub would then load a
     second copy, and a message in one copy's registry is not in the other's."""
-    for name in [n for n in sys.modules if n.split(".")[0] == "scripts" and n not in _SCRIPTS]:
-        monkeypatch.delitem(sys.modules, name)
-    for name, module in _SCRIPTS.items():
-        monkeypatch.setitem(sys.modules, name, module)
+    before = {n: m for n, m in sys.modules.items() if n.split(".")[0] == "scripts"}
+    _forget_the_rest()
+    sys.modules.update(_SCRIPTS)
+    yield
+    _forget_the_rest()
+    for name in _SCRIPTS:
+        sys.modules.pop(name, None)
+    sys.modules.update(before)
+    for name, module in before.items():
+        parent, _, attr = name.rpartition(".")
+        if parent in before:
+            setattr(before[parent], attr, module)
 
 
 ACCEPTED = {"accepted": True, "live_may_answer": False, "attempts": 1, "error": None}
@@ -445,6 +463,7 @@ def test_a_message_that_waits_for_a_gpu_holds_the_next_one_until_stop(durable):
         await world.attempt(1, {"type": "turn_error", "error": "503 GPU pool could not place route 'chat': pool_unreachable"})
         await _until(lambda: _typed(page, "turn_retry"))
         assert _typed(page, "turn_retry")[0]["waits_for_gpu"] is True
+        assert _typed(page, "turn_retry")[0]["pool_unreachable"] is True
         page.send(_hers("and the porch?"))
         await _quiet()
         assert [brief.chat_correlation_id for brief in world.briefs] == [chat_id]
@@ -663,6 +682,25 @@ def test_a_run_that_ends_with_an_unfinished_reply_saves_it_and_shows_it_as_one(d
         assert (saved["run"].final_text, saved["user_message"]) == ("I got this far", "is the camera up?")
         assert saved["client_meta"] == {"in_reply_to": "outreach-1"} and len(world.settled) == 1
         assert world.shown["shown_text"] == "I got this far"
+    durable(scenario)
+
+
+@pytest.mark.parametrize("fails", [True, False])
+def test_when_its_reply_can_not_be_saved_the_quick_ack_is_not_checked(durable, monkeypatch, fails):
+    """The lane's end alone would say that the reply was written without knowing of it."""
+    from orion.hub import turn_orchestrator as orch
+    said = []
+    monkeypatch.setattr(delivery.autopilot_lines, "answered", lambda ids, **kw: said.append((ids, kw)) if kw.get("seen") else None)
+
+    async def scenario(page, world):
+        if fails:
+            monkeypatch.setattr(orch, "settle_saved_reply", AsyncMock(side_effect=RuntimeError("no database")))
+        chat_id = await _sent(page, world)
+        world.run = {"status": "completed", "harness_steps": {"turn": {
+            "text": "I got this far", "cut_short": True, "attempts": 3, "turn_correlation_id": "attempt-3"}}}
+        await _over(page)
+        assert [f["llm_response"] for f in _finals(page)] == ["I got this far"]
+        assert [(ids, kw["seen"], kw.get("settled")) for ids, kw in said] == ([([chat_id], [chat_id], None)] if fails else [])
     durable(scenario)
 
 
@@ -983,4 +1021,25 @@ def test_a_page_that_joined_a_message_live_chat_took_hears_that(durable):
             await _until(lambda: _ended(back) == [(chat_id, False)])
             assert ["live chat answered" in f["error"] for f in _typed(back, "turn_error")] == [True]
             assert world.live == [chat_id]
+    durable(scenario)
+
+
+def test_a_page_that_reconnects_hears_which_waiting_message_may_have_been_read(durable):
+    async def scenario(page, world):
+        chat_id = await _sent(page, world)
+        page.send({**_hers("and the blue one?"), "client_turn_id": "second"})
+        lanes = wh._ACTIVE_TURNS_BY_CONNECTION[page.connection_id]
+        await _until(lambda: any(lane.waiting for lane in lanes.lanes.values()))
+        (second,) = [m for lane in lanes.lanes.values() for m in lane.waiting]
+        second.asked_to = chat_id    # the running turn was offered it
+        await _drop(page)
+        async with _tab(chat_id) as back:
+            (frame,) = [f for f in back.frames if f.get("kind") == "turns_resumed"]
+            assert [t["correlation_id"] for t in frame["turns"]] == [chat_id]
+            assert frame["maybe_read"] == [{"client_turn_id": "second", "correlation_id": second.turn_id, "running": chat_id,
+                                            "waiting": False}]
+            await world.attempt(1, FINAL)
+            await _until(lambda: _ended(back) == [(chat_id, False)])
+        async with _tab(session="sid-other") as stranger:
+            assert [f["maybe_read"] for f in stranger.frames if f.get("kind") == "turns_resumed"] == [[]]
     durable(scenario)

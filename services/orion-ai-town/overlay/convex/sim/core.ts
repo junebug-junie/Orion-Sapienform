@@ -524,6 +524,50 @@ function normCondition(s: State, raw: unknown): Condition {
   return c;
 }
 
+// Refuse a goal outside what its target can hold, such as trust >= 1.5 when trust stops at 1.
+// Conditions on one target are judged together, so >= 0.8 with < 0.2 is refused too. This
+// asks only whether the values exist, never whether the residents are likely to get there.
+// It runs when the quest is posted. A quest that is already open is left alone.
+function checkGoalPossible(s: State, goal: Condition[]) {
+  const groups: Record<string, Condition[]> = {};
+  for (const c of goal) (groups[`${c.kind} ${c.target}`] ??= []).push(c);
+  for (const key of keys(groups)) {
+    const { values, rule } = valuesToTry(s, groups[key]);
+    check(values.some((v) => groups[key].every((c) => holds(v, c))),
+      `quest goal can never hold: ${key} ${groups[key].map((c) => `${c.cmp} ${String(c.value).slice(0, 40)}`).join(' and ')} (${rule})`);
+  }
+}
+
+// Values that decide whether conditions on one target can hold together. A comparison only
+// changes its answer at the number it names, so those numbers and the gaps beside them are enough.
+// Money need moves in steps of 1/MONEY_COMFORT and follows cash; neither is checked here, so
+// such a goal opens even when it cannot hold.
+function valuesToTry(s: State, conditions: Condition[]): { values: Value[]; rule: string } {
+  const { kind, target } = conditions[0];
+  const wanted = conditions.map((c) => c.value);
+  const nums = wanted.filter(isNum);
+  if (kind === 'stock') {
+    const dot = target.indexOf('.');
+    const owner = target.slice(0, dot);
+    const isPlace = has(s.places, owner);
+    const canHold = has(s.stock, target)
+      || ((isPlace || !s.characters[owner].visitor) && itemsFor(s, isPlace).has(target.slice(dot + 1)));
+    if (!canHold) return { values: [0], rule: `${owner} can never hold that item, so it stays 0` };
+    return {
+      values: [0, ...nums.flatMap((n) => [Math.floor(n), Math.floor(n) + 1])].filter((n) => n >= 0),
+      rule: 'stock is a whole number, 0 or more',
+    };
+  }
+  // A fact can be set to any number there is.
+  const [lo, hi] = kind === 'trust' ? [-1, 1] : kind === 'need' ? [0, 1]
+    : [-Number.MAX_VALUE, Number.MAX_VALUE];
+  const edges = [lo, hi, ...nums.filter((n) => n > lo && n < hi)].sort((a, b) => a - b);
+  const values: Value[] = edges.concat(edges.slice(1).map((n, i) => n / 2 + edges[i] / 2));
+  if (kind !== 'fact') return { values, rule: `${kind} stays between ${lo} and ${hi}` };
+  // The last one is a text that no condition names.
+  return { values: values.concat(wanted, `${wanted.join('')}~`), rule: 'no single value fits, and only numbers have an order' };
+}
+
 function normEffects(s: State, raw: unknown, max: number, what: string, reserved: boolean): Effect[] {
   if (raw === undefined || raw === null) return [];
   check(Array.isArray(raw) && raw.length <= max, `${what} must be a list of at most ${max}`);
@@ -536,7 +580,10 @@ export function checkInjectSource(source: unknown): void {
 }
 
 export function checkCondition(s: State, c: Condition): boolean {
-  const a = readTarget(s, c);
+  return holds(readTarget(s, c), c);
+}
+
+function holds(a: Value | undefined, c: Condition): boolean {
   if (c.cmp === '==') return a === c.value;
   if (c.cmp === '!=') return a !== c.value;
   if (!isNum(a) || !isNum(c.value)) return false;
@@ -593,6 +640,7 @@ function applyCore(state: State, input: EventInput, reserved: boolean): { state:
     check(typeof rawQuest === 'object' && !Array.isArray(rawQuest), 'quest must be an object');
     check(Array.isArray(rawQuest.goal) && rawQuest.goal.length >= 1 && rawQuest.goal.length <= 8, 'quest goal needs 1..8 conditions');
     const goal = rawQuest.goal.map((c) => normCondition(s, c));
+    checkGoalPossible(s, goal);
     check(Array.isArray(rawQuest.participants) && rawQuest.participants.length >= 1 && rawQuest.participants.length <= 8,
       'quest needs 1..8 participants');
     const missing = rawQuest.participants.filter((p) => typeof p !== 'string' || !has(s.characters, p));
@@ -943,6 +991,60 @@ export function choosePurpose(state: State, participants: string[]): { purpose: 
   return { purpose: 'breeze', state: s };
 }
 
+// ---- goal ranking for shared open quests ----
+// When an open quest includes BOTH participants, results that bring its goal closer are
+// listed first. Nothing in the town applies the head of the list: the list goes, in this
+// order, into the prompt of the model that picks 0-2 ids (scenes.ts scenePrompt and
+// resolveLive) and into the forecast request, and the pick is checked by id. So this is a
+// hint to a model, not a rule about what happens. Only the order changes: the same results stay legal with the same
+// effects, and with no shared open quest the list is returned as it was built.
+
+// How far a condition is from holding: 0 once it holds. A value that is not a number has
+// no "closer", so it is 1 until it holds.
+function goalGap(s: State, c: Condition): number {
+  if (checkCondition(s, c)) return 0;
+  const cur = readTarget(s, c);
+  if (!isNum(cur) || !isNum(c.value)) return 1;
+  // Exactly on the value but not holding ('>', '<', '!='): the smallest possible gap.
+  return Math.abs(c.value - cur) || 1e-6;
+}
+
+// A result moves up when it brings at least one goal condition closer and pushes none
+// further away, over every shared open quest together. No quest outranks another: a
+// result that helps one and sets another back keeps its ordinary place. A condition that
+// already holds has nothing left to gain, so it stops pulling results up at once, before
+// the next tick closes the quest.
+function rankBySharedQuest(s: State, participants: string[], out: LegalResult[]): LegalResult[] {
+  if (out.length < 2) return out;
+  const goals = keys(s.quests)
+    .map((qid) => s.quests[qid])
+    // A malformed saved quest is skipped here and abandoned by the next tick (resolveQuests):
+    // a hint about order must never cost the scene.
+    .filter((q) => q?.status === 'open' && Array.isArray(q.participants) && Array.isArray(q.goal)
+      && participants.every((p) => q.participants.includes(p)))
+    .flatMap((q) => q.goal)
+    .filter((c) => typeof c?.target === 'string');
+  if (goals.every((c) => checkCondition(s, c))) return out;
+  const before = goals.map((c) => goalGap(s, c));
+  const advancing: LegalResult[] = [];
+  const rest: LegalResult[] = [];
+  for (const r of out) {
+    const after = clone(s);
+    for (const e of r.effects) applyEffect(after, e);
+    syncMoney(after);
+    const moved = goals.map((c, i) => goalGap(after, c) - before[i]);
+    (moved.some((d) => d < 0) && moved.every((d) => d <= 0) ? advancing : rest).push(r);
+  }
+  return advancing.concat(rest);
+}
+
+// The same results in any order. The forecast baseline groups past scenes by their legal
+// list; a quest reorders that list without changing what was possible.
+export function sameLegalSet(a: unknown, b: unknown): boolean {
+  if (!Array.isArray(a) || !Array.isArray(b)) return false;
+  return JSON.stringify(a.map(String).sort()) === JSON.stringify(b.map(String).sort());
+}
+
 export function legalResults(s: State, participants: string[], purpose: Purpose): LegalResult[] {
   check(participants.length === 2 && participants[0] !== participants[1], 'scene needs two distinct participants');
   for (const id of participants) check(has(s.characters, id), `unknown participant ${id}`);
@@ -1016,7 +1118,7 @@ export function legalResults(s: State, participants: string[], purpose: Purpose)
       { op: 'trust_delta', target: `${b}|${a}`, value: 0.05 },
     ]);
   }
-  return out;
+  return rankBySharedQuest(s, participants, out);
 }
 
 // After the purpose roll, empty non-breeze legal lists (visitor trade_news/deceive,

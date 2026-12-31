@@ -64,7 +64,8 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Collection, Iterable, Mapping, Protocol, Sequence
 
 from orion.memory.pages.fold import (
-    _STORED_CITE, PERSON_FACT_KIND, CurrentPage, _clean, _norm, quoted_spans, render_text, split_sentences,
+    _STORED_CITE, PERSON_FACT_KIND, CurrentPage, _clean, _norm, count_wiki_links, extract_wiki_links,
+    quoted_spans, render_text, split_sentences, strip_wiki_links,
 )
 
 GUARD_VERSION = 1
@@ -147,6 +148,8 @@ class RecordState:
     created_at: datetime | None = None
     gone_at: datetime | None = None
     corrects: bool = False
+    #: Juniper took the record back. A sentence that cites it leaves the page whole, like one that cites a removed fact.
+    taken_back: bool = False
 
     def servable_at(self, at: datetime) -> bool:
         gone = _aware(self.gone_at)
@@ -389,6 +392,14 @@ def _claim_words(text: str) -> set[str]:
     return words - _SUBJECT_NAMES
 
 
+def _veto_claim_words(claim: str) -> set[str]:
+    """Claim words for a stored veto: strip valid ``[[slug]]`` tokens so dropping a trailing wiki link
+    on the next fold cannot dilute the denominator and bypass a claim veto (fall back to unstripped
+    when stripping leaves fewer than ``VETO_MIN_WORDS``)."""
+    stripped = _claim_words(strip_wiki_links(claim))
+    return stripped if len(stripped) >= VETO_MIN_WORDS else _claim_words(claim)
+
+
 def veto_gates(v: Veto) -> bool:
     """Can the fold check this veto? A claim veto on a sentence that is almost only Juniper's quote
     (fewer than VETO_MIN_WORDS words of framing) cannot: her quote stays pinned, so a gate on it would
@@ -399,7 +410,7 @@ def veto_gates(v: Veto) -> bool:
     if not _norm(v.claim):
         return False   # an empty claim would match every quote-only sentence
     pinnable = [q for q in quoted_spans(v.claim) if len(_norm(q).split()) >= PIN_MIN_WORDS]
-    return not (pinnable and len(_claim_words(v.claim)) < VETO_MIN_WORDS)
+    return not (pinnable and len(_veto_claim_words(v.claim)) < VETO_MIN_WORDS)
 
 
 @dataclass
@@ -424,6 +435,7 @@ def veto_check(new: str, vetoes: Sequence[Veto], *, review: bool = False) -> Vet
     parsed = page_sentences(new)
     sentences = [_claim_words(s.text) for s in parsed]
     bare = [_norm(_outside_quotes(s.text)) for s in parsed]
+    bare_stripped = [_norm(_outside_quotes(strip_wiki_links(s.text))) for s in parsed]
     whole = {_norm(s.text) for s in parsed}
     for i, v in enumerate(vetoes):
         if v.quote:
@@ -436,10 +448,12 @@ def veto_check(new: str, vetoes: Sequence[Veto], *, review: bool = False) -> Vet
             if review and _norm(v.claim) and _norm(v.claim) in whole:
                 out.claims.append(i)
             continue
-        words = _claim_words(v.claim)
+        words = _veto_claim_words(v.claim)
         if len(words) < VETO_MIN_WORDS:
             # Too short to match by words ("She is kind."): only the same sentence counts.
-            if _norm(_outside_quotes(v.claim)) in bare:
+            target = _norm(_outside_quotes(v.claim))
+            target_stripped = _norm(_outside_quotes(strip_wiki_links(v.claim)))
+            if target in bare or (target_stripped and target_stripped in bare_stripped):
                 out.claims.append(i)
             continue
         if any(len(words & s) >= VETO_MIN_WORDS and len(words & s) / len(words) >= VETO_SHARE for s in sentences):
@@ -588,11 +602,17 @@ class GuardReport:
     veto_fallback: int = 0
     # The same fallback also left out this many sentences citing a removed person fact (``drop_removed``).
     veto_fallback_removed_facts: int = 0
+    # Valid [[slug]] wiki links on this version (distinct slugs + total occurrences; counts only,
+    # persisted in memory_page_fold_guard.detail).
+    wiki_links: int = 0
+    wiki_link_occurrences: int = 0
 
     def detail(self) -> dict[str, Any]:
         """What the guard row stores (refs and sentence indexes, never page text)."""
         return {
             "guard_version": GUARD_VERSION,
+            "wiki_links": self.wiki_links,
+            "wiki_link_occurrences": self.wiki_link_occurrences,
             "previous": self.previous.as_dict() if self.previous else None,
             "fixed_anchor": self.fixed_anchor.as_dict() if self.fixed_anchor else None,
             "fixed_anchor_kind": self.fixed_anchor_kind,
@@ -616,7 +636,9 @@ class GuardReport:
                 "version": c.version, "change_pct": c.change_pct, "similarity": round(c.similarity, 3),
                 "cites_lost": len(c.cites_dropped_uncorrected), "cites_recited": len(c.cites_recited),
                 "claims_missing": len(c.claims_missing)}
-        return {"version": self.version, "flags": list(self.flags), "previous": _c(self.previous),
+        return {"version": self.version, "flags": list(self.flags), "wiki_links": self.wiki_links,
+                "wiki_link_occurrences": self.wiki_link_occurrences,
+                "previous": _c(self.previous),
                 "fixed_anchor": _c(self.fixed_anchor), "fixed_anchor_kind": self.fixed_anchor_kind,
                 "anchor_moved": self.anchor_moved, "rolling_anchor": _c(self.rolling_anchor), "shrink_run": self.shrink_run}
 
@@ -673,7 +695,8 @@ def compare(role: str, before: PageVersion, after: PageVersion, records: Mapping
         return source_refs is None or ref in source_refs
 
     def cites_removed_fact(sentence: PageSentence) -> bool:
-        return any(r.startswith(f"{PERSON_FACT_KIND}:") and not servable(r) for r in sentence.refs)
+        return any((r.startswith(f"{PERSON_FACT_KIND}:") and not servable(r)) or (r in records and records[r].taken_back)
+                   for r in sentence.refs)
 
     later = [page_sentences(v.content) for v in reversed(between)]   # newest first
 
@@ -779,7 +802,14 @@ def guard_report(concept_id: str, new: PageVersion, history: Sequence[PageVersio
     records = records or {}
     judged_at = judged_at or new.created_at
     past = sorted((v for v in history if v.version < new.version), key=lambda v: v.version)
-    report = GuardReport(concept_id=concept_id, version=new.version, pins=pins)
+    rendered_new = render_text(new.content)
+    report = GuardReport(
+        concept_id=concept_id,
+        version=new.version,
+        pins=pins,
+        wiki_links=len(extract_wiki_links(rendered_new)),
+        wiki_link_occurrences=count_wiki_links(rendered_new),
+    )
     if pins:
         # Only a quote that actually left the page raises the flag (once, on that fold): an unpinned
         # quote the model kept is still on the page, and next night it is a candidate again.

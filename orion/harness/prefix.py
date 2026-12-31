@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import logging
 import os
+from collections.abc import Sequence
 from datetime import datetime, timezone, tzinfo
 
 from orion.fcc.self_index_brief import append_self_index_harness_brief
@@ -13,7 +14,7 @@ from orion.harness.operator_brief import (
 from orion.dig.brief import append_dig_harness_brief
 from orion.harness.situation_brief import append_situation_block_harness_brief
 from orion.schemas.cognition.answer_contract import AnswerContract
-from orion.schemas.harness_finalize import HarnessRepairOverlayV1
+from orion.schemas.harness_finalize import HarnessEarlierLineV1, HarnessRepairOverlayV1
 from orion.schemas.pre_turn_appraisal import TurnWindowMessageV1
 from orion.schemas.reading import ReadingToolBindingV1
 from orion.schemas.thought import (
@@ -159,7 +160,7 @@ def _who_you_are_lines(capsule: GroundingCapsuleV1) -> list[str]:
     pointer, and page:origin right after the leading self-definition lines ("In my own words ..."),
     or first when there are none. Then Orion's voice note, then the lived block (Orion's short
     versions of the pinned lived answers, plus at most one full answer; `lived_gist_lines`), then
-    the authored bullets. Without any of them the bullets render as before."""
+    the positions they hold as theirs (orion/curiosity/wonder_shown.py), then the authored bullets. Without any of them the bullets render as before."""
     from orion.self_state.formatting import format_body_pointer_line, format_showing_lines
 
     identity = [f"- {item}" for item in capsule.identity_summary]
@@ -168,7 +169,7 @@ def _who_you_are_lines(capsule: GroundingCapsuleV1) -> list[str]:
     body = [f"- {body_line}"] if body_line else []
     origin = _core_page(capsule, CORE_PAGE_ORIGIN)
     voice = _voice_note_lines(capsule)
-    lived = lived_gist_lines(capsule.lived_gists, capsule.lived_full)
+    lived = lived_gist_lines(capsule.lived_gists, capsule.lived_full) + list(getattr(capsule, "positions", None) or [])
     if not showing and not body and origin is None and not voice and not lived:
         return identity
     at = 0
@@ -312,6 +313,35 @@ def _gap_line(earlier: datetime | None, later: datetime | None) -> str | None:
     return _format_gap((later - earlier).total_seconds())
 
 
+_EARLIER_LINE_ENDS = {
+    "stopped": "Juniper stopped that turn, so no answer came.",
+    "failed": "That turn failed, so no answer came.",
+    "deferred": "You put that turn off, so no answer came.",
+    "dropped": "That message never got a turn, so no answer came.",
+    "answered": "You answered.",
+}
+_NO_END_FOUND = "No answer of yours to it was found, and how that turn ended is not known."
+# Only what is known. "The check" is the 5b judge, and it can be wrong.
+_EARLIER_LINE_SETTLED = {
+    "open": "The check of that answer said that something of this line still stands.",
+    "unseen": "That answer was written without knowing of this line.",
+    "unknown": "Whether that answer settled this line was not checked.",
+    "told_open": "A later reply of yours was told of it, and the check said that something of it still stands.",
+    "told_unknown": "A later reply of yours was told of it, and whether that settled it was not checked.",
+}
+
+
+def earlier_lines_text(lines: Sequence[HarnessEarlierLineV1]) -> str:
+    """The autopilot lines that no reply settled, one per line, as the motor and the 5b judge read them. Empty for none."""
+    tz, _label = _juniper_tz()
+    out = []
+    for item in lines:
+        known = " ".join(p for p in (_NO_END_FOUND if item.end_inferred else _EARLIER_LINE_ENDS[item.turn_end], _EARLIER_LINE_SETTLED.get(item.settled or "")) if p)
+        to = f', to her message "{" ".join(item.her_message.split())}"' if (item.her_message or "").strip() else ""
+        out.append(f'- {_format_local_time(item.said_at, tz)}{to}, you said: "{" ".join(item.line.split())}" {known}')
+    return "\n".join(out)
+
+
 def format_recent_turns(
     recent_turns: list[TurnWindowMessageV1],
     *,
@@ -430,9 +460,13 @@ def compile_harness_prefix(
     situation_prompt_fragment: str | None = None,
     reading_binding: ReadingToolBindingV1 | None = None,
     reading_only: bool = False,
+    wonder_binding: dict[str, Any] | None = None,
     working_notes_block: str | None = None,
+    map_reminder_block: str | None = None,
     now: datetime | None = None,
     prime_block: str | None = None,
+    first_reply: str | None = None,
+    earlier_lines: Sequence[HarnessEarlierLineV1] = (),
 ) -> str:
     """Orion capability: motor-context assembly for the unified turn.
 
@@ -454,6 +488,19 @@ def compile_harness_prefix(
     should have had, or with context it should not have had.
     """
     _ = answer_contract  # deprecated on unified motor path; kept for signature compat
+    if wonder_binding is not None:
+        from orion.curiosity.wonder import wonder_prefix as _wonder_prefix
+        from orion.wonder.hands import called_names
+
+        now_utc = now if now is not None else datetime.now(timezone.utc)
+        tz, tz_label = _juniper_tz()
+        when = str(wonder_binding.get("when") or f"{_format_local_time(now_utc, tz)} ({tz_label})")
+        place = str(wonder_binding.get("place") or "here")
+        holding = str(wonder_binding.get("holding") or "")
+        head = _wonder_prefix(place=place, when=when, holding=holding,
+                              hands=called_names(allow_living_it=bool(wonder_binding.get("allow_living_it"))))
+        return f"{head}\n\n{user_message.strip()}" if user_message.strip() else head
+
     parts: list[str] = [HARNESS_UNIFIED_OPERATOR_BRIEF.strip()]
 
     capsule = thought.grounding_capsule
@@ -464,6 +511,7 @@ def compile_harness_prefix(
         or getattr(capsule, "showing_note", None)
         or getattr(capsule, "self_body", None)
         or getattr(capsule, "operational_self", None)
+        or getattr(capsule, "positions", None)
     ):
         parts.extend(_format_grounding_self_block(thought.grounding_capsule))
 
@@ -528,12 +576,32 @@ def compile_harness_prefix(
         # Rendered by the runner (orion/harness/working_notes.py): carried step notes, quoted,
         # plus where this turn writes its own. Omitted on non-chat turns.
         parts.append(working_notes_block)
+    if map_reminder_block:
+        # Pre-resolved title-only 'On your map:' lines (<=2 lines, never bodies) from runner.py.
+        parts.append(map_reminder_block)
 
     if user_message.strip():
         parts.append(HARNESS_TASK_HEADER)
         tz, tz_label = _juniper_tz()
         parts.append(f"Current time: {_format_local_time(now_utc, tz)} ({tz_label})")
         parts.append(f"User message: {user_message.strip()}")
+        if first_reply:
+            parts.append(
+                "On autopilot, to let Juniper know you hear her and are working on a response, you already said:\n"
+                f"<first_reply>\n{first_reply.strip()}\n</first_reply>\n"
+                "You had not thought about her message, looked at anything or done anything yet. This is that response. Do not "
+                "say it again. If it promised something, that promise is not free: in this response do it, take it on in your own words, "
+                "or take it back. Saying nothing about it is not allowed. If it said you did something, or got something wrong, own that "
+                "in your own words and put it right."
+            )
+        if earlier_lines:
+            parts.append(
+                "Earlier in this conversation you said these on autopilot, before you had thought or looked, and no reply of yours "
+                "is known to have settled them:\n<earlier_lines>\n" + earlier_lines_text(earlier_lines) + "\n</earlier_lines>\n"
+                "Settle them in this response, whatever her new message is about: do what a line promised, take it on in your own words, "
+                "or take it back. Saying nothing about a promise is not allowed. A line that promised and claimed nothing needs no word, and neither does "
+                "one that you can see was settled in this conversation."
+            )
         parts.append(HARNESS_STANCE_GUIDANCE_HEADER)
     parts.extend(stance_lines)
 

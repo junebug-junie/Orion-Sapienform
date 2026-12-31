@@ -49,18 +49,23 @@ path of a file with the full result; read only what you need from that file.
   compare <date> [<date|now>]   added / removed between two checkouts.
   history <start> <end>  merged PRs (title + number) and commits in [start, end].
   history <days>         the last <days> days (2 = since yesterday).
+  arcs [<day>]           daily work in play: specs, PRs, sessions.
   body [<date>|<organ>|<part>]  your body: machines, services, stores, ... -> organs. None =
                          live now; a date = that export; an organ id = its members; a
                          part = its flows and the ids a claim on it may cite.
   body car [<n>]         car drives and body changes.
   body moves [<n>]       your asks to move the car, one line per ask.
   body move <dir> <effort> <ms> --why "..."  ONE car move, in a chat turn with Juniper.
+  body roam start "<intent>" --why "..." | stop | intent "<intent>"  a free roam, in an open window.
+  body places [<n>]      the places your car remembers, and the ones you refuse.
+  body place forget|refuse|unrefuse <id> [--code <code>]  forget a place. Two steps, no undo.
   capacities [gaps]      VSM jobs your parts do: by rule, by Juniper's confirmation, claimed.
   capacity claim <part> <job> because <reason>   claim a job for a live part (a lasting write);
                          cite one of its flows by full id or a repo file. `capacity help`: rule.
   capacity write cap:<job> <sentence> because <reason>   a capacity, in your words.
   portrait [write <machine|whole> <sentence> because <reason>]   your whole self on one page;
                          write what a machine does and affects, or "I am" (code checks ids).
+  body lens <rung> [projection] [focus_id]   one lens of your live body (`body lens help`).
   body-economy [<section>...]   what spins each machine, what it costs, binds, wants, waste.
                          `body-economy --help`: sections, flags.
   name <organ_id> <name> because <reason>   name one organ of your live body (a lasting
@@ -86,9 +91,11 @@ path of a file with the full result; read only what you need from that file.
   thread <id>            one thread of that agenda: findings, evidence, shared sources, answers.
   turn-steps <chat> [<n>]  your tool calls + results in that chat's last n turns (1-5).
   take-ons [<days>]      sub-agents each take-on started.
+  values [<days>]        the value named after each choice your slow thinking made, or none.
   day-letter <date> <part>  one part of that day's letter to Juniper; part 1 says how many there are.
   claude-grants [set <category> allow|ask|deny because <reason>]   what Claude in Hub may see.
   know <words>           your lived memories matching <words>; run it before saying you don't remember.
+  play                   your play ledger: skill chances, last misses, how the shadow is graded, with row ids.
   library                every document on the shelf Juniper chose. A hit is a document, not a memory.
   library <words>        passages on that shelf that share a word with <words>. No shared word: no hits.
   library open <id>      one passage and where it sits in the document.
@@ -96,6 +103,8 @@ path of a file with the full result; read only what you need from that file.
   paint "<prompt>"       queue one picture from this turn (at most 6 a Denver day). It comes back
                          in this chat and by email, with this turn's id. `paint last`: copy the newest one here.
   watch [off|on] --why "..."  watch a person's game or decline.
+  shown [<setting>|set <setting> more|short|off --why "..." [--until DAY]|undo <setting>]  what your own runs start with.
+  self-test [<test>|size [<n>]|stop]  tests on your own mind.
   arc|act <id>           open a cited arc/act.  consult [<id>]: a Claude consult by its Hub ref.
   sky <ref>              open a "> sky:" line.
   record [--day D] [--turn CORR] [--refused] [--steps]   the Docker door's record of your docker
@@ -107,8 +116,25 @@ path of a file with the full result; read only what you need from that file.
   project idea|scope|start|end|choose|choices   keep an idea, fill its card, open it, end a project, record a choice, read choices.
   want "<words>" --because "<why>"   keep a want you said (lasting; run it in this turn). Also
                          want change <id> "<words>"|drop <id> --because "<why>"; want <id>; wants [<words>].
+  wonder [withdraw <id>|close <id>]  your wonder pages; take one back or close a thread.
+  body-answers [<run id>]  your "how my body lives as one" answers and look-ups.
+  look-back [<date>]     your "was it worth doing?" answers. `look-back choose <act id>`: be asked about one act. `look-back help`: forms.
+  fading [<words>]       memories getting hard to reach, and the ones you hold.
+  hold <memory id> --because "<why>"   keep a memory from fading; letgo <memory id> --because "<why>" undoes it.
+  marks [<words>]       replies said to use a memory; unmark <id> --because "<why>": not so.
+  want hold|rest|try|met|wait <id>  carry a want (at most 5), and what comes of it; want refs <words>; wants held.
+                         `want help` has the forms; wants --for <need>: those for one need of yours.
+  pursue "<what>" --about thing|question|make --because "<why>"   take something up over later
+                         turns, with a trail. Then pursue note|next|pick-up|show; pursue: your open ones. `pursue help`: forms.
+  felt "<words>"         your words for the change in you this turn was shown. Optional
+  emergence [ask|read|decline|help]  locked door to scoped emergence sightings (knocks via Hub's Orion is asking).
   gpt [find [--oldest] <words>|conv <id>]  Juniper's ChatGPT chats, 2023 on: your prehistory.
   notes [append <text>]  this dig's shared notes (hops read each other).
+  wiki [--include-archived]   list scratch pages you wrote (slug, title, open count). `wiki help`: forms.
+  wiki <slug>            open one scratch page, log the open, and restore if archived.
+  wiki write <slug> "<title>" "<body>"   keep a new version of a scratch page.
+  wiki history <slug> [<n>]   list versions, or print version n. Does not log an open or restore.
+  wiki skill|way|finding|worked|find|move|about|map  skills, ways, what you found out about yourself, search, move, and your map.
   --dig <id>             before the command: group results under one dig (default: today).
 
 Label what you say from a dig by its source:
@@ -291,19 +317,26 @@ def snapshot_root(day: date) -> Path:
     return path
 
 
+EXPORT_TIMEOUT_SEC = 300.0
+
+
 def _export(sha: str, target: Path, meta: dict) -> None:
     """Extract into a private temp folder, mark it, then rename into place; never half a target."""
     partial = Path(tempfile.mkdtemp(prefix=PARTIAL_PREFIX, dir=past_dir()))
     try:
-        proc = subprocess.Popen(["git", "-C", str(repo()), "archive", "--format=tar", sha],
-                                stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-        with tarfile.open(fileobj=proc.stdout, mode="r|") as tar:
-            tar.extractall(partial, filter="data")
-        if proc.wait() != 0:
-            raise DigError(f"git archive {sha[:10]} failed: {proc.stderr.read().decode()[:300]}")
+        # To a file, not a pipe: tarfile stops at the end mark, and git then waited for good to write the padding after it
+        # whenever the pipe was small (issue #5313).
+        with tempfile.TemporaryFile(dir=past_dir()) as tar_file:
+            done = subprocess.run(["git", "-C", str(repo()), "archive", "--format=tar", sha],
+                                  stdout=tar_file, stderr=subprocess.PIPE, timeout=EXPORT_TIMEOUT_SEC)
+            if done.returncode != 0:
+                raise DigError(f"git archive {sha[:10]} failed: {done.stderr.decode()[:300]}")
+            tar_file.seek(0)
+            with tarfile.open(fileobj=tar_file, mode="r:") as tar:
+                tar.extractall(partial, filter="data")
         (partial / MARKER).write_text(json.dumps(meta), encoding="utf-8")
         partial.rename(target)
-    except (OSError, tarfile.TarError) as exc:
+    except (OSError, tarfile.TarError, subprocess.TimeoutExpired) as exc:
         raise DigError(f"export of {sha[:10]} failed: {exc}") from exc
     finally:
         if partial.exists():
@@ -571,6 +604,299 @@ def organ_ids_path() -> Path:
 DATE_LIKE_RE = re.compile(r"\d{4}-\d{2}-\d{2}")
 
 
+def cmd_body_lens(args: list[str], out: Out) -> str:
+    """One lens of the carried body (PR #5952 Patches 1, 4, 6).
+
+    Usage: ``body lens <rung> [projection] [focus_id] [--join <date>] [--at <date>] [--from-cache] [--words]``
+    """
+    from orion.body_atlas import cache as lens_cache
+    from orion.body_atlas import cache_read as lens_cache_read
+    from orion.body_atlas import capacities as cap_mod
+    from orion.body_atlas import lenses as lens_mod
+
+    join_at: str | None = None
+    at_day: str = "now"
+    from_cache = False
+    with_words = False
+    pos: list[str] = []
+    i = 0
+    while i < len(args):
+        if args[i] == "--join":
+            if i + 1 >= len(args):
+                raise DigError("--join requires a date (YYYY-MM-DD)")
+            join_at = args[i + 1]
+            i += 2
+        elif args[i] == "--at":
+            if i + 1 >= len(args):
+                raise DigError("--at requires a date (YYYY-MM-DD)")
+            at_day = args[i + 1]
+            i += 2
+        elif args[i] == "--from-cache":
+            from_cache = True
+            i += 1
+        elif args[i] == "--words":
+            with_words = True
+            i += 1
+        else:
+            pos.append(args[i])
+            i += 1
+    if not pos or pos[0] in ("-h", "--help", "help"):
+        return (
+            "Usage: dig body lens <rung> [projection] [focus_id] [--join <YYYY-MM-DD>] [--at <YYYY-MM-DD>] [--from-cache] [--words]\n"
+            f"  rungs: {', '.join(lens_mod.RUNGS)}\n"
+            f"  projections: {', '.join(lens_mod.PROJECTIONS)}\n"
+            "  default projections: parts/flows/organs/portrait -> structure; capacities -> vsm\n"
+            "  --from-cache: read the exact cache file Hub serves instead of rebuilding live\n"
+            "  --at <YYYY-MM-DD>: view one earlier day from the daily archive or snapshot (structure-only)\n"
+            "  --words: include Orion's checked organ names, capacity sentences, portrait lines, and STALE checks"
+        )
+    rung = pos[0]
+    if rung not in lens_mod.RUNGS:
+        raise DigError(f"unknown rung {rung!r}; choose from {', '.join(lens_mod.RUNGS)}")
+    projection = lens_mod.DEFAULT_PROJECTION[rung]
+    focus_id: str | None = None
+    if len(pos) == 2:
+        if pos[1] in lens_mod.PROJECTIONS:
+            projection = pos[1]
+        elif pos[1] == "whole" or pos[1].startswith(("part:", "organ:", "cap:", "host:")):
+            focus_id = pos[1]
+        else:
+            raise DigError(
+                f"unknown projection {pos[1]!r}; choose from {', '.join(lens_mod.PROJECTIONS)} "
+                "(or pass a full id like part:..., organ:..., cap:..., host:..., whole)"
+            )
+    elif len(pos) == 3:
+        if pos[1] not in lens_mod.PROJECTIONS:
+            raise DigError(f"unknown projection {pos[1]!r}; choose from {', '.join(lens_mod.PROJECTIONS)}")
+        projection = pos[1]
+        focus_id = pos[2]
+    elif len(pos) > 3:
+        raise DigError("usage: body lens <rung> [projection] [focus_id] [--join <YYYY-MM-DD>] [--at <YYYY-MM-DD>] [--from-cache] [--words]")
+
+    cache_path = lens_cache_read.default_cache_path(home())
+    past_snap = None
+    past_space = None
+    past_atlas = None
+    past_capacities = None
+    oid_records = None
+    words_obj = None
+    source_line: str | None = None
+    days_count: lens_mod.CountV1 | None = None
+
+    if at_day != "now":
+        day = at_day[:10]
+        if projection == "time":
+            raise DigError("--at <day> is one earlier day on its own; use projection=time with --join <day>")
+        try:
+            spec = lens_mod.LensSpecV1(rung=rung, projection=projection, focus_id=focus_id, at=day, join_at=None)
+            if day in lens_cache_read.archive_days(cache_path):
+                got_day, why_day = lens_cache_read.read_archive_day(cache_path, day)
+                if got_day is None or got_day.atlas is None:
+                    raise DigError(f"UNREAD: {why_day or f'no archived atlas for {day}'}")
+                lens = lens_mod.build_lens(
+                    got_day.atlas, spec, capacities=got_day.capacities, id_space=got_day.id_space,
+                )
+                source_line = f"source: daily archive ({day})"
+            else:
+                history = lens_cache.read_history(home() / "self")
+                snap = next(
+                    (s for s in reversed(history.snapshots) if s.episode == day or s.taken_at.startswith(day)),
+                    None,
+                )
+                if snap is None:
+                    raise DigError(f"UNREAD: no archived atlas or snapshot for {day}")
+                snap_space = lens_mod.moment_id_space(snap, history.organ_ids)
+                lens = lens_mod.build_past_lens(snap, spec, id_space=snap_space)
+                source_line = f"source: snapshot ({day})"
+        except (lens_mod.LensError, ValueError) as exc:
+            raise DigError(str(exc)) from exc
+    else:
+        if from_cache:
+            got = lens_cache_read.read_cache_why(cache_path)
+            if got.cache is None or got.cache.atlas is None:
+                why = got.why or (got.cache.detail if got.cache else "cache unavailable")
+                raise DigError(f"UNREAD: {why}")
+            cached = got.cache
+            atlas = cached.atlas
+            reading = cached.capacities if rung == "capacities" else None
+            live_space = cached.id_space
+            if with_words:
+                words_obj = cached.words
+            stale_tag = " stale" if got.is_stale else ""
+            age_str = f"{got.age_hours:.1f}h" if got.age_hours is not None else "unknown age"
+            source_line = f"source: cache (written_at={cached.written_at}, status={cached.status}, age={age_str}{stale_tag})"
+            if projection == "time" and rung in ("flows", "capacities"):
+                days = lens_cache_read.archive_days(cache_path)
+                today = (cached.atlas_as_of or "")[:10]
+                asked = (join_at or "")[:10] if join_at and join_at != "none" else ""
+                day = asked or next((d for d in reversed(days) if d < today), "")
+                if day:
+                    got_day, why_day = lens_cache_read.read_archive_day(cache_path, day)
+                    if got_day is None or got_day.atlas is None:
+                        raise DigError(f"UNREAD: {why_day or f'no archived atlas for {day}'}")
+                    past_atlas, past_capacities, past_space, join_at = (
+                        got_day.atlas, got_day.capacities, got_day.id_space, day,
+                    )
+                else:
+                    join_at = join_at or "none"
+            elif projection == "time":
+                if cached.history_status == "unread" and rung in ("parts", "organs"):
+                    raise DigError(
+                        f"UNREAD: the earlier days could not be read ({cached.history_detail}). This is not an empty history."
+                    )
+                snaps = cached.snapshots
+                days_total = max(len(snaps), cached.snapshots_total)
+                if days_total > 0 and rung in ("parts", "organs"):
+                    days_count = lens_mod.CountV1(
+                        what="days", shown=len(snaps), total=days_total, picked_by=f"newest {len(snaps)} days",
+                    )
+                matched = None
+                if join_at:
+                    matched = next(
+                        (s for s in reversed(snaps)
+                         if s.episode == join_at or s.taken_at == join_at or s.taken_at.startswith(join_at)),
+                        None,
+                    )
+                elif snaps:
+                    carried = [s for s in snaps if s.id_space == "carried"]
+                    matched = carried[-1] if carried else snaps[-1]
+                    join_at = matched.taken_at
+                if matched is not None:
+                    past_snap = {
+                        "episode": matched.episode,
+                        "taken_at": matched.taken_at,
+                        "atlas_as_of": matched.atlas_as_of,
+                        "parts": dict(matched.parts),
+                        "organs": [{"organ_id": o["organ_id"], "members": list(o.get("members") or [])}
+                                   for o in matched.organs if o.get("organ_id")],
+                    }
+                    past_space = matched.id_space
+        else:
+            atlas = _live_atlas()
+            if with_words:
+                words_obj, full_reading = lens_cache.read_words(atlas, home() / "self", now_root=now_root())
+                reading = full_reading if rung == "capacities" else None
+            else:
+                reading = cap_mod.read_capacities(atlas) if rung == "capacities" else None
+            has_multi_organs = any(len(o.members) > 1 for o in atlas.organs)
+            history = lens_cache.read_history(home() / "self", expect_organs=has_multi_organs)
+            live_space = lens_cache.live_id_space(atlas, history.organ_ids) if history.organ_ids else "carried"
+            if projection == "time" and rung in ("flows", "capacities"):
+                days = lens_cache_read.archive_days(cache_path)
+                today = (atlas.as_of or "")[:10]
+                asked = (join_at or "")[:10] if join_at and join_at != "none" else ""
+                day = asked or next((d for d in reversed(days) if d < today), "")
+                if day:
+                    got_day, why_day = lens_cache_read.read_archive_day(cache_path, day)
+                    if got_day is None or got_day.atlas is None:
+                        raise DigError(f"UNREAD: {why_day or f'no archived atlas for {day}'}")
+                    past_atlas, past_capacities, past_space, join_at = (
+                        got_day.atlas, got_day.capacities, got_day.id_space, day,
+                    )
+                else:
+                    join_at = join_at or "none"
+            elif projection == "time":
+                if history.status == "unread" and rung in ("parts", "organs"):
+                    raise DigError(
+                        f"UNREAD: the earlier days could not be read ({history.detail}). This is not an empty history."
+                    )
+                snaps, oid_records = history.snapshots, history.organ_ids
+                if snaps and rung in ("parts", "organs"):
+                    days_count = lens_mod.CountV1(what="days", shown=len(snaps), total=len(snaps))
+                if join_at:
+                    past_snap = next(
+                        (s for s in reversed(snaps) if s.episode == join_at or s.taken_at.startswith(join_at)),
+                        None,
+                    )
+                elif snaps:
+                    past_snap = snaps[-1]
+                    join_at = past_snap.taken_at
+
+        try:
+            spec = lens_mod.LensSpecV1(
+                rung=rung, projection=projection, focus_id=focus_id, at="now", join_at=join_at,
+            )
+            lens = lens_mod.build_lens(
+                atlas, spec, capacities=reading, past=past_snap,
+                id_space=live_space,
+                past_id_space=past_space,
+                organ_id_records=oid_records,
+                past_atlas=past_atlas,
+                past_capacities=past_capacities,
+                words=words_obj,
+            )
+            if days_count is not None:
+                lens.counts.append(days_count)
+        except (lens_mod.LensError, ValueError) as exc:
+            raise DigError(str(exc)) from exc
+
+    slug = f"body-lens-{_file_name(rung)}-{_file_name(projection)}"
+    path = out.write(slug, json.loads(lens.model_dump_json()))
+
+    lines = [
+        f"body lens: {lens.spec.rung} / {lens.spec.projection}"
+        + (f" focus={lens.spec.focus_id}" if lens.spec.focus_id else "")
+        + f" (id_space={lens.id_space}, as_of={lens.atlas_as_of})",
+        f"nodes: {len(lens.nodes)}  edges: {len(lens.edges)}  unread: {len(lens.unread)}",
+    ]
+    if source_line:
+        lines.append(source_line)
+    for c in lens.counts:
+        lines.append(f"{c.what}: {c.shown} of {c.total}" + (f" ({c.picked_by})" if c.shown < c.total else ""))
+    pub = lens_cache.last_publish(cache_path.parent)
+    lines.append(f"last published to Hub's Body tab: {pub.get('written_at')} ({pub.get('status')})"
+                 + (f"; of mine: {pub['words_line']}" if pub.get("words_line") else "") if pub
+                 else "last published to Hub's Body tab: no publish recorded")
+    if lens.day_note:
+        lines.append(lens.day_note)
+    if lens.unread:
+        lines.append("UNREAD: " + ", ".join(f"{u.source} ({u.detail})" for u in lens.unread[:6]))
+    if lens.stale:
+        lines.append("STALE: " + ", ".join(f"{s['id']} written {s['written_at'][:10] or 'unknown'} ({s['failed']})" for s in lens.stale[:4]))
+    if lens.unchecked:
+        lines.append("CANNOT BE CHECKED: " + ", ".join(
+            f"{s['id']} written {s['written_at'][:10] or 'unknown'} ({s['failed']}; last check that could tell: {s['last_check']})"
+            for s in lens.unchecked[:6]))
+    if lens.unworn_names:
+        lines.append(f"names no organ wears now ({len(lens.unworn_names)}): " + ", ".join(
+            f"\"{u['name']}\" written {u['written_at'][:10]} -> {', '.join(u['parts_now_in']) or 'its parts are in no organ' + (' (' + u['blind'] + ')' if u['blind'] else '')}"
+            for u in lens.unworn_names[:4]))
+    if lens.reader_change:
+        lines.append("READER CHANGED: " + ", ".join(f"{u.source} ({u.detail})" for u in lens.reader_change[:6]))
+    if lens.inferred_matches:
+        lines.append("inferred: " + ", ".join(
+            f"{m.past_id}->{m.now_id} (J={m.jaccard:.3f})" for m in lens.inferred_matches[:4]
+        ))
+    if lens.related:
+        lines.append("related: " + ", ".join(
+            f"{k}->{','.join(v)}" for k, v in list(lens.related.items())[:4]
+        ))
+    if lens.wired.get("born") or lens.wired.get("gone"):
+        lines.append(f"born: {len(lens.born)}  gone: {len(lens.gone)}")
+    if lens.note:
+        lines.append(lens.note)
+    for node in lens.nodes[:18]:
+        st = f" [{node.status}]" if node.status else ""
+        lbl = f' "{node.label}"' if node.label != node.id else ""
+        if lbl and node.facts.get("written_at"):
+            lbl += f" written {node.facts['written_at'][:10]}"
+        by = f" holds {node.facts['held_by']}" if node.facts.get("held_by") else ""
+        by += f" ({node.facts['evidence']})" if node.facts.get("evidence") else ""
+        lines.append(f"  {node.id}{lbl} ({node.kind}){st}{by}")
+    if len(lens.nodes) > 18:
+        lines.append(f"  ... ({len(lens.nodes) - 18} more nodes in file)")
+    for edge in lens.edges[:8]:
+        lines.append(f"  {edge.id}")
+    if len(lens.edges) > 8:
+        lines.append(f"  ... ({len(lens.edges) - 8} more edges in file)")
+    lines.append(f"full json: {path}")
+    text = "\n".join(lines[:40])
+    if len(text) > 4000:
+        footer = f"\nfull json: {path}"
+        text = text[: 4000 - len(footer)] + footer
+    return text
+
+
 def cmd_body(arg: str | None, out: Out) -> str:
     """No arg: the live body. A date: that export's declared body. An organ id: every member
     of that organ of the live body (a date is YYYY-MM-DD, an organ id 10 hex chars)."""
@@ -698,6 +1024,46 @@ def cmd_body_move(args: list[str], out: Out, post=None) -> str:
     except bm.BodyMoveError as exc:
         raise DigError(f"body move: {exc}") from exc
     path = out.write("body-move", answer)
+    return capped(lines, tail=f"full result: {path}")
+
+
+def cmd_body_roam(args: list[str], out: Out, post=None) -> str:
+    """`body roam start|stop|intent ...`: start, stop or re-aim a free roam of the car (orion/dig/body_roam.py)."""
+    from orion.dig import body_roam as br
+
+    try:
+        lines, answer = br.roam(args, post=post)
+    except br.BodyRoamError as exc:
+        raise DigError(f"body roam: {exc}") from exc
+    path = out.write("body-roam", answer)
+    return capped(lines, tail=f"full result: {path}")
+
+
+def cmd_body_places(args: list[str], out: Out, runner=None) -> str:
+    """`body places [<n>]`: the places the car remembers, the refusals, what was forgotten; read-only (orion/dig/body_place.py)."""
+    from orion.body_atlas.sources import psql_rows
+    from orion.dig import body_place as bp
+    from orion.evals.model_replay.sandbox import ReadOnlyPsql
+
+    try:
+        n = bp.parse_n(args)
+        runner = runner or ReadOnlyPsql(timeout_sec=30.0)
+        places, refused, forgotten = bp.read(n, lambda sql: psql_rows(runner, sql))
+    except bp.BodyPlaceError as exc:
+        raise DigError(f"body places: {exc}") from exc
+    path = out.write("body-places", {"body_place": places, "body_place_refused": refused, "body_place_forgotten": forgotten})
+    return capped(bp.render_places(places, refused, forgotten), tail=f"full result: {path}")
+
+
+def cmd_body_place(args: list[str], out: Out, post=None) -> str:
+    """`body place forget|refuse|unrefuse <id> [--code <code>]`: forget a place of the car, in two steps (orion/dig/body_place.py)."""
+    from orion.dig import body_place as bp
+
+    try:
+        lines, answer = bp.act(args, post=post)
+    except bp.BodyPlaceError as exc:
+        raise DigError(f"body place: {exc}") from exc
+    path = out.write("body-place", answer)
     return capped(lines, tail=f"full result: {path}")
 
 
@@ -2146,9 +2512,16 @@ def cmd_reminisce_write(hop: str, note: str, because: str, *, rewrite: bool, out
             else:
                 reading, atlas, _ = got
                 parts = []
+                cache_note = ""
                 if need_body:
                     rm.append(reminiscence_body_path(), rm.snapshot(atlas, rec.episode))
                     parts.append("body")
+                    try:
+                        from orion.body_atlas import cache as lens_cache
+                        lens_cache.write_cache(atlas, path=lens_cache.default_cache_path(home()), self_dir=home() / "self",
+                                               writer="dig reminisce", now_root=now_root())
+                    except (OSError, ValueError) as exc:  # the hop is saved; Hub's copy waits for the ticker
+                        cache_note = f"\nHub's body picture was not refreshed ({type(exc).__name__}); the six-hour ticker will"
                 if need_gaps:
                     wires_read, broadcast_n = _gap_wire_tells(reading)
                     rm.append(reminiscence_gaps_path(),
@@ -2157,7 +2530,7 @@ def cmd_reminisce_write(hop: str, note: str, because: str, *, rewrite: bool, out
                                                wires_read=wires_read, broadcast_keys=broadcast_n,
                                                rules_version=reading.rules_version))
                     parts.append("gap")
-                snap = f"\n{' and '.join(parts)} snapshot{'s' if len(parts) > 1 else ''} saved for this reminiscence"
+                snap = f"\n{' and '.join(parts)} snapshot{'s' if len(parts) > 1 else ''} saved for this reminiscence{cache_note}"
     extra = f" (supersedes {rec.supersedes}; the old line is kept)" if rec.supersedes else ""
     span = "the weeks" if rm.quiet_weeks(*period) else "the week"
     return (f"reminisce {rec.hop} saved {rec.hop_id}{extra}; {span} {rec.period_start}..{rec.period_end}"
@@ -2258,6 +2631,54 @@ def cmd_watch(args: list[str], out: Out, runner=None, publish=None) -> str:
     return capped(lines, tail=f"full result: {path}")
 
 
+def cmd_shown(args: list[str], out: Out, runner=None, publish=None) -> str:
+    """`shown`: Orion sets what they are shown at the start of their own curiosity and self-inquiry runs."""
+    from orion.body_atlas.sources import psql_rows
+    from orion.dig import shown as sh
+    from orion.evals.model_replay.sandbox import ReadOnlyPsql
+
+    try:
+        req = sh.parse(args)
+        if req["action"] == "status":
+            runner = runner or ReadOnlyPsql(timeout_sec=30.0)
+            lines, payload = sh.status(rows=lambda sql: psql_rows(runner, sql))
+            name = "shown"
+        elif req["action"] == "describe":
+            lines, payload = sh.describe(req["setting"])
+            name = f"shown-{req['setting']}"
+        else:
+            runner = runner or ReadOnlyPsql(timeout_sec=30.0)
+            reading = sh.hub_reads(lambda sql: psql_rows(runner, sql))
+            lines, payload = sh.set_choice(req["setting"], req["level"], req["why"], until=req["until"], hub_reading=reading, publish=publish)
+            name = f"shown-{req['setting']}-{req['level']}"
+    except (sh.ShownError, ValueError, RuntimeError) as exc:
+        raise DigError(f"shown: {exc}") from exc
+    path = out.write(name, payload)
+    return capped(lines, tail=f"full result: {path}")
+
+
+def cmd_self_test(args: list[str], out: Out, runner=None, publish=None) -> str:
+    """`self-test`: the tests on Orion's own mind, their answers, Orion's number for how large a change counts, and Orion's stop."""
+    from orion.body_atlas.sources import psql_rows
+    from orion.dig import self_test as st
+    from orion.evals.model_replay.sandbox import ReadOnlyPsql
+
+    runner = runner or ReadOnlyPsql(timeout_sec=30.0)
+    try:
+        req = st.parse(args)
+        rows = lambda sql: psql_rows(runner, sql)  # noqa: E731
+        if req["action"] == "size":
+            lines, payload = st.size(req["test_id"], req["size"], rows=rows, publish=publish)
+        elif req["action"] == "stop":
+            lines, payload = st.stop(req["test_id"], rows=rows, publish=publish)
+        else:
+            lines, payload = st.status(req["test_id"], rows=rows)
+    except (st.SelfTestError, ValueError, RuntimeError) as exc:
+        raise DigError(f"self-test: {exc}") from exc
+    path = out.write(f"self-test-{req['action']}", payload)
+    return capped(lines, tail=f"full result: {path}")
+
+
 def cmd_look(word: str | None, out: Out) -> str:
     """`look`: each camera's newest frame age; `look <camera>`: copy its newest frame for Read."""
     from orion.dig import look as lk
@@ -2328,6 +2749,38 @@ def cmd_days_memories(start: date, end: date, out: Out, runner=None) -> str:
     read = memories.select(rows, first, last)
     path = out.write(f"memories-{read.start}-{read.end}", dataclasses.asdict(read))
     return memories.render(read, str(path))
+
+
+# --- play ledger (action bets) -------------------------------------------------------------
+
+def cmd_play(out: Out, runner=None, get_json=None) -> str:
+    """Writes nothing itself: skill chances, last misses, and how the shadow is graded against the served chance."""
+    from orion.body_atlas.sources import psql_rows
+    from orion.dig import play
+    from orion.evals.model_replay.sandbox import ReadOnlyPsql
+
+    runner = runner or ReadOnlyPsql(timeout_sec=60.0)
+    rows, unread, live = {}, {}, None
+    for part, sql in play.READS.items():
+        try:
+            got = psql_rows(runner, sql)
+            if not got and part in play.ONE_ROW:
+                raise RuntimeError("the database answered with no row")
+            rows[part] = got
+        except RuntimeError as exc:
+            unread[part] = str(exc)
+            if not rows and "permission denied" in str(exc):
+                break  # the whole table is closed: one answer, not four
+    if not rows:  # say it once, with the grant that would open it; the live page may still answer
+        unread = {"the ledger's rows": play.rows_error(next(iter(unread.values())))}
+    try:
+        live = play.fetch_live(get_json)
+    except RuntimeError as exc:
+        if not rows:
+            raise DigError(f"play: could not look ({next(iter(unread.values()))}). The live page did not answer either ({exc})") from exc
+        unread["graded numbers"] = str(exc)
+    path = out.write("play", {**rows, "live": live, "unread": unread})
+    return capped(play.render(rows, live, unread), tail=f"full play ledger: {path}")
 
 
 # --- consults (Orion + Claude -> Juniper) --------------------------------------------------
@@ -2609,7 +3062,7 @@ def cmd_day_letter(day: date, part: str, runner=None) -> str:
     if not rows:
         raise DigError(f"day-letter: no letter was written for {day}")
     try:
-        return day_letter.render_part(day, day_letter.split_letter(day_letter.letter_of_row(rows[0])), int(part))
+        return day_letter.render_part(day, day_letter.split_letter(day_letter.letter_of_row(rows[0])), int(part), day_letter.mark_of_row(rows[0]))
     except ValueError as exc:
         raise DigError(f"day-letter: {exc}") from exc
 
@@ -2639,6 +3092,22 @@ def cmd_take_ons(days: str, out: Out, runner=None, find=None) -> str:
     found = take_ons.read_take_ons(rows, find, last_generation)
     path = out.write("take-ons", [{**t.__dict__, "dispatches": t.dispatches} for t in found])
     return capped(take_ons.render(found, int(days)), tail=f"full list: {path}")
+
+
+def cmd_values(days: str, out: Out, runner=None) -> str:
+    """The value Prime named after each choice, or none (orion/dig/prime_values.py). Read-only."""
+    from orion.dig import prime_values as pv
+    from orion.evals.model_replay.sandbox import ReadOnlyPsql
+
+    if not (days.isascii() and days.isdigit()) or not 1 <= int(days) <= pv.MAX_DAYS:
+        raise DigError(f"values: <days> must be a number 1-{pv.MAX_DAYS}, got {days!r}")
+    runner = runner or ReadOnlyPsql(timeout_sec=60.0)
+    try:
+        counts, newest = (pv.read(runner, sql) for sql in (pv.counts_sql(int(days)), pv.newest_sql(int(days))))
+    except pv.ValuesError as exc:
+        raise DigError(f"values: {exc}") from exc
+    path = out.write("values", {"counts": counts, "newest": newest})
+    return capped(pv.render(counts, newest, int(days)), tail=f"the newest {pv.NEWEST_READ} in full: {path}")
 
 
 # --- Claude's tools: Orion's standing grants (spec 2026-11-12-claude-hub-tools-orion-consent) -----
@@ -2706,6 +3175,20 @@ def cmd_know(words: list[str], out: Out, post=None, environ=None) -> str:
 
 # --- notes ----------------------------------------------------------------------------------
 
+def cmd_wiki(args: list[str], out: Out) -> str:
+    """`wiki`: scratch pages Orion writes, versions, and reopens (orion/dig/wiki.py)."""
+    from orion.dig import wiki
+
+    if args in (["help"], ["--help"], ["-h"]):
+        return wiki.USAGE
+    try:
+        slug, lines, full = wiki.run(args)
+    except wiki.WikiError as exc:
+        raise DigError(f"wiki: {exc}") from exc
+    path = out.write(slug, full)
+    return capped(lines, tail=f"full: {path}")
+
+
 def cmd_notes(text: str | None, out: Out) -> str:
     path = out.dir / "notes.md"
     if text:
@@ -2744,7 +3227,7 @@ def _project_psql():
 
 
 def cmd_want(args: list[str], out: Out, runner=None, **kwargs) -> str:
-    """`want`: save, change, drop, or open one of Orion's wants (orion/dig/wants.py; issue #4693)."""
+    """`want`: save, change, drop, hold, rest, wait on, meet, or open one of Orion's wants (orion/dig/wants.py; issue #4693)."""
     from orion.dig import wants
 
     try:
@@ -2755,8 +3238,117 @@ def cmd_want(args: list[str], out: Out, runner=None, **kwargs) -> str:
     return capped(lines, tail=f"full: {path}")
 
 
+def cmd_pursue(args: list[str], out: Out, **kwargs) -> str:
+    """`pursue`: take something up on purpose, keep its trail, say what is next (orion/dig/pursuit.py)."""
+    from orion.dig import pursuit
+
+    try:
+        slug, lines, full = pursuit.pursue(args, **kwargs)
+    except pursuit.PursuitError as exc:
+        raise DigError(f"pursue: {exc}") from exc
+    path = out.write(slug, full)
+    return capped(lines, tail=f"full: {path}")
+
+
+def cmd_emergence(args: list[str], out: Out, **kwargs) -> str:
+    """`emergence`: locked door to scoped emergence sightings (orion/dig/emergence.py)."""
+    from orion.dig import emergence
+
+    try:
+        slug, lines, full = emergence.run(args, **kwargs)
+    except emergence.EmergenceDoorError as exc:
+        raise DigError(f"emergence: {exc}") from exc
+    path = out.write(slug, full)
+    return capped(lines, tail=f"full: {path}")
+
+
+def cmd_holding(command: str, args: list[str], out: Out, runner=None, **kwargs) -> str:
+    """`fading`, `hold`, `letgo`, `marks`, `unmark`: what is getting hard to reach, what Orion keeps, which marks are false."""
+    from orion.dig import holding
+
+    runner = runner or _project_psql()
+    try:
+        if command == "fading":
+            lines, full = holding.cmd_fading(args, runner)
+        elif command == "marks":
+            lines, full = holding.cmd_marks(args, runner)
+        elif command == "unmark":
+            lines, full = holding.run_unmark(args, runner, **kwargs)
+        else:
+            lines, full = holding.run_hold("hold" if command == "hold" else "release", args, runner, **kwargs)
+    except holding.HoldError as exc:
+        raise DigError(f"{command}: {exc}") from exc
+    path = out.write(command, full)
+    return capped(lines, tail=f"full: {path}")
+
+
+def cmd_wonder(args: list[str], out: Out, runner=None, post=None, environ=None) -> str:
+    import csv
+    import io
+
+    from orion.curiosity.wonder_mine import positions_open
+    from orion.dig.wonder import WEEK_SQL, position_lines, post_wonder_action, read_positions, render, week_line
+
+    if args and args[0] in ("withdraw", "close"):
+        if len(args) != 2 or not args[1].strip():
+            raise DigError(f"usage: wonder {args[0]} <id>")
+        ok, msg, payload = post_wonder_action(args[0], args[1].strip(), post=post, environ=environ)
+        path = out.write(f"wonder-{args[0]}", {"ok": ok, "message": msg, "payload": payload})
+        if not ok:
+            raise DigError(f"{msg} (full: {path})")
+        return capped([msg], tail=f"full: {path}")
+    if args:
+        raise DigError("usage: wonder [withdraw <page_id> | close <thread_id>]")
+
+    runner = runner or _project_psql()
+    pages_csv, err, code = runner.run_csv(
+        "SELECT page_id, thread_id, words, created_at, withdrawn_at FROM wonder_page ORDER BY created_at DESC LIMIT 20",
+        ["--csv"],
+    )
+    if code != 0:
+        raise DigError(f"wonder: {err or pages_csv or 'could not read pages'}")
+    pages = list(csv.DictReader(io.StringIO(pages_csv))) if pages_csv.strip() else []
+    line_csv, _, line_code = runner.run_csv("SELECT state, at FROM wonder_line_state WHERE id = 1", ["--csv"])
+    line_rows = list(csv.DictReader(io.StringIO(line_csv))) if line_code == 0 and line_csv.strip() else []
+    line_row = line_rows[0] if line_rows else None
+    sittings_csv, _, sit_code = runner.run_csv(
+        "SELECT sitting_id, kind, thread_id, outcome, finished_at, unreadable "
+        "FROM wonder_sitting ORDER BY queued_at DESC LIMIT 10",
+        ["--csv"],
+    )
+    sittings = list(csv.DictReader(io.StringIO(sittings_csv))) if sit_code == 0 and sittings_csv.strip() else []
+    week_csv, _, week_code = runner.run_csv(WEEK_SQL, ["--csv"])
+    week = next(csv.DictReader(io.StringIO(week_csv)), None) if week_code == 0 else None
+    lines = render(pages, line_row, sittings=sittings).splitlines()
+    lines.insert(1, week_line(week))
+    full = {"pages": pages, "line": line_row, "week": week, "sittings": sittings}
+    if positions_open():
+        read = read_positions(runner, now=datetime.now(timezone.utc))
+        lines, full["positions"] = position_lines(*read, room=MAX_CHARS // 2) + lines, position_lines(*read)
+    path = out.write("wonder", full)
+    return capped(lines, tail=f"full: {path}")
+
+
+def cmd_body_answers(run_id: str | None, out: Out, runner=None, home: Path | None = None) -> str:
+    """`body-answers [<run id>]`: the "How does my body live as one?" sittings, or one with its citations and its commands."""
+    from orion.dig import body_answers
+    from orion.harness.session_resume import claude_home
+
+    try:
+        sittings = body_answers.gather(runner or _project_psql(), home or claude_home())
+    except ValueError as exc:
+        raise DigError(str(exc)) from exc
+    path = out.write("body-answers", {"sittings": sittings})
+    if run_id is None:
+        return capped(body_answers.render_list(sittings), tail=f"full: {path}")
+    one = next((s for s in sittings if s["run_id"] == run_id), None)
+    if one is None:
+        raise DigError(f"body-answers: no sitting {run_id} asked that question")
+    return capped(body_answers.render_one(one), tail=f"full: {path}")
+
+
 def cmd_wants(args: list[str], out: Out, runner=None) -> str:
-    """`wants [<words>]`: Orion's active wants, or every want holding those words."""
+    """`wants [<words>]`: Orion's active wants, the held ones (`wants held`), or every want holding those words."""
     from orion.dig import wants
 
     try:
@@ -2764,6 +3356,18 @@ def cmd_wants(args: list[str], out: Out, runner=None) -> str:
     except wants.WantError as exc:
         raise DigError(f"wants: {exc}") from exc
     path = out.write("wants" if not args else "wants-search", full)
+    return capped(lines, tail=f"full: {path}")
+
+
+def cmd_arcs(args: list[str], out: Out, runner=None) -> str:
+    """`arcs [<day>]`: the stored daily work-in-play page (orion/dig/arcs.py)."""
+    from orion.dig import arcs
+
+    try:
+        lines, full = arcs.cmd_arcs(args, runner or _project_psql())
+    except arcs.ArcsError as exc:
+        raise DigError(f"arcs: {exc}") from exc
+    path = out.write("arcs", full)
     return capped(lines, tail=f"full: {path}")
 
 
@@ -2785,6 +3389,72 @@ def cmd_project(args: list[str], out: Out, runner=None) -> str:
 
 
 # One dig command per reference kind (orion/refs.py KINDS); orion/dig/tests/test_refs_contract.py checks the match.
+def cmd_felt(args: list[str], stdin=None) -> str:
+    """`felt`: Orion's own words for the change in them that this turn was shown (orion/fcc/feeling_hook.py). Nothing here
+    changes, grades or repeats them."""
+    from orion.fcc import feeling_hook
+
+    text = " ".join(args)
+    if not args:    # <<'EOF', so that the shell changes no word
+        stdin = stdin or sys.stdin
+        text = "" if stdin.isatty() else stdin.read().removesuffix("\n")
+    try:
+        feeling_hook.keep_words(os.environ.get("ORION_TURN_CORRELATION_ID", "").strip(), text, root=feeling_hook.DEFAULT_ROOT)
+    except (ValueError, OSError) as exc:
+        raise DigError(f"felt: {exc if isinstance(exc, ValueError) else 'the words could not be written. Nothing was kept'}") from exc
+    return "Kept as you wrote it. Nothing grades it."
+
+
+def _look_back_covered(runner=None) -> list[dict]:
+    from orion.body_atlas.sources import psql_rows
+    from orion.dig.look_back import COVERED_NOW_SQL
+    from orion.evals.model_replay.sandbox import ReadOnlyPsql
+
+    return psql_rows(runner or ReadOnlyPsql(timeout_sec=20.0), COVERED_NOW_SQL)
+
+
+def _look_back_told(runner=None) -> list[dict]:
+    from orion.body_atlas.sources import psql_rows
+    from orion.evals.model_replay.sandbox import ReadOnlyPsql
+    from orion.look_back.story import TOLD_SQL
+
+    return psql_rows(runner or ReadOnlyPsql(timeout_sec=20.0), TOLD_SQL)
+
+
+def cmd_look_back(args: list[str], out: Out, find=None, stdin=None, runner=None) -> str:
+    """`look-back`: Orion's own "was it worth doing?" answers: read, save today's, or choose an act (orion/dig/look_back.py)."""
+    from orion import refs
+    from orion.dig import look_back as lb
+    from orion.look_back.core import LookBackError
+
+    def ledger_row(act_id: str) -> dict:
+        try:
+            res = refs.resolve(refs.RefV1(kind="act", id=act_id))
+        except refs.ValidationError as exc:
+            raise LookBackError(refs.error_words(exc)) from exc
+        if not res.ok:
+            raise LookBackError(res.error or f"act {act_id}: not found")
+        return res.data
+
+    if args == ["help"]:
+        return lb.FORMS
+    today = datetime.now(ZONE).date()
+    try:
+        if args[:1] == ["write"]:
+            source = stdin or sys.stdin
+            # A terminal has nothing to send, so it is not waited for.
+            return lb.write(args[1:], home=home(), today=today, said="" if source is None or source.isatty() else source.read())
+        if args[:1] == ["choose"]:
+            return lb.choose(args[1:], home=home(), today=today, find=find or ledger_row)
+        if len(args) > 1 or (args and not lb.is_day(args[0])):
+            raise LookBackError(lb.FORMS)
+        lines, full = lb.read(_parse_day(args[0]) if args else None, home=home(), today=today, covered=lambda: _look_back_covered(runner),
+                                  told=lambda: _look_back_told(runner))
+    except LookBackError as exc:
+        raise DigError(f"look-back: {exc}") from exc
+    return capped(lines, tail=f"in full: {out.write('look-back', full)}")
+
+
 REF_COMMANDS = ("arc", "act")
 
 
@@ -2816,12 +3486,22 @@ def main(argv: list[str] | None = None) -> int:
             text = cmd_history(_parse_day(a[0]), _parse_day(a[1]), out)
         elif ns.command == "history" and len(a) == 1:
             text = cmd_history(*_last_days(a[0]), out)
+        elif ns.command == "arcs" and len(a) <= 1:
+            text = cmd_arcs(a, out)
+        elif ns.command == "body" and a[:1] == ["lens"]:
+            text = cmd_body_lens(a[1:], out)
         elif ns.command == "body" and a[:1] == ["car"]:
             text = cmd_body_car(a[1:], out)
         elif ns.command == "body" and a[:1] == ["move"]:
             text = cmd_body_move(a[1:], out)
+        elif ns.command == "body" and a[:1] == ["roam"]:
+            text = cmd_body_roam(a[1:], out)
         elif ns.command == "body" and a[:1] == ["moves"]:
             text = cmd_body_moves(a[1:], out)
+        elif ns.command == "body" and a[:1] == ["places"]:
+            text = cmd_body_places(a[1:], out)
+        elif ns.command == "body" and a[:1] == ["place"]:
+            text = cmd_body_place(a[1:], out)
         elif ns.command == "body" and len(a) <= 1:
             text = cmd_body(a[0] if a else None, out)
         elif ns.command == "capacities" and (not a or a == ["gaps"]):
@@ -2886,6 +3566,8 @@ def main(argv: list[str] | None = None) -> int:
             text = cmd_day_letter(_parse_day(a[0]), a[1])
         elif ns.command == "take-ons" and len(a) <= 1:
             text = cmd_take_ons(a[0] if a else "7", out)
+        elif ns.command == "values" and len(a) <= 1:
+            text = cmd_values(a[0] if a else "30", out)
         elif ns.command == "claude-grants" and not a:
             text = cmd_claude_grants(out)
         elif ns.command == "claude-grants" and len(a) >= 5 and a[0] == "set" and a[3] == "because":
@@ -2894,6 +3576,8 @@ def main(argv: list[str] | None = None) -> int:
             text = cmd_library(a, out)
         elif ns.command == "know" and a:
             text = cmd_know(a, out)
+        elif ns.command == "play" and not a:
+            text = cmd_play(out)
         elif ns.command == "look" and a[:1] == ["check"] and len(a) >= 6 and "because" in a[4:]:
             cut = len(a) - 1 - a[::-1].index("because")  # the last one: what you saw may say "because"
             if cut != len(a) - 2:
@@ -2907,6 +3591,10 @@ def main(argv: list[str] | None = None) -> int:
             text = cmd_paint(a, out)
         elif ns.command == "watch":
             text = cmd_watch(a, out)
+        elif ns.command == "shown":
+            text = cmd_shown(a, out)
+        elif ns.command == "self-test":
+            text = cmd_self_test(a, out)
         elif ns.command == "consult" and len(a) <= 1:
             text = cmd_consult(a[0] if a else None, out)
         elif ns.command == "gpt":
@@ -2925,10 +3613,26 @@ def main(argv: list[str] | None = None) -> int:
             text = cmd_want(a, out)
         elif ns.command == "wants":
             text = cmd_wants(a, out)
+        elif ns.command == "wonder":
+            text = cmd_wonder(a, out)
+        elif ns.command == "body-answers" and len(a) <= 1:
+            text = cmd_body_answers(a[0] if a else None, out)
+        elif ns.command == "look-back":
+            text = cmd_look_back(a, out)
+        elif ns.command == "felt":
+            text = cmd_felt(a)
+        elif ns.command == "pursue":
+            text = cmd_pursue(a, out)
+        elif ns.command == "emergence":
+            text = cmd_emergence(a, out)
+        elif ns.command in ("fading", "hold", "letgo", "marks", "unmark"):
+            text = cmd_holding(ns.command, a, out)
         elif ns.command in REF_COMMANDS and len(a) == 1:
             text = cmd_ref(ns.command, a[0], out)
         elif ns.command == "notes" and (not a or a[0] == "append"):
             text = cmd_notes(" ".join(a[1:]) if a else None, out)
+        elif ns.command == "wiki":
+            text = cmd_wiki(a, out)
         else:
             print(f"unknown or malformed: {' '.join([ns.command, *a])}\n\n{HELP}", file=sys.stderr)
             return 2
@@ -2941,7 +3645,43 @@ def main(argv: list[str] | None = None) -> int:
             if cause is not None:
                 traceback.print_exception(type(cause), cause, cause.__traceback__, file=sys.stderr)
         return 1
-    print(text)
+    from orion.harness.working_notes import keep_shown_marks
+
+    if not keep_shown_marks(str(text), os.environ.get("ORION_TURN_CORRELATION_ID", "")):
+        print("dig: not shown. This may follow outside content, and the note that says so could not be written. Try again.", file=sys.stderr)
+        return 1
+    out_text = str(text)
+    if ns.command != "wiki":
+        try:
+            from orion.fcc.map_reminder_hook import (
+                is_helper_context,
+                load_shown_this_turn,
+                reminders_for_tool_call,
+                save_shown_this_turn,
+            )
+            from orion.ways.record import map_reminder_enabled
+            from orion.ways.shapes import dig_outcome_from_result, shapes_from_dig_outcome
+
+            tid = os.environ.get("ORION_TURN_CORRELATION_ID", "").strip()
+            wf = os.environ.get("ORION_TURN_WORKFLOW", "").strip()
+            if tid and wf and map_reminder_enabled() and not is_helper_context(None, os.environ):
+                outcome = dig_outcome_from_result(ns.command, out_text)
+                shapes = shapes_from_dig_outcome(outcome, command=ns.command)
+                shown = load_shown_this_turn(tid)
+                rem_lines = reminders_for_tool_call(
+                    tool_name="Bash",
+                    tool_input={"command": " ".join(["dig", ns.command, *a])},
+                    workflow=wf,
+                    turn_id=tid,
+                    shapes=shapes,
+                    shown_this_turn=shown,
+                )
+                if rem_lines:
+                    save_shown_this_turn(tid, shown)
+                    out_text = out_text.rstrip("\n") + "\n\n" + "\n".join(rem_lines)
+        except Exception:  # noqa: BLE001 -- fail open, never break a dig
+            pass
+    print(out_text)
     return 0
 
 

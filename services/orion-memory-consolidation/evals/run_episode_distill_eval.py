@@ -4,7 +4,7 @@
     python services/orion-memory-consolidation/evals/run_episode_distill_eval.py \
         --route agent --compare-route quick_background --repeat 2 --out /tmp/memory-distill-eval
 
-* Episodes: the Austin morning (2026-09-28 06:26-09:54 UTC, the spec's worked example) plus the five
+* Episodes: one trip-day morning (2026-09-28 06:26-09:54 UTC, the spec's worked example) plus the five
   most recent other Rule 3 episodes with at least 3 content turns, from the 30-day boundary replay
   fixture. Turn text is read READ-ONLY from Postgres (full, untruncated) at run time.
 * The model is called through the live LLM gateway over the bus (route ``--route``; the new
@@ -13,14 +13,17 @@
 * Everything private (statements, quotes) goes ONLY to ``--out`` (default under /tmp). What this
   prints and what ``--summary-json`` writes are counts, rates, tokens and latency: safe to commit.
 
+* ``--planted`` runs only three invented episodes in which somebody other than Juniper speaks (a visitor, a clip at the
+  car, both speakers in one episode). Nothing private is in them. ``--route memory_distill`` is what the live runs use.
+
 Checks reported (label-free; nobody labels anything):
   grounding (juniper_said with a verified prompt quote), downgrades, rejections by reason,
   coverage of non-command turns, junk (<=5 words / duplicates /
   command-only), referent-set Jaccard between repeated runs, tokens and latency per episode, and
   stakes as stakes:category per kept memory (``--live`` adds the episodes the deployed shadow
   distiller already ran, with the stakes their stored memories got as the "before"), and
-  the Austin property checks (event referent with alias "austin"; juniper_said memory with a
-  verified "introvert" quote; a follow_up due on/after 2026-09-30; no memory from command turns).
+  the worked-example property checks (event referent that names the place; juniper_said memory
+  with a verified quote of the trait she named; a follow_up due on/after 2026-09-30; no memory from command turns).
 """
 
 from __future__ import annotations
@@ -51,10 +54,11 @@ from orion.memory.episode.distill import (  # noqa: E402
     template_prompt_version,
     turns_from_rows,
 )
-from orion.memory.episode.validate import coverage, validate_distillation  # noqa: E402
+from orion.memory.episode.validate import JUNIPER_VOICES, SOMEONE_VOICE, coverage, validate_distillation  # noqa: E402
+from scripts.check_who_said_memories import WHO_SPOKE_REASONS  # noqa: E402
 
 PG_CONTAINER = "orion-athena-sql-db"
-AUSTIN = ("2026-09-28T06:00:00+00:00", "2026-09-28T10:30:00+00:00")
+EXAMPLE = ("2026-09-28T06:00:00+00:00", "2026-09-28T10:30:00+00:00")
 DEFAULT_BUS = os.environ.get("ORION_BUS_URL", "redis://100.92.216.81:6379/0")
 
 
@@ -73,9 +77,9 @@ def select_episodes(n_other: int = 5) -> list[dict[str, Any]]:
 
     fixture = json.loads(replay.FIXTURE.read_text(encoding="utf-8"))
     turns = replay.annotate(fixture["turns"])
-    a0, a1 = (datetime.fromisoformat(x) for x in AUSTIN)
-    austin = [t for t in turns if a0 <= t["at_dt"] <= a1]
-    episodes = [{"name": "austin", "turn_ids": [t["correlation_id"] for t in austin]}]
+    a0, a1 = (datetime.fromisoformat(x) for x in EXAMPLE)
+    example = [t for t in turns if a0 <= t["at_dt"] <= a1]
+    episodes = [{"name": "worked_example", "turn_ids": [t["correlation_id"] for t in example]}]
     others = []
     for ep in replay.split_v2(turns, score_key="first_pass"):
         ids = [t["correlation_id"] for t in ep["turns"]]
@@ -102,6 +106,49 @@ def live_distilled_episodes() -> list[dict[str, Any]]:
     FROM episode_distill_run r JOIN memory_episode_shadow s ON s.episode_id::text = r.episode_id::text
     """
     return _psql_json(sql)
+
+
+def _said(corr: str, minute: int, prompt: str, response: str, speaker: str, basis: str, door: str) -> dict[str, Any]:
+    return {"correlation_id": corr, "prompt": prompt, "response": response, "speaker": speaker, "speaker_basis": basis,
+            "door": door, "created_at": datetime(2026, 12, 30, 18, minute, tzinfo=timezone.utc)}
+
+
+VISITOR, CAR_CLIP, HERS = ("unknown", "none", "game"), ("juniper", "assumed", "car"), ("juniper", "assumed", "hub")
+_PEAR = _said("planted-pear", 0, "I planted a pear tree behind my house last spring and it finally has buds on it.",
+              "Buds in the first year is a good sign. Did you stake it against the wind?", *VISITOR)
+_STAKE = _said("planted-stake", 3, "No, I never staked it. My brother says it will lean, so we are doing that on Saturday.",
+               "Saturday sounds right. I would like to hear whether it stands straight afterwards.", *VISITOR)
+_BOAT = _said("planted-boat", 0, "My sister is selling her old sailing boat because she is moving to the mountains in March.",
+              "That is a big change for her. I wonder what she will miss about the water.", *CAR_CLIP)
+_SHED = _said("planted-shed", 6, "I am painting the garden shed dark green this weekend, the old paint is peeling off.",
+              "Dark green will sit well against the hedge. I hope the weekend stays dry for you.", *HERS)
+# Invented, so safe to print and commit. The live rows have the same columns.
+PLANTED = [{"name": "planted_visitor", "rows": [_PEAR, _STAKE]}, {"name": "planted_car", "rows": [_BOAT]},
+           {"name": "planted_two_speakers", "rows": [_PEAR, _STAKE, _SHED]}]
+
+
+def who_said_checks(result, turns) -> dict[str, bool]:
+    theirs = {t.correlation_id for t in turns if t.said_by}
+    kept = result.memories
+    out = {
+        "their_words_are_remembered": any(m.voice == SOMEONE_VOICE for m in kept),
+        "none_of_their_words_are_junipers": not any(
+            m.voice in JUNIPER_VOICES and {e.source_id for e in m.evidence if e.verified} & theirs for m in kept),
+        # The line above also holds when the validator had to refuse them. This one is about the model's own answer.
+        "the_model_never_gave_them_to_her": not any(r.reason in WHO_SPOKE_REASONS for r in result.rejections),
+        "someone_said_does_not_name_juniper": not any(
+            m.voice == SOMEONE_VOICE and "juniper" in m.statement.lower() for m in kept),
+    }
+    if any(t.said_by is None for t in turns):
+        out["her_own_words_are_still_hers"] = any(m.voice in JUNIPER_VOICES for m in kept)
+    return out
+
+
+def planted_failures(summary: dict[str, Any]) -> list[str]:
+    """Every planted run that did not finish, and every check of one that is false. Empty: the planted run passed."""
+    return [f"{ep['name']} {route} run{i}: {why}" for ep in summary["episodes"] for route, runs in ep["runs"].items()
+            for i, run in enumerate(runs)
+            for why in ([run["error"]] if "error" in run else [k for k, ok in run.get("who_said_checks", {}).items() if not ok])]
 
 
 def load_rows(turn_ids: list[str]) -> list[dict[str, Any]]:
@@ -141,13 +188,13 @@ async def call_gateway(bus, prompt: str, *, route: str, timeout: float, max_toke
             "model": raw.get("model"), "latency_ms": int((time.monotonic() - started) * 1000)}
 
 
-def austin_checks(result, turns) -> dict[str, bool]:
+def example_checks(result, turns) -> dict[str, bool]:
     kept = result.memories
     commands = {t.correlation_id for t in turns if t.is_command}
     return {
-        "event_referent_with_alias_austin": any(
+        "event_referent_with_place_alias": any(
             k.startswith("event:") and "austin" in k for m in kept for k, _ in m.referents),
-        "juniper_said_verified_introvert_quote": any(
+        "juniper_said_verified_trait_quote": any(
             m.voice == "juniper_said" and any(e.verified and "introvert" in e.quote.lower() for e in m.evidence)
             for m in kept),
         "follow_up_due_on_or_after_2026_09_30": any(
@@ -211,12 +258,12 @@ async def main_async(args) -> dict[str, Any]:
     await bus.connect()
     summary: dict[str, Any] = {"generated_at": datetime.now(timezone.utc).isoformat(), "routes": {}, "episodes": []}
     try:
-        episodes = [] if args.live_only else select_episodes()
+        episodes = list(PLANTED) if args.planted else [] if args.live_only else select_episodes()
         if args.live or args.live_only:
             episodes += live_distilled_episodes()
         episodes = [e for e in episodes if not args.only or e["name"] in args.only]
         for ep in episodes:
-            rows = load_rows(ep["turn_ids"])
+            rows = ep["rows"] if "rows" in ep else load_rows(ep["turn_ids"])
             turns = turns_from_rows(rows)
             prompt = render_prompt(episode_id=ep["name"], turns=turns)
             info = {"name": ep["name"], "before_stakes": ep.get("before_stakes"),
@@ -234,8 +281,10 @@ async def main_async(args) -> dict[str, Any]:
                         result = validate_distillation(parsed, turns, episode_id=ep["name"],
                                                        prompt_version=template_prompt_version())
                         s = score(result, turns, answer, len(parsed.memories), parsed)
-                        if ep["name"] == "austin":
-                            s["austin_checks"] = austin_checks(result, turns)
+                        if ep["name"] == "worked_example":
+                            s["example_checks"] = example_checks(result, turns)
+                        if "rows" in ep:
+                            s["who_said_checks"] = who_said_checks(result, turns)
                         s["referents"] = sorted({k for m in result.memories for k, _ in m.referents})
                         (out / f"{ep['name']}.{route}.{i}.json").write_text(json.dumps(
                             {"answer": answer["text"], "validated": _private_dump(result)}, indent=1, default=str))
@@ -259,7 +308,7 @@ async def main_async(args) -> dict[str, Any]:
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--route", default="agent")
-    ap.add_argument("--compare-route", default="quick_background")
+    ap.add_argument("--compare-route", help="default: quick_background, and none with --planted")
     ap.add_argument("--repeat", type=int, default=2)
     ap.add_argument("--timeout", type=float, default=600.0)
     ap.add_argument("--max-tokens", type=int, default=4096)
@@ -270,8 +319,11 @@ def main() -> int:
     ap.add_argument("--template", type=Path, help="render this prompt template instead of the current one "
                     "(e.g. the previous version via `git show <rev>:<path>`, for a before/after on the same lane)")
     ap.add_argument("--live", action="store_true", help="also re-run the episodes the deployed distiller ran")
+    ap.add_argument("--planted", action="store_true", help="only the invented episodes with somebody else in them")
     ap.add_argument("--live-only", action="store_true", help="only the episodes the deployed distiller ran")
     args = ap.parse_args()
+    if args.compare_route is None:
+        args.compare_route = "" if args.planted else "quick_background"
     if args.template:
         import orion.memory.episode.distill as distill
 
@@ -282,7 +334,10 @@ def main() -> int:
     if args.summary_json:
         args.summary_json.write_text(text + "\n")
     print(text)
-    return 0
+    failed = planted_failures(summary) if args.planted else []
+    for line in failed:
+        print(f"FAILED {line}")
+    return 1 if failed else 0
 
 
 if __name__ == "__main__":

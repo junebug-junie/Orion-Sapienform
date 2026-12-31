@@ -893,7 +893,7 @@ def test_a_finding_orion_wants_to_share_goes_through_a_second_turn() -> None:
     loop._generate = _fake_generate  # type: ignore[assignment]
     assert asyncio.run(loop.tick()) is None
     assert len(prompts) == 2, "expected an investigation turn and a composition turn"
-    assert "You have just spent your own time" in prompts[1]
+    assert "you marked that question as coming from Juniper" in prompts[1]
     assert "she should know" in prompts[1]
     assert len(outreach.offered) == 1
     assert outreach.offered[0]["tag"] == "curiosity_outreach"
@@ -2174,8 +2174,10 @@ def test_the_definition_stamp_rides_the_final_frame_into_turn_debug():
         "self_definition_hydrated_version": 116,
         "self_definition_status": "read_failed",
         "self_definition_read_error": "permission_denied",
+        "prompt_felt_lane": [],
     }]
     (text, debug), _ = _drive_real_generate(frames)
+    assert debug["prompt_felt_lane"] == [], "read and empty is not the same as nobody looked"
     assert text == "I chose they/them."
     assert debug["self_definition_entry_id"] == "self-definition:abc"
     assert debug["self_definition_hydrated_version"] == 116
@@ -2189,6 +2191,7 @@ def test_a_frame_without_a_definition_stamp_does_not_invent_one():
     assert "self_definition_entry_id" not in debug
     assert "self_definition_hydrated_version" not in debug
     assert "self_definition_status" not in debug
+    assert "prompt_felt_lane" not in debug
 
 
 # --- which GPU lane Orion's own time runs on -------------------------------

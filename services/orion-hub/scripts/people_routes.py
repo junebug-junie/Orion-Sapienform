@@ -56,6 +56,29 @@ MAX_FACT_CHARS = ask_routes.MAX_ANSWER_CHARS
 MAX_PEOPLE = 200
 LOCAL_TZ = ZoneInfo("America/Denver")  # a "day" a sighting is counted on is a local day
 
+# She named this person herself in a sitting (sitting_routes.py), and did not take it back.
+SAID_IN_A_SITTING = ("EXISTS (SELECT 1 FROM vision_name_correction n WHERE n.withdrawn_at IS NULL "
+                     "AND lower(btrim(n.true_label)) = lower(btrim(p.display_name)))")
+# The same, said on one picture or on a "Who is this?" card.
+_SAID_ON_A_PICTURE = "".join(f" OR EXISTS (SELECT 1 FROM {t} n WHERE lower(btrim(n.true_label)) = lower(btrim(p.display_name)))"
+                             for t in ("vision_who_card", "vision_picture_answer"))
+_PICTURE_ANSWERS_READY_SQL = """
+SELECT bool_and(coalesce(has_table_privilege(to_regclass(t), p), false))
+FROM (VALUES ('vision_who_card', 'SELECT'), ('vision_who_card', 'INSERT'), ('vision_who_card', 'UPDATE'),
+             ('vision_picture_answer', 'SELECT'), ('vision_picture_answer', 'INSERT'), ('vision_picture_answer', 'DELETE'),
+             ('vision_who_told', 'SELECT'), ('vision_who_told', 'INSERT'), ('vision_who_told', 'UPDATE')) AS x(t, p)
+"""
+
+
+async def picture_answers_ready(conn: Any) -> bool:
+    """Are the tables of manual_migration_sitting_pictures_v1.sql there, and may the Hub use them? Until then everything works as before."""
+    return bool(await conn.fetchval(_PICTURE_ANSWERS_READY_SQL))
+
+
+def said_in_a_sitting(on_pictures: bool) -> str:
+    return f"({SAID_IN_A_SITTING}{_SAID_ON_A_PICTURE if on_pictures else ''})"
+
+
 _LIST_SQL = """
 SELECT p.person_id, p.display_name, p.role, p.status,
        count(*) FILTER (WHERE l.source_kind = 'vision_individual') AS clusters,
@@ -70,6 +93,7 @@ GROUP BY p.person_id
 -- A name left with no link and nothing said about it (a corrected typo) is not shown.
 HAVING p.role IN ('interlocutor', 'animal') OR count(l.link_id) > 0
     OR EXISTS (SELECT 1 FROM person_fact f WHERE f.person_id = p.person_id AND f.removed_at IS NULL)
+    OR {said}
 ORDER BY (p.status = 'active') DESC, days DESC, lower(p.display_name), p.person_id
 LIMIT $1
 """
@@ -151,7 +175,7 @@ async def list_people(request: Request) -> dict[str, Any]:
     pool = ask_routes._pool(request)
     try:
         async with pool.acquire() as conn:
-            rows = await conn.fetch(_LIST_SQL, MAX_PEOPLE)
+            rows = await conn.fetch(_LIST_SQL.format(said=said_in_a_sitting(await picture_answers_ready(conn))), MAX_PEOPLE)
             ids = [r["person_id"] for r in rows]
             thumbs = {pid: refs[0] for pid, refs in newest_distinct(
                 [(r["person_id"], r["image_ref"], r["at"]) for r in await conn.fetch(_THUMB_SQL, ids)], 1).items()}

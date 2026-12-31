@@ -6,6 +6,8 @@ from typing import Any, Mapping
 
 import asyncpg
 
+from orion.regulation.chat_asker import JUNIPER, ORION, chat_asker
+
 _MAX_TURN_FIELD_CHARS = 800
 
 
@@ -16,12 +18,12 @@ def _clip(text: str) -> str:
     return s[: _MAX_TURN_FIELD_CHARS - 3] + "..."
 
 
-def format_turn_utterance_text(prompt: str | None, response: str | None) -> str:
-    p = _clip(str(prompt or ""))
+def format_turn_utterance_text(prompt: str | None, response: str | None, asker: str = JUNIPER) -> str:
+    p = "" if asker == ORION else _clip(str(prompt or ""))
     r = _clip(str(response or ""))
     if p and r:
-        return f"User: {p}\nOrion: {r}"
-    return p or r
+        return f"{'User' if asker == JUNIPER else asker}: {p}\nOrion: {r}"
+    return (p if asker == JUNIPER else f"{asker}: {p}") if p else r
 
 
 def hydrate_draft_utterance_text(
@@ -48,7 +50,7 @@ def hydrate_draft_utterance_text(
         corr = corr_ids[i] if i < len(corr_ids) else ""
         turn = turns_by_correlation.get(corr) if corr else None
         if turn:
-            text = format_turn_utterance_text(turn.get("prompt"), turn.get("response"))
+            text = format_turn_utterance_text(turn.get("prompt"), turn.get("response"), chat_asker(turn))
             if text:
                 text_map[key] = text
                 changed = True
@@ -68,7 +70,7 @@ async def fetch_turn_text_by_correlation(
         return {}
     rows = await pool.fetch(
         """
-        SELECT correlation_id::text AS correlation_id, prompt, response
+        SELECT correlation_id::text AS correlation_id, prompt, response, speaker, speaker_basis, door
         FROM chat_history_log
         WHERE correlation_id = ANY($1::text[])
         """,
@@ -78,7 +80,7 @@ async def fetch_turn_text_by_correlation(
     for row in rows:
         cid = str(row["correlation_id"] or "").strip()
         if cid:
-            out[cid] = {"prompt": row["prompt"], "response": row["response"]}
+            out[cid] = dict(row)
     return out
 
 

@@ -16,8 +16,10 @@ DB-free and docker-free (fake `docker` binary, fake live state).
 """
 from __future__ import annotations
 
+import ast
 import importlib.util
 import os
+import re
 import stat
 import subprocess
 import sys
@@ -351,6 +353,100 @@ def test_wrapper_refuses_live_deploy_from_dirty_main(tmp_path):
     assert "dirty main" in p.stderr
     assert "fake-docker" not in p.stdout
     assert not marker.exists()
+
+
+def test_wrapper_deploys_past_an_untracked_report_or_evidence_file_only(tmp_path):
+    """2026-12-24: one stub evidence file refused 38 services."""
+    primary, _, _, env = _wrapper_repo(tmp_path, 0)
+    evidence = primary / "docs" / "superpowers" / "evidence"
+    evidence.mkdir(parents=True)
+    (evidence / "kept.md").write_text("tracked\n")
+    _git(primary, "add", "-A")
+    _git(primary, "commit", "-qm", "doc")
+    _git(primary, "push", "-q", "origin", "main")
+    (evidence / "stub.json").write_text("{}\n")
+    (evidence / "a stub.json").write_text("{}\n")  # git quotes this name
+    p = _run(primary, env, "up", "-d")
+    assert p.returncode == 0 and "fake-docker" in p.stdout, p.stderr
+    (evidence / "kept.md").write_text("edited\n")
+    p = _run(primary, env, "up", "-d")
+    assert p.returncode == 1 and "dirty main" in p.stderr and "fake-docker" not in p.stdout
+    _git(primary, "checkout", "--", "docs")
+    charter = primary / "docs" / "charter" / "new.md"  # Hub reads docs/charter/ live from the mounted repo
+    charter.parent.mkdir()
+    charter.write_text("x\n")
+    p = _run(primary, env, "up", "-d")
+    assert p.returncode == 1 and "docs/charter/" in p.stderr
+
+
+def test_wrapper_refuses_when_git_status_fails(tmp_path):
+    primary, _, _, env = _wrapper_repo(tmp_path, 0)
+    (primary / ".git" / "index").write_text("")
+    p = _run(primary, env, "up", "-d")
+    assert p.returncode == 1 and "git status failed" in p.stderr and "fake-docker" not in p.stdout
+
+
+def test_the_four_clean_checkout_checks_ignore_the_same_files():
+    scripts = WRAPPER.parent
+    for name in ("safe_docker_build.sh", "rebuild_services_from_git_diff.sh", "sync_fcc_sandbox_after_deploy.sh"):
+        text = (scripts / name).read_text()
+        assert text.count("""grep -vE '^\\?\\? "?docs/superpowers/'""") == 1, name
+        assert text.count("status --porcelain") == 1 and "!! git status failed" in text, name
+    assert """startswith(("?? docs/superpowers/", '?? "docs/superpowers/'))""" in (
+        scripts / "apply_post_pull_migrations.py").read_text()
+
+
+# These name docs/superpowers but never open it. Each was read on 2026-12-24.
+_NAMES_ONLY = {
+    "orion/body_atlas/field_notes.py",      # file names in a merged pull request
+    "orion/body_atlas/review_briefs.py",    # the same
+    "orion/dev_universe/snapshot.py",       # file names in a session transcript
+    "orion/session_threads/pr_message.py",  # file names in a pull request
+    "services/orion-lane-door/app/door.py",  # printed in a refusal message
+}
+
+
+def _superpowers_users(root: Path, files: list[str]) -> set[str]:
+    """Code that holds the folder as a path (prose, comments and docstrings do not count), or an image that copies it."""
+    found = set()
+    for name in files:
+        path = Path(name)
+        if {"tests", "evals", "docs"} & set(path.parts) or path.name.startswith("test_"):
+            continue
+        if path.name.startswith("Dockerfile"):
+            text = (root / name).read_text()
+            if re.search(r"^\s*(COPY|ADD)\s(.*\s)?(\./)?(docs/?|docs/superpowers\S*|\.)\s+\S+\s*$", text, re.M | re.I):
+                found.add(name)
+        elif path.suffix == ".py":
+            text = (root / name).read_text()
+            if "superpowers" in text and any(
+                    isinstance(n, ast.Constant) and isinstance(n.value, str) and re.search(r"(^|/|\^)superpowers(/|$)|docs/superpowers", n.value)
+                    and not re.search(r"\s", n.value) for n in ast.walk(ast.parse(text))):
+                found.add(name)
+    return found
+
+
+def test_no_new_code_or_image_uses_the_folder_the_deploy_checks_ignore():
+    """Untracked files there pass the clean-checkout checks only because nothing that deploys reads them (Orion, PR #5865)."""
+    files = subprocess.run(["git", "ls-files", "services", "orion"], cwd=REPO_ROOT, check=True, capture_output=True,
+                           text=True).stdout.splitlines()
+    new = _superpowers_users(REPO_ROOT, files) - _NAMES_ONLY
+    assert not new, (f"{sorted(new)} use docs/superpowers. If it only names files, add it to _NAMES_ONLY. If it reads or "
+                     "copies them, an uncommitted file can now reach a service: end the exemption in the four checks.")
+
+
+@pytest.mark.parametrize("name, text, caught", [
+    ("services/x/app/a.py", 'open("/repo/docs/superpowers/evidence/a.json")', True),
+    ("services/x/app/b.py", 'p = ROOT / "docs" / "superpowers"', True),
+    ("services/x/app/c.py", '"""Spec: docs/superpowers/specs/a.md"""\n# docs/superpowers/b\n', False),
+    ("services/x/Dockerfile", "FROM a\nCOPY docs /app/docs\n", True),
+    ("services/x/Dockerfile.b", "FROM a\nCOPY . /app\n", True),
+    ("services/x/Dockerfile.c", "FROM a\nCOPY docs/charter/a.md /app/docs/charter/a.md\nCOPY app ./app\n", False),
+])
+def test_the_folder_check_sees_a_reader(tmp_path, name, text, caught):
+    (tmp_path / name).parent.mkdir(parents=True)
+    (tmp_path / name).write_text(text)
+    assert _superpowers_users(tmp_path, [name]) == ({name} if caught else set())
 
 
 def test_wrapper_refuses_live_deploy_from_non_main_primary_branch(tmp_path):

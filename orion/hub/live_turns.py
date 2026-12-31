@@ -19,6 +19,8 @@ stale entry cannot outlive its turn. An entry older than MAX_TURN_AGE_S is treat
 from __future__ import annotations
 
 import contextlib
+import contextvars
+import logging
 import threading
 import time
 from dataclasses import dataclass, field
@@ -27,8 +29,13 @@ from typing import Callable, Iterator, Optional
 # The longest a chat turn runs in practice is the harness's own ceiling (well under 30 min). Past this an
 # entry is a leak, never a live turn.
 MAX_TURN_AGE_S = 1800.0
+# Orion's own full turns (curiosity, take-ons) may run as long as the motor allows: HARNESS_FCC_TIMEOUT_SEC (7200), plus its start and finish.
+LONGEST_TURN_S = 9000.0
 # Moves one turn may SEND (refusals before sending do not count). A loop in one turn stops here.
 MAX_MOVES_PER_TURN = 3
+
+
+logger = logging.getLogger("orion.hub.live_turns")
 
 
 @dataclass
@@ -36,12 +43,19 @@ class LiveTurn:
     correlation_id: str
     browser_turn_outside_docker: bool
     started_mono: float
+    # Her words came from the car itself (its microphone, or text typed there). Her chat too, but it can not set
+    # the car moving or steer it (it can stop a roam), and it has no right over a pursuit. browser_turn_outside_docker is false for it.
+    at_the_car: bool = False
     origin: str = ""          # utterance_origin as the turn started ("" when none): for refusal logs
     moves_sent: int = 0
     move_in_flight: bool = False
     # Set by stop() when Juniper hits stop or the websocket drops. lookup then returns None.
     # The object stays until opened() exits, so a move that already holds it is not recalled.
     stopped: bool = False
+    # Set by saw_run() when the governor answered: did the motor run, and what outside content it took in ([] none, None unknown).
+    ran: Optional[bool] = None
+    outside_content: Optional[list[str]] = None
+    second_hand: Optional[list[str]] = None
     _lock: threading.Lock = field(default_factory=threading.Lock, repr=False, compare=False)
 
 
@@ -50,29 +64,61 @@ _TURNS: dict[str, LiveTurn] = {}
 # rather than "this turn was never here". A new opened() of the same id clears it.
 _STOPPED: dict[str, float] = {}
 _GUARD = threading.Lock()
+# The turn this task runs. A second turn with the same id (a retry) can replace the entry above while the first one still unwinds.
+_CURRENT: contextvars.ContextVar[Optional[LiveTurn]] = contextvars.ContextVar("live_turn", default=None)
+# Told once for every turn that leaves the list, however it ended, unless a newer turn with its id took its place: that one tells its own end. Hub registers these at startup (scripts/main.py).
+_ON_ENDED: list[Callable[[LiveTurn], None]] = []
+
+
+def on_ended(tell: Callable[[LiveTurn], None]) -> None:
+    if tell not in _ON_ENDED:
+        _ON_ENDED.append(tell)
+
+
+def saw_run(correlation_id: Optional[str], run: object) -> None:
+    """Keep what the governor's answer says about how the turn that runs here went. No answer: both stay unknown."""
+    turn = _CURRENT.get()
+    with _GUARD:
+        if turn is None or run is None or turn.correlation_id != str(correlation_id or "").strip():
+            return
+        turn.ran = bool(getattr(run, "step_count", 0))
+        seen = getattr(run, "outside_content", None)
+        turn.outside_content = None if seen is None else list(seen)
+        sh = getattr(run, "second_hand", None)
+        turn.second_hand = None if sh is None else list(sh)
 
 
 @contextlib.contextmanager
 def opened(correlation_id: Optional[str], *, browser_turn_outside_docker: bool, origin: Optional[str] = None,
-           mono: Callable[[], float] = time.monotonic) -> Iterator[Optional[LiveTurn]]:
+           at_the_car: bool = False, mono: Callable[[], float] = time.monotonic) -> Iterator[Optional[LiveTurn]]:
     """Hold the turn on the list while the body runs. No id: nothing is listed."""
     cid = str(correlation_id or "").strip()
     if not cid:
         yield None
         return
     turn = LiveTurn(correlation_id=cid, browser_turn_outside_docker=bool(browser_turn_outside_docker),
-                    started_mono=mono(), origin=str(origin or ""))
+                    started_mono=mono(), at_the_car=bool(at_the_car),
+                    origin=str(origin or ""))
     with _GUARD:
         _forget_old_stops(mono())
         _STOPPED.pop(cid, None)
         _TURNS[cid] = turn
+    before = _CURRENT.get()
+    _CURRENT.set(turn)
     try:
         yield turn
     finally:
+        _CURRENT.set(before)
         with _GUARD:
             # A second turn with the same id (a retry) may have replaced this entry: drop only our own.
-            if _TURNS.get(cid) is turn:
+            ours = _TURNS.get(cid) is turn
+            if ours:
                 del _TURNS[cid]
+        for tell in list(_ON_ENDED) if ours else ():
+            try:
+                tell(turn)
+            except Exception:  # noqa: BLE001 -- a listener never changes how a turn ends
+                logger.warning("live_turn_end_not_told corr=%s", cid, exc_info=True)
 
 
 def _forget_old_stops(now: float) -> None:
@@ -85,7 +131,10 @@ def _forget_old_stops(now: float) -> None:
         del _STOPPED[k]
 
 
-def lookup(correlation_id: Optional[str], *, mono: Callable[[], float] = time.monotonic) -> Optional[LiveTurn]:
+def lookup(correlation_id: Optional[str], *, max_age_s: float = MAX_TURN_AGE_S,
+           mono: Callable[[], float] = time.monotonic) -> Optional[LiveTurn]:
+    """The turn, if it runs now. ``max_age_s``: a chat turn is far under 30 minutes, but Orion's own turns may run for
+    LONGEST_TURN_S, so a caller that serves those passes it."""
     cid = str(correlation_id or "").strip()
     if not cid:
         return None
@@ -94,8 +143,7 @@ def lookup(correlation_id: Optional[str], *, mono: Callable[[], float] = time.mo
         turn = _TURNS.get(cid)
         if turn is None:
             return None
-        if mono() - turn.started_mono > MAX_TURN_AGE_S:
-            del _TURNS[cid]
+        if mono() - turn.started_mono > max_age_s:  # not deleted: a caller with a longer limit may still ask, and opened() drops it
             return None
         # Stopped, but still unwinding: a later ask is not live. The holder of this object is unaffected.
         if turn.stopped:
@@ -157,7 +205,8 @@ def _reset_for_tests() -> None:
     with _GUARD:
         _TURNS.clear()
         _STOPPED.clear()
+        _ON_ENDED.clear()
 
 
-__all__ = ["LiveTurn", "MAX_MOVES_PER_TURN", "MAX_TURN_AGE_S", "claim_move", "finish_move",
-           "is_stopped", "lookup", "opened", "stop"]
+__all__ = ["LONGEST_TURN_S", "LiveTurn", "MAX_MOVES_PER_TURN", "MAX_TURN_AGE_S", "claim_move", "finish_move",
+           "is_stopped", "lookup", "on_ended", "opened", "saw_run", "stop"]

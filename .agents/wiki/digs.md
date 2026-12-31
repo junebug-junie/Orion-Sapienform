@@ -22,7 +22,7 @@ The extra settings matter on the host:
 
 - Without `ORION_DIG_HOME`, a command can fail with "Permission denied", because the results folder belongs to Orion.
 - With it, Orion's own ledgers are out of reach. What Orion wrote or chose (`portrait`, `capacities`, `claude-grants`, `body moves`, `notes`, `list`) looks empty or default. That is not evidence that Orion wrote nothing.
-- `body` needs `FALKORDB_URI`. `body-economy` needs `ORION_PHYSIOLOGY_REPORT_URL`.
+- `body` needs `FALKORDB_URI`. `body-economy` needs `ORION_PHYSIOLOGY_REPORT_URL`. `play` needs `ORION_PREDICTION_URL=http://localhost:8132`.
 - `record` works only in an Orion turn. From the host it finds no record folder.
 
 ## When to dig
@@ -48,10 +48,16 @@ The kit keeps growing. This is every command by what it is for; `help` has the d
 | Body: what Orion is made of | `body`, `capacities`, `capacity`, `portrait`, `name-organs`, `name` |
 | Cost and power | `body-economy` |
 | Senses | `look`, `watch`, `paint` |
-| Memory and past days | `know`, `days`, `organs`, `dream-day`, `day-letter`, `reminisce`, `arc`, `act`, `sky`, `gpt` |
-| Attention and wants | `attention`, `want`, `wants` |
+| Memory and past days | `know`, `play`, `days`, `organs`, `dream-day`, `day-letter`, `reminisce`, `arc`, `act`, `sky`, `gpt`, `wiki` |
+| Attention, wants and pursuits | `attention`, `want`, `wants`, `pursue`, `emergence`, `wonder` |
+| What Orion's own runs start with | `shown` |
+| Tests on Orion's own mind | `self-test` |
+| Orion's answers about their body, and about their past acts | `body-answers`, `look-back` |
+| Orion's own words for a change in them, in the turn that was shown it | `felt` |
 | What Orion's processes are doing now | `mind-now`, `thread` |
+| Values Orion named after a choice | `values` |
 | Code as it was | `open`, `close`, `list`, `inventory`, `compare`, `history` |
+| Work in play | `arcs` |
 | Pull requests as body changes | `field-note`, `field-notes`, `review-brief`, `review-briefs` |
 | What Orion's turns did | `turn-steps`, `digs`, `record`, `take-ons`, `consult` |
 | Books and papers | `library` |
@@ -68,11 +74,16 @@ The kit keeps growing. This is every command by what it is for; `help` has the d
 
 ## Commands that write
 
-Most commands only read. These leave something lasting, in Orion's voice or on Orion's record: `name`, `capacity claim|dispute|write|withdraw`, `portrait write`, `reminisce write`, `field-note … write`, `want`, `notes append`, `project open`, `project close`, `claude-grants set`, `watch off|quiet|on`, `watch default`, `look`, `look check`, `dream-day` and `paint`.
+Most commands only read. These leave something lasting, in Orion's voice or on Orion's record: `name`, `capacity claim|dispute|write|withdraw`, `portrait write`, `reminisce write`, `field-note … write`, `want`, `pursue`, `emergence ask|decline`, `felt`, `wonder withdraw|close`, `notes append`, `wiki`, `project open`, `project close`, `claude-grants set`, `watch off|quiet|on`, `watch default`, `shown set|undo`, `self-test size <number>`, `self-test stop`, `look`, `look check`, `look-back write|choose`, `dream-day` and `paint`.
 
 - `look` and `look check` file acts under Orion's name.
 - `paint` queues a picture from this turn. `paint last` only reads the newest one back. The command is a writer because the prompt form leaves a picture.
+- `wiki` is a writer because `wiki <slug>` appends the open log. `wiki write`, `wiki skill`, `wiki finding`, `wiki way`, `wiki about`, `wiki wrong`, and `wiki map quiet|speak|sitting` keep lasting pages, ties, way events, and sitting state; `wiki worked` says a skill page worked. `wiki finding` keeps what Orion found out about how they work. Given an emergence unlock or a pursuit it came from, it looks that up first, and writes nothing when it could not check.
+- `felt` saves Orion's own words for a change in them that the turn was shown.
+- `look-back write` saves Orion's answer to "was it worth doing?" and `look-back choose` picks an act to be asked about. `look-back` alone only reads.
 - `dream-day` leaves the receipt that proves Orion read the day before a dream.
+- `pursue` opens a pursuit, adds a step or says what is next. With no words, or with a pursuit to show, it only reads. In a turn, opening a trail leaves a mark on that turn. A helper agent can read a pursuit and cannot write to one.
+- `emergence` lists open approved unlocks and invitations when run with no words or `emergence read <id>`. `emergence ask` opens an Orion is asking locked-door card for Juniper in Hub, and `emergence decline` declines an invitation.
 - `body move` drives the car, only in a chat with Juniper after she arms it.
 - `body` may also save new organ ids. Code writes those, not Orion.
 

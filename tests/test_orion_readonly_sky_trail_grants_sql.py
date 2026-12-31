@@ -18,7 +18,7 @@ def _view_columns() -> list[str]:
     m = re.search(r"CREATE OR REPLACE VIEW orion_scope\.substrate_action_outcomes AS\s+SELECT (.+?)\s+FROM public\.substrate_action_outcomes;",
                   BODY, re.S)
     assert m, "view orion_scope.substrate_action_outcomes not found"
-    return [c.strip() for c in m.group(1).split(",")]
+    return [c.split()[-1] for c in m.group(1).split(",")]
 
 
 def test_view_hides_the_experiment_arm():
@@ -27,6 +27,13 @@ def test_view_hides_the_experiment_arm():
     assert "*" not in cols
     for needed in ("dispatch_kind", "claim_upheld", "observed_delta", "predicted_delta", "observed_at"):
         assert needed in cols
+
+
+def test_view_blanks_what_tells_the_arm_on_the_cooling_acts_rows_only():
+    from orion.blind_registry import row_rules
+    rule = row_rules()["substrate_action_outcomes"]
+    blanked = re.findall(rf"CASE WHEN {rule.where} = '{rule.value}' THEN NULL ELSE (\w+) END AS (\w+)", BODY)
+    assert {a for a, b in blanked if a == b} == set(rule.names) and BODY.count("CASE") == len(rule.names)
 
 
 def test_the_table_itself_is_never_granted():

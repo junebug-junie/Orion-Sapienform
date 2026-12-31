@@ -657,6 +657,34 @@ async def test_turn_orchestrator_recent_turns_empty_when_no_continuity_messages(
 
 
 @pytest.mark.asyncio
+async def test_only_a_self_sense_turn_reports_the_felt_lane_names_its_prompt_held() -> None:
+    """PR #6023, Orion's review 2: a name the prompt handed over is not a record Orion looked up."""
+    harness_run = HarnessRunV1(
+        correlation_id=_CORR_ID, final_text="final answer", finalize_ran=True, step_count=2,
+        compliance_verdict="completed", grounding_status="grounded",
+    )
+
+    async def final_frame(session_id: str, user_message: str) -> dict:
+        patches = _hub_client_patches(thought=_thought(), harness_run=harness_run)
+        with patches[0], patches[1], patches[2]:
+            frames = await execute_unified_turn(
+                bus=MagicMock(), correlation_id=_CORR_ID, session_id=session_id, user_message=user_message,
+                payload={"no_write": True}, emit_observation_fn=lambda **_kwargs: None,
+            )
+        return frames[-1]
+
+    held = await final_frame("self-sense-eval", "49 feeling_transition rows in 30 days")
+    assert held["prompt_felt_lane"] == ["feeling_transition"]
+    assert (await final_frame("self-sense-eval", "what are you?"))["prompt_felt_lane"] == []
+    assert "prompt_felt_lane" not in await final_frame("sess-1", "49 feeling_transition rows in 30 days")
+    # A scorer that cannot be loaded costs the note, never the turn, and an ordinary turn never loads it.
+    with patch.dict(sys.modules, {"orion.evals.self_sense": None}):
+        assert "prompt_felt_lane" not in await final_frame("sess-1", "hello")
+        lost = await final_frame("self-sense-eval", "49 feeling_transition rows in 30 days")
+    assert lost["type"] == "final" and "prompt_felt_lane" not in lost
+
+
+@pytest.mark.asyncio
 async def test_turn_orchestrator_publishes_chat_history_on_success() -> None:
     harness_run = HarnessRunV1(
         correlation_id=_CORR_ID,
@@ -956,11 +984,31 @@ def _ok_harness_run() -> HarnessRunV1:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("original", ["defer", "refuse"])
-async def test_urgent_turn_overrides_stance_deferral_and_reaches_harness(original, caplog) -> None:
+async def test_urgent_turn_never_overrides_orions_no() -> None:
+    harness_client_run = AsyncMock(return_value=_ok_harness_run())
+    no = _thought(disposition="refuse").model_copy(update={"disposition_reasons": ["I do not want to look at this.", "missing_evidence_refs"]})
+    patches = _hub_client_patches(thought=no, harness_run=harness_client_run)
+    with patches[0], patches[1], patches[2]:
+        frames = await execute_unified_turn(
+            bus=MagicMock(),
+            correlation_id=_CORR_ID,
+            session_id="sess-1",
+            user_message="hello",
+            emit_observation_fn=lambda **_kwargs: None,
+            urgent=True,
+        )
+
+    assert frames == [
+        {"type": "turn_deferred", "correlation_id": _CORR_ID, "disposition": "refuse", "reason": "I do not want to look at this."}
+    ]
+    harness_client_run.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_urgent_turn_overrides_stance_deferral_and_reaches_harness(caplog) -> None:
     bus = MagicMock()
     harness_client_run = AsyncMock(return_value=_ok_harness_run())
-    patches = _hub_client_patches(thought=_thought(disposition=original), harness_run=harness_client_run)
+    patches = _hub_client_patches(thought=_thought(disposition="defer"), harness_run=harness_client_run)
     with patches[0], patches[1], patches[2], caplog.at_level("INFO", logger="orion.hub.turn_orchestrator"):
         frames = await execute_unified_turn(
             bus=bus,
@@ -977,12 +1025,12 @@ async def test_urgent_turn_overrides_stance_deferral_and_reaches_harness(origina
     assert thought_event.disposition == "proceed"
     assert thought_event.disposition_reasons == [
         "stale_broadcast_no_evidence",
-        f"urgent_override:{original}",
+        "urgent_override:defer",
     ]
     assert any(
         "urgent_stance_override" in r.getMessage()
         and _CORR_ID in r.getMessage()
-        and f"original={original}" in r.getMessage()
+        and "original=defer" in r.getMessage()
         for r in caplog.records
     )
 

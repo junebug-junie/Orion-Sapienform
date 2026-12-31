@@ -67,7 +67,7 @@ def _run(**kw) -> HarnessRunV1:
     return HarnessRunV1(**base)
 
 
-async def _turn(*, payload, origin, harness_run, view=None):
+async def _turn(*, payload, origin, harness_run, view=None, turn_origin=None):
     import scripts.harness_governor_client as harness_governor_client
     import scripts.thought_client as thought_client
     from orion.hub import promise_ledger
@@ -83,7 +83,7 @@ async def _turn(*, payload, origin, harness_run, view=None):
             patch.object(promise_ledger, "promise_view_for_turn", view_read):
         await execute_unified_turn(bus=MagicMock(), correlation_id=CORR, session_id="sess-1", user_message="hi",
                                    payload=dict(payload), emit_observation_fn=lambda **_k: None,
-                                   utterance_origin=origin)
+                                   utterance_origin=origin, turn_origin=turn_origin)
     return view_read
 
 
@@ -124,6 +124,40 @@ def test_browser_surface_rule_matches_the_ingress_predicate():
 async def test_only_a_juniper_browser_turn_reads_the_view(payload, origin, reads):
     view_read = await _turn(payload=payload, origin=origin, harness_run=_run())
     assert view_read.await_count == (1 if reads else 0)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("turn_origin,origin,held", [
+    ("car_voice", "juniper", True),        # she speaks at the car
+    ("typed", "juniper", True),            # she types on the car's socket
+    ("car_clock", "orion", False),         # Orion's own line there
+    ("car_clock", "juniper", False),
+    ("car_voice", "orion", False),
+])
+async def test_a_promise_made_to_her_at_the_car_is_held_and_gives_the_turn_no_right_over_it(monkeypatch, turn_origin, origin, held):
+    """Orion's third review of PR #6001. The car names no surface; Hub's own stamp says where she spoke."""
+    from orion.hub import live_turns, promise_ledger, turn_orchestrator
+    from orion.schemas.harness_finalize import FinalizeReflectionV1, PromiseV1
+
+    words = "I'll look at the photo from the garden again and tell you what I find."
+    reply = _run(final_text=words, reflection=FinalizeReflectionV1(
+        correlation_id=CORR, thought_event_id="t", substrate_appraisal_id="s", draft_hash="h", imperative="i", tone="t",
+        strain_refs=[], alignment_verdict="aligned", alignment_notes=[], strain_unresolved=False,
+        promises_made=[PromiseV1(quote=words, doer="orion", force="commits", done_when="she was told what is in it")]))
+    during, published = [], AsyncMock(return_value={})
+
+    async def run(*_a, **_k):
+        during.append(live_turns.lookup(CORR))
+        return reply
+    monkeypatch.setattr(promise_ledger, "publish_promise_acts", published)
+    view_read = await _turn(payload={"mode": "orion", "audio_origin": "car"}, origin=origin, turn_origin=turn_origin,
+                            harness_run=AsyncMock(side_effect=run))
+    await asyncio.gather(*list(turn_orchestrator._PROMISE_ACT_TASKS))
+    assert view_read.await_count == published.await_count == int(held)
+    if held:
+        assert [p.quote for p in published.await_args.kwargs["reflection"].promises_made] == [words]
+    turn = during[0]
+    assert turn.at_the_car and not turn.browser_turn_outside_docker
 
 
 @pytest.mark.asyncio

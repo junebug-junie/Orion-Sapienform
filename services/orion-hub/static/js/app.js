@@ -92,6 +92,12 @@ let audioWatchdogId = null;
 const voicePulse = window.OrionVoiceCues.createWaitingPulse({ getContext: () => audioContext });
 const speechGate = window.OrionVoiceCues.createSpeechGate();
 let speechHoldTimer = null;
+// The chime before any reply (continuer.js). It plays through playAudio, so it can never sound over a reply.
+let continuer = null;
+// Orion's quick lines (quick-ack.js): when one may sound.
+let asides = null;
+// The id Hub gave a message at the ack -> its turn here, also when that turn is over.
+const ackedTurns = new Map();
 let orionState = 'idle';
 // Her messages Orion is still working on (turn-tracker.js). There can be several: Hub
 // runs one turn per compute lane at once. A socket turn ends on the server's
@@ -103,6 +109,14 @@ const turnTracker = window.OrionTurnTracker.createTurnTracker();
 // runs one socket turn at a time, so there its idle frame does end the turn. Hub says
 // which kind it is on "connection_ready".
 let hubSendsTurnClosed = false;
+// The places this Hub knows a message can come from. A page can be newer than its Hub: static files change with a pull,
+// Hub only when it is rebuilt.
+let hubSurfaces = [];
+// Asked when the message goes out: a message can wait for the next socket, and an older Hub may be behind that one.
+const forThisHub = (payload) => {
+  const where = payload.surface_context;
+  return hubSurfaces.includes(where.surface) ? payload : { ...payload, surface_context: { ...where, surface: 'hub_desktop' } };
+};
 // Orion's replies that are on the page already, by message id: a reply is drawn once, also when Hub sends it again
 // after a reconnect.
 const turnRepliesShown = new Set();
@@ -444,7 +458,6 @@ document.addEventListener("DOMContentLoaded", () => {
   const selfExperimentsFilterSkill = document.getElementById('selfExperimentsFilterSkill');
   const selfExperimentsApplyFilters = document.getElementById('selfExperimentsApplyFilters');
   const selfExperimentsTriggerPulse = document.getElementById('selfExperimentsTriggerPulse');
-  const selfExperimentsTriggerMetacog = document.getElementById('selfExperimentsTriggerMetacog');
   const selfExperimentsActionStatus = document.getElementById('selfExperimentsActionStatus');
   const selfExperimentsModalRoot = document.getElementById('selfExperimentsModalRoot');
   const selfExperimentsModalBackdrop = document.getElementById('selfExperimentsModalBackdrop');
@@ -3364,9 +3377,35 @@ document.addEventListener("DOMContentLoaded", () => {
     syncVoicePulse();
   }
 
+  // Spoken messages Hub heard and then lost with a socket, before Orion started on them. Hub keeps each one until a page
+  // says it was shown.
+  const turnsOnPage = new Set();    // lost turns whose words are on this page already
+  const unansweredShown = new Set();
+  const turnsLost = new Map();    // turns given up with a socket, by the page's own id
+  const turnsMaybeRead = new Map();    // turn -> { running: the message whose turn may have read it, waiting: Hub may still run it }
+  function showUnansweredVoice(messages) {
+    const items = messages || [];
+    items.filter((item) => !unansweredShown.has(item.id)).forEach((item) => {
+      unansweredShown.add(item.id);
+      const text = String(item.text || '');
+      if (!turnsOnPage.has(item.client_turn_id)) appendMessage('You', text);
+      const at = new Date(item.heard_at);
+      const when = Number.isNaN(at.getTime()) ? '' : ` (${at.toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })})`;
+      appendMessage('System', `"${text}" was heard${when}, but the connection dropped before Orion got to it. It was not answered: send it again.`, 'text-yellow-400');
+    });
+    if (socket && socket.readyState === WebSocket.OPEN) {
+      socket.send(JSON.stringify({ type: 'voice_unanswered_shown', ids: items.map((item) => item.id) }));
+    }
+  }
+
   // No frame about these turns can arrive any more.
   function loseTurns(turns) {
     turns.forEach((turn) => {
+      if (turn.node) turnsOnPage.add(turn.id);
+      if (turn.node && !turn.stopped) turnsLost.set(turn.id, turn);
+      ackedTurns.forEach((acked, corr) => {
+        if (acked === turn) window.OrionQuickAck.noAnswer(conversationDiv, corr, turn.stopped ? 'stopped' : 'lost');
+      });
       if (turn.stopped) {    // Hub took her Stop: its closing frame went to the socket that is gone
         finishTurn(turn, { note: 'stopped', repaint: false });
         return;
@@ -3396,9 +3435,23 @@ document.addEventListener("DOMContentLoaded", () => {
 
   // Hub's answer to "session_hello": the messages of this chat that are still being answered, or were answered while no
   // page was open.
-  function resumeTurns(items) {
+  function resumeTurns(items, maybeRead) {
     const { added, lost, stop } = turnTracker.resume(items);
     loseTurns(lost);
+    // The page gave these up when the socket went, before Hub could say that a running turn was offered them.
+    (maybeRead || []).forEach((item) => {
+      const turn = turnsLost.get(item.client_turn_id);
+      if (!turn) return;
+      const back = (items || []).some((other) => other.correlation_id === item.running);
+      ackedTurns.set(item.correlation_id, turn);
+      if (back) {
+        turnsMaybeRead.set(turn, item);
+        window.OrionQuickAck.mayStillCome(conversationDiv, item.correlation_id);
+      }
+      noteOnClock(turn, back ? 'maybe read' : 'connection lost', back
+        ? 'The connection dropped while this waited. Orion may have read it while working on your message before it. The reply to that one tells: wait for it before you send this again.'
+        : 'The connection dropped. Orion may have read this while working on your message before it. That reply is saved, but it will not show up here.');
+    });
     stop.forEach((turn) => stopTurns(turn, { askTwice: true }));
     added.forEach((item) => {
       const node = appendMessage('You', String(item.message || ''), 'text-white', { attachments: item.attachments || [] });
@@ -3861,15 +3914,17 @@ document.addEventListener("DOMContentLoaded", () => {
       chatMessageExpandModalDialog,
     );
     if (chatMessageExpandModalTitle) chatMessageExpandModalTitle.textContent = sender || 'Message';
-    chatMessageExpandSource = String(
-      mdSource || nodes.map((n) => n.textContent || '').join('\n') || '',
-    );
-    chatMessageExpandModalBody.innerHTML = '';
     // Clone so the live transcript nodes keep their own listeners and position.
     // A function builds a fresh node, for content whose own listeners must work here.
-    nodes.forEach((node) => chatMessageExpandModalBody.appendChild(
-      typeof node === 'function' ? node() : node.cloneNode(true),
+    // Copy text is read from the built nodes: a builder function has no textContent.
+    const built = nodes.map((node) => (
+      typeof node === 'function' ? node() : node.cloneNode(true)
     ));
+    chatMessageExpandSource = String(
+      mdSource || built.map((n) => n.textContent || '').join('\n') || '',
+    );
+    chatMessageExpandModalBody.innerHTML = '';
+    built.forEach((node) => chatMessageExpandModalBody.appendChild(node));
     chatMessageExpandModalRoot.classList.remove('hidden');
     chatMessageExpandModalRoot.setAttribute('aria-hidden', 'false');
     syncDebugModalScrollLock();
@@ -6992,7 +7047,7 @@ document.addEventListener("DOMContentLoaded", () => {
       // the reply stamp) knows this tab is now in that thread.
       if (socket && socket.readyState === WebSocket.OPEN) {
         try {
-          socket.send(JSON.stringify({ type: 'session_hello', session_id: m.session_id }));
+          socket.send(JSON.stringify({ type: 'session_hello', session_id: m.session_id, shows_unanswered_voice: true }));
         } catch (err) {
           console.warn('[WS] session_hello failed', err);
         }
@@ -8060,7 +8115,11 @@ document.addEventListener("DOMContentLoaded", () => {
     const corr = meta.correlationId || meta.correlation_id;
     if (!corr || typeof finalizeLiveClaudeTrace !== 'function') return;
     try {
-      const panel = finalizeLiveClaudeTrace(corr, document, messageEl);
+      const panel = finalizeLiveClaudeTrace(corr, document, messageEl, {
+        harness_step_count: meta.harnessStepCount,
+        attempt: meta.attempt,
+        attempt_correlation_id: meta.attemptCorrelationId,
+      });
       if (panel) addHarnessButton(messageEl, panel);
     } catch (err) {
       console.warn('claude trace finalize failed', err);
@@ -8087,7 +8146,12 @@ document.addEventListener("DOMContentLoaded", () => {
     btn.textContent = 'Harness';
     btn.title = (heading && heading.textContent) || 'FCC harness';
     btn.setAttribute('aria-label', 'Open FCC harness trace');
-    btn.addEventListener('click', () => openChatMessageExpandModal('FCC harness', [panel], ''));
+    btn.addEventListener('click', () => openChatMessageExpandModal('FCC harness', [() => {
+      const clone = panel.cloneNode(true);
+      return (typeof bindLiveClaudeTracePanel === 'function')
+        ? bindLiveClaudeTracePanel(clone)
+        : clone;
+    }], ''));
     actions.insertBefore(btn, actions.firstChild);
   }
 
@@ -8130,8 +8194,8 @@ document.addEventListener("DOMContentLoaded", () => {
     const strip = document.createElement('div');
     strip.className = 'om-msg-attachments';
     refs.forEach((ref) => {
-      // Orion's own pictures live in another store; orion-picture.js draws them.
-      if (!ref || !ref.sha256 || ref.origin === 'daydream') return;
+      // orion-picture.js draws the pictures Orion put on a message.
+      if (!ref || !ref.sha256 || window.OrionPicture?.isOrions(ref)) return;
       const thumb = document.createElement('img');
       thumb.className = 'om-msg-thumb';
       thumb.src = `${ATTACHMENT_ENDPOINT}/${ref.sha256}`;
@@ -8416,6 +8480,8 @@ document.addEventListener("DOMContentLoaded", () => {
       headerRow.appendChild(msgActions);
     }
     conversationDiv.appendChild(div);
+    // Other panels that mirror the thread listen for this (embodiment-panel.js). They read #conversation again.
+    document.dispatchEvent(new CustomEvent('orion-hub-chat-message', { detail: { sender } }));
     if (sender === 'Orion') {
       pinLiveClaudeTraceToMessage(meta, div);
     }
@@ -8570,7 +8636,7 @@ document.addEventListener("DOMContentLoaded", () => {
     let skippedWithoutId = 0;
     let el = anchorEl;
     while (el && out.length < maxTurns) {
-      if (el.parentElement === conversationDiv) {
+      if (el.parentElement === conversationDiv && !(el.dataset && el.dataset.quickAck)) {
         if (el.dataset && el.dataset.turnId) {
           const body = el.querySelector('p.whitespace-pre-wrap');
           out.push({
@@ -10713,6 +10779,8 @@ document.addEventListener("DOMContentLoaded", () => {
       turn.wantsVoice = false;
       turn.hushed = true; // no server id yet: nameTurn or turn_closed hushes it
     });
+    if (continuer) continuer.drop('voice_off');
+    if (asides) asides.drop();
     speechGate.hushAll([
       ...turnTracker.running().map((turn) => turn.correlationId),
       ...audioQueue.map((clip) => clip.corr),
@@ -10874,8 +10942,10 @@ document.addEventListener("DOMContentLoaded", () => {
   }
 
   function applyHubModeSelection(modeKey, { silent = false } = {}) {
-    const key = String(modeKey || 'orion').trim().toLowerCase();
-    const spec = HUB_MODE_SPECS[key] || HUB_MODE_SPECS.orion;
+    // A stored choice can name a mode that is gone: that is Orion mode, in the picker too.
+    const asked = String(modeKey || 'orion').trim().toLowerCase();
+    const key = Object.hasOwn(HUB_MODE_SPECS, asked) ? asked : 'orion';
+    const spec = HUB_MODE_SPECS[key];
     currentMode = spec.mode;
     modeVerbOverride = spec.verb;
     if (spec.mode === 'brain' && spec.verb === 'chat_quick') {
@@ -10889,11 +10959,11 @@ document.addEventListener("DOMContentLoaded", () => {
       hubModeSelect.value = key;
     }
     syncHubPairButtons();
-    setRecallProfileAutoState(key === 'orion');
+    setRecallProfileAutoState(spec.mode === 'orion');
     const laneApi = (typeof globalThis !== 'undefined' ? globalThis : window).OrionHubGroundedSmallLane;
     if (laneApi && typeof laneApi.setLane === 'function' && spec.lane) {
       laneApi.setLane(spec.lane);
-    } else if (laneApi && typeof laneApi.setLane === 'function' && key === 'orion') {
+    } else if (laneApi && typeof laneApi.setLane === 'function' && spec.mode === 'orion') {
       laneApi.setLane('orion');
     }
     if (!silent) {
@@ -10962,6 +11032,19 @@ document.addEventListener("DOMContentLoaded", () => {
     const entry = (llmRouteCatalog.routes || []).find((r) => String(r.id || '').toLowerCase() === rid);
     if (!entry) return false;
     return entry.status === 'down' || entry.status === 'resting' || entry.status === 'not_configured';
+  }
+
+  // A turn that ended at the stance. Orion chose no and said why: their words, not a system error. A trust-rupture refuse carries a code, not words.
+  function showDeferredTurn(d) {
+    if (d.disposition === 'refuse' && !d.boundary_register && d.reason && d.reason !== 'refuse') {
+      appendMessage('Orion', d.reason);
+      return;
+    }
+    appendMessage(
+      'System',
+      restingTurnText(d.reason) || `Turn deferred: ${d.reason || 'stance unavailable'}`,
+      'text-yellow-400',
+    );
   }
 
   // The pool refuses with shed:host_resting while the model's machine is powered down on purpose (Rest mode).
@@ -11395,15 +11478,6 @@ document.addEventListener("DOMContentLoaded", () => {
     selfExperimentsTriggerPulse.addEventListener('click', async () => {
       try {
         await triggerSelfExperimentsDaily('pulse');
-      } catch (err) {
-        if (selfExperimentsActionStatus) selfExperimentsActionStatus.textContent = `Trigger failed: ${String(err.message || err)}`;
-      }
-    });
-  }
-  if (selfExperimentsTriggerMetacog) {
-    selfExperimentsTriggerMetacog.addEventListener('click', async () => {
-      try {
-        await triggerSelfExperimentsDaily('metacog');
       } catch (err) {
         if (selfExperimentsActionStatus) selfExperimentsActionStatus.textContent = `Trigger failed: ${String(err.message || err)}`;
       }
@@ -11984,6 +12058,7 @@ document.addEventListener("DOMContentLoaded", () => {
     }
     beginWsReadyWait();
     socket = new WebSocket(wsUrl);
+    hubSurfaces = [];    // until this Hub says it (connection_ready)
 
     socket.onopen = () => {
         console.log("[WS] Connected");
@@ -12003,7 +12078,7 @@ document.addEventListener("DOMContentLoaded", () => {
         const openTurns = turnTracker.reconnecting().map((turn) => turn.correlationId);
         if (orionSessionId) {
           try {
-            socket.send(JSON.stringify({ type: 'session_hello', session_id: orionSessionId, open_turns: openTurns }));
+            socket.send(JSON.stringify({ type: 'session_hello', session_id: orionSessionId, open_turns: openTurns, shows_unanswered_voice: true }));
           } catch (err) {
             console.warn('[WS] session_hello failed', err);
           }
@@ -12019,12 +12094,13 @@ document.addEventListener("DOMContentLoaded", () => {
           if (d.type === 'connection_ready') {
             activeConnectionId = d.connection_id || null;
             hubSendsTurnClosed = d.turn_closed_frames === true;
+            hubSurfaces = Array.isArray(d.surfaces) ? d.surfaces : [];
             // An older Hub never says which turns go on.
             if (d.turns_resumed_frames !== true) loseTurns(turnTracker.reconnecting());
             return;
           }
           if (d.kind === 'turns_resumed') {
-            resumeTurns(d.turns);
+            resumeTurns(d.turns, d.maybe_read);
             return;
           }
           if (d.type === 'turn_retry') {
@@ -12043,6 +12119,25 @@ document.addEventListener("DOMContentLoaded", () => {
             if (answered) answered.ended = true;
             if (turnRepliesShown.has(d.correlation_id)) return;
             turnRepliesShown.add(d.correlation_id);
+          }
+          if (d.kind === 'voice_unanswered') {
+            showUnansweredVoice(d.messages);
+            return;
+          }
+          if (d.kind === 'continuer') {
+            showHeard(d);
+            continuer.receive(d).catch((err) => console.warn('[voice] continuer failed', err));
+            return;
+          }
+          if (d.kind === 'quick_ack' || d.kind === 'quick_mutter') {
+            showQuickLine(d);
+            return;
+          }
+          if (d.aside) {
+            // The voice of a quick line. Returns before the generic branch: it is no part of the reply, so it ends no wait
+            // and changes no state.
+            asides.receive(d);
+            return;
           }
           if (d.kind === 'consult_turn' || d.kind === 'consult_brief') {
             // A consult between Orion and Claude (static/js/consult.js). Not an
@@ -12173,11 +12268,7 @@ document.addEventListener("DOMContentLoaded", () => {
           if (d.type === 'turn_deferred') {
             noteTurnProblem(d, 'deferred');
             if (pendingDraftNode) window.OrionDraftRevision.settleWithoutFinal(pendingDraftNode);
-            appendMessage(
-              'System',
-              restingTurnText(d.reason) || `Turn deferred: ${d.reason || 'stance unavailable'}`,
-              'text-yellow-400',
-            );
+            showDeferredTurn(d);
             return;
           }
           if (d.type === 'turn_degraded') {
@@ -12230,6 +12321,8 @@ document.addEventListener("DOMContentLoaded", () => {
               provider: d.provider || (d.raw && d.raw.metadata ? d.raw.metadata.provider : null),
               correlationId: d.correlation_id,
               attemptCorrelationId: d.attempt_correlation_id || null,
+              attempt: d.attempt,
+              harnessStepCount: d.harness_step_count,
               trace_linkage: d.trace_linkage,
               turnId: d.turn_id || d.turnId || d.correlation_id,
               messageId: d.message_id || d.messageId || null,
@@ -12266,6 +12359,15 @@ document.addEventListener("DOMContentLoaded", () => {
                 place.settle();
               } catch (err) { console.warn('draft settle failed', err); }
             }
+            if (d.type === 'final' && d.adds_to_first_reply === false && finalNode) {
+              const place = window.OrionChatScroll.before(conversationDiv);
+              window.OrionQuickAck.foldReply(conversationDiv, finalNode, d.correlation_id);
+              place.settle();
+            }
+            (d.interjections || []).forEach((item) => {
+              noteAnsweredBelow(ackedTurns.get(item.id));
+              window.OrionQuickAck.mayStillCome(conversationDiv, item.id);
+            });
             updateMemoryPanelFromResponse(d);
             syncSocialInspectionFromRouteDebug(d.routing_debug);
           }
@@ -12301,6 +12403,9 @@ document.addEventListener("DOMContentLoaded", () => {
             const closing = turnTracker.find({ clientTurnId: d.client_turn_id, correlationId: d.correlation_id });
             if (closing && closing.hushed) speechGate.hush([d.correlation_id]);
             finishTurn(closing, { note: d.stopped ? 'stopped' : (closing && closing.problem) || '' });
+            if (d.answered_in) noteAnsweredBelow(closing);
+            if (d.unanswered) window.OrionQuickAck.noAnswer(conversationDiv, d.message_id, d.unanswered);
+            noteNotRead(d.correlation_id);
             return;
           }
           if (d.kind === 'notification' && d.notification) {
@@ -12310,7 +12415,7 @@ document.addEventListener("DOMContentLoaded", () => {
             // Belt-and-suspenders: if turn_started was missed, first claude_step
             // still names the turn for mid-turn Cockpit.
             nameTurn(d);
-            try { appendLiveClaudeStep(d.correlation_id, d.step); } catch (err) { console.warn('claude_step render failed', err); }
+            try { appendLiveClaudeStep(d.correlation_id, d.step, document, d); } catch (err) { console.warn('claude_step render failed', err); }
             return;
           }
           if (d.kind === 'cockpit_hop' && d.hop) {
@@ -12588,7 +12693,7 @@ document.addEventListener("DOMContentLoaded", () => {
        skill_runner_origin: Boolean(opts && opts.skillRunnerOrigin),
        skill_runner_lane: opts && opts.skillRunnerLane ? String(opts.skillRunnerLane) : null,
        presence_context: presenceContext,
-       surface_context: { surface: 'hub_desktop', input_modality: 'typed' },
+       surface_context: { surface: (opts && opts.surface) || 'hub_desktop', input_modality: 'typed' },
        llm_route: effectiveRoute,
        social_room_mode: (socialRoomToggle && socialRoomToggle.checked) ? 'hub_direct' : null,
        social_redaction_posture: (socialRoomToggle && socialRoomToggle.checked && socialRedactionPostureSelect)
@@ -12644,7 +12749,7 @@ document.addEventListener("DOMContentLoaded", () => {
 
     if (wsOpen && socket && socket.readyState === WebSocket.OPEN) {
         const turn = startTurn('ws', messageNode);
-        socket.send(JSON.stringify({ ...payload, client_turn_id: turn.id }));
+        socket.send(JSON.stringify({ ...forThisHub(payload), client_turn_id: turn.id }));
         updateStatus('Sent...');
     } else {
         if (!window.__orionWsFallbackWarned) {
@@ -12668,7 +12773,7 @@ document.addEventListener("DOMContentLoaded", () => {
         fetch(`${API_BASE_URL}/api/chat`, {
             method: 'POST',
             headers: headers,
-            body: JSON.stringify({messages:[{role:'user', content:value}], ...payload})
+            body: JSON.stringify({messages:[{role:'user', content:value}], ...forThisHub(payload)})
         })
         .then(async (r) => {
           const body = await r.json().catch(() => ({}));
@@ -12732,6 +12837,8 @@ document.addEventListener("DOMContentLoaded", () => {
                 attachments: d.attachments || null,
               });
               syncSocialInspectionFromRouteDebug(d.routing_debug);
+            } else if (d.type === 'turn_deferred') {
+              showDeferredTurn(d);
             } else if (d.error) {
               appendMessage('System', d.error, 'text-red-400');
             } else {
@@ -12763,16 +12870,20 @@ document.addEventListener("DOMContentLoaded", () => {
   // Another panel sends Orion a message (rest-mode.js): the same send as the composer, always through unified chat.
   // historySource keeps words she did not type out of her own chat history (chat_history_log.source). Her half-typed draft and attachments stay in the composer.
   window.OrionHubChat = {
-    ready: () => !turnTracker.running().length && Boolean(socket) && socket.readyState === WebSocket.OPEN,
-    say: async (text, historySource, noteId) => {
+    ready: () => turnTracker.running().length === 0 && Boolean(socket) && socket.readyState === WebSocket.OPEN,
+    // surface: the panel she typed in, when it is not the Hub chat itself (a SurfaceContextV1.surface value).
+    say: async (text, historySource, noteId, surface) => {
       if (!window.OrionHubChat.ready()) throw new Error('chat_not_ready');
       const draft = chatInput ? chatInput.value : '';
       const sent = submitExplicitChatText(text, {
-        mode: 'orion', verbs: [], attachments: [], skipRouteDownCheck: true, defaultRecall: true, historySource, noteId,
+        mode: 'orion', verbs: [], attachments: [], skipRouteDownCheck: true, defaultRecall: true, historySource, noteId, surface,
       });
       if (chatInput) chatInput.value = draft;
       await sent;
     },
+    // Hold-to-talk from another panel (embodiment-panel.js): the same mic path as the Hub's own button.
+    startTalking: (surface) => startRecording(surface),
+    stopTalking: () => stopRecording(),
   };
 
   // --- Audio ---
@@ -12910,7 +13021,7 @@ document.addEventListener("DOMContentLoaded", () => {
     pcmCapture = null;
   }
 
-  async function _finalizePcmCapture() {
+  async function _finalizePcmCapture(speechEndedAt, spokenOn) {
     const capture = pcmCapture;
     _teardownPcmCapture();
     recordButton.classList.remove('pulse');
@@ -13000,7 +13111,8 @@ document.addEventListener("DOMContentLoaded", () => {
             recallProfileSelect && recallProfileSelect.value !== 'auto',
           recall_required: recallRequiredToggle ? recallRequiredToggle.checked : false,
           presence_context: presenceContext,
-          surface_context: { surface: 'hub_desktop', input_modality: 'spoken' },
+          surface_context: { surface: spokenOn, input_modality: 'spoken' },
+          speech_ended_ms_ago: Math.max(0, Date.now() - speechEndedAt),
           llm_route: voiceRoute,
           social_room_mode: (socialRoomToggle && socialRoomToggle.checked) ? 'hub_direct' : null,
           social_redaction_posture: (socialRoomToggle && socialRoomToggle.checked && socialRedactionPostureSelect)
@@ -13024,7 +13136,7 @@ document.addEventListener("DOMContentLoaded", () => {
           audioPayload.verbs = ['chat_kids_story'];
         }
         const turn = startTurn('ws');
-        socket.send(JSON.stringify({ ...audioPayload, client_turn_id: turn.id }));
+        socket.send(JSON.stringify({ ...forThisHub(audioPayload), client_turn_id: turn.id }));
         console.info('[voice] sent audio payload bytes=%d', audioB64.length);
         updateStatus(
           `Processing audio... peak=${audioMeta.peak.toFixed(5)} duration=${audioMeta.duration_sec.toFixed(2)}s`,
@@ -13044,19 +13156,28 @@ document.addEventListener("DOMContentLoaded", () => {
       return;
     }
     pcmCapture.flushing = true;
+    // Kept here: a new recording can start while this one is still being sent.
+    const speechEndedAt = Date.now();
+    const spokenOn = voiceCapture.surface || 'hub_desktop';
     // Keep capturing=true so ScriptProcessor keeps delivering buffers during flush.
     setTimeout(() => {
       if (pcmCapture) {
         pcmCapture.capturing = false;
       }
       syncVoicePulse();
-      _finalizePcmCapture();
+      _finalizePcmCapture(speechEndedAt, spokenOn);
     }, VOICE_PCM_FLUSH_MS);
   }
 
-  async function startRecording() {
+  async function startRecording(surface = 'hub_desktop') {
     if (pcmCapture && pcmCapture.capturing) {
       return;
+    }
+    voiceCapture.surface = surface;
+    continuer.drop('newer_message'); // she speaks again: an older chime must not sound into the mic
+    asides.drop();
+    if (isPlayingAudio && String(playingCorr || '').startsWith('quick-')) { // a quick line must not either
+      try { if (currentAudioSource) currentAudioSource.stop(); } catch (_) { /* already stopped */ }
     }
     const captureGen = ++voiceCapture.generation;
     voiceCapture.stopRequested = false;
@@ -13131,6 +13252,8 @@ document.addEventListener("DOMContentLoaded", () => {
 
   function stopRecording() {
     voiceCapture.stopRequested = true;
+    // Letting go is a click to the browser. Safari takes sound permission from this one, not from the press.
+    if (audioContext && audioContext.state !== 'running') audioContext.resume().catch(() => {});
     if (!pcmCapture || !pcmCapture.capturing) {
       recordButton.classList.remove('pulse');
       if (voiceCapture.starting) {
@@ -13169,6 +13292,7 @@ document.addEventListener("DOMContentLoaded", () => {
         renderSec: (Number(meta.metadata && meta.metadata.synthesis_ms) || 0) / 1000,
       };
       speechGate.received(clip);
+      continuer.drop('reply_first');
       audioQueue.push(clip);
       processAudioQueue();
     }
@@ -13195,10 +13319,101 @@ document.addEventListener("DOMContentLoaded", () => {
       });
       try { if (src) src.stop(); } catch (_) { /* already stopped */ }
       isPlayingAudio = false;
+      currentAudioSource = null;
+      continuer.drop('playback_stuck');
+      continuer.ended(playingCorr);    // onended may never come; a reply's id is no continuer's
       speechGate.ended(audioQueue);
       noteSpeechOver();
       processAudioQueue();
     }, waitMs);
+  }
+
+  continuer = window.OrionContinuer.createContinuer({
+    blockedBy: (own) => {
+      if (!textToSpeechToggle || !textToSpeechToggle.checked) return 'voice_off';
+      if (voiceCapture.starting || (pcmCapture && pcmCapture.capturing)) return 'mic_open';
+      return (isPlayingAudio && !own) || audioQueue.length || speechGate.isPending() ? 'voice_busy' : null;
+    },
+    soundReady: () => window.OrionContinuer.contextReady(audioContext),
+    play: (clip) => {
+      isPlayingAudio = true;
+      syncVoicePulse();
+      playingCorr = clip.corr;
+      playAudio(clip, false); // without the chime that goes before a reply: it would cost a second of the two
+    },
+    cut: () => { try { if (currentAudioSource) currentAudioSource.stop(); } catch (_) { /* already stopped */ } },
+    report: (message) => {
+      if (socket && socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify(message));
+    },
+  });
+
+  const noVoiceNow = () => {
+    if (!textToSpeechToggle || !textToSpeechToggle.checked) return 'voice_off';
+    return voiceCapture.starting || (pcmCapture && pcmCapture.capturing) ? 'mic_open' : null;
+  };
+  asides = window.OrionQuickAck.createAsides({
+    blockedBy: () => {
+      const silent = noVoiceNow();
+      if (silent) return silent;
+      return isPlayingAudio || audioQueue.length || speechGate.isPending() ? 'voice_busy' : null;
+    },
+    play: (clip) => {
+      isPlayingAudio = true;
+      syncVoicePulse();
+      playingCorr = clip.corr;
+      playAudio(clip, false);
+    },
+  });
+
+  // The small mark on her message. It names Hub, so it can not read as Orion's words. What she says at the car has no message on this page, so the status line says it.
+  function showHeard(frame) {
+    const turn = turnTracker.find({ clientTurnId: frame.client_turn_id });
+    if (turn && turn.controls && !turn.heard) {
+      turn.heard = document.createElement('span');
+      turn.heard.className = 'om-turn-heard';
+      turn.heard.setAttribute('role', 'status');
+      turn.heard.textContent = 'Hub got your words';
+      turn.heard.title = 'Orion has not read them yet.';
+      turn.controls.insertBefore(turn.heard, turn.controls.firstChild);
+    }
+    if (frame.surface === 'car') updateStatus('Hub got your words from the car.');
+    document.dispatchEvent(new CustomEvent('orion-hub-heard', { detail: { surface: frame.surface || 'unknown' } }));
+  }
+
+  function showQuickLine(frame) {
+    const turn = turnTracker.find({ clientTurnId: frame.client_turn_id, correlationId: frame.correlation_id });
+    // No nameTurn: the message can still be waiting, and a waiting message has no Cockpit.
+    if (turn && frame.kind === 'quick_ack') ackedTurns.set(frame.correlation_id, turn);
+    const place = window.OrionChatScroll.before(conversationDiv);
+    if (!window.OrionQuickAck.show(conversationDiv, frame, { after: turn && turn.node })) return;
+    place.settle();
+    document.dispatchEvent(new CustomEvent('orion-hub-chat-message', { detail: { sender: 'Orion' } }));
+  }
+
+  // How a message that is over ended, said again when more is known.
+  function noteOnClock(turn, note, title) {
+    if (!turn.chip) return;
+    turn.chip.textContent = `${turn.chip.textContent.split(' · ')[0]} · ${note}`;
+    turn.chip.title = title;
+  }
+
+  // She sent it while a turn ran, and that turn read it and answered both. Also for one that this page gave up on when the
+  // socket dropped ("connection lost").
+  function noteAnsweredBelow(turn) {
+    if (!turn || !turn.chip || turn.endedAt === null) return; // still open: its clock runs on, and turn_closed says it
+    noteOnClock(turn, 'answered below', 'Orion read this while working on your message before it. One reply answers both.');
+    turnsMaybeRead.delete(turn);
+  }
+
+  // The turn that may have read them is over, and its reply did not name them.
+  function noteNotRead(running) {
+    turnsMaybeRead.forEach((item, turn) => {
+      if (item.running !== running) return;
+      turnsMaybeRead.delete(turn);
+      // Hub had not seen the old connection go: this can have its own turn there, and no frame of it comes to this page.
+      if (item.waiting) noteOnClock(turn, 'not answered yet', 'That reply does not answer this. Orion may still answer it on its own, and that reply will not show up here. Reload the page in a few minutes to look, before you send it again.');
+      else noteOnClock(turn, 'not answered', 'The connection dropped before Orion read this. It was not answered: send it again.');
+    });
   }
 
   // Hub says when a reply starts to be spoken, never when it has been heard.
@@ -13221,6 +13436,7 @@ document.addEventListener("DOMContentLoaded", () => {
       if (!isPlayingAudio && audioQueue.length) {
         speechHoldTimer = window.setTimeout(processAudioQueue, Math.max(50, speechGate.holdMs(audioQueue)));
       }
+      if (!isPlayingAudio) asides.next();
       return;
     }
     playingCorr = next.clip.corr;
@@ -13253,7 +13469,10 @@ document.addEventListener("DOMContentLoaded", () => {
         for (let i = 0; i < bin.length; i += 1) arr[i] = bin.charCodeAt(i);
         const buf = await audioContext.decodeAudioData(arr.buffer.slice(0));
         console.info('[tts] decoded', { duration: buf.duration, sampleRate: buf.sampleRate });
-        if (speechGate.isHushed(item.corr)) { // turned off while this clip was being decoded
+        // Turned off while this clip was being decoded, a quick line while she pressed the mic, or a continuer that
+        // something newer has replaced.
+        if (speechGate.isHushed(item.corr) || (item.aside && noVoiceNow()) || (item.continuer && !continuer.wanted(item.continuer))) {
+          if (item.continuer) continuer.ended(item.continuer);
           isPlayingAudio = false;
           speechGate.ended(audioQueue);
           noteSpeechOver();
@@ -13276,6 +13495,7 @@ document.addEventListener("DOMContentLoaded", () => {
 
         src.start(leadSec ? audioContext.currentTime + leadSec : 0);
         console.info('[tts] playback started', { contextState: audioContext.state });
+        if (item.continuer) continuer.started(item.continuer);
         if (audioContext.state !== 'running') {
           // start(0) on a non-running context is silent and fires no onended.
           // Say so loudly -- this is the one failure mode that otherwise looks
@@ -13290,7 +13510,9 @@ document.addEventListener("DOMContentLoaded", () => {
         // us every subsequent clip.
         armAudioWatchdog(src, buf.duration + leadSec);
         src.onended = () => {
+          if (currentAudioSource !== src) return;    // it stalled, the watchdog let the next clip start, and it ends only now
           console.info('[tts] playback ended');
+          if (item.continuer) continuer.ended(item.continuer);
           clearAudioWatchdog();
           isPlayingAudio = false;
           speechGate.ended(audioQueue);
@@ -13306,8 +13528,12 @@ document.addEventListener("DOMContentLoaded", () => {
     } catch (e) {
         clearAudioWatchdog();
         console.error('[tts] playback failed', e);
-        appendMessage('System', `TTS playback failed: ${e.message || e}`, 'text-yellow-400');
-        updateStatus('TTS playback failed.');
+        if (item.continuer) {
+          continuer.ended(item.continuer, true); // Hub notes it. The reply is still coming, so no warning here.
+        } else if (!item.aside) { // a quick line is on the page
+          appendMessage('System', `TTS playback failed: ${e.message || e}`, 'text-yellow-400');
+          updateStatus('TTS playback failed.');
+        }
         isPlayingAudio = false;
         speechGate.ended(audioQueue);
         processAudioQueue();

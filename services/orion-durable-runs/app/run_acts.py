@@ -48,9 +48,12 @@ from orion.grammar.publish import GRAMMAR_EVENT_CHANNEL
 from orion.schemas.grammar import ActCostV1, ActV1, ActVerb, GrammarEventV1
 from orion.schemas.consult_turn_run import CONSULT_ORION_TURN_WORKFLOW
 from orion.schemas.intention import INTENTION_CARRY_WORKFLOW
+from orion.schemas.orion_pursuit import PURSUIT_FAMILY, PURSUIT_TURN_WORKFLOW
 from orion.schemas.session_roundup_run import SESSION_ROUNDUP_WORKFLOW
+from orion.schemas.orion_pr_fix_run import ORION_PR_FIX_WORKFLOW
 from orion.schemas.journal_compose_run import JOURNAL_COMPOSE_WORKFLOW
 from orion.schemas.pr_field_note_run import PR_FIELD_NOTE_WORKFLOW
+from orion.schemas.look_back_run import LOOK_BACK_WORKFLOW
 from orion.schemas.reminiscence_run import REMINISCENCE_WORKFLOW
 from orion.schemas.dream_day import DREAM_DAY_WORKFLOW
 
@@ -96,6 +99,10 @@ FAMILIES: dict[str, RunActFamily] = {
     "self_inquiry": RunActFamily(
         "self_inquiry", "durable.self_inquiry", "ask", 86400.0,
         _CURIOSITY_BASIS.format(line="self_inquiry", p99=49700, max=52130, n=157)),
+    "wonder": RunActFamily(
+        "wonder", "durable.wonder", "infer", 86400.0,
+        "artifact_produced (the durable run ends completed) by 86400s after its first GPU pool grant. "
+        "ESTIMATE: a wonder sitting is three turns and has no live history yet (2026-12-26)."),
     "self_sense_eval": RunActFamily(
         "self_sense_eval", "durable.self_sense_eval", "sense", 43200.0,
         "artifact_produced (the durable run ends completed) by 43200s after its first GPU pool grant: "
@@ -127,6 +134,13 @@ FAMILIES: dict[str, RunActFamily] = {
         "the ledger, all five hops live) by 21600s after its first GPU pool grant, or by the run's own admission "
         "deadline + 600s when that is later. ESTIMATE, not measured (no completed runs yet, 2026-11-07): the "
         "window is 6 h"),
+    # The daily look-back (2026-12-29). No run has completed, so the horizon is a bound from its own limits: the admission
+    # deadline is the end of the 09:00-20:00 Denver window, and _horizon_sec gives deadline + 600 s.
+    "look_back": RunActFamily(
+        "look_back", "durable.look_back", "make", 39600.0,
+        "artifact_produced (the durable run ends completed: every act of the day answered, each receipt found in the "
+        "ledger) by 39600s after its first GPU pool grant, or by the run's own admission deadline + 600s when that is "
+        "later. ESTIMATE, not measured (no completed runs yet, 2026-12-29): the window is 11 h"),
     # Consult turns (2026-11-12): one of Orion's turns in a consult with Claude
     # (docs/superpowers/specs/2026-11-11-consult-claude-before-juniper-design.md). Tier 2 by Juniper's decision
     # (config/physiology/families.yaml). One completed run so far, so the horizon is a bound from the run's own
@@ -148,6 +162,12 @@ FAMILIES: dict[str, RunActFamily] = {
         "artifact_produced (the durable run ends completed: the carry turn's reply checkpointed for Hub) by 43200s "
         "after its first GPU pool grant, or by the run's own admission deadline + 600s when that is later. "
         "ESTIMATE, not measured (no completed runs yet, 2026-11-13)"),
+    # The next turn of a pursuit (2026-12-26, app/pursuit_turns.py). The outcome says that the turn ran to its end, never that the pursuit came to
+    # anything. The run's deadline is 28 h after it came due, so _horizon_sec gives deadline + 600 s when that is later.
+    "pursuit": RunActFamily(
+        "pursuit", PURSUIT_FAMILY, "make", 43200.0,
+        "artifact_produced (the durable run ends completed: the pursuit's turn ran to its end) by 43200s after its first GPU pool grant, or by the "
+        "run's own admission deadline + 600s when that is later. ESTIMATE, not measured (no completed runs yet, 2026-12-26)"),
     # A fix picked from a daily letter (2026-12-23, orion/chores/letter_chore.py): the same workflow, its own tier-2
     # family. The run's deadline is 24 h after the order, so _horizon_sec gives deadline + 600 s when that is later.
     "letter_chore": RunActFamily(
@@ -169,6 +189,12 @@ FAMILIES: dict[str, RunActFamily] = {
         "checkpointed for Hub) by 28800s after its first GPU pool grant. Measured on 303 completed runs with the "
         "4320s attempt (2026-12-09..16): grant to completed p90 49 min, max 175 min; with the 7200s attempt the "
         "bound is the 27000s run deadline plus margin, not yet re-measured"),
+    "orion_pr_fix": RunActFamily(
+        "orion_pr_fix", "durable.orion_pr_fix", "make", 14400.0,
+        "artifact_produced (the durable run ends completed AND the pull request's head commit moved while the turn ran: a "
+        "summary with no pushed commit grades 0) by 14400s after its first GPU pool grant, or by the run's own admission "
+        "deadline + 600s when that is later. ESTIMATE, not measured (no completed runs yet, 2026-12-29)",
+        graded_by_run=True),
     # The day dream (2026-11-18, orion/schemas/dream_day.py): one sleep a night that reads the whole closed day. It
     # is a dream, so it bids and is graded as the EXISTING family dream.cycle (the spec: no new family), with its
     # own act per run (key = run_id; the sleep cycle's acts key on cycle_id). Graded by the run (pillar 5): 1 only
@@ -214,6 +240,8 @@ def run_act_family(state: dict[str, Any]) -> RunActFamily | None:
         line = brief.get("line") or "investigate"
         if line == "self_inquiry":
             return FAMILIES["self_inquiry"]
+        if line == "wonder":
+            return FAMILIES["wonder"]
         if line == "investigate":
             return FAMILIES["curiosity_investigate"]
         return None
@@ -225,16 +253,22 @@ def run_act_family(state: dict[str, Any]) -> RunActFamily | None:
         return FAMILIES["pr_field_note"]
     if workflow == REMINISCENCE_WORKFLOW:
         return FAMILIES["reminiscence"]
+    if workflow == LOOK_BACK_WORKFLOW:
+        return FAMILIES["look_back"]
     if workflow == CONSULT_ORION_TURN_WORKFLOW:
         return FAMILIES["consult_orion_turn"]
     if workflow == INTENTION_CARRY_WORKFLOW:
         return FAMILIES["letter_chore" if brief.get("source") == "letter_chore" else "intention_carry"]
+    if workflow == PURSUIT_TURN_WORKFLOW:
+        return FAMILIES["pursuit"]
     if workflow == SESSION_ROUNDUP_WORKFLOW:
         return FAMILIES["session_roundup"]
+    if workflow == ORION_PR_FIX_WORKFLOW:
+        return FAMILIES["orion_pr_fix"]
     if workflow == DREAM_DAY_WORKFLOW:
         return FAMILIES["dream_day"]
-    # Everything else opens no act. mind.understanding must stay here while it is a shadow: an act closes as an
-    # action_outcome row in temporal_self_event, and the shadow writes no event (orion/schemas/understanding.py).
+    # Everything else opens no act. mind.understanding stays here: an act closes as an action_outcome row in
+    # temporal_self_event, and with UNDERSTANDING_REACHES_PRIME_ENABLED off it may write no event. On, its event is the version.
     return None
 
 
@@ -313,7 +347,7 @@ def run_could_not_run(status: str, last_error: Any, attempt: Any = 0) -> bool:
 
 
 def closed_event(family: RunActFamily, state: dict[str, Any], *, status: str, opened_at: datetime,
-                 grant_entry_id: str, closed_at: datetime) -> GrammarEventV1:
+                 grant_entry_id: str, closed_at: datetime, stopped_midway: bool = False) -> GrammarEventV1:
     act = build_run_act(family, state, opened_at=opened_at, grant_entry_id=grant_entry_id)
     wall = (closed_at - opened_at).total_seconds()
     note = status
@@ -327,7 +361,7 @@ def closed_event(family: RunActFamily, state: dict[str, Any], *, status: str, op
     return act_closed_event(
         act, produced=produced, source_service=SOURCE_SERVICE,
         source_component=f"durable_run.{family.family}.act", note=note,
-        ran=False if run_could_not_run(status, error, state.get("attempt")) else None,
+        ran=False if run_could_not_run(status, error, state.get("attempt")) and not stopped_midway else None,
         cost=ActCostV1(seconds=round(wall, 3)) if wall >= 0 else None,
         correlation_id=str(state.get("correlation_id") or "") or None,
         session_id=_session(state), at=closed_at)
@@ -389,8 +423,10 @@ class RunActEmitter:
             first = await self.store.first_event(run_id, GRANT_EVENT)
             if first is None:
                 return False
+            # A pursuit's turn that was stopped halfway did run (its trail has the steps), so its act does not say "could not run".
+            midway = family.family == "pursuit" and status == "cancelled" and await self.store.first_event(run_id, "run.started") is not None
             event = closed_event(family, state, status=status, opened_at=first[1], grant_entry_id=first[0],
-                                 closed_at=self.now())
+                                 closed_at=self.now(), stopped_midway=midway)
             return await self._send(event, state)
         except Exception:  # noqa: BLE001
             logger.warning("durable_act_close_failed run=%s status=%s", run_id, status, exc_info=True)

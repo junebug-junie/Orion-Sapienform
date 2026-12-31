@@ -639,7 +639,7 @@ def load_latest_self_study_reflection(
         from orion.cognition.compactor.truncate import truncate_at_word_boundary
 
         params: dict[str, Any] = {"produced_by": SELF_STUDY_PRODUCED_BY}
-        where_sql = "produced_by = :produced_by AND content <> ''"
+        where_sql = "produced_by = :produced_by AND content <> '' AND withdrawn_at IS NULL"
         if max_age_sec is not None:
             # Same now() - make_interval() freshness idiom load_latest_
             # reverie_interpretation already uses.
@@ -1492,7 +1492,8 @@ def load_reverie_seed_state(lapse_days: float) -> dict[str, Any]:
     """What the seed picker needs: when each kind was last used, which refs are spent (used by a
     reverie in the lapse window), and the thread_id of each thread_key in that window whose thread is not
     closed (Patch 3: a concluded, exhausted or lapsed thread is never joined; the next seed on that
-    thread_key starts a new thread)."""
+    thread_key starts a new thread). A code-refused row still spends its refs: this read does not
+    filter on ``refused_reason``. A lane refusal writes no row, so it spends nothing."""
     rows = _rows(
         "SELECT q.seed_kind, q.seed_refs, q.thread_key, q.thread_id, q.created_at, t.status AS thread_status "
         "FROM reverie_question q LEFT JOIN reverie_thread t ON t.thread_id = q.thread_id "
@@ -1514,6 +1515,36 @@ def load_reverie_seed_state(lapse_days: float) -> dict[str, Any]:
     for r in _rows("SELECT seed_kind, max(created_at) AS at FROM reverie_question GROUP BY 1"):
         last_used.setdefault(str(r["seed_kind"]), r["at"])
     return {"last_used": last_used, "spent_refs": spent, "threads": threads}
+
+
+def load_far_memory_anchors(days: float) -> set[str]:
+    """Memories that were the newest half (first ref) of an old-memory reverie in the last ``days``."""
+    rows = _rows("SELECT DISTINCT seed_refs[1] AS ref FROM reverie_question WHERE seed_kind = 'far_memory' "
+                 "AND created_at > now() - make_interval(secs => :secs)", {"secs": float(days) * 86400.0})
+    return {str(r["ref"]) for r in rows if r["ref"]}
+
+
+def load_dice_state() -> dict[str, Any]:
+    """The dice canary's own history (app/reverie_dice.py dice_due). Raises on a DB error."""
+    return _rows("SELECT min(created_at) AS first_at, max(created_at) AS last_at, "
+                 "max(routed_at) FILTER (WHERE routed_to LIKE 'focus:%') AS last_sent_at, "
+                 "count(*) FILTER (WHERE offer_status = 'waiting') AS waiting "
+                 "FROM reverie_question WHERE seed_kind = 'dice'")[0]
+
+
+def load_dice_moments() -> tuple[dict[str, list[dict[str, Any]]], set[str]]:
+    """(every moment by kind, the refs dealt in the last MOMENT_REST_DAYS). Raises when the second cannot be read."""
+    from .reverie_dice import MOMENT_REST_DAYS, MOMENT_SQL
+
+    used = _rows("SELECT DISTINCT unnest(seed_refs) AS ref FROM reverie_question WHERE seed_kind = 'dice' "
+                 "AND created_at > now() - make_interval(secs => :secs)", {"secs": MOMENT_REST_DAYS * 86400.0})
+    moments: dict[str, list[dict[str, Any]]] = {}
+    for kind, sql in MOMENT_SQL.items():
+        try:
+            moments[kind] = _rows(sql)
+        except Exception as exc:  # noqa: BLE001 -- one unreadable table costs one kind of card, not the hand
+            logger.warning("reverie_dice_moments_unreadable kind=%s err=%s", kind, type(exc).__name__)
+    return moments, {str(r["ref"]) for r in used}
 
 
 def load_open_question_texts(lapse_days: float) -> list[str]:
@@ -1555,6 +1586,13 @@ def load_rehearse_last_turn() -> dict[str, Any] | None:
 
     rows = _rows(REHEARSE_LAST_TURN_SQL)
     return rows[0] if rows else None
+
+
+def load_thread_words(refs: list[str]) -> dict[str, str]:
+    """What the stored events an agenda thread names say, by event id. An event with no words is left out."""
+    from .reverie_seeds import THREAD_WORDS_SQL
+
+    return {str(r["event_id"]): str(r["label"]) for r in _rows(THREAD_WORDS_SQL, {"refs": refs}) if r["label"]}
 
 
 def load_contradiction_definition() -> dict[str, Any] | None:

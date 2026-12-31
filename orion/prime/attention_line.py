@@ -163,6 +163,8 @@ class PrimeThoughtAttentionV1(BaseModel):
     did_something: Optional[bool] = None
     # What Prime could read (orion/prime/reads.py), sorted. None: not recorded, which is not "nothing changed" (issue #5334).
     prime_reads: Optional[list[str]] = Field(default=None, min_length=1, max_length=READS_CAP)
+    # The wants on its list of wants to take up (orion/prime/wants_menu.py). None: the list was off or unread. Empty: read, and none was left to show.
+    wants_listed: Optional[list[str]] = Field(default=None, max_length=50)
 
     @model_validator(mode="after")
     def _winner_or_reason(self) -> "PrimeThoughtAttentionV1":

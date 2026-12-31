@@ -6,8 +6,8 @@ walkway / office / doorbell / carbon streams run app.main and never import
 this module.
 
 What happens, in order:
-1. A capture thread keeps the C920 open (640x480 MJPEG) and puts ~5 frames a
-   second into an in-memory ring of the last 3 s. Ring frames are decoded
+1. A capture thread keeps the C920 open (640x480 MJPEG) and puts about ten
+   frames a second (ORION_BODY_RETINA_FPS) into an in-memory ring of the last 3 s. Ring frames are decoded
    numpy arrays in RAM. They are never written to disk, never uploaded and
    never announced. No idle frame leaves this process (Juniper's D2).
 2. GET /health reports the ring (enabled, newest frame age, frame count,
@@ -29,11 +29,23 @@ What happens, in order:
    duration_ms + 5 s, at most 6 s). /witness uses the pin when there is one,
    else the ring as in step 3.
 
-ORION_BODY_CAMERA_ENABLED=0 keeps the camera closed: /health says
-enabled=false, /witness answers policy_off, /look answers 409.
+6. Free roam (spec 2026-12-25). The capture thread also runs the camera
+   reflex (app/floor_nav.py) on every frame and keeps the answer.
+   GET /nav returns it: {ts, frame_age_ms, free (nine sectors, 0..1),
+   shift_px, floor_seen, close_up}. The body runtime polls it while a roam window is
+   open and drives from it.
+   GET /frame.jpg returns the newest ring frame as a JPEG, with its time in
+   the X-Frame-Ts header. The roam planner and the Hub panel fetch it. This
+   is the one way a frame leaves the Pi without a drive or a look: on
+   request, over Tailscale only, never stored here.
 
-The HTTP surface publishes no port: it is reachable only on the orion-body-net
-bridge network on Hermes, shared with orion-body-runtime.
+ORION_BODY_CAMERA_ENABLED=0 keeps the camera closed: /health says
+enabled=false, /witness answers policy_off, /look, /nav and /frame.jpg
+answer 409.
+
+The HTTP surface is reachable on the orion-body-net bridge network on Hermes
+(orion-body-runtime uses that), and on the Pi's Tailscale address, port 8733
+(compose ORION_BODY_RETINA_BIND). Never on the LAN.
 """
 
 from __future__ import annotations
@@ -51,12 +63,13 @@ from typing import Any, Awaitable, Callable, Optional
 import cv2
 import numpy as np
 from fastapi import FastAPI, Request
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, Response
 from loguru import logger
 
 from orion.schemas.vision import VisionFramePointerPayload
 
 from .envelopes import make_frame_pointer_envelope
+from .floor_nav import FloorNav
 from .frame_store import PerceptUploadError, upload_bytes
 from .motion_witness import witness_pair
 
@@ -78,10 +91,28 @@ PIN_KINDS = ("orion", "rc")
 # call can say why there is no pair. Oldest forgotten first.
 PIN_TOMBSTONES = 32
 
+# Clock-skew guard (filed 2026-12-29 as the page-one body-ring bug): each frame's
+# `ts` carries THIS process's clock, while applied_at / ended_at / at arrive over
+# HTTP carrying the runtime's. Nothing in the wire protocol guarantees one clock.
+# When our clock sits ahead of theirs by more than AFTER_DELAY_S, the after-window
+# lands on frames captured while the move was still running: both pair frames show
+# the pre-move scene and "witnessed false" becomes a claim about wheels that did
+# turn. The pin call is the one place both clocks appear at one instant (the
+# runtime's `at`, our arrival stamp), so witness() estimates the offset there and
+# refuses the pair when the estimate is bigger than the after-delay it trusts.
+# Refusal is late_pair with a null, never a verdict.
+CLOCK_SKEW_LIMIT_S = AFTER_DELAY_S   # refuse when |estimated offset| exceeds this
+CLOCK_SKEW_TRUST_S = 60.0            # a ring-path (no-pin) witness trusts an estimate this fresh
+# The estimate is one-way: it is (true offset + request latency), so a merely SLOW pin
+# on a healthy clock reads over the limit too. One sample cannot tell them apart; a
+# window of recent samples can, because request latency varies and a clock offset does
+# not. This is how many recent held-pin estimates health() reports, oldest first.
+SKEW_SAMPLE_WINDOW = 16
+
 
 @dataclass(frozen=True)
 class RingFrame:
-    ts: float          # wall clock (Pi), seconds; same clock as the runtime's applied_at
+    ts: float          # wall clock, seconds; THIS process's clock — not assumed equal to the runtime's applied_at (see CLOCK_SKEW_LIMIT_S)
     frame: np.ndarray  # decoded BGR, in RAM only
 
 
@@ -154,9 +185,13 @@ class RingCapture:
         fps: float = 5.0,
         reconnect_s: float = 5.0,
         clock: Callable[[], float] = time.time,
+        on_frame: Optional[Callable[[float, np.ndarray], Any]] = None,
     ) -> None:
         self.ring = ring
         self.opener = opener
+        # Called with (ts, frame) after each frame is in the ring, on this thread (the camera reflex).
+        self.on_frame = on_frame
+        self.on_frame_error: Optional[str] = None
         self.period = 1.0 / max(float(fps), 0.1)
         self.reconnect_s = float(reconnect_s)
         self.clock = clock
@@ -202,9 +237,16 @@ class RingCapture:
             self.last_error = "camera read returned no frame"
             self._release()
             return False
-        self.ring.push(self.clock(), frame)
+        ts = self.clock()
+        self.ring.push(ts, frame)
         self.frames_total += 1
         self.last_error = None
+        if self.on_frame is not None:
+            try:
+                self.on_frame(ts, frame)
+                self.on_frame_error = None
+            except Exception as exc:  # noqa: BLE001 - a reflex error must not stop the ring
+                self.on_frame_error = f"{type(exc).__name__}: {exc}"
         return True
 
     def _run(self) -> None:
@@ -265,7 +307,7 @@ class Pin:
 
     action_id: str
     kind: str            # "orion" or "rc"
-    at: float            # the runtime's applied / RC-start time (Pi wall clock)
+    at: float            # the runtime's applied / RC-start time (the RUNTIME's clock; witness() uses pinned_at - at as the clock-offset estimate)
     pinned_at: float     # this process's clock when the pin call arrived; age counts from here, not from "at"
     max_age_s: float
     frame: RingFrame
@@ -358,7 +400,11 @@ class BodyRingService:
         clock: Callable[[], float] = time.time,
         sleep: Callable[[float], None] = time.sleep,
         capture: Optional[RingCapture] = None,
+        nav: Optional[FloorNav] = None,
     ) -> None:
+        self.nav = nav
+        self._jpeg_lock = threading.Lock()
+        self._jpeg: Optional[tuple[float, bytes]] = None
         self.enabled = bool(enabled)
         self.ring = ring
         self.camera_id = camera_id
@@ -370,10 +416,25 @@ class BodyRingService:
         self.capture = capture
         self.witness_calls = 0
         self.pins = PinMap()
+        # Newest clock-offset estimate: (this clock - the runtime's clock, this-clock
+        # timestamp of the measurement). Set by every pin call that reaches us.
+        self.last_skew: Optional[tuple[float, float]] = None
+        # Recent held-pin estimates (estimate, this-clock stamp), oldest first: the
+        # spread separates "our clocks disagree" from "that pin call was slow".
+        self.skew_samples: deque[tuple[float, float]] = deque(maxlen=SKEW_SAMPLE_WINDOW)
+        # Clock-guard refusals by `missing` reason, lifetime. A guard that refuses
+        # forever looks exactly like a car that never moves from inside the motion
+        # record; this counter is what says otherwise without reading the log.
+        self.clock_refusals: dict[str, int] = {}
 
     def health(self) -> dict[str, Any]:
         newest = self.ring.newest() if self.enabled else None
         age = None if newest is None else round(max(0.0, self.clock() - newest.ts), 3)
+        skew = self.last_skew  # one snapshot: the two keys below must come from the same sample
+        # Snapshot the sample window once, then filter: pins arrive on a worker thread.
+        fresh_estimates = [e for (e, seen) in list(self.skew_samples)
+                           if self.clock() - seen <= CLOCK_SKEW_TRUST_S]
+        abs_est = [abs(e) for e in fresh_estimates]
         return {
             "enabled": self.enabled,
             "stream_id": self.stream_id,
@@ -388,7 +449,52 @@ class BodyRingService:
             "witness_threshold": self.strength_threshold,
             "pins": len(self.pins.live(self.clock())) if self.enabled else 0,
             "pin_slots": self.pins.slots,
+            # Clock-skew guard: the newest pin-time estimate of (our clock - the
+            # runtime's clock) and how old that measurement is. None = never measured.
+            "clock_skew_s": None if skew is None else round(skew[0], 3),
+            "clock_skew_age_s": None if skew is None else round(max(0.0, self.clock() - skew[1]), 3),
+            # Slow pin or skewed clock? Each estimate is (offset + request latency), so a
+            # single over-limit sample proves nothing on its own. Over recent samples the
+            # smallest |estimate| is the tightest bound available: latency varies, a clock
+            # offset does not, so if even the smallest exceeds CLOCK_SKEW_LIMIT_S no request
+            # delay explains it and the clocks genuinely disagree (for a LAGGING clock the
+            # one-way estimate can under-read — that direction is proved directly at witness
+            # time by `clock_lag`, which needs no estimate). None = no fresh sample.
+            "clock_skew_samples_s": [round(e, 3) for e in fresh_estimates],
+            "clock_skew_min_abs_s": None if not abs_est else round(min(abs_est), 3),
+            "clock_skew_max_abs_s": None if not abs_est else round(max(abs_est), 3),
+            # How many witnesses each clock guard has refused, lifetime, by `missing`
+            # reason: an empty dict means the guards have never cost a verdict.
+            "clock_refusals": dict(self.clock_refusals),
+            # Free roam: the camera reflex. nav_compute_ms is what one frame cost on the capture thread.
+            "nav": self.nav is not None and self.enabled,
+            "nav_compute_ms": (self.nav.latest() or {}).get("compute_ms") if self.nav is not None else None,
+            "nav_error": self.capture.on_frame_error if self.capture else None,
         }
+
+    def nav_answer(self) -> Optional[dict[str, Any]]:
+        """The newest camera reflex answer plus the age of its frame, or None when there is none yet.
+        The caller judges the age: an old answer is "blind", never "clear"."""
+        if not self.enabled or self.nav is None:
+            return None
+        n = self.nav.latest()
+        if n is None:
+            return None
+        n["frame_age_ms"] = int(max(0.0, self.clock() - float(n["ts"])) * 1000)
+        return n
+
+    def newest_jpeg(self) -> Optional[tuple[float, bytes]]:
+        """(frame time, JPEG bytes) of the newest ring frame, or None when the ring is empty or stale.
+        Encoded once per frame, however many callers ask."""
+        if not self.enabled:
+            return None
+        newest = self.ring.newest()
+        if newest is None or self.clock() - newest.ts > DEVICE_DOWN_AGE_S:
+            return None
+        with self._jpeg_lock:
+            if self._jpeg is None or self._jpeg[0] != newest.ts:
+                self._jpeg = (newest.ts, encode_jpeg(newest.frame, self.jpeg_quality))
+            return self._jpeg
 
     def pin(self, action_id: str, at: float, kind: str, duration_ms: Optional[int] = None) -> dict[str, Any]:
         """Hold the newest ring frame at or before `at` as this action's before
@@ -410,7 +516,24 @@ class BodyRingService:
                                     max_age_s=pin_age_s(kind, duration_ms), frame=before), now)
         if refused:
             return {"pinned": False, "reason": refused}
+        # The pin call is where both clocks meet: `at` is the runtime's clock,
+        # `now` is ours. Recorded only on a held pin: a pin refused for device_down
+        # or no_before_frame carries an `at` no frame of ours brackets, and its
+        # estimate must not poison the shared lane. (The estimate includes request
+        # latency, so it bounds the true offset from above; witness() uses it only
+        # where an over-read errs safe — refusing a pair or moving the AFTER window
+        # later — never to shift the before selection.)
+        self.last_skew = (now - float(at), now)
+        self.skew_samples.append((now - float(at), now))
         return {"pinned": True}
+
+    def _refuse_clock(self, action_id: str, missing: str, **extra: Any) -> dict[str, Any]:
+        """A clock-guard refusal: count it, and answer `late_pair` with a null verdict.
+        Counting is not decoration — from inside the motion record a guard that refuses
+        every drive is indistinguishable from a car that never moves, so the refusal has
+        to have a number somewhere a reader can see."""
+        self.clock_refusals[missing] = self.clock_refusals.get(missing, 0) + 1
+        return {"witness_reason": "late_pair", "motion_observed": None, "missing": missing, **extra}
 
     def _select(self, rf: RingFrame, selection: str, action_id: Optional[str]) -> SelectedFrame:
         jpeg = encode_jpeg(rf.frame, self.jpeg_quality)
@@ -434,16 +557,76 @@ class BodyRingService:
             # the answer names what happened to the pin.
             return {"witness_reason": "late_pair", "motion_observed": None,
                     "missing": f"before_pin_{pin_gone}"}, []
+        if ended_at < applied_at:
+            # Malformed window: no after frame can postdate a start that sits
+            # after the end. Refuse on order before any clock logic or selection.
+            return {"witness_reason": "late_pair", "motion_observed": None,
+                    "missing": "pair_order", "window": "ended_before_applied"}, []
+        # Clock-skew guard (see CLOCK_SKEW_LIMIT_S): the pair's window arrives in
+        # the runtime's clock, the frames are stamped in ours. Estimate the offset
+        # where we can; a too-big estimate refuses the pair as late_pair with a
+        # null — a wrong-window pair can read "witnessed false" for a move that
+        # happened, and false is a claim about my own wheels, not a shrug.
+        if pin is not None:
+            est: Optional[float] = pin.pinned_at - pin.at   # this action's own pin call measured it
+        elif (self.last_skew is not None
+              and arrived - self.last_skew[1] <= CLOCK_SKEW_TRUST_S
+              and self.last_skew[1] - self.last_skew[0] >= applied_at):
+            # A sibling pin taken during or after this drive's start (the estimate
+            # converted back to the runtime's domain), recent enough to trust. An
+            # estimate from an EARLIER drive is not used: a clock step between that
+            # drive and this one would shift this window unmeasured.
+            est = self.last_skew[0]
+        else:
+            est = None
+        if est is not None and abs(est) > CLOCK_SKEW_LIMIT_S:
+            logger.warning(f"[BODY-RING] witness {action_id} refused for clock skew {est:+.3f}s")
+            return self._refuse_clock(action_id, "clock_skew", clock_skew_s=round(est, 3)), []
+        if ended_at - arrived > CLOCK_SKEW_LIMIT_S:
+            # The witness call is sent after the drive ends, so an arrival stamp
+            # below ended_at proves our clock runs behind theirs by at least that.
+            # This is direct proof at witness time and runs whatever the estimate
+            # says: a trusted small estimate that contradicts it means the estimate
+            # is stale or the clock stepped, and the direct reading wins. With a
+            # consistent clock (|est| <= limit) the arrival cannot sit below
+            # ended_at by more than the limit, so this never fires on its own.
+            logger.warning(f"[BODY-RING] witness {action_id} refused: our clock lags the "
+                           f"runtime's by >= {ended_at - arrived:.3f}s (arrival below ended_at)")
+            return self._refuse_clock(action_id, "clock_lag",
+                                      clock_lag_s=round(arrived - ended_at, 3)), []
+        skew = est if est is not None else 0.0
         if pin is not None:
             before = pin.frame
+            # The pinned frame was chosen "at or before at" in the RUNTIME's domain;
+            # under a lagging clock that can already be a post-motion frame. Refuse
+            # when it sits after this drive's start on our best reading (a frame
+            # captured exactly at the start instant is the pre-action frame: allowed).
+            if before.ts > applied_at + skew:
+                logger.warning(f"[BODY-RING] witness {action_id} refused: pinned before frame "
+                               f"{before.ts:.3f} does not predate the drive start")
+                return self._refuse_clock(action_id, "before_order", before_ts=before.ts), []
         else:
             # No pin: the ring, exactly as before Phase 6. Pick before first: the
             # ring is only 3 s deep, and waiting for the after frame could push it out.
+            # The BEFORE side is deliberately NOT skew-shifted: the estimate over-reads
+            # a positive offset by request latency, and shifting this side later can
+            # skip past the pre-move frames — that would manufacture the false negative
+            # this guard exists to prevent. Unshifted, a trusted ahead clock only pushes
+            # the before frame EARLIER (safe); the after side is where the shift helps.
             before = self.ring.newest_before(applied_at)
             if before is None or applied_at - before.ts > MAX_BEFORE_GAP_S:
                 return {"witness_reason": "late_pair", "motion_observed": None, "missing": "before",
                         "before_gap_s": None if before is None else round(applied_at - before.ts, 3)}, []
-        due = ended_at + AFTER_DELAY_S
+            if est is not None and before.ts > applied_at + est:
+                # The lagging mirror of the pin path's before_order guard. Under a trusted
+                # negative estimate our newest_before(applied_at) frame can have been captured
+                # after the drive started in the runtime's domain (their time for it is
+                # before.ts - est). For est >= 0 this can never fire — unshifted selection is
+                # safe ahead, and only the lag direction needs the refusal.
+                logger.warning(f"[BODY-RING] witness {action_id} refused: ring before frame "
+                               f"{before.ts:.3f} does not predate the drive start under skew {est:+.3f}s")
+                return self._refuse_clock(action_id, "before_order", before_ts=before.ts), []
+        due = ended_at + skew + AFTER_DELAY_S
         deadline = min(due + AFTER_WAIT_S, arrived + MAX_REQUEST_WAIT_S)
         after = self.ring.first_at_or_after(due)
         while after is None and self.clock() < deadline:
@@ -451,6 +634,20 @@ class BodyRingService:
             after = self.ring.first_at_or_after(due)
         if after is None:
             return {"witness_reason": "late_pair", "motion_observed": None, "missing": "after"}, []
+        if est is None:
+            # A real pair was selected, but nothing measured the offset between the two
+            # clocks for this drive. The gap refusals above (before/after) still fire on
+            # their own merits; this one closes the only path that could otherwise write a
+            # verdict — and with no estimate an ahead retina clock is undetectable from
+            # timestamps alone, so a selected pair can be two pre-move frames read as
+            # "witnessed false" for a drive that moved. Refuse instead: motion_observed
+            # stays null. In normal operation every Orion move and RC demonstration pins
+            # first (all 368 live pairs used a pinned before frame), so an estimate exists;
+            # this fires only when none brackets the drive, which is exactly when guessing
+            # would put a wrong "stood still" into my body record.
+            logger.warning(f"[BODY-RING] witness {action_id} refused: no clock-offset estimate "
+                           f"brackets this drive, refusing rather than guessing")
+            return self._refuse_clock(action_id, "no_estimate"), []
         w = witness_pair(before.frame, after.frame, strength_threshold=self.strength_threshold)
         sel_b = self._select(before, "drive_window", action_id)
         sel_a = self._select(after, "drive_window", action_id)
@@ -468,6 +665,9 @@ class BodyRingService:
             "threshold": w.threshold,
             "method": w.method,
             "before_source": "pin" if pin is not None else "ring",
+            # The offset the window was corrected by. Never null here: a selected pair
+            # with no estimate is refused above (missing=no_estimate).
+            "clock_skew_s": round(est, 3),
         }
         return answer, [sel_b, sel_a]
 
@@ -573,6 +773,28 @@ def create_app(service: BodyRingService, *, upload: Uploader, announce: Announce
             return bad
         return service.pin(action_id, at, kind, duration_ms)
 
+    off = {"error": "camera off by policy (ORION_BODY_CAMERA_ENABLED=0)"}
+
+    @app.get("/nav")
+    async def nav():
+        if not service.enabled:
+            return JSONResponse(off, status_code=409)
+        answer = service.nav_answer()   # a cache read: the capture thread did the work
+        if answer is None:
+            return JSONResponse({"error": "no camera reflex answer yet"}, status_code=503)
+        return answer
+
+    @app.get("/frame.jpg")
+    async def frame_jpg():
+        if not service.enabled:
+            return JSONResponse(off, status_code=409)
+        got = await asyncio.to_thread(service.newest_jpeg)
+        if got is None:
+            return JSONResponse({"error": "no fresh ring frame"}, status_code=503)
+        ts, jpeg = got
+        return Response(content=jpeg, media_type="image/jpeg",
+                        headers={"X-Frame-Ts": f"{ts:.3f}", "Cache-Control": "no-store"})
+
     @app.post("/look")
     async def look():
         if not service.enabled:
@@ -616,13 +838,15 @@ def build_from_env() -> FastAPI:
     fps = float(s.RETINA_FPS)
     ring = FrameRing(seconds=s.RETINA_BODY_RING_SECONDS, fps=fps)
     capture = None
+    nav = FloorNav() if enabled else None
     if enabled:
         w, h = s.RETINA_WIDTH or 640, s.RETINA_HEIGHT or 480
         capture = RingCapture(ring, lambda: open_c920(s.RETINA_SOURCE, w, h, fps), fps=fps,
-                              reconnect_s=s.SOURCE_RECONNECT_SECONDS)
+                              reconnect_s=s.SOURCE_RECONNECT_SECONDS, on_frame=nav.update)
     service = BodyRingService(
         enabled=enabled, ring=ring, camera_id=s.RETINA_CAMERA_ID, stream_id=s.RETINA_STREAM_ID,
         jpeg_quality=s.JPEG_QUALITY, strength_threshold=s.ORION_BODY_WITNESS_MIN_STRENGTH, capture=capture,
+        nav=nav,
     )
     bus = OrionBusAsync(url=s.ORION_BUS_URL, enforce_catalog=s.ORION_BUS_ENFORCE_CATALOG)
 

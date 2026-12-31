@@ -289,21 +289,21 @@ def _first_line(tree, name):
 def test_the_now_is_read_after_the_decision_row_that_carries_its_shown_id():
     inv = _src(CuriosityInvestigation._investigate)
     gather_with_now = min(g.lineno for g in _calls(inv, "gather")
-                          if any(getattr(getattr(a, "func", None), "attr", None) == "_read_now" for a in g.args))
+                          if any(getattr(getattr(a, "func", None), "attr", None) == "_read_feed" for a in g.args))
     assert _first_line(inv, "_record_offer") < gather_with_now
     si = _src(CuriosityInvestigation._self_inquire)
-    assert _first_line(si, "_record_self_inquiry_decision") < _first_line(si, "_read_now")
+    assert _first_line(si, "_record_self_inquiry_decision") < _first_line(si, "_read_feed")
 
 
 def test_both_kickoffs_hand_the_now_to_their_prompt_and_every_turn_end_records_cites():
     inv = _src(CuriosityInvestigation._investigate)
-    assert any(isinstance(a, ast.Call) and getattr(a.func, "attr", None) == "_read_now"
+    assert any(isinstance(a, ast.Call) and getattr(a.func, "attr", None) == "_read_feed"
                for g in _calls(inv, "gather") for a in g.args)
     (kick,) = _calls(inv, "build_kickoff_prompt")
     assert "now" in {k.arg for k in kick.keywords}
     si = _src(CuriosityInvestigation._self_inquire)
     (sp,) = _calls(si, "build_self_inquiry_prompt")
-    assert "now" in {k.arg for k in sp.keywords} and _calls(si, "_read_now")
+    assert "now" in {k.arg for k in sp.keywords} and _calls(si, "_read_feed")
     # Every place a curiosity turn ends schedules the register row AND the cites.
     for fn in (CuriosityInvestigation._investigate, CuriosityInvestigation._run_self_turn,
                CuriosityInvestigation._turn_result_for):

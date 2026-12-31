@@ -11,21 +11,18 @@ import logging
 from datetime import datetime, timezone
 from typing import Any, Awaitable, Callable, Mapping, Sequence
 
-from orion.curiosity.self_now import NowCount
-from orion.curiosity.self_now_gather import (
+from orion.curiosity.self_counts import (
     CHAT_COUNTS_SQL,
     COUNT_WINDOW,
     EARLIER_WINDOWS,
+    NowCount,
     PRIME_COUNTS_SQL,
     TOOK_ON_COUNTS_SQL,
     _day,
     build_counts,
 )
 from orion.curiosity.self_showing import (
-    SHOWING_CHAT_CONCEPT_ID,
-    SHOWING_PRIME_CONCEPT_ID,
     SHOWING_SURFACES,
-    ShowingNote,
     ShowingReadout,
 )
 from orion.personality.voice_mirror import VOICE_NOTE_CONCEPT_ID
@@ -93,14 +90,6 @@ SELECT version, created_at, content
 FROM self_concept_history
 WHERE concept_id = $1 AND created_at < $2
 ORDER BY created_at DESC LIMIT 1
-"""
-
-# Newest self:showing:<surface> note per surface, for the self.now sitting (spec part 4).
-SHOWING_NOTES_SQL = """
-SELECT DISTINCT ON (concept_id) entry_id, concept_id, version, created_at, content
-FROM self_concept_history
-WHERE concept_id IN ($1, $2) AND created_at < $3
-ORDER BY concept_id, created_at DESC
 """
 
 CHAT_SHOWING_READS = (
@@ -197,25 +186,3 @@ async def gather_showing_readout(
         notes=tuple(notes),
         last_refusal_note=last_refusal_note,
     )
-
-
-async def gather_showing_notes(fetch: Fetch, *, now: datetime) -> tuple[ShowingNote, ...]:
-    """Read newest ``self:showing:chat`` and ``self:showing:prime`` notes for ``self.now``."""
-    now_utc = now if now.tzinfo else now.replace(tzinfo=timezone.utc)
-    rows = await fetch(SHOWING_NOTES_SQL, SHOWING_CHAT_CONCEPT_ID, SHOWING_PRIME_CONCEPT_ID, now_utc)
-    by_surface: dict[str, ShowingNote] = {}
-    for r in rows:
-        cid = str(r.get("concept_id") or "").strip()
-        surface = cid.removeprefix("self:showing:") if cid.startswith("self:showing:") else ""
-        text = str(r.get("content") or "").strip()
-        if surface not in SHOWING_SURFACES or not text:
-            continue
-        by_surface[surface] = ShowingNote(
-            surface=surface,
-            concept_id=cid,
-            entry_id=str(r.get("entry_id") or ""),
-            version=int(r.get("version") or 1),
-            day=_day(r.get("created_at")),
-            text=text,
-        )
-    return tuple(by_surface[s] for s in SHOWING_SURFACES if s in by_surface)

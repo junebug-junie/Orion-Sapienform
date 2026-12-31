@@ -55,9 +55,6 @@ TOP_PER_ORGAN = 2
 CITED_SHOWN = 3
 HISTORY_DAYS = 14
 QUOTE_CHARS = 160
-# The weekly integration measure stays out of the letter and the day dream while an attention winner test is open: both can
-# reach Prime. Take it off with the other surfaces in tests/test_integration_measure_shadow.py, in one change.
-EXCLUDED_KINDS = frozenset({"integration_measure"})
 NOTIFY_TITLES = 3
 # The Prime thought trace (integration Part B, patch 5): each thought's outcome_note starts
 # "woke: need:<name> <ref>". Until patch 5 ships, notes start "woke: quiet: ..." (the 6-hour floor) or
@@ -133,7 +130,7 @@ def queries(day: date) -> dict[str, str]:
     # notify_requests.created_at is a timestamp without time zone holding UTC
     nwin = (f"created_at >= ('{a}'::timestamptz AT TIME ZONE 'UTC') "
             f"AND created_at < ('{b}'::timestamptz AT TIME ZONE 'UTC')")
-    return {
+    out = {
         "kinds": _bind(RATE_KINDS_SQL, lo=a, hi=b),
         "uses": _bind(RATE_USES_SQL, lo=a, hi=b),
         "cites_made": _bind(RATE_CITES_MADE_SQL, lo=a, hi=b),
@@ -170,6 +167,42 @@ SELECT severity, title, count(*) AS n FROM notify_requests
  WHERE {nwin} AND severity IN ('critical', 'error')
  GROUP BY 1, 2 ORDER BY 3 DESC, 2 LIMIT {NOTIFY_TITLES}""",
     }
+    from orion.act_consequence import USE_CLOSE_SQL, readers_live
+    if readers_live():
+        # Patch 4 Goodhart watch: 14 days ending at this Denver day's close, vs the 14 days before.
+        # outcome_value IS NOT NULL: while Orion looks back at an act its value is covered (orion_scope.grammar_acts). That is
+        # not a miss: it is in neither number of a rate, and covered_n says how many acts were left out.
+        out["goodhart"] = f"""
+WITH bounds AS (SELECT '{a}'::timestamptz AS lo, '{b}'::timestamptz AS hi),
+pairs AS (
+  SELECT 'say_juniper_replied' AS pair, 'say' AS verb, 'juniper_replied' AS signal_id
+  UNION ALL
+  SELECT 'ask_juniper_answered', 'ask', 'juniper_answered'
+),
+graded AS (
+  SELECT a.closed_at, a.outcome_value FROM grammar_acts a
+   WHERE a.signal_id = 'output_used' AND a.closed_at IS NOT NULL AND a.outcome_value IS NOT NULL AND {USE_CLOSE_SQL}
+)
+SELECT p.pair,
+       count(*) FILTER (WHERE a.closed_at >= b.hi - interval '14 days' AND a.closed_at < b.hi) AS recent_n,
+       count(*) FILTER (WHERE a.closed_at >= b.hi - interval '14 days' AND a.closed_at < b.hi
+                          AND coalesce(a.outcome_value, 0) >= 0.5) AS recent_hit,
+       count(*) FILTER (WHERE a.closed_at >= b.hi - interval '28 days' AND a.closed_at < b.hi - interval '14 days') AS prior_n,
+       count(*) FILTER (WHERE a.closed_at >= b.hi - interval '28 days' AND a.closed_at < b.hi - interval '14 days'
+                          AND coalesce(a.outcome_value, 0) >= 0.5) AS prior_hit,
+       (SELECT avg(CASE WHEN u.outcome_value >= 0.5 THEN 1.0 ELSE 0.0 END) FROM graded u
+         WHERE u.closed_at >= b.hi - interval '14 days' AND u.closed_at < b.hi) AS cite_recent,
+       (SELECT avg(CASE WHEN u.outcome_value >= 0.5 THEN 1.0 ELSE 0.0 END) FROM graded u
+         WHERE u.closed_at >= b.hi - interval '28 days' AND u.closed_at < b.hi - interval '14 days') AS cite_prior,
+       (SELECT count(*) FROM grammar_acts c
+         WHERE c.outcome_source = 'covered_while_looking_back' AND c.signal_id IN ('output_used', 'juniper_replied', 'juniper_answered')
+           AND c.closed_at >= b.hi - interval '28 days' AND c.closed_at < b.hi) AS covered_n
+  FROM pairs p
+  CROSS JOIN bounds b
+  LEFT JOIN grammar_acts a ON a.verb = p.verb AND a.signal_id = p.signal_id AND a.closed_at IS NOT NULL
+   AND a.outcome_value IS NOT NULL
+ GROUP BY p.pair, b.hi"""
+    return out
 
 
 # --------------------------------------------------------------------------- row coercion (CSV strings or typed)
@@ -270,7 +303,6 @@ def build(day: date, rows: Mapping[str, list[Mapping[str, Any]]], registry: Orga
           read_at: datetime | None = None) -> Roundup:
     """Pure: the roundup from the query rows (missing names read as no rows; ``unread`` names why)."""
     unread = dict(unread or {})
-    rows = {name: [r for r in got if r.get("source_kind") not in EXCLUDED_KINDS] for name, got in rows.items()}
     a, b = day_bounds(day)
     lo, hi = datetime.fromisoformat(a), datetime.fromisoformat(b)
     kinds = {str(r["source_kind"]): _int(r["n"]) for r in rows.get("kinds", [])}
@@ -438,6 +470,11 @@ def build(day: date, rows: Mapping[str, list[Mapping[str, Any]]], registry: Orga
              + (f"; by status {_counts(status.items())}" if status else ""))
     for r in rows.get("notify_titles", []):
         L.append(f"  {r['severity']} x{_int(r['n'])}: {_q(r['title'])}")
+    from orion.act_consequence import goodhart_roundup_line, readers_live
+    if readers_live() and "goodhart" not in unread:
+        line = goodhart_roundup_line(rows.get("goodhart") or [])
+        if line:
+            L.append(line)
     for name, why in sorted(unread.items()):
         L.append(f"UNREAD {name}: {_q(why, 200)} (that part is missing, not empty)")
     # The blind rule on the output itself: a hypothesis id quoted inside some other row's label is withheld too.

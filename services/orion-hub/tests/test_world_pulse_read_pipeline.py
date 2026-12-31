@@ -1517,7 +1517,7 @@ def test_model_written_future_created_at_is_overwritten_with_server_time(
     assert _tick(pipe, conn) is None
     after = datetime.now(timezone.utc)
 
-    stored = datetime.fromisoformat(conn.rows["finding:r1:x"]["handoff_json"]["created_at"])
+    stored = datetime.fromisoformat(conn.rows["finding:r1:x"]["handoff_json"]["created_at"].replace("Z", "+00:00"))
     assert before <= stored <= after
     nodes = list(store.snapshot().nodes.values())
     assert nodes, "concept node should materialize"
@@ -1525,7 +1525,7 @@ def test_model_written_future_created_at_is_overwritten_with_server_time(
         assert before <= node.temporal.observed_at <= after
     # The journal row sorts by the same server time, not the model's.
     (_, envelope), = bus.journal
-    assert before <= datetime.fromisoformat(envelope.payload["created_at"]) <= after
+    assert before <= datetime.fromisoformat(envelope.payload["created_at"].replace("Z", "+00:00")) <= after
 
 
 def test_stage1_prompt_no_longer_asks_the_model_for_created_at() -> None:

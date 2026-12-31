@@ -112,3 +112,30 @@ def test_one_memory_by_id_is_the_same_row_the_list_shows(cur):
     add(cur, 2, "2026-07-24 12:00+00")
     assert read(cur, memory_id=uid(1)) == {"1": read(cur, start=START, end=END)["1"]}
     assert read(cur, memory_id=uid(3)) == {}
+
+
+def test_a_way_from_juniper_needs_a_turn_whose_words_are_hers(cur, monkeypatch):
+    """The live table has no ``role`` column. The check once filtered on it, so it said no to every turn."""
+    from orion.dig import wiki
+    from orion.evals.model_replay import sandbox
+
+    class Psql:
+        def __init__(self, **_kw):
+            pass
+
+        def run_csv(self, sql, _flags):
+            cur.execute(sql)
+            return "\n".join(str(r[0]) for r in cur.fetchall()) + "\n", "", 0
+
+    monkeypatch.setattr(sandbox, "ReadOnlyPsql", Psql)
+    cur.executemany("INSERT INTO chat_history_log (id, correlation_id, prompt, client_meta, speaker, speaker_basis, door) "
+                    "VALUES (%s, %s, %s, %s, %s, %s, %s)", [
+        ("old", "c-old", "Try the small kiln first.", None, None, None, None),
+        ("hers", "c-hers", "Try the small kiln first.", None, "juniper", "assumed", "hub"),
+        ("car", "c-car", "Try the small kiln first.", None, "juniper", "assumed", "car"),
+        ("other", "c-other", "Try the small kiln first.", None, "unknown", "none", "game"),
+        ("outreach", "c-outreach", "Say hello.", '{"unsolicited": true}', "orion", "none", "hub"),
+        ("no-words", "c-no-words", None, None, None, None, None)])
+    said = [t for t in ("old", "c-old", "c-hers", "c-car", "c-other", "c-outreach", "c-no-words", "c-missing")
+            if wiki._default_juniper_turn_check(t)]
+    assert said == ["old", "c-old", "c-hers"]

@@ -23,7 +23,7 @@ EPISODES = [
     {"record_id": "m-old-fu", "purpose": "follow_up", "stakes": "low", "occurred_at": _t(10, 4),
      "text": "I owe Juniper an answer about the garden lights."},
     {"record_id": "m-trip", "purpose": "about_juniper", "stakes": "high", "confirmed": True, "occurred_at": _t(11, 6),
-     "text": "Juniper told me she is flying to see her sister on Friday."},
+     "text": "Juniper told me she is driving to see the harbor fair on Friday."},
     {"record_id": "m-chatter", "purpose": "happened", "stakes": "low", "occurred_at": _t(11, 7),
      "text": "We fixed a test that failed on a timezone."},
     {"record_id": "m-new", "purpose": "happened", "stakes": "low", "occurred_at": _t(11, 16),
@@ -106,7 +106,7 @@ def test_recent_refs_count_back_from_the_newest_source():
 
 def test_a_cited_page_with_something_recent_passes_and_stores_real_refs():
     page = (f"Juniper told me the snow is here, and she said \"I love it\" [{_num('chat_history_log:c1')}]. "
-            f"She is flying to see her sister on Friday [{_num('episode_memory:m-trip')}]. "
+            f"She is driving to see the harbor fair on Friday [{_num('episode_memory:m-trip')}]. "
             f"I still owe her an answer about the garden lights [{_num('episode_memory:m-old-fu')}].")
     check = check_lately_page(page, _handles())
     assert check.ok, check.errors
@@ -118,7 +118,7 @@ def test_a_cited_page_with_something_recent_passes_and_stores_real_refs():
 
 
 def test_a_page_about_only_old_things_is_rejected():
-    page = (f"She is flying to see her sister on Friday [{_num('episode_memory:m-trip')}]. "
+    page = (f"She is driving to see the harbor fair on Friday [{_num('episode_memory:m-trip')}]. "
             f"We fixed a test that failed [{_num('episode_memory:m-chatter')}]. "
             f"I still owe her an answer about the garden lights [{_num('episode_memory:m-old-fu')}].")
     check = check_lately_page(page, _handles())
@@ -189,3 +189,25 @@ def test_own_thought_is_labelled_as_orions_own_view():
     assert "my own thought, not checked with Juniper" in src.label
     (plain,) = sources_from_rows([{**mine, "confirmation_state": "auto"}], [])
     assert "my own thought" not in plain.label
+
+
+def test_a_chat_turn_that_is_not_known_to_be_junipers_is_not_her_words():
+    def src(speaker, basis, door):
+        rows = [{"record_id": "c", "created_at": _t(11, 17), "prompt": "the blue kiln cracked today",
+                 "response": "I can look for a shop.", "speaker": speaker, "speaker_basis": basis, "door": door}]
+        [only] = sources_from_rows([], rows)
+        return only.text, only.juniper_words
+
+    hers = ("Juniper said: the blue kiln cracked today I answered: I can look for a shop.", ("the blue kiln cracked today",))
+    theirs = ("Someone said, and I do not know that it was Juniper: the blue kiln cracked today "
+              "I answered: I can look for a shop.", ())
+    assert src(None, None, None) == src("juniper", "assumed", "hub") == hers
+    assert src("unknown", "none", "game") == src("juniper", "assumed", "car") == theirs
+    assert src("orion", "none", "car") == ("I spoke first: I can look for a shop.", ())
+
+
+def test_a_memory_somebody_else_said_is_labelled_on_the_page():
+    row = {"record_id": "m", "purpose": "happened", "occurred_at": _t(11, 7), "text": "A boat is for sale."}
+    label = lambda voice: sources_from_rows([{**row, "voice": voice}], [])[0].label  # noqa: E731
+    assert label("juniper_said") == "my memory (happened)"
+    assert label("someone_said") == "my memory (happened, somebody else said it, not known to be Juniper)"

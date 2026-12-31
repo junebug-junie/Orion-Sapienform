@@ -129,6 +129,8 @@ _DB_DEPENDENT_MODULES = {
     # 2026-11-13 (attention patch 4a, camera asks as graded acts): KeyError on the URI with no database
     # (every test errors on the fixture); runs in sql-writer-integration.
     "test_camera_ask_acts_integration",
+    # 2026-12-25 (body car free roam acts): same shape; runs in sql-writer-integration.
+    "test_body_roam_act_integration",
     # 2026-11-13 (attention patch 4b, camera asks bid before they open): same shape.
     "test_ask_bind_integration",
     # 2026-11-16 (intention ledger D2, promise acts in shadow): 3 ERRORS (KeyError on the URI) with no
@@ -151,6 +153,8 @@ _DB_DEPENDENT_MODULES = {
     # 2026-12-08 (body car Phase 4, traverse acts graded from embodied_action): fixture needs the URI (KeyError
     # without it); runs in sql-writer-integration.
     "test_body_traverse_act_integration",
+    # 2026-12-30 (what Orion sets for their own runs, act to prompt): same shape; runs in sql-writer-integration.
+    "test_shown_choice_path_integration",
 }
 
 _TESTS_DIR = Path(__file__).resolve().parent

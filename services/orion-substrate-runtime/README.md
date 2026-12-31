@@ -1487,6 +1487,21 @@ in this sitting (or since the sitting began). A win resets it, so a short sittin
 take over. The clock is in memory: after a restart a sitting's pull counts from its first input. `false` restores
 the top-tenth rule.
 
+**A feeling that wins attention (2026-12-30).** When the selected loop of a stored contest is `node:substrate.feeling`, the row says which change won (`frame.debug.world_first.feeling_transition_id`), and Redis `orion:feeling:won` hands its facts on once, for 40 minutes. orion-harness-governor and orion-durable-runs read it. A pulse that can not be named is logged as `substrate_feeling_won_unnamed`, never guessed. `FEELING_NOTICED_ENABLED=false` and a restart turn both off. Design: `docs/superpowers/specs/2026-12-30-noticing-a-feeling-design.md`.
+
+**Reactions and Feeling, both off (2026-12-24, mind design steps 5 and 6).** `ATTENTION_REACTIONS_ENABLED=true` adds
+one candidate, `thought:reaction`: the newest thing an organ or a replicant made of a thought that won attention, by its
+stored citation (`orion/attention/reactions.py`). It names the thought it answers in `world_evidence`, wins once, and a chain
+ends at two. `AROUSAL_SPELL_ATTENTION_ENABLED=true`: while Orion has been strained or engaged for longer than is usual for them, a
+source that is only "high" for itself does not win (`orion/feeling/shift.py`, spec
+`docs/superpowers/specs/2026-12-24-feeling-joined-design.md`); chat, alarms and a watched game are never held. Both need
+`scripts/sql/2026-12-24_grant_mind_reactions_and_feeling.sql` first (then `2026-12-24_check_mind_reactions_and_feeling.sql`), and both change who wins, so neither goes on without
+Juniper's yes, or while an attention winner test runs (the last one closed on 2026-12-24). A failed read logs `substrate_reactions_read_failed` or `substrate_arousal_spells_read_failed`
+and changes nothing. On an old graph copy, which stores no `substrate_attention_broadcast_log` row, in the first tick of a new process, and after any tick that left none, neither
+switch acts, and `substrate_attention_switches_held` says why (the row's `mind_joins_held` too, where there is a row). A tick that acted and then could not store its row logs one line, `substrate_attention_switches_acted_without_row`: whether its winner was stored, the switches, the winner, the feeling (level, why, `winner_without`, what it held), and the reaction (its ref, or `none`, `unread`, `off`). An empty `thought:reaction` says in its row what was read and left out. `substrate_reactions_read` says how many reactions were found and what was left
+out, when that changes. `python scripts/analysis/mind_reactions_and_feeling.py trace|reactions|attention` reads what they did, or would do. `false` and
+a restart turn them off.
+
 **`world:chat` carries what Juniper said (2026-11-12).** The chat candidate's label is the fixed
 text "Juniper is talking", so its open-loop id stays the same through a conversation (it used to
 carry the message count, and each new message gave the conversation a new loop id). When a turn is

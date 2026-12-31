@@ -16,6 +16,7 @@ from PIL import Image
 import torch
 
 from orion.vision.caption_echo import CAPTION_PROMPT, strip_echoed_prompt_prefix
+from orion.vision.stream_ids import NEVER_BROADCAST_STREAM_IDS
 
 from .artifacts import merge_result_inputs
 from .box_thresholds import apply_box_thresholds, resolve_box_thresholds
@@ -27,6 +28,7 @@ from .crop_embeddings import (
     VECTOR_KEYS,
     ThumbRateLimiter,
     ThumbStore,
+    Whereabouts,
     attach_crop_embeddings,
     crop_faces,
     load_zones_fail_closed,
@@ -54,6 +56,12 @@ from .when_guard import safe_when
 settings = Settings()
 
 _safe_when = safe_when
+
+
+def _files_results(request: Dict[str, Any]) -> bool:
+    """Is a debug copy of this result written to disk? Not for the body car: Orion can forget what it saw."""
+    return str(request.get("stream_id") or "").strip() not in NEVER_BROADCAST_STREAM_IDS
+
 
 _THUMB_STORE: ThumbStore | None = None
 _FACE_FRAMES: "FaceFrameStore | None" = None
@@ -85,6 +93,7 @@ _THUMB_LIMITER = ThumbRateLimiter(float(getattr(settings, "VISION_CROP_THUMB_MIN
 # Face thumbnails (the ask card's preferred picture) get their own budget, so
 # a face is not starved by the crop thumbnail of a parked car in the same frame.
 _FACE_THUMB_LIMITER = ThumbRateLimiter(float(getattr(settings, "VISION_CROP_THUMB_MIN_INTERVAL_SEC", 10.0)))
+_WHEREABOUTS = Whereabouts()
 
 
 def _thumb_store() -> ThumbStore | None:
@@ -665,10 +674,11 @@ class VisionRunner:
         seed = f"{request.get('image_path') or request.get('frame_path')}|{model_id}"
         h = hashlib.sha256(seed.encode("utf-8")).hexdigest()[:16]
         out_path = self.artifacts_dir / "embeddings"
-        out_path.mkdir(parents=True, exist_ok=True)
-
         npy_path = out_path / f"{p.name}_{h}.npy"
-        np.save(str(npy_path), vec)
+        filed = _files_results(request)
+        if filed:
+            out_path.mkdir(parents=True, exist_ok=True)
+            np.save(str(npy_path), vec)
 
         ref = f"emb:{p.name}:{h}"
         return {
@@ -679,7 +689,7 @@ class VisionRunner:
             "device": device,
             "embedding": {
                 "ref": ref,
-                "path": str(npy_path),
+                "path": str(npy_path) if filed else "",
                 "dim": int(vec.shape[0]),
                 # 2026-08-19 (P2 wire-contract patch, orion/schemas/vision.py
                 # VisionEmbedding.vector): inlined so a bus consumer can score
@@ -1008,7 +1018,6 @@ class VisionRunner:
         h = hashlib.sha256(seed.encode("utf-8")).hexdigest()[:16]
 
         out_path = self.artifacts_dir / "detections"
-        out_path.mkdir(parents=True, exist_ok=True)
         json_path = out_path / f"{p.name}_{h}.json"
 
         payload = {
@@ -1026,7 +1035,10 @@ class VisionRunner:
             "objects": [{k: v for k, v in o.items() if k not in VECTOR_KEYS}
                         for o in objects],
         }
-        json_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+        filed = _files_results(request)
+        if filed:
+            out_path.mkdir(parents=True, exist_ok=True)
+            json_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
 
         return {
             "configured": True,
@@ -1036,7 +1048,7 @@ class VisionRunner:
             "device": device,
             "prompts": prompts,
             "objects": objects,
-            "artifact_path": str(json_path),
+            "artifact_path": str(json_path) if filed else "",
             # Boxes are in this image's pixel space; consumers that map a box
             # to a zone (orion-vision-window's crop observation) need both.
             "frame_width": int(img.width),
@@ -1107,6 +1119,9 @@ class VisionRunner:
             osnet_model_id=OSNET_MODEL_ID,
             adaface_fn=adaface_fn,
             adaface_model_id=ADAFACE_MODEL_ID,
+            full_crop_fn=thumb_store.put_full if thumb_store is not None else None,
+            full_crop_streams=settings.full_crop_streams,
+            whereabouts=_WHEREABOUTS,
         )
 
     def _crop_face_fn(self, p: ProfileDef, device: str):

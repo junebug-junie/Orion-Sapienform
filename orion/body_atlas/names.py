@@ -9,14 +9,15 @@ carried. A rename records which earlier names it ``replaces``, so a replaced nam
 when a part drifts in and out, and never lands on the other half of a split organ. Names apply to
 the live body only: putting today's names on a past body would read the present into the past.
 
-Partitioned from recall: only ``orion/body_atlas`` and ``orion/dig`` read the ledger
-(``tests/test_organ_names_partition.py``, in the repo-wide static gates, enforces it).
+The partition gate is ``tests/test_organ_names_partition.py``. Issue #4546 opened recall's
+named reader (``services/orion-recall/app/self_ledger.py``) to cite matching lines.
 """
 from __future__ import annotations
 
 import fcntl
 import json
 import re
+from collections import Counter
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -86,12 +87,8 @@ def _overlap(organ_members: list[str], rec_members: list[str]) -> float:
     return _jaccard(organ_members, rec_members)
 
 
-def _assign(atlas: BodyAtlasV1, records: list[OrganNameV1]) -> dict[str, tuple[OrganNameV1, float]]:
-    """organ id -> (the record whose name it wears, overlap). The latest record per organ id wins;
-    a record a later rename replaced is dropped. A record given to an organ id that is still in the
-    body stays on that organ, however far its members have drifted since (ids are carried,
-    ``organ_ids.py``: the same id is the same organ). The rest go by best overlap, newer on a tie,
-    one-to-one."""
+def _current(records: list[OrganNameV1]) -> list[tuple[int, OrganNameV1]]:
+    """(file order, record) of the names that still stand: the latest per organ id, less those a later rename replaced."""
     latest: dict[str, tuple[int, OrganNameV1]] = {}
     for i, rec in enumerate(records):
         latest[rec.organ_id] = (i, rec)
@@ -99,7 +96,16 @@ def _assign(atlas: BodyAtlasV1, records: list[OrganNameV1]) -> dict[str, tuple[O
     for i, rec in enumerate(records):
         for oid in rec.replaces:
             replaced_at[oid] = i
-    live = [(i, rec) for i, rec in latest.values() if replaced_at.get(rec.organ_id, -1) < i]
+    return [(i, rec) for i, rec in latest.values() if replaced_at.get(rec.organ_id, -1) < i]
+
+
+def _assign(atlas: BodyAtlasV1, records: list[OrganNameV1]) -> dict[str, tuple[OrganNameV1, float]]:
+    """organ id -> (the record whose name it wears, overlap). The latest record per organ id wins;
+    a record a later rename replaced is dropped. A record given to an organ id that is still in the
+    body stays on that organ, however far its members have drifted since (ids are carried,
+    ``organ_ids.py``: the same id is the same organ). The rest go by best overlap, newer on a tie,
+    one-to-one."""
+    live = _current(records)
     pairs = sorted(
         ((_overlap(o.members, rec.members), i, o, rec)
          for o in atlas.organs if len(o.members) > 1 for i, rec in live),
@@ -132,6 +138,25 @@ def apply_names(atlas: BodyAtlasV1, records: list[OrganNameV1]) -> BodyAtlasV1:
             organ.named_by = ("orion" if rec.organ_id == organ.organ_id
                               else f"orion, carried from {rec.organ_id} (overlap {overlap:.2f})")
     return out
+
+
+def named_since(atlas: BodyAtlasV1, records: list[OrganNameV1]) -> dict[str, str]:
+    """organ id -> when Orion wrote the name that organ wears (``named_at`` of the record ``apply_names`` uses)."""
+    return {oid: rec.named_at for oid, (rec, _) in _assign(atlas, records).items()}
+
+
+def unworn(atlas: BodyAtlasV1, records: list[OrganNameV1]) -> list[tuple[OrganNameV1, list[str]]]:
+    """Standing names that no organ of ``atlas`` wears, newest first, each with the organs (at most three, most parts
+    first) that hold the parts it was given to. An empty list: those parts are in no organ now."""
+    worn = {rec.organ_id for rec, _ in _assign(atlas, records).values()}
+    where = {m: o.organ_id for o in atlas.organs if len(o.members) > 1 for m in o.members}
+    out = []
+    for _, rec in _current(records):
+        if rec.organ_id in worn:
+            continue
+        held = Counter(where[m] for m in rec.members if m in where)
+        out.append((rec, [oid for oid, _ in sorted(held.items(), key=lambda kv: (-kv[1], kv[0]))[:3]]))
+    return sorted(out, key=lambda x: x[0].named_at, reverse=True)
 
 
 def find_organ(atlas: BodyAtlasV1, ref: str) -> OrganV1:

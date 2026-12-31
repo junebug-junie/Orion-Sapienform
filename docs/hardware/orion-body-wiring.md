@@ -45,6 +45,37 @@ Source of truth for the contract: `firmware/orion-body-uno/orion_body_uno_rc_pi_
 mode=<rc|pi|stop> steer=<n> throttle=<n> left=<n> right=<n>
 ```
 
+### The kit's own sensors (firmware v2.2, 2026-12-27)
+
+Pins read from ELEGOO's stock V4.0 source and the kit's shield drawing. The front distance pins are proven on this car (below). The rest of the bench test is still owed.
+
+| Sensor | Uno pins |
+|---|---|
+| Front distance (the two "eyes", on the head) | trigger 13, echo 12 |
+| Line sensors under the nose: left, middle, right | A2, A1, A0 |
+| Battery divider | A3 (raw reading only, not volts) |
+| Motion chip | I2C (A4, A5), address 0x68 |
+
+- **A0 has two claims.** The planned E_STOP sense wire uses A0 too. When it is fitted, the right line sensor must be unplugged.
+- **The first front sensor was dead, or its cable was.** On 2026-12-30 its echo line stayed high for a whole minute, also when read the way ELEGOO's own code does. Juniper fitted a new HC-SR04 with four jumper wires on 2026-12-31, and it reads.
+
+**Front distance, measured by Juniper on 2026-12-31** (firmware v2.2, sensor mounted on the car, car standing still, tape from the eyes to the thing):
+
+| In front of the car | Real distance | Reads | What it read |
+|---|---|---|---|
+| Baseboard | 9.9 cm (3.9 in) | 30 | 8 cm (29 times), 9 cm (once) |
+| Baseboard | 20.1 cm (7.9 in) | 30 | 20 to 21 cm |
+| Baseboard | 50 cm (19.7 in) | 35 | 50 cm (34 times), 51 cm (once) |
+| Door | 100 cm (39.4 in) | 35 | 100 to 102 cm |
+| Chair leg, straight ahead | about 30 cm (12 in, not taped exactly) | 35 | 31 to 32 cm |
+
+- No read was missed in these five. With a hand moving in front of it, 6 of 35 reads said "nothing within 2 m", so one such read does not prove an open way.
+- The camera sits right under the eyes and sticks out 0.6 cm (1/4 in) ahead of them.
+- Not measured: a thing to the side of the car's middle, a slanted wall, soft things, and how far the car rolls on after a stop.
+- The board has two 4-pin sockets. ULTRASONIC (5V, 13, 12, GND) is for the eyes. UART (TXD, RXD, GND, 5V) shares the Pi's serial line to the Uno: never put a sensor's signal wires there.
+
+- **The head turns.** Its left-right motor belongs on pin 10 and its up-down motor on pin 11 in the stock kit. The remote's receiver holds both today, so nothing drives the head and it can sit at any angle. Point it straight ahead by hand before trusting a distance.
+
 ### Arbitration (v1.1 truth)
 
 1. RC sticks outside deadzone **and** RC link present → RC wins; any Pi command is cleared.
@@ -123,6 +154,7 @@ Locked electrical requirement from the embodiment spec is satisfied for RC on th
 ### Attended-only rule (until E_STOP)
 
 - **No unattended `m`.** Latch fitted **or** a written Juniper waiver in this doc / issue #4449 must exist before Hermes may leave a live Pi drive path without an operator present.
+- **Waived 2026-12-25 (Juniper), for roam windows only.** Her words in the working session that built free roam: "I want them to roam around and don't have time to supervise everything." That is the written waiver the line above asks for. It takes effect only when she says yes to the deploy that puts roam windows on the car (`orion-body-runtime` on Hermes, PR #5943). Merging a pull request does not start it. Before that deploy no program can open a `window:...` lease, so nothing is waived. It covers motor commands inside a roam window she opens from the Hub embodiment panel (lease id `window:...`), with no operator at the car. The E_STOP latch is still **not_fitted**. What stops the car instead is listed under "Safety" in `docs/superpowers/specs/2026-12-25-body-car-free-roam-and-operator-panel-spec.md`. A session armed at the car (`session:...`) keeps its stick proof. Closing the window takes the waiver out of use at once. So does `ORION_BODY_ROAM_ENABLED=0` in the `.env` of `orion-body-runtime` on Hermes, after a restart of it (PR #5943). `BODY_ROAM_PLANNER_ENABLED` of `orion-body-roam` on athena is not a stop: without the planner the car roams by reflex.
 - **Locked 2026-12-05 (Juniper):** attended-only `m` until E_STOP; reflash in-repo firmware (v1.2+) when the serial contract changes.
 - **Locked 2026-12-06 (Juniper):** decided Hermes `host_reach` for `/dev/ttyUSB0` (issue #4485); Docker serial bring-up allowed on Hermes only. Still no unattended `m`.
 - **Code gate:** `python -m app.cli nudge` requires `--i-am-present` or it refuses, then asks the running daemon over its control socket. Each nudge appends one JSON line to the drive log (`/data/body_drive_log.jsonl` in the container), and the daemon publishes the attributable outcome (`PhysicalBodyOutcomeV1`, evidence `who:` / `source:` / Uno session / seq) on `orion:physical_body:outcome`. Durable SQL rows / `embodied_body_event` are Phase 4.
@@ -167,6 +199,8 @@ Firmware loop ≈ two `pulseIn(..., 25000)` (up to 25 ms each) + `delay(20)` ≈
 | `stop` serial | Send `stop` on USB | ≤ one loop after line parsed (~70 ms) + USB/host scheduling (**UNVERIFIED** host lag) |
 | TTL expiry | Wait | Remaining TTL (≤ 1000 ms) + ≤ one loop |
 | TX on, sticks centered | — | **No** inhibit except stick out of deadzone, `stop`, or TTL expiry. Centered TX does **not** block Pi. |
+
+Firmware v2.2 also listens for the distance echo, so its loop can be longer: about 90 to 100 ms worst case, from the code, not measured. Read that number where the table says ~70 ms.
 
 RC-path human reaction time is outside this table (operator → stick).
 

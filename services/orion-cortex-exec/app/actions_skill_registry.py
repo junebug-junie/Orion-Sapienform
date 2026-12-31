@@ -9,10 +9,15 @@ from pydantic import BaseModel, Field
 from orion.cognition.skill_markers import (
     ACTUATING_SKILL_MARKERS,
     BODY_MOVE_SKILL_MARKER,
+    BODY_PLACE_SKILL_MARKER,
+    BODY_ROAM_SKILL_MARKER,
     HOST_MUTATING_SKILL_MARKERS,
     COMMISSION_LOOK_SKILL_MARKER,
+    PRIME_LOOK_SKILL_MARKER,
+    COMMISSION_WORK_SKILL_MARKER,
     INTEGRATION_MEASURE_SKILL_MARKER,
     MESH_REST_SKILL_MARKER,
+    PURSUIT_SKILL_MARKER,
     STATE_CHANGING_SKILL_MARKERS,
     is_body_move_skill,
 )
@@ -68,21 +73,32 @@ def _family_for_skill(skill_id: str) -> str:
         return "runtime_housekeeping"
     if "nvidia_smi" in sid or "gpu.nvidia" in sid:
         return "gpu_presence"
+    # Its own family, above the family of all cameras: the capability bridge takes the first skill of a family.
+    if PRIME_LOOK_SKILL_MARKER in sid:
+        return "prime_look"
     if "skills.perception." in sid or ("perception" in sid and "look_at_camera" in sid):
         return "perception"
     # Its own family: the default below is the capability bridge's default family.
     if MESH_REST_SKILL_MARKER in sid:
         return "mesh_rest"
-    if COMMISSION_LOOK_SKILL_MARKER in sid:
+    if COMMISSION_LOOK_SKILL_MARKER in sid or COMMISSION_WORK_SKILL_MARKER in sid:
         return "exploration_request"
     if INTEGRATION_MEASURE_SKILL_MARKER in sid:
         return "integration_measure"
+    if PURSUIT_SKILL_MARKER in sid:
+        return "pursuit"
     # Body car Phase 6 (spec 6.2): the move verb has its own family. The capability
     # bridge picks the first candidate in a family, so a verb that asks for
     # physical_body can only resolve to the read (inspect). Must stay above the
     # "skills.body." branch.
     if BODY_MOVE_SKILL_MARKER in sid:
         return "physical_body_move"
+    # Free roam: its own family too, for the same reason. Must stay above the "skills.body." branch.
+    if BODY_ROAM_SKILL_MARKER in sid:
+        return "physical_body_roam"
+    # Forgetting a place: its own family, for the same reason. Must stay above the "skills.body." branch.
+    if BODY_PLACE_SKILL_MARKER in sid:
+        return "physical_body_place"
     # Body car (Phase 3 §3.4): its own family, so skills.body.inspect.v1 never
     # lands in system_inspection (the bridge's default family) by sort order.
     if "skills.body." in sid:
@@ -151,7 +167,7 @@ class ActionsSkillRegistry:
                 read_only=read_only,
                 idempotent=idempotent,
                 requires_confirmation=(risk_class == "high_impact"),
-                # Opt-in: host-mutating skills, and the body move (Phase 6 spec 6.2).
+                # Opt-in: host-mutating skills, the body move (Phase 6 spec 6.2) and the body roam.
                 requires_execute_opt_in=(
                     _is_host_mutating_skill(skill_id) or is_body_move_skill(skill_id)
                 ),

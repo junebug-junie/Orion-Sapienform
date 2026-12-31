@@ -131,6 +131,17 @@ Warm standby (2026-10-14, Juniper: "gpu2 should not sit idle while agent work ex
      load, standby_retry_after_fail_sec (SwapBlocked "standby_backoff"). Still settling is silent.
   W2 a loaded warm seat is never unloaded for idleness and never drained on the max_hold_sec clock;
      a resident's own demand drains and unloads it exactly as for any swap seat (rule 2 above)
+
+Debug lane (2026-12-24, Juniper: a debug queue that is gated so Orion's work can never use it):
+  G1 ``debug`` maps a role to the debug session open on it. A lease is placed there only when its own
+     ``debug_session`` is that id, and a lease with a session is placed nowhere else. One equality, both ways
+     (``_Ctx.debug_ok``). Owner and lent-card rules do not apply to it: the pool checked the key when it was admitted
+  G2 on open, everything else on the role is recalled (``debug_session``, the normal grace) and nothing of the session
+     starts until it has left. A debug lease is not a borrower: no owner, unlend, car session or max-hold clock recalls
+     it. The session's own time limit does
+  G3 on close, its leases and their calls are recalled (``debug_closed``, clawback_grace_sec) and its queued ones are
+     refused. The runtime keeps the role mapped to a value no lease carries until the normal model is back
+  G4 a test engine's context size never makes other work look too big (``_exceeds_class`` reads the last normal size)
 """
 from __future__ import annotations
 
@@ -152,6 +163,9 @@ URGENT = "urgent"
 BACKGROUND_DRAIN = "draining_background"
 # H5 abort reason: that long grace cut back because the seat now drains for something else.
 BACKGROUND_DRAIN_CUT = "background_drain_cut"
+# G2/G3 recall reasons: the role went to a debug session / the session a lease belongs to is over.
+DEBUG_SESSION = "debug_session"
+DEBUG_CLOSED = "debug_closed"
 # H6 reason: BACKGROUND_MAX_HOLD imported from orion.schemas.gpu_pool (re-exported above).
 
 
@@ -212,6 +226,7 @@ class LeaseView:
     # Read only to order the background class (orion/gpu_pool/value_order.py).
     want_net: float | None = None
     want_family: str | None = None
+    debug_session: str | None = None   # G1: the debug session this lease proved the key for; a child has its hold's
 
 
 @dataclass(frozen=True)
@@ -376,6 +391,13 @@ class _Ctx:
     wanting: set[str] = field(default_factory=set)
     # Seats draining this tick only for background-priority owner demand (H5).
     background_drain: set[str] = field(default_factory=set)
+    # G1: role -> the debug session on it. ``debug_foreign``: those roles that still run something else.
+    debug: Mapping[str, str] = field(default_factory=dict)
+    debug_foreign: set[str] = field(default_factory=set)
+
+    def debug_ok(self, lease: LeaseView, role: str) -> bool:
+        """G1, both ways: a debug role takes only its own session, and a session's lease runs only there."""
+        return lease.debug_session == self.debug.get(role)
 
     def charged(self, role: str) -> set[str]:
         """H3 gap pinning: the idle holds on ``role`` whose gap a one-off call is using right now.
@@ -453,7 +475,7 @@ class _Ctx:
 
     def free_for(self, lease: LeaseView, role: str) -> int:
         """H1-H3: free slots on ``role`` as ``lease`` sees them."""
-        if lease.kind == "hold" and lease.priority != URGENT \
+        if lease.kind == "hold" and lease.priority != URGENT and lease.debug_session is None \
                 and len(self.holds.get(role, [])) >= hold_cap(self.cfg, role, self.roles.get(role))[0]:
             return 0  # H1: the role's hold limit (U3: urgent holds stack, bounded by slots)
         live = self.roles.get(role)
@@ -479,9 +501,9 @@ class _Ctx:
         spec = self.cfg.roles[role]
         if spec.operator_only and not lease.operator:
             return False
-        if role in self.draining:
+        if role in self.draining or not self.debug_ok(lease, role):
             return False
-        if not self.cfg.owns(lease.work_class, role):
+        if lease.debug_session is None and not self.cfg.owns(lease.work_class, role):
             for card in self.cfg.lendable_cards(role):
                 if not self.cards[card].lent:
                     return False
@@ -516,9 +538,9 @@ class _Ctx:
         spec = self.cfg.roles[role]
         if spec.operator_only and not lease.operator:
             return False
-        if role in self.draining:
+        if role in self.draining or not self.debug_ok(lease, role):
             return False
-        if not self.cfg.owns(lease.work_class, role):
+        if lease.debug_session is None and not self.cfg.owns(lease.work_class, role):
             for card in self.cfg.lendable_cards(role):
                 if not self.cards[card].lent:
                     return False
@@ -536,7 +558,8 @@ class _Ctx:
         return None
 
     def placeable(self, lease: LeaseView, role: str) -> bool:
-        return self.usable(role) and self.fits(lease, role) and self.serialized_by(role) is None
+        return self.usable(role) and self.fits(lease, role) and self.serialized_by(role) is None \
+            and not (lease.debug_session is not None and role in self.debug_foreign)   # G2
 
 
 def _operator_last_rank(lease: LeaseView, operator_last: bool) -> int:
@@ -617,6 +640,7 @@ def schedule(
     operator_last: bool = True,
     resting: Collection[str] | None = None,
     body_session: bool = False,
+    debug: Mapping[str, str] | None = None,
 ) -> list[Decision]:
     """``seen_ctx``: each role's last-seen per-slot context, kept by the caller across restarts of
     the role. Used ONLY to decide "too big for this class" -- a briefly-down big role must not make
@@ -644,8 +668,13 @@ def schedule(
 
     ``body_session``: a live car session (B1). False grants the same leases as omitting it.
     The value-order probe is also given ``resting``, so a Reordered note can name a resting host
-    that the probe used to ignore. That note is not a grant."""
+    that the probe used to ignore. That note is not a grant.
+
+    ``debug``: role -> the debug session on it (G1). None or empty = no debug lane is open."""
     d = cfg.defaults
+    debug = dict(debug or {})
+    # G4: other work is measured against the role's last normal size (seen_ctx), not the test engine's.
+    normal_roles = {r: replace(v, ctx_per_slot=None) if r in debug else v for r, v in roles.items()}
     out: list[Decision] = []
     # B1 uses the original priority, same as U4: the urgent rollback must not make urgent sheddable.
     original_priority = {l.lease_id: l.priority for l in leases}
@@ -672,7 +701,8 @@ def schedule(
     busy = {l.hold_lease_id for l in active_now
             if l.hold_lease_id in hold_by_id and hold_by_id[l.hold_lease_id].role == l.role}
 
-    ctx = _Ctx(cfg, roles, cards, now, used, holds, busy, set(), set())
+    ctx = _Ctx(cfg, roles, cards, now, used, holds, busy, set(), set(), debug=debug,
+               debug_foreign={l.role for l in active_now if l.role in debug and l.debug_session != debug[l.role]})
     # R1: nothing else can serve these until a host wakes.
     resting = frozenset(resting or ())
     resting_held = {l.lease_id for l in leases
@@ -684,7 +714,7 @@ def schedule(
 
     def _sheddable(lease: LeaseView) -> bool:
         """A sheddable non-operator lease during a live session, child included."""
-        return bool(body_session) and not lease.operator \
+        return bool(body_session) and not lease.operator and lease.debug_session is None \
             and original_priority.get(lease.lease_id, lease.priority) in PREEMPTIBLE
 
     def _spared(lease: LeaseView) -> bool:
@@ -713,6 +743,10 @@ def schedule(
     backlogged: list[LeaseView] = []
     expiring: set[str] = set()   # expired this tick: no later step may act on them as granted
     for lease in leases:
+        if lease.debug_session is not None and lease.hold_lease_id is None and lease.status in ("queued", "retry_wait") \
+                and lease.debug_session not in debug.values():
+            out.append(Unavailable(lease.lease_id, DEBUG_CLOSED))   # G3: its session is over
+            continue
         if lease.hold_lease_id in hold_by_id and hold_by_id[lease.hold_lease_id].role in resting \
                 and lease.status in ("queued", "retry_wait"):
             # R1: a run's own call to a role that went to rest. Its hold is recalled below and waits for the wake.
@@ -738,7 +772,7 @@ def schedule(
                 children.append(lease)
             continue
         if lease.status == "queued":
-            too_big = _exceeds_class(cfg, roles, lease, seen_ctx or {})
+            too_big = _exceeds_class(cfg, roles if lease.debug_session else normal_roles, lease, seen_ctx or {})
             why = deadline_hit(lease)
             if why is not None:
                 out.append(Unavailable(lease.lease_id, why))
@@ -757,7 +791,7 @@ def schedule(
             else:
                 backlogged.append(lease)
         elif lease.status == "recalling" and lease.recall_by is not None and lease.recall_by <= now:
-            out.append(Abort(lease.lease_id, lease.reason) if lease.reason in (PREEMPT, BODY_SESSION)
+            out.append(Abort(lease.lease_id, lease.reason) if lease.reason in (PREEMPT, BODY_SESSION, DEBUG_SESSION)
                        else Abort(lease.lease_id))
         elif lease.status in ACTIVE and lease.expires_at is not None and lease.expires_at <= now:
             out.append(Expire(lease.lease_id))
@@ -980,7 +1014,7 @@ def schedule(
         arrival = {d_.lease_id: d_.role for d_ in schedule(cfg, roles, cards, leases, now, seen_ctx=seen_ctx,
                                                            guards=guards, shed=shed, frozen=frozen, value=None,
                                                            operator_last=operator_last, resting=resting,
-                                                           body_session=body_session)
+                                                           body_session=body_session, debug=debug)
                    if isinstance(d_, Grant)}
         by_id = {l.lease_id: l for l in queued}
         displaced = [by_id[lid] for lid, r in arrival.items()
@@ -1010,6 +1044,8 @@ def schedule(
             recalled.add(lease.lease_id)
             if reason in (PREEMPT, BODY_SESSION):
                 grace = d.urgent_preempt_grace_sec
+            elif reason == DEBUG_CLOSED:
+                grace = d.clawback_grace_sec   # its time is up: a hold gets no longer than a call
             elif reason == "draining" and lease.kind == "hold" and lease.role in ctx.background_drain:
                 # H5: background owner waiting -> let the running node finish (own reason, so a
                 # later non-background owner can cut it back to the normal grace below).
@@ -1022,13 +1058,23 @@ def schedule(
     # B1 first, so the reason is body_session rather than a seat limit that happened to fire the same tick.
     if body_session:
         for lease in active:
-            if lease.kind == "hold" and not lease.operator and original_priority.get(lease.lease_id, lease.priority) in PREEMPTIBLE:
+            if lease.kind == "hold" and _sheddable(lease):
                 recall(lease, BODY_SESSION)
 
     # R1: a run cannot go on where its host rests. Given back, it queues again in its place and starts after the wake.
     for lease in active:
         if lease.kind == "hold" and lease.role in resting:
             recall(lease, HOST_RESTING)
+
+    # G2/G3: whatever does not belong to the role's session leaves. A closed session's running calls are recalled too,
+    # not only their hold: the caller may sit in one long call and never look at the hold.
+    for lease in leases:
+        if lease.status == "granted" and lease.role and lease.lease_id not in expiring \
+                and lease.debug_session != debug.get(lease.role) \
+                and (lease.hold_lease_id is None or lease.debug_session is not None):
+            recall(lease, DEBUG_CLOSED if lease.debug_session is not None else DEBUG_SESSION)
+    # No borrower, owner, limit or urgent rule below applies to a debug lease: its session bounds it.
+    active = [l for l in active if l.debug_session is None]
 
     # H5: a hold on its long background-drain grace whose seat now drains for anything else
     # (a non-background owner, max_hold, an operator) gets only the normal hold grace, counted

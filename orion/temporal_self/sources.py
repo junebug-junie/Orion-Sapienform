@@ -23,14 +23,22 @@ import json
 import logging
 import math
 import re
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from typing import Any, Callable, Iterable, Mapping
+from zoneinfo import ZoneInfo
 
 from orion.curiosity.returned_bets import RETURNED_BETS_ESTIMATOR
+from orion.embodiment.roam.house_map_result import HOUSE_MAP_ESTIMATOR
 from orion.dream.correlation import cycle_correlation_id
 from orion.embodiment.body_motion_table import words_for_speeds
+from orion.embodiment.roam.experience import roam_label, roam_summary
+from orion.fcc.feeling_hook import run_label
+from orion.pursuit.words import PURSUIT_WORDS_NOTES
 from orion.regulation.arousal import strain_causes
 from orion.retro.sitting import SITTING_SUBJECT_PREFIX, who_words
+from orion.schemas.introspect import PICTURE_ORIGINS
+from orion.schemas.orion_want import UNKNOWN_PERSON_REF
+from orion.schemas.said import GAME_GUEST_SOURCE, SPEAKER_ORION, speaker_is_juniper
 from orion.schemas.temporal_self import LABEL_MAX, NOW_LABEL_MAX, TemporalSelfEventV1
 from orion.temporal_self.attach_states import ATTACH_STATES
 from orion.temporal_self.day import DEFAULT_TZ, as_utc, day_id_for
@@ -98,7 +106,7 @@ def _event(
 
 
 # chat_history_log.source of a guest's typed turn on the game page (orion-hub, game company patch 3).
-RETRO_GUEST_SOURCE = "retro_guest"
+RETRO_GUEST_SOURCE = GAME_GUEST_SOURCE
 
 
 def _speaker(row: Row) -> str:
@@ -113,6 +121,8 @@ def _speaker(row: Row) -> str:
     prompt too, on Juniper's own session: its row's ``source`` is ``retro_guest`` (Hub sets it
     server side). It is ``guest``, never ``juniper``. Each row keeps the source it was sent with,
     so a flip to "Juniper is playing" mid-sitting makes only the later rows hers.
+
+    A row whose ``speaker`` names somebody else is ``guest`` too: a person, not known to be her.
     """
     has_prompt = row.get("has_prompt")
     if has_prompt is None:
@@ -122,7 +132,9 @@ def _speaker(row: Row) -> str:
     if unsolicited is None:
         unsolicited = bool(meta.get("unsolicited")) if isinstance(meta, dict) else False
     if has_prompt:
-        return "guest" if row.get("source") == RETRO_GUEST_SOURCE else "juniper"
+        if row.get("speaker") == SPEAKER_ORION:
+            return "orion"
+        return "juniper" if speaker_is_juniper(row.get("speaker")) and row.get("source") != RETRO_GUEST_SOURCE else "guest"
     return "orion_outreach" if unsolicited else "orion"
 
 
@@ -161,9 +173,9 @@ MAX_SHOWN_PICTURES = 4
 
 
 def _shown_to_juniper(row: Row) -> list[dict[str, str]]:
-    """The hashes of Orion's own paintings this message carried to Juniper (``client_meta.attachments``).
+    """The hashes of the pictures Orion put on this message, which it carried to Juniper (``client_meta.attachments``).
 
-    Only ``origin: "daydream"`` with a 64-hex sha counts, in order, once each, at most
+    Only an origin in ``PICTURE_ORIGINS`` with a 64-hex sha counts, in order, once each, at most
     ``MAX_SHOWN_PICTURES``. Juniper's own uploads carry no such origin and never appear. The
     caption stays out: a chat_turn is text-free. The row says the message carried the picture. It
     does not say that her browser drew it, or that she looked.
@@ -171,7 +183,7 @@ def _shown_to_juniper(row: Row) -> list[dict[str, str]]:
     raw = _json(row.get("attachments"))
     out: list[dict[str, str]] = []
     for item in raw if isinstance(raw, list) else []:
-        if not isinstance(item, dict) or item.get("origin") != "daydream":
+        if not isinstance(item, dict) or item.get("origin") not in PICTURE_ORIGINS:
             continue
         sha = item.get("sha256")
         sha = sha.strip().lower() if isinstance(sha, str) else ""
@@ -188,7 +200,7 @@ def _shown_to_juniper(row: Row) -> list[dict[str, str]]:
 def chat_turn(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 | None:
     """chat_history_log. Time: created_at (naive UTC). No text copied.
 
-    Subject: session_id, for Juniper's turns only (a guest's turn on the game page is not hers). Orion's own rows (outreach, journal
+    Subject: session_id, for Juniper's turns only (another person's turn is not hers). Orion's own rows (outreach, journal
     replies with no prompt) carry the session in ``related_refs`` and no subject, so they
     bind by time as context and never open or extend a conversation (danger mode 9: Orion's
     outreach must not read as Juniper speaking).
@@ -197,7 +209,7 @@ def chat_turn(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 | None
     caption stays out. A row with no attach (every row before daydream outreach) keeps
     the payload it has today.
 
-    ``shown_to_juniper`` is ``[{"sha256"}]``: the paintings this message carried to her. ``attach``
+    ``shown_to_juniper`` is ``[{"sha256"}]``: the pictures Orion put on this message for her. ``attach``
     is the other fact, whether *Orion* was shown the picture on that turn. A row with no
     ``shown_to_juniper`` means NOT RECORDED, never "she got no picture": Hub has
     written ``client_meta.attachments`` since PR #5725 went live (2026-12-23 03:19Z). Her page drew no
@@ -219,6 +231,36 @@ def chat_turn(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 | None
         related_refs=[str(session)] if session else [],
         privacy_class="juniper_chat", payload=payload,
     )
+
+
+AUTOPILOT_ENDS = {"answered": "and the turn answered", "stopped": "and Juniper stopped the turn before a reply",
+                  "failed": "and the turn failed with no reply", "declined": "and Orion declined",
+                  "deferred": "and Orion put the turn off",
+                  "dropped": "and the message never got a turn"}
+# Nobody saw the end and no row says it: Hub concluded it, and the time is that of the conclusion.
+AUTOPILOT_NO_END = "and no reply and no end of the turn was found, as Hub noted at this time"
+AUTOPILOT_LEFT = {"open": " and left something of the quick ack unsettled, as the check at the turn's end judged",
+                  "unseen": " and was written without knowing of the quick ack"}
+
+
+def autopilot_turn(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 | None:
+    """chat_autopilot_line, one event per chat message of Juniper's that got a line on autopilot: how many lines, how its turn ended,
+    and whether the reply settled the quick ack. Time: when the turn ended, or when Hub concluded it (end_inferred). No words of any line, and none of Juniper's.
+
+    A turn that died has no chat row, so this is its only trace here. An end can be corrected: a reply saved after its turn was
+    marked failed. Then the same row is offered again and the store rewrites its words (_REVISED)."""
+    end, acks, mutters = row.get("turn_end"), int(row.get("acks") or 0), int(row.get("mutters") or 0)
+    if end not in AUTOPILOT_ENDS or acks + mutters < 1:
+        return None
+    said = " and ".join(p for p in ("a quick ack" if acks else "", f"{mutters} mutter{'s' if mutters > 1 else ''}" if mutters else "") if p)
+    left = AUTOPILOT_LEFT.get(row.get("settled") or "", "")
+    how = AUTOPILOT_NO_END if row.get("end_inferred") else AUTOPILOT_ENDS[end]
+    return _event(
+        kind="autopilot_turn", table="chat_autopilot_line", ref=row.get("message_id"), at=row.get("ended_at"), tz_name=tz_name,
+        correlation_id=row.get("message_id") or None, subject_ref=None,
+        related_refs=[str(row["session_id"])] if row.get("session_id") else [], privacy_class="juniper_chat",
+        label=f"on autopilot beside a chat turn: {said}, {how}{left}",
+        payload={"acks": acks, "mutters": mutters, "turn_end": end, "end_inferred": bool(row.get("end_inferred")), "settled": row.get("settled")})
 
 
 def curiosity_run(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 | None:
@@ -491,13 +533,13 @@ def vision_percept(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 |
 def memory_episode(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 | None:
     """episode_memory. Time: occurred_at, the moment the memory is about. Available at created_at
     (``payload.available_at``): the row is distilled hours later, and the reducer folds it then (#3400).
-    episode_id and purpose only; statement is prose.
+    episode_id and purpose only; statement is prose. A memory of a question card has no episode, so no related ref.
 
     ``correlation_id`` is the parent ``dream.cycle`` act when ``channel='dream'`` and SourceQuery joined
     ``grammar_acts`` on ``durable_run:<run_id>`` (issue #4514). Chat distill has no act — stays NULL."""
     return _event(
         kind="memory_episode", table="episode_memory", ref=row.get("memory_id"),
-        at=row.get("occurred_at"), tz_name=tz_name, related_refs=[str(row.get("episode_id"))],
+        at=row.get("occurred_at"), tz_name=tz_name, related_refs=[str(row["episode_id"])] if row.get("episode_id") else [],
         correlation_id=row.get("act_correlation_id") or None,
         payload={"purpose": row.get("purpose"), **_available_payload(row.get("created_at"))},
     )
@@ -1044,7 +1086,7 @@ def chore(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 | None:
     The event id Hub stored is rebuilt from the same ``chore:{day}:{issue}:{verdict}``
     shape, so a chronicle re-read conflicts with the row already there.
     """
-    from orion.chores.experience import EVENT_PREFIX, SUBJECT_REF, VERDICTS, label as chore_label
+    from orion.chores.experience import EVENT_PREFIX, VERDICTS, label as chore_label
 
     event_id = str(row.get("event_id") or "")
     if not event_id.startswith(EVENT_PREFIX):
@@ -1071,7 +1113,7 @@ def chore(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 | None:
         ref=event_id[len(EVENT_PREFIX):],
         at=row.get("occurred_at"),
         tz_name=tz_name,
-        subject_ref=str(row.get("subject_ref") or SUBJECT_REF),
+        subject_ref=f"chore:{number}",
         verdict=verdict,
         label=stored or chore_label(verdict, number),
         payload={
@@ -1104,7 +1146,7 @@ def letter_chore(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 | N
         return None
     return _event(
         kind="letter_chore", table="hub", ref=event_id[len(lc.EVENT_PREFIX):], at=row.get("occurred_at"), tz_name=tz_name,
-        subject_ref=lc.SUBJECT_REF, verdict=verdict, label=lc.label(verdict, day),
+        subject_ref=f"letter_chore:{day}", verdict=verdict, label=lc.label(verdict, day),
         payload=lc.payload(day=day, verdict=verdict, facts=body),
     )
 
@@ -1123,6 +1165,47 @@ def camera_switch(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 | 
         kind="camera_switch", table="hub", ref=event_id[len(cs.EVENT_PREFIX):], at=row.get("occurred_at"), tz_name=tz_name,
         subject_ref=cs.subject_ref(stream_id), verdict=state, label=cs.label(stream_id, state),
         payload={"stream_id": stream_id, "state": state},
+    )
+
+
+def camera_answer(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 | None:
+    """temporal_self_event rows orion-durable-runs wrote when a camera answered Prime's question (experience only). Its time is when the
+    answer came; the time of the picture is in the payload and in the label."""
+    from orion.prime import look
+    from orion.schemas.prime_look import CameraAnswerV1
+
+    event_id = str(row.get("event_id") or "")
+    try:
+        answer = CameraAnswerV1.model_validate(_json(row.get("payload_json")))
+    except ValueError:
+        answer = None
+    if answer is None or event_id != look.EVENT_PREFIX + answer.look_id:
+        _log.warning("camera_answer_row_dropped event_id=%s", event_id[:80])
+        return None
+    return _event(
+        kind="camera_answer", table="prime_look", ref=answer.look_id, at=row.get("occurred_at"), tz_name=tz_name,
+        subject_ref=look.OBJECT_PREFIX + answer.stream_id, verdict=answer.status, label=look.label(answer),
+        payload=answer.model_dump(mode="json"),
+    )
+
+
+def look_back_day(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 | None:
+    """temporal_self_event rows orion-durable-runs wrote for a day of looking back (experience only). Its time is the last answer's."""
+    from orion.schemas.look_back_run import LOOK_BACK_EVENT_TABLE, LookBackDayMomentV1
+
+    event_id = str(row.get("event_id") or "")
+    try:
+        moment = LookBackDayMomentV1.model_validate(_json(row.get("payload_json")))
+    except ValueError:
+        moment = None
+    if moment is None or event_id != f"look_back_day:{moment.day}":
+        _log.warning("look_back_day_row_dropped event_id=%s", event_id[:80])
+        return None
+    n = len(moment.act_ids)
+    return _event(
+        kind="look_back_day", table=LOOK_BACK_EVENT_TABLE, ref=moment.day.isoformat(), at=row.get("occurred_at"), tz_name=tz_name,
+        related_refs=[f"act:{a}" for a in moment.act_ids], label=f"looked back at {n} earlier act{'s' if n > 1 else ''}",
+        payload=moment.model_dump(mode="json"),
     )
 
 
@@ -1213,12 +1296,60 @@ def feeling_transition(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEvent
             "prev_activation": _num(payload.get("prev_activation")),
             "mixed": bool(payload.get("mixed", False)),
             "events_today": max(1, events_today),
+            "no_daily_limit": payload.get("no_daily_limit") is True,
             "causes": causes,
             "evidence_refs": refs,
             "domain_statuses": domain_statuses,
             "arousal_age_sec": _num(payload.get("arousal_age_sec")),
             "arousal_read_failures_today": failures_int,
             "summary": label,
+        },
+    )
+
+
+FEELING_NOTICED_PREFIX = "feeling_noticed:"
+_FEELING_WAYS = {"up": ", going up", "down": ", going down"}
+
+
+def _feeling_run(kind: str) -> str:
+    """The run, by the name Orion was told it by when they met the feeling."""
+    name = (run_label(kind) or "this run").removeprefix("this ")
+    return f"in {'an' if name[0] in 'aeiou' else 'a'} {name}"
+
+
+def feeling_noticed(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 | None:
+    """temporal_self_event rows orion-durable-runs wrote for a feeling change that won attention (experience only). ``reached``: the run
+    and the chat it was shown in; empty when nobody met it. The label gives Orion's words the room that is left and ends them at a
+    word; the payload keeps them whole. Letting it pass is a full answer, so a row without words says nothing about that."""
+    event_id = str(row.get("event_id") or "")
+    p = _json(row.get("payload_json")) or {}
+    if not event_id.startswith(FEELING_NOTICED_PREFIX) or not isinstance(p, dict) or p.get("kind") not in FEELING_TRANSITION_KINDS:
+        return None
+    transition_id = event_id[len(FEELING_NOTICED_PREFIX):]
+    if p.get("transition_id") != transition_id:
+        return None
+    reached = [
+        {"where": r["where"], "turn_id": str(r.get("turn_id") or ""), "kind": str(r.get("kind") or ""), "at": _iso(r.get("at"))}
+        for r in (p.get("reached") or []) if isinstance(r, dict) and r.get("where") in ("run", "chat")
+    ]
+    places = list(dict.fromkeys("in chat" if r["where"] == "chat" else _feeling_run(r["kind"]) for r in reached))
+    lead = f"{p['kind']}{_FEELING_WAYS.get(str(p.get('direction')), '')}" + (f", {' and '.join(places)}" if places else "")
+    words = str(p.get("words") or "")
+    label = lead
+    if words.strip():
+        # now_label puts "feeling noticed: " in front, and "revised: " when the words came after the row.
+        room = NOW_LABEL_MAX - len("revised: feeling noticed: ") - len(lead) - len(": ")
+        label = f"{lead}: {clip_at_word_end(' '.join(words.split()), room)}"
+    turn_ids = list(dict.fromkeys(r["turn_id"] for r in reached if r["turn_id"]))
+    change = str(p.get("transition_event_id") or f"{FEELING_EVENT_PREFIX}{transition_id}")
+    return _event(
+        kind="feeling_noticed", table="feeling", ref=transition_id, at=row.get("occurred_at"), tz_name=tz_name,
+        subject_ref="orion:feeling", correlation_id=turn_ids[0] if turn_ids else None,
+        related_refs=[change, *(f"correlation:{t}" for t in turn_ids)], label=label,
+        payload={
+            "transition_id": transition_id, "transition_event_id": change, "won_at": _iso(p.get("won_at")), "at": _iso(p.get("at")),
+            "kind": str(p["kind"]), "direction": p.get("direction"), "causes": [str(c) for c in p.get("causes") or []], "reached": reached, "why_none": p.get("why_none"),
+            "words": words if words.strip() else None, "words_turn_id": p.get("words_turn_id"),
         },
     )
 
@@ -1257,7 +1388,8 @@ def office_session(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 |
     Subject: the stream (the company arc's own subject). Label: the row's label.
 
     Payload: ``who`` (the who text), ``activities`` (the label after "in <place>: "), ``place``,
-    ``unknown_people``, ``ask_id`` -- what the reducer needs to relabel the arc, nothing else."""
+    ``unknown_people``, ``ask_id`` -- what the reducer needs to relabel the arc, nothing else.
+    related_refs: ``person:unknown`` when someone Orion does not know was there, so a want can be about people Orion has not met."""
     stream = row.get("stream_id")
     label = clip(row.get("label"))
     if stream not in ROOM_STREAMS or row.get("status") != "closed" or not label or row.get("closed_at") is None:
@@ -1272,7 +1404,7 @@ def office_session(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 |
     return _event(
         kind="office_session", table="vision_office_session", ref=row.get("session_id"),
         at=row.get("started_at"), ended=row.get("ended_at"), tz_name=tz_name, subject_ref=str(stream),
-        label=label,
+        related_refs=[UNKNOWN_PERSON_REF] if unknown > 0 else [], label=label,
         payload={"who": clip(row.get("who_text")), "activities": activities, "place": place,
                  "unknown_people": unknown, "ask_id": row.get("ask_id"),
                  **_available_payload(row.get("closed_at"))},
@@ -1401,51 +1533,15 @@ def prime_thought(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 | 
 
 REPLICA_ACTORS = ("curiosity.replica", "curiosity.replica.answer")
 REPLICA_STANCES = ("support", "challenge", "refuse")
-# Reply notes written before issue #4882 name the arm: "... : <stance> (<arm>[, delivered])".
-# New notes do not. The strip stays so an old row still loses the arm. test_before holdback:control
-# drops a held-back reply even when the note is clean. A note that still names an arm after the strip
-# is dropped: losing one thought is cheap; one leaked arm unblinds the test.
-# A reply with a null stamp is shown only when the note is that old treated shape. A clean note and a
-# null stamp is the window where a new mind restarted before the writer that stores the arm. Drop it,
-# so restart order cannot show a held-back reply. No deploy timestamp. The arm words stay inside
-# parentheses here: an answer reason is free text and may say "control".
-_REPLY_ARM = re.compile(r" \((?:treated|control)(?:, delivered)?\)")
-_REPLY_CONTROL = re.compile(r" \(control(?:, delivered)?\)")
-_REPLY_LEGACY_TREATED = re.compile(r" \(treated(?:, delivered)?\)")
-# A finished reply names a stance. With no stored arm, that shape is the restart window: treated and
-# control cannot be told apart. A failure, a preemption, and "no answer made" do not name a stance.
-_REPLY_STANCE_ANSWER = re.compile(r"answered Prime's .*: (?:support|challenge|refuse)\b", re.IGNORECASE)
-# Drift guard: if the replica's note wording changes and an arm marker survives the strip, the note is dropped,
-# never shown. Losing one thought is cheap; one leaked arm unblinds the holdback test.
-_ARM_LEFT = re.compile(r"\((?:treated|control)\b|\bholdback\b|\breplica_order\b|\barm\s*[=:]", re.IGNORECASE)
-
-
-def _reply_stamp_shown(row: Row, raw: str) -> bool:
-    """A finished reply is shown only with a stored treated arm, or an old treated sentence.
-
-    Answers are not replies, so they pass. ``holdback:treated`` is the new close. A null stamp plus
-    `` (treated)`` or `` (treated, delivered)`` is a row written before the arm was stored. A null stamp
-    plus a finished stance (``answered Prime's …: support|challenge|refuse``) is the restart window, and
-    is not shown. A failure, a preemption, or "no answer made" drew no arm, so a null stamp still shows."""
-    if not str(row.get("object_ref") or "").startswith("curiosity_replica_reply:"):
-        return True
-    arm = str(row.get("test_before") or "")
-    if arm == "holdback:treated":
-        return True
-    if arm:
-        return False
-    if _REPLY_LEGACY_TREATED.search(raw):
-        return True
-    if _REPLY_CONTROL.search(raw) or _REPLY_STANCE_ANSWER.search(raw):
-        return False
-    return True
+# A note must not name an arm of the three-arm curiosity test (issue #3183). If one ever does, the thought is dropped,
+# never shown: losing one thought is cheap, one leaked arm unblinds the test.
+_ARM_LEFT = re.compile(r"\breplica_order\b|\barm\s*[=:]", re.IGNORECASE)
 
 
 def replica_note_names_arm(row: Row) -> bool:
-    """True when the drift guard drops this row: its note still names an arm after the known strip. The chronicle
+    """True when the drift guard drops this row: its note names an arm. The chronicle
     reader logs each such act once (``temporal_self_replica_arm_guard_drop``), so a count of eaten thoughts exists."""
-    raw = str(row.get("outcome_note") or "")
-    return bool(_ARM_LEFT.search(clip(_REPLY_ARM.sub("", raw))))
+    return bool(_ARM_LEFT.search(clip(str(row.get("outcome_note") or ""))))
 
 
 def replica_thought(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 | None:
@@ -1459,16 +1555,11 @@ def replica_thought(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 
     if row.get("closed_at") is None or row.get("actor") not in REPLICA_ACTORS:
         return None
     obj_ref = str(row.get("object_ref") or "")
-    if obj_ref.startswith("curiosity_replica_plan:") or str(row.get("test_before") or "") == "holdback:control":
-        return None  # a plan names the replica arm (#3183); a held-back answer or reply must not reach Prime
-    raw = str(row.get("outcome_note") or "")
-    if not _reply_stamp_shown(row, raw):
-        return None  # a reply with no stored treated arm, and no old treated sentence, stays out of the now
-    if _REPLY_CONTROL.search(raw):
-        return None  # a reply thought about a held-back answer: its existence and stance would name the control arm
-    note = clip(_REPLY_ARM.sub("", raw))
+    if obj_ref.startswith("curiosity_replica_plan:"):
+        return None  # a plan names the replica arm (#3183)
+    note = clip(str(row.get("outcome_note") or ""))
     if _ARM_LEFT.search(note):
-        return None  # an arm marker the strip did not know: drop the thought rather than unblind the test
+        return None
     if not note.strip():
         return None  # a closed act with no note carries no thought: no empty-shell experience
     head = note.split(":", 1)[0].strip().lower() if ":" in note else ""
@@ -1492,6 +1583,8 @@ EXPERIMENT_RESULT_ESTIMATORS = ("family_c_pooled_run", "run_cap_switchback", "ru
 # The row that says whether bringing lost bets back to their beliefs did anything (orion-prediction
 # app/returned_bets.py) is RETURNED_BETS_ESTIMATOR. Counted, not randomised, so its claim_kind is
 # 'observational_effect' and it has no effect size.
+# HOUSE_MAP_ESTIMATOR: a check of the car's house map, or its end (orion-prediction app/house_map.py). Counted too.
+OBSERVED_RESULT_ESTIMATORS = (RETURNED_BETS_ESTIMATOR, HOUSE_MAP_ESTIMATOR)
 
 
 def experiment_result(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 | None:
@@ -1516,6 +1609,14 @@ def experiment_result(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV
             payload={"action": row.get("action"), "series_id": row.get("series_id"),
                      **{k: details.get(k) for k in ("returned", "missed_retested", "held_read", "held_retested",
                                                     "never_shown", "p_against_held", "lowered", "raised", "placed", "named", "linked")}})
+    if details.get("estimator") == HOUSE_MAP_ESTIMATOR:
+        return _event(
+            kind="experiment_result", table="prediction_effect_estimate", ref=row.get("estimate_id"),
+            at=row.get("created_at"), tz_name=tz_name, subject_ref=None, related_refs=[],
+            label=clip(details.get("summary")), verdict=details.get("verdict"),
+            payload={"action": row.get("action"), "series_id": row.get("series_id"),
+                     **{k: row.get(k) for k in ("effect", "ci_lo", "ci_hi")},
+                     **{k: details.get(k) for k in ("what", "why", "minutes", "roams", "minutes_used", "minutes_allowed")}})
     if details.get("estimator") not in EXPERIMENT_RESULT_ESTIMATORS:
         return None
     verdict = (details.get("manipulation") or {}).get("verdict")
@@ -1596,6 +1697,10 @@ def reverie_question(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1
 # --- Orion's now, patch 7a (integration design A1, #3429): the last three organs emit. Experience only.
 
 INTENTION_REF_PREFIX = "intention:"
+# orion/prime/found.py IN_NOTE: what the run found, after the act's own note. Restated for the same reason as below.
+INTENTION_FOUND = " | found: "
+# The same file's NO_LINE: the run wrote no finding, and this is only how its reply begins.
+INTENTION_NO_LINE = "(no FOUND line; the reply begins:) "
 # orion/prime/day_letter.py LETTER_EVENT_PREFIX: a thread's Prime concern carries event_ref
 # "orion_day_letter:<day>#thread<i>" (thread_concern_id). Restated, not imported: sources.py stays free of Prime.
 LETTER_THREAD_REF = "orion_day_letter:{day}#thread{i}"
@@ -1604,8 +1709,8 @@ LETTER_THREAD_REF = "orion_day_letter:{day}#thread{i}"
 def intention_close(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 | None:
     """One intention closing: Prime's CLOSED ``make intention:<concern_id>`` act (grammar_acts, orion/schemas/
     intention.py). Time: opened_at .. closed_at (available at closed_at). Verdict: produced (outcome 1, the reply
-    was stored on its route) | not_produced. Label: the act's own outcome note ("carried: ..." or why Hub
-    refused). related_refs: the act, the intention, its trace, and the carry run with its own act when one ran.
+    was stored on its route) | not_produced. Label: what the run found, in Orion's words, when its reply was
+    kept with that; else the act's own outcome note ("carried: ..." or why Hub refused). related_refs: the act, the intention, its trace, and the carry run with its own act when one ran.
     ``surprise_nats``: the act close's own (no magnitude rule: salience NULL)."""
     if row.get("closed_at") is None:
         return None
@@ -1616,7 +1721,12 @@ def intention_close(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 
     outcome = _finite(row.get("outcome_value"))
     produced = outcome is not None and outcome >= 1.0
     word = "carried" if produced else "not carried"
-    note = clip(row.get("outcome_note") or "")
+    said, _, found = str(row.get("outcome_note") or "").partition(INTENTION_FOUND)
+    if found.startswith(INTENTION_NO_LINE):
+        said = f"{word}; the reply begins: {found.removeprefix(INTENTION_NO_LINE)}"
+    elif found.strip():
+        said = f"{word}: {found}"
+    note = clip(said)
     refs = [f"act:{row.get('act_id')}", obj]
     trace = str(row.get("trace_id") or "")
     if trace and trace != refs[0]:  # live (to 11-25) an intention act's trace_id is its own "act:<act_id>"
@@ -1625,7 +1735,7 @@ def intention_close(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 
         refs += [f"durable_run:intention-{concern}", f"act:{row['run_act_id']}"]
     return _event(
         kind="intention_close", table="grammar_acts", ref=row.get("act_id"), at=row.get("opened_at"),
-        ended=row.get("closed_at"), tz_name=tz_name, subject_ref=None, correlation_id=row.get("correlation_id") or None,
+        ended=row.get("closed_at"), tz_name=tz_name, subject_ref=obj, correlation_id=row.get("correlation_id") or None,
         related_refs=refs[:8], label=note or f"intention {word}",
         verdict="produced" if produced else "not_produced",
         payload={"concern_id": concern, "outcome_value": outcome, "run_outcome": row.get("run_outcome_note"),
@@ -1700,6 +1810,144 @@ def personality_choice(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEvent
     )
 
 
+# lane -> (what the options were, one, many). Prime's lane is personality_choice, above.
+SITTING_OPTIONS = {"reading": ("link to read next", "links to read next"),
+                   "curiosity": ("claim to test", "claims to test"),
+                   "outreach": ("thing to tell Juniper", "things to tell Juniper")}
+SITTING_PICKS_NAMED = 3  # picks whose words go in the label
+SITTING_PICKS_KEPT = 7   # picks whose words go in the payload; every choice id is kept
+SITTING_GRACE = timedelta(minutes=10)  # a sitting with fewer rows than it said it had is read this long after its last row
+
+
+def choice_sitting(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 | None:
+    """One sitting in which Orion chose what to read next, what to test, or what to tell Juniper (issue #5348): every
+    ``personality_choice`` row of one decision, as one experience. A sitting is one reading, one curiosity run, or one
+    composed message (temporal_self_sources.CHOICE_SITTING_KEY). Time: when Orion chose, also in the id, so
+    a reading done again is a second sitting (of its new picks: a repeated pick keeps its first row). Available: when the last of
+    its rows was stored; a sitting missing a row it announced waits SITTING_GRACE. Verdict: chose | declined_all.
+    Never carries ``situation`` or a market rank (orion/sky_trail/blind.py), nor the options' stored order."""
+    lane, sitting = str(row.get("lane") or ""), row.get("sitting")
+    last, chose_at = as_utc(row.get("last_row_at")), as_utc(row.get("occurred_at"))
+    if lane not in SITTING_OPTIONS or not sitting or last is None or chose_at is None:
+        return None
+    declined = row.get("declined_all") is True
+    picks = [] if declined else [p for p in (_json(row.get("picks")) or []) if isinstance(p, Mapping)]
+    ids = [str(p["choice_id"]) for p in (_json(row.get("picks")) or []) if isinstance(p, Mapping) and p.get("choice_id")]
+    said, stored = row.get("picks_expected"), len(ids)
+    n = max(said if isinstance(said, int) else 0, stored)
+    left = row.get("turned_down") if isinstance(row.get("turned_down"), int) else 0
+    one, many = SITTING_OPTIONS[lane]
+    words = [w for p in picks if (w := clip(p.get("text"), 80))]
+    if declined:
+        label = f"declined all {left} {many}" if left != 1 else f"declined the one {one}"
+    else:
+        rest = n - len(words[:SITTING_PICKS_NAMED])
+        # Before the picks' words, so a clipped label still says it.
+        lost = f" ({n - stored} not saved)" if n > stored else ""
+        label = f"chose {n} {one if n == 1 else many}{lost}, passed on {left}"
+        if words:
+            label += ": " + "; ".join(words[:SITTING_PICKS_NAMED]) + (f"; and {rest} more" if rest > 0 else "")
+    key = str(sitting).split(":", 1)[1] if ":" in str(sitting) else ""
+    # Outreach has none: its act_id is the want's id, which names no row on the act ledger.
+    source = {"reading": f"world_pulse_read_seed:{key}", "curiosity": f"curiosity_run:{key}"}.get(lane)
+    return _event(
+        kind="choice_sitting", table="personality_choice", ref=f"{sitting}:t{int(chose_at.timestamp())}", at=row.get("occurred_at"), tz_name=tz_name,
+        subject_ref=None, correlation_id=row.get("correlation_id") or None,
+        related_refs=([source] if source else []) + [f"personality_choice:{i}" for i in ids[:SITTING_PICKS_KEPT]],
+        label=clip(label), verdict="declined_all" if declined else "chose",
+        # An outreach option can quote Juniper.
+        privacy_class="juniper_chat" if lane == "outreach" else "orion_internal",
+        payload={"lane": lane, "declined_all": declined, "picked": 0 if declined else n, "not_saved": 0 if declined else n - stored, "turned_down": left,
+                 "picks": words[:SITTING_PICKS_KEPT], "choice_ids": ids,
+                 "available_at": (last if stored >= n else last + SITTING_GRACE).isoformat()},
+    )
+
+
+def _name_moment(at: datetime, tz_name: str) -> str:
+    return at.astimezone(ZoneInfo(tz_name)).strftime("%-I:%M %p on %B %-d").replace(" AM ", " am ").replace(" PM ", " pm ")
+
+
+def name_told(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 | None:
+    """A turn carried a camera's name for somebody to Orion: one moment per person and visit, at the first such turn the
+    chronicle reads.
+
+    Told, not known: the name is in the brief that turn stored (cockpit_turn_sighting, stage situation: the ids in
+    raw.diagnostics.face_names_told and the name in raw.compact_text), and that turn's record names the model that replied
+    (harness_turn_trace, fcc_served_model). A name with no turn, or cut from a full brief, is no moment. The source row is that brief; the belief is a ref.
+    Time: the brief. Available: when the turn's record was stored. It never becomes a second row and is never rewritten: a later
+    correction is its own moment."""
+    from orion.situational.camera_words import HOW, PLACES
+
+    visit, name, seen = row.get("visit_id"), str(row.get("said_label") or "").strip(), as_utc(row.get("last_seen_at"))
+    if not visit or not name or seen is None or not row.get("belief_id") or as_utc(row.get("traced_at")) is None:
+        return None
+    # The id can be cited in public, so it holds no name and no hash of one (a list of names would undo it). A belief can be decided again
+    # as somebody else, so the turn is in it too.
+    return _event(
+        kind="name_told", table="cockpit_turn_sighting", ref=f"{row['belief_id']}:{row.get('correlation_id')}", at=row.get("told_at"), tz_name=tz_name,
+        subject_ref=None, correlation_id=row.get("correlation_id"), related_refs=[f"vision_visit_belief:{row['belief_id']}"],
+        label=clip(f"Orion was told a name: {name} {PLACES.get(row.get('stream_id'), 'at another camera')}, last seen "
+                   f"{_name_moment(seen, tz_name)} ({HOW.get(row.get('top_clue'), 'from a picture')})"),
+        privacy_class="juniper_chat",
+        payload={"belief_id": row["belief_id"], "visit_id": visit, "visit_kind": row.get("visit_kind"), "said_label": name, "stream_id": row.get("stream_id"),
+                 "last_seen_at": seen.isoformat(), "top_clue": row.get("top_clue"),
+                 "brief_row": f"cockpit_turn_sighting:{row.get('correlation_id')}#{row.get('seq')}",
+                 "available_at": as_utc(row.get("traced_at")).isoformat()})
+
+
+def name_correction(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 | None:
+    """Juniper said a camera's name for somebody was wrong (vision_name_correction). Time: when she said it.
+
+    It says Orion was told that name only when the name_told moment is there (told_event_id): was_told on the row means the name could
+    have reached Orion. An empty true_label (a stranger, or a name Orion may not read) is "somebody else": it names only the wrong name. Taken back, the same row is offered again with withdrawn_at, and the store rewrites its words (_REVISED)."""
+    from orion.situational.camera_words import PLACES
+
+    said, seen, at = str(row.get("said_label") or "").strip(), as_utc(row.get("seen_at")), as_utc(row.get("corrected_at"))
+    if not said or seen is None or at is None:
+        return None
+    told, back, true = row.get("told_event_id"), as_utc(row.get("withdrawn_at")), str(row.get("true_label") or "").strip()
+    what = "a name Orion was told" if told else "a name the cameras gave"
+    took = f"at {_name_moment(seen, tz_name)} {PLACES.get(row.get('stream_id'), 'at another camera')} the cameras took somebody for {said}"
+    label = (f"Juniper took back a correction of {what}: {took}" if back
+             else f"Juniper said {what} was wrong: {took}. She said it was {true or 'somebody else'}")
+    return _event(
+        kind="name_correction", table="vision_name_correction", ref=row.get("correction_id"), at=at, tz_name=tz_name,
+        subject_ref=None, related_refs=[told] if told else [], label=clip(label), privacy_class="juniper_chat",
+        # The visit's keys are None for a body match: it has no belief row.
+        payload={"correction_id": row.get("correction_id"), "belief_id": row.get("belief_id"), "visit_id": row.get("visit_id"),
+                 "visit_kind": row.get("visit_kind"), "said_label": said, "true_label": true or None, "stream_id": row.get("stream_id"),
+                 "seen_at": seen.isoformat(), "told_event_id": told, "withdrawn_at": back.isoformat() if back else None,
+                 "available_at": (back or at).isoformat()})
+
+
+def who_told(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 | None:
+    """Juniper said who somebody was that no camera could name (vision_who_told, a "Who is this?" card). Time: when she said it.
+
+    She said it: nothing here claims that Orion saw or knew that person. A name Orion may not read is not in the row, only that somebody
+    without a name was there (other_people). Taken back, the same row is offered again with withdrawn_at, and the store rewrites its words
+    (_REVISED)."""
+    from orion.situational.camera_words import PLACES
+
+    answer, seen, at = row.get("answer"), as_utc(row.get("seen_at")), as_utc(row.get("told_at"))
+    if not row.get("told_id") or answer not in ("named", "stranger", "mixed") or seen is None or at is None:
+        return None
+    names, other, back = [n for n in row.get("names") or [] if n], row.get("other_people") is True, as_utc(row.get("withdrawn_at"))
+    who = names + ["somebody else"] * other
+    # One name and nobody else, and still not "named": she could not tell on another picture.
+    where = "in some of the pictures " if answer == "mixed" and len(who) == 1 and names else ""
+    when = f"at {_name_moment(seen, tz_name)} {PLACES.get(row.get('stream_id'), 'at another camera')}"
+    label = (f"Juniper took back who somebody was: {when}" if back
+             else f"Juniper said she does not know somebody the cameras could not name: {when}" if answer == "stranger"
+             else f"Juniper answered about somebody the cameras could not name, and there is no name to give here: {when}" if not names
+             else f"Juniper said who somebody was: {when} {where}it was {', '.join(who[:-1])}{' and ' if who[1:] else ''}{who[-1]}")
+    return _event(
+        kind="who_told", table="vision_who_told", ref=row["told_id"], at=at, tz_name=tz_name, subject_ref=None,
+        related_refs=[f"vision_visit_belief:{row['belief_id']}"] if row.get("belief_id") else [], label=clip(label), privacy_class="juniper_chat",
+        payload={"told_id": row["told_id"], "belief_id": row.get("belief_id"), "answer": answer, "names": names, "other_people": other,
+                 "stream_id": row.get("stream_id"), "seen_at": seen.isoformat(), "withdrawn_at": back.isoformat() if back else None,
+                 "available_at": (back or at).isoformat()})
+
+
 GOAL_VERDICT_WORDS = {"completed": "an act of mine landed", "failed": "none of my acts landed",
                       "void": "no verdict, Juniper is rarely there at that hour"}
 
@@ -1709,6 +1957,22 @@ def _minutes(a: Any, b: Any) -> int | None:
     if lo is None or hi is None:
         return None
     return max(0, round((hi - lo).total_seconds() / 60.0))
+
+
+def _discount_words(verdict: str, shadow: bool, discount: float | None) -> str:
+    """What the verdict did to attention, from the discount the row stores, not from the flag alone (Orion r2 on PR
+    #5980): out of shadow, most failures still cut nothing, and the line must say so. It names the cut that was set,
+    never that attention applied it: another process does that (substrate-runtime logs "goal_context held"). Past
+    tense, because the line is written once and the stored cut is not decayed: attention-runtime halves it per 72 h
+    after the want ended (effective_discount), so a present-tense percentage would overstate it (Orion r3). Short, because the
+    now cuts a label at NOW_LABEL_MAX and "it fades" comes last."""
+    if shadow:
+        return "; shadow grade, my attention does not use it yet"
+    if discount is not None and discount > 0:
+        return f"; a {discount:.0%} attention cut was set as of this verdict, and it fades"
+    if discount is not None and verdict == "failed":
+        return "; no attention cut was set as of this verdict"
+    return ""
 
 
 def goal_episode(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 | None:
@@ -1731,7 +1995,7 @@ def goal_episode(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 | N
     # While the discount is in shadow the verdict changes nothing Orion attends to; the line says so (Orion r3 on
     # #4106). A row that does not record it reads as shadow: it can never read as acted on by default.
     shadow = not isinstance(detail, Mapping) or detail.get("discount_shadow", True) is not False
-    words = GOAL_VERDICT_WORDS[verdict] + ("; shadow grade, my attention does not use it yet" if shadow else "")
+    words = GOAL_VERDICT_WORDS[verdict] + _discount_words(verdict, shadow, _finite(row.get("failure_discount_after")))
     label = f"I wanted {target}{span}{served}: {verdict} ({words})"
     acts = detail.get("acts") if isinstance(detail, Mapping) else None
     act_refs = [f"act:{a['act_id']}" for a in (acts or []) if isinstance(a, Mapping) and a.get("act_id")]
@@ -1811,7 +2075,8 @@ def project_step(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 | N
         payload["workdir"] = workdir
     return _event(
         kind="project_step", table="orion_project_step", ref=row.get("step_id"),
-        at=row.get("closed_at"), tz_name=tz_name, subject_ref=None,
+        at=row.get("closed_at"), tz_name=tz_name,
+        subject_ref=f"project:{project_id}" if project_id else f"project_step:{row.get('step_id')}",
         correlation_id=correlation_id or None, related_refs=refs[:8],
         label=label, verdict="produced" if produced else "not_produced",
         payload=payload,
@@ -2061,6 +2326,39 @@ def finding_bet(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 | No
         related_refs=[f"curiosity_run:{run_id}"], label=clip(label), verdict=word, payload=payload,
     )
 
+
+def expectation_result(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 | None:
+    """One settled guess Orion made with their standing picture (mind_expectation joined to mind_expectation_result, orion-prediction).
+    Time: settled_at, when the answer was known. The same guess made without the picture is a comparison, never an experience.
+
+    surprise_nats is None when the guess was about an act or a forecast, or when an overlapping one already told the same surprise
+    (``surprise_told``, temporal_self_sources.py): it has its own event already, and one surprise feeds Prime's hunger once (docs/superpowers/specs/2026-12-24-expecting-loop-design.md, part 5). None when unknown too."""
+    if not row.get("with_picture") or row.get("result") not in ("happened", "did_not_happen", "unknown"):
+        return None
+    stated, usual = _finite(row.get("stated")), _finite(row.get("usual"))
+    if stated is None or usual is None:
+        return None
+    elsewhere = bool(row.get("act_id")) or row.get("usual_kind") == "forecast" or bool(row.get("surprise_told"))
+    surprise = None if elsewhere else _finite(row.get("surprise_nats"))
+    payload: dict[str, Any] = {
+        "stated_p": stated, "usual_p": usual, "usual_n": row.get("usual_n"), "word": row.get("word"), "weight": _finite(row.get("weight")),
+        "family": row.get("family"), "act_id": row.get("act_id"), "seen_ref": row.get("seen_ref"), "version_id": row.get("version_id"),
+        "opened_at": _iso(row.get("opened_at")), "deadline": _iso(row.get("deadline")), "orion_can_cause": bool(row.get("orion_can_cause"))}
+    if surprise is not None:
+        payload |= {"surprise_nats": surprise, "surprise_kind": "surprisal"}
+    # What came of it goes first: every reader cuts a label at its end, and a promise in Orion's own words can be long.
+    came = {"happened": "it happened", "did_not_happen": "it did not happen",
+            "unknown": f"nobody could see ({clip(row.get('unknown_reason') or 'no reason stored', 80)})"}[row["result"]]
+    refs = [f"act:{row['act_id']}"] if row.get("act_id") else []
+    refs += [f"understanding_claim:{c}" for c in row.get("claim_ids") or ()]
+    if row.get("seen_ref") and row["seen_ref"] not in refs:
+        refs.append(str(row["seen_ref"]))
+    return _event(
+        kind="expectation_result", table="mind_expectation_result", ref=row.get("expectation_id"), at=row.get("settled_at"), tz_name=tz_name,
+        subject_ref=None, correlation_id=row.get("run_id"), related_refs=refs,
+        label=clip(f"{came}, I said {stated:.0%} (usually {usual:.0%}): {row.get('item_text')}"), verdict=row["result"], payload=payload)
+
+
 # --------------------------------------------------------------------------- code-review body-change briefs
 #
 # docs/superpowers/specs/2026-12-05-code-review-body-change-awareness-design.md section 3 (Patch 3, issue #4463).
@@ -2124,7 +2422,7 @@ def body_change_review(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEvent
     refs = [f"pr:{pr_number}"] + ([f"session_thread:{thread}"] if thread else []) + [brief_id]
     return _event(
         kind="body_change_review", table="body_change_review_event", ref=brief_id,
-        at=row.get("occurred_at") or written, ended=written, tz_name=tz_name, subject_ref=None,
+        at=row.get("occurred_at") or written, ended=written, tz_name=tz_name, subject_ref=f"pr:{pr_number}",
         related_refs=refs, label=clip(body_change_review_label(
             pr_number, impact, refusal_reason=reason, had_fence=had_fence)),
         verdict="impact" if impact else "code_record", correlation_id=row.get("correlation_id") or None,
@@ -2160,6 +2458,58 @@ def exploration_finding(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEven
                     **hunger_grading(row.get("independent"), row.get("acts_checked"))}
     return _event(kind="exploration_finding", table="exploration_finding", ref=finding_id, at=row.get("found_at"), tz_name=tz_name,
                   subject_ref=None, label=label, payload=payload)
+
+
+# --------------------------------------------------------------------------- the standing picture (Understanding Step 1b)
+
+
+def wonder_sitting(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 | None:
+    """One finished wonder sitting. Names when, which thread, outcome, and whether asked/wanted — never sitting words."""
+    sitting_id = str(row.get("sitting_id") or "")
+    outcome = str(row.get("outcome") or "")
+    if not sitting_id or not outcome:
+        return None
+    thread_id = str(row.get("thread_id") or "").strip() or None
+    asked = bool(row.get("asked_juniper"))
+    wanted = bool(row.get("made_want"))
+    concerned = bool(row.get("made_concern"))
+    suffix_bits = [b for b, flag in (("asked Juniper", asked), ("made a want", wanted), ("handed a concern", concerned)) if flag]
+    on_thread = f" on {thread_id}" if thread_id else ""
+    extra = f" ({', '.join(suffix_bits)})" if suffix_bits else ""
+    return _event(
+        kind="wonder_sitting",
+        table="wonder_sitting",
+        ref=sitting_id,
+        at=row.get("finished_at") or row.get("queued_at"),
+        tz_name=tz_name,
+        subject_ref=None,
+        label=f"a wonder sitting{on_thread} ended as {outcome}{extra}",
+        payload={
+            "outcome": outcome,
+            "kind": row.get("kind"),
+            "thread_id": thread_id,
+            "asked_juniper": asked,
+            "made_want": wanted,
+            "made_concern": concerned,
+        },
+    )
+
+
+def understanding_version(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 | None:
+    """One new version of Orion's standing picture, as counts. Never a claim's words: every reader of events sees this one,
+    also a Prime thought the picture was held back from. Time: when the run read the events. Available when it was stored
+    (AVAILABLE_AT_KINDS): the run waits for a model seat in between. A row stored before that time was kept is not read."""
+    from orion.understanding.picture import version_label
+
+    version_id, claims = row.get("version_id"), int(row.get("claims") or 0)
+    if not version_id or claims < 1 or row.get("available_at") is None:
+        return None
+    before, dropped = int(row.get("claims_before") or 0), int(row.get("dropped") or 0)
+    return _event(kind="understanding_version", table="understanding_version", ref=version_id, at=row.get("created_at"),
+                  tz_name=tz_name, subject_ref=None,
+                  label=version_label(claims=claims, claims_before=before, dropped=dropped, first=row.get("parent_version_id") is None),
+                  payload={"available_at": _iso(row.get("available_at")), "version_id": version_id, "claims": claims,
+                           "claims_before": before, "dropped": dropped, "trigger_kind": row.get("trigger_kind")})
 
 
 # --------------------------------------------------------------------------- the body car (Phase 4)
@@ -2401,12 +2751,37 @@ def embodied_action(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 
            if str(row.get("source") or "") == EMBODIED_ORION_SOURCE and str(row.get("why") or "").strip() else {}),
         **_available_payload(row.get("stored_at")),
     }
+    action_id = row.get("action_id")
+    is_orion_move = str(row.get("source") or "") == EMBODIED_ORION_SOURCE and status != "rejected"
     return _event(
-        kind="embodied_action", table="embodied_action", ref=row.get("action_id"),
+        kind="embodied_action", table="embodied_action", ref=action_id,
         at=_not_after_stored(row.get("started_at") or row.get("ended_at"), row.get("stored_at")),
         ended=_not_after_stored(row.get("ended_at"), row.get("stored_at")), tz_name=tz_name,
+        subject_ref=f"body_drive:{action_id}" if (is_orion_move and action_id) else None,
         related_refs=[f"body:{body}"], correlation_id=row.get("correlation_id") or None,
         label=embodied_action_label(row), verdict=status, payload=payload,
+    )
+
+
+def embodied_roam(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 | None:
+    """One ended free roam of the car (spec 2026-12-25). The row is the roam's last segment with every stored
+    segment and planner decision of that roam beside it. Ordered by stored_at (AVAILABLE_AT_KINDS).
+    The label and payload are counts and words from those rows. A roam with no stored decision says so."""
+    segments, decisions = _json(row.get("segments")), _json(row.get("decisions"))
+    summary = roam_summary(segments if isinstance(segments, list) else [],
+                           decisions if isinstance(decisions, list) else [])
+    if summary is None or not summary.get("roam_id"):
+        return None
+    body = "orion-body"  # the one car; embodied_roam_segment has no body column
+    lease_id = str(summary.get("lease_id") or "").strip()
+    return _event(
+        kind="embodied_roam", table="embodied_roam_segment", ref=summary["roam_id"],
+        at=_not_after_stored(summary.get("started_at") or summary.get("ended_at"), row.get("stored_at")),
+        ended=_not_after_stored(summary.get("ended_at"), row.get("stored_at")), tz_name=tz_name,
+        subject_ref=f"roam:{lease_id}" if lease_id else f"roam:{summary['roam_id']}",
+        related_refs=[f"body:{body}"], correlation_id=summary.get("correlation_id") or None,
+        label=clip(roam_label(summary)), verdict=str(summary.get("ended_reason") or "no_end_recorded"),
+        payload={**summary, "body_id": body, **_available_payload(row.get("stored_at"))},
     )
 
 
@@ -2494,12 +2869,15 @@ def clip_at_word_end(text: Any, limit: int) -> str:
     return cut + "…"
 
 
-WANT_ACTION_WORDS = {"spoke": "I want", "changed": "I changed a want to", "dropped": "I let go of wanting"}
+# One set of words for the row's label and for the now (orion/temporal_self/now.py). An act that is not here makes no experience.
+WANT_ACTION_WORDS = {"spoke": "I want", "changed": "I changed a want to", "dropped": "I let go of wanting", "held": "I am holding a want",
+                     "rested": "I put a want back", "waiting": "I made a plan for a want", "met": "A want of mine came true",
+                     "trying": "I am trying for a want", "still_open": "I tried, and this want is still open"}
 
 
 def orion_want(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 | None:
     """One act on one of Orion's wants (issue #4693): an ``orion_want_event`` row Orion wrote with
-    ``dig want``. Time: ``at``, when the command ran. Verdict: the act (spoke | changed | dropped). Label:
+    ``dig want``. Time: ``at``, when the command ran. Verdict: the act (WANT_ACTION_WORDS). Label:
     Orion's own words after a code-written prefix, never extracted from chat. related_refs: the want and the turn
     it was said in (correlation:<turn>, which is chat_history_log.correlation_id for a chat turn). No magnitude:
     salience NULL."""
@@ -2524,8 +2902,87 @@ def orion_want(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 | Non
     )
 
 
+# One set of words for the row's label and for the now. A verdict that is not here makes no experience.
+PURSUIT_VERDICT_WORDS = {
+    "opened": "I took something up", "picked_up": "I picked it up again", "turn_ended": "A turn of it that started by itself ended",
+    "waiting": "I chose to go on with it", "paused": "It is paused: a turn ended and I had not said what is next",
+    "starved": "It got no turn in time. I did not choose that", "finished": "I finished it", "let_go": "I let it go",
+    "stopped": "It was stopped"}
+
+
+def _pursuit_next(row: Row) -> str:
+    """" now", " at 2026-12-27 09:00Z" or " when juniper_chat": what Orion chose, or nothing."""
+    if row.get("next_kind") == "at" and (at := as_utc(row.get("wake_at"))) is not None:
+        return f" at {at:%Y-%m-%d %H:%MZ}"
+    if row.get("next_kind") == "wait" and row.get("wait_ref"):
+        return f" when {row['wait_ref']}"
+    return " now" if row.get("next_kind") == "now" else ""
+
+
+def pursuit_moment(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 | None:
+    """One moment of a pursuit (orion_pursuit_moment, with its pursuit's words). Time: ``at``. Verdict: the moment's own. Label: a
+    code-written lead, what is known about the words (PURSUIT_WORDS_NOTES), then the pursuit in Orion's words. The reason and the trail are not
+    copied: a step written after outside content is marked in the pursuit's own tables, and a copy here would lose that mark. The end of a turn is an experience of its own only when that turn started by itself: any other
+    turn is in the diary already. No magnitude: salience NULL. No surprise either, so it can never make Prime hungry."""
+    verdict, pursuit_id = str(row.get("verdict") or ""), str(row.get("pursuit_id") or "").strip()
+    words = " ".join(str(row.get("words") or "").split())
+    if verdict not in PURSUIT_VERDICT_WORDS or not pursuit_id or not words or (verdict == "turn_ended" and not row.get("self_started")):
+        return None
+    # Known when the first turn has ended.
+    mark = row.get("words_mark") if row.get("words_mark") in PURSUIT_WORDS_NOTES else "unchecked"
+    lead = PURSUIT_VERDICT_WORDS[verdict]
+    if verdict == "waiting":
+        lead += _pursuit_next(row)
+    elif verdict == "stopped":
+        lead += f" by {str(row.get('said_by') or 'someone').capitalize()}"
+    note = PURSUIT_WORDS_NOTES[mark]
+    prefix = f"{lead}{f' ({note})' if note else ''}: "
+    shown = clip_at_word_end(words, max(40, NOW_LABEL_MAX - len("pursuit moment: ") - len(prefix) - len(f" [{verdict}]")))
+    turn = str(row.get("turn_id") or "").strip()
+    refs = [f"pursuit:{pursuit_id}"] + ([f"correlation:{turn}"] if turn else [])
+    refs += [f"{kind}:{row[key]}" for kind, key in (("want", "want_id"), ("act", "act_id")) if row.get(key)]
+    wake_at, left = as_utc(row.get("wake_at")), row.get("left_count")
+    return _event(
+        kind="pursuit_moment", table="orion_pursuit_moment", ref=row.get("moment_id"), at=row.get("at"), tz_name=tz_name,
+        subject_ref=None, correlation_id=turn or None, related_refs=refs, label=prefix + shown, verdict=verdict,
+        payload={"pursuit_id": pursuit_id, "verdict": verdict, "words": clip(words), "words_mark": mark, "turn_no": row.get("turn_no"), "said_by": row.get("said_by"),
+                 "self_started": bool(row.get("self_started")), "turn_id": turn or None, "run_id": row.get("run_id"),
+                 "want_id": row.get("want_id"), "act_id": row.get("act_id"), "next_kind": row.get("next_kind"),
+                 "wake_at": wake_at.isoformat() if wake_at else None, "wait_ref": row.get("wait_ref"),
+                 **({"held_by": row.get("held_by"), "held_sec": row.get("held_sec")} if verdict == "starved" else {}),
+                 # An ending that names nothing on record is "told only". That is not a failure.
+                 **({"left_behind": int(left or 0)} if verdict in ("finished", "let_go") else {})},
+    )
+
+
+def way_moment(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 | None:
+    """One moment when a way is born, rewritten, or rested (not one per use). No magnitude: salience NULL."""
+    slug = str(row.get("slug") or "").strip()
+    verdict = str(row.get("verdict") or "").strip()
+    if not slug or verdict not in ("born", "changed", "rested", "unrested"):
+        return None
+    title = str(row.get("title") or "").strip()
+    version = row.get("version")
+    lead = {"born": "wrote a new way", "changed": "revised a way", "rested": "rested a way", "unrested": "unrested a way"}[verdict]
+    label = f"{lead} [[{slug}]]" + (f" (v{version})" if version else "") + (f": {clip_at_word_end(title, 80)}" if title else "")
+    turn = str(row.get("turn_id") or "").strip() or None
+    refs = [f"way:{slug}"] + ([f"correlation:{turn}"] if turn else [])
+    return _event(
+        kind="way_moment", table="wiki_ways", ref=row.get("moment_id"), at=row.get("at"), tz_name=tz_name,
+        subject_ref=f"way:{slug}", correlation_id=turn, related_refs=refs, label=label, verdict=verdict,
+        payload={"slug": slug, "verdict": verdict, "version": version, "title": clip(title) if title else None, "topic": row.get("topic"),
+                 # Why a title is missing (orion/ways/moments.py WITHHELD_WORDS). Absent when nothing was withheld.
+                 **({"title_withheld": row["title_withheld"]} if row.get("title_withheld") else {}),
+                 # Juniper's clears could not be read when this was stored, so she may have cleared this version.
+                 **({"clears_unread": True} if row.get("clears_unread") else {})},
+    )
+
+
 ADAPTERS: dict[str, Callable[[Row, str], TemporalSelfEventV1 | None]] = {
+    "pursuit_moment": pursuit_moment,
+    "way_moment": way_moment,
     "chat_turn": chat_turn,
+    "autopilot_turn": autopilot_turn,
     "curiosity_run": curiosity_run,
     "visual_run": visual_run,
     "visual_deferral": visual_deferral,
@@ -2567,6 +3024,7 @@ ADAPTERS: dict[str, Callable[[Row, str], TemporalSelfEventV1 | None]] = {
     "replica_thought": replica_thought,
     "embodied_action": embodied_action,
     "embodied_body_event": embodied_body_event,
+    "embodied_roam": embodied_roam,
     "body_change_review": body_change_review,
     "orion_want": orion_want,
     "rest_transition": rest_transition,
@@ -2575,7 +3033,17 @@ ADAPTERS: dict[str, Callable[[Row, str], TemporalSelfEventV1 | None]] = {
     "letter_chore": letter_chore,
     "camera_switch": camera_switch,
     "feeling_transition": feeling_transition,
+    "feeling_noticed": feeling_noticed,
     "integration_measure": integration_measure,
+    "choice_sitting": choice_sitting,
+    "camera_answer": camera_answer,
+    "expectation_result": expectation_result,
+    "name_told": name_told,
+    "name_correction": name_correction,
+    "who_told": who_told,
+    "understanding_version": understanding_version,
+    "wonder_sitting": wonder_sitting,
+    "look_back_day": look_back_day,
 }
 
 
@@ -2587,18 +3055,24 @@ RETIRED_KINDS = frozenset({"reverie_chain", "expectation_verdict"})
 # Orion's now: kinds that are experiences only (no arc folds them), and the tables their events name.
 # A row of these tables is never arc evidence (orion-sql-writer act_downstream_use ARC_SOURCE_TABLES).
 EXPERIENCE_ONLY_KINDS = frozenset({"reading_turn", "prediction_surprise", "prime_thought", "experiment_result",
-                                   "dream_day", "reverie_question", "intention_close", "day_letter",
-                                   "personality_choice", "goal_episode", "project_step", "rhythm_measure",
+                                   "dream_day", "reverie_question", "day_letter",
+                                   "personality_choice", "goal_episode", "rhythm_measure",
                                    "hub_browse", "room_arrival", "finding_bet", "orion_want",
-                                   "replica_thought", "body_change_review", "rest_transition",
-                                   "exploration_finding", "chore", "letter_chore", "feeling_transition",
-                                   "camera_switch", "integration_measure"})
-EXPERIENCE_ONLY_TABLES = frozenset({"grammar_acts", "prediction_exceedance", "prediction_effect_estimate",
+                                   "replica_thought", "rest_transition",
+                                   "exploration_finding", "feeling_transition",
+                                   "camera_switch", "integration_measure", "choice_sitting",
+                                   "name_told", "name_correction", "who_told",
+                                   "camera_answer", "understanding_version", "way_moment", "wonder_sitting", "look_back_day",
+                                   "autopilot_turn", "feeling_noticed"})
+EXPERIENCE_ONLY_TABLES = frozenset({"prediction_exceedance", "prediction_effect_estimate",
                                     "dream_day", "reverie_question", "orion_day_letter", "personality_evidence",
-                                    "field_goal_episode", "orion_project_step", "rhythm_clock_measure",
-                                    "hub", "prediction_turn_self_bet", "orion_want_event",
-                                    "body_change_review_event", "rest_mode", "exploration_finding", "feeling",
-                                    "integration_measure"})
+                                    "field_goal_episode", "rhythm_clock_measure",
+                                    "prediction_turn_self_bet", "orion_want_event",
+                                    "rest_mode", "exploration_finding", "feeling",
+                                    "integration_measure", "personality_choice",
+                                    "cockpit_turn_sighting", "vision_name_correction", "vision_who_told",
+                                    "prime_look", "understanding_version", "wiki_ways", "wonder_sitting", "look_back",
+                                    "chat_autopilot_line"})
 
 
 def adapt(kind: str, rows: Iterable[Row], tz_name: str = DEFAULT_TZ) -> list[TemporalSelfEventV1]:

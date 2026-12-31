@@ -22,8 +22,9 @@ Monitoring alerts are not a bus event (nothing would consume one): they are in o
 from __future__ import annotations
 
 from typing import Literal
+from uuid import UUID
 
-from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, model_validator
 
 PREDICTION_FORECAST_CHANNEL = "orion:prediction:forecast"
 PREDICTION_FORECAST_KIND = "prediction.forecast.v1"
@@ -200,7 +201,8 @@ class PredictionStreetRhythmSurpriseV1(BaseModel):
     """How surprised the walkway rhythm forecast was by one closed expectation: who did or didn't appear.
 
     The sql-writer rhythm learner stated, before the window opened, probability ``stated_p`` that a known
-    subject (``individual:<id>`` or ``label:<label>``) appears on the walkway in [window_start, window_end],
+    subject (``individual:<id>``, or a kind over a part of the day, ``band:<kind>``) appears on the walkway in
+    [window_start, window_end],
     and scored it after: ``happened`` = met. ``p`` = stated_p clamped to [0.02, 0.98] (no recalibration,
     design rev 4). ``surprisal`` = -ln p(outcome); ``calm_surprisal`` = the binary entropy of p (its mean when
     p is right); ``excess`` = surprisal - calm_surprisal (mean 0 under calibration); ``calm_var`` = its
@@ -219,7 +221,7 @@ class PredictionStreetRhythmSurpriseV1(BaseModel):
     expectation_id: str = Field(..., min_length=1, max_length=128)
     stream_id: Literal["walkway"]
     subject_key: str = Field(..., min_length=1, max_length=128)
-    subject_kind: Literal["individual", "label"]
+    subject_kind: Literal["individual", "label", "band"]
     window_start: AwareDatetime
     window_end: AwareDatetime
     scored_at: AwareDatetime
@@ -246,6 +248,14 @@ ActionBetResult = Literal["success", "failure", "void"]
 ActionBetLevel = Literal["place", "situation", "skill", "prior"]
 
 
+class ActionBetPriorV1(BaseModel):
+    """Starting belief (pseudo-counts) for a way from Juniper, e.g. 3/3 = successes=3, failures=0."""
+    model_config = ConfigDict(extra="forbid")
+
+    successes: float = Field(..., ge=0.0, le=100.0)
+    failures: float = Field(..., ge=0.0, le=100.0)
+
+
 class ActionBetOptionV1(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -253,6 +263,7 @@ class ActionBetOptionV1(BaseModel):
     skill: str = Field(..., min_length=1, max_length=32)
     context: dict[str, str] = Field(default_factory=dict, max_length=8)
     place: str | None = Field(None, max_length=128)
+    prior: ActionBetPriorV1 | None = None
 
 
 class ActionBetQuoteRequestV1(BaseModel):
@@ -302,6 +313,9 @@ class ActionBetPlaceV1(BaseModel):
     # shadow; the service scores them only when feature_version matches its loaded weights.
     features: list[float] | None = Field(None, max_length=64)
     feature_version: str | None = Field(None, max_length=64)
+    prior: ActionBetPriorV1 | None = None
+    ttl_sec: float | None = Field(None, gt=0.0, le=90 * 86400.0)
+    prompted: bool | None = None
 
 
 class ActionBetSettleV1(BaseModel):
@@ -310,6 +324,73 @@ class ActionBetSettleV1(BaseModel):
     result: ActionBetResult
     outcome: str = Field(..., min_length=1, max_length=64)   # the body's own words
     detail: dict = Field(default_factory=dict)
+    settled_by: Literal["code", "orion"] | None = None
+
+
+class ActionBetForgetV1(BaseModel):
+    """Orion forgot a place of the car's house map: its bets go too. Car bets only, so there is no body field."""
+    model_config = ConfigDict(extra="forbid")
+
+    domain: Literal["car:home"]
+    # A bet's place is "<place_id>|<way>", so an id never holds a "|".
+    place_id: str = Field(..., min_length=1, max_length=120, pattern=r"^[^|]+$")
+    dry_run: bool                    # true: only count. No default: a delete is asked for in words
+
+
+class ActionBetForgottenV1(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    bets: int = Field(..., ge=0)     # how many would go (dry run), or how many went
+    deleted: bool
+
+
+class HouseMapCheckV1(BaseModel):
+    """The offline test of the car's house map on new roams (services/orion-body-roam/evals/house_map_replay.py)."""
+    model_config = ConfigDict(extra="forbid")
+
+    what: Literal["check"] = "check"
+    roams: int = Field(..., ge=1)
+    minutes: float = Field(..., gt=0, allow_inf_nan=False)      # of new driving
+    # The map's loss minus counting's, and its 97 percent range. Below zero: the map guesses better.
+    effect: float = Field(..., allow_inf_nan=False)
+    ci_lo: float = Field(..., allow_inf_nan=False)
+    ci_hi: float = Field(..., allow_inf_nan=False)
+
+    @model_validator(mode="after")
+    def _range_in_order(self) -> "HouseMapCheckV1":
+        if self.ci_lo > self.ci_hi:
+            raise ValueError("ci_lo is above ci_hi")
+        return self
+
+
+class HouseMapEndV1(BaseModel):
+    """The house map used up its driving time or its days. The planner says so, with or without a roam."""
+    model_config = ConfigDict(extra="forbid")
+
+    what: Literal["end"] = "end"
+    why: Literal["minutes", "days"]
+    first_look_at: AwareDatetime
+    minutes_used: float = Field(..., ge=0, allow_inf_nan=False)
+    minutes_allowed: float = Field(..., gt=0, allow_inf_nan=False)
+    days: int = Field(..., ge=1)
+
+
+class HouseMapAskedV1(BaseModel):
+    """Juniper was asked what to do after this end. Stored so that she is asked once."""
+    model_config = ConfigDict(extra="forbid")
+
+    what: Literal["asked"] = "asked"
+    end_id: UUID
+
+
+class HouseMapResultV1(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    result_id: UUID
+    stored: bool                     # False: this id was there already, and the first row stays
+    verdict: str | None = None       # of the stored row
+    summary: str | None = None
+    asked: bool = False              # for an end: Juniper was asked already
 
 
 class ActionBetV1(BaseModel):
@@ -331,8 +412,12 @@ class ActionBetV1(BaseModel):
     chosen_rank: int | None = None
     session_id: str | None = None
     placed_at: AwareDatetime
+    expires_at: AwareDatetime | None = None
     settled_at: AwareDatetime | None = None
     result: ActionBetResult | None = None
     shadow: dict | None = None       # world-model shadow at placing: {model, tag, p, heads}; never served
+    prior: ActionBetPriorV1 | None = None
+    settled_by: Literal["code", "orion"] | None = None
+    prompted: bool | None = None
     outcome: str | None = None
     detail: dict = Field(default_factory=dict)

@@ -1003,7 +1003,8 @@ def test_falkor_hydrates_edge_from_redis_py_result_set_lists():
                 return [dict(_hydrated_node_row(n, n), object_id=i) for i, n in enumerate(
                     ("sub-concept-redis-py-a", "sub-concept-redis-py-b"))]
             if "MATCH (source:SubstrateNode)-[e]->(target:SubstrateNode)" in cypher:
-                return [values + [0]]
+                # Then the columns the scan adds: source and target object id, object_id.
+                return [values + [0, 1, 0]]
             return []
 
     store = FalkorSubstrateStore(

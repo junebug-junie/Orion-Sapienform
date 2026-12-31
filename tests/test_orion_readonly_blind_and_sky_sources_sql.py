@@ -58,7 +58,10 @@ def test_the_town_hold_plan_and_the_nested_curiosity_arm_are_closed():
     """#4278, #4302."""
     assert "REVOKE ALL ON public.prediction_experiment FROM orion_readonly;" in BODY
     assert "orion_scope.strip_arm_keys(meta) AS meta" in _view("personality_evidence")
-    assert "orion_scope.strip_arm_keys(features_at_close) AS features_at_close" in _view("attention_loop_outcome")
+    loops = _view("attention_loop_outcome")
+    assert loops.count("orion_scope.strip_arm_keys(features_at_close)") == 2 and "END AS features_at_close" in loops
+    hidden = {n.split(".", 1)[1] for n in _gate().REGISTRY.hidden_names()["attention_loop_outcome"]}
+    assert set(re.search(r"ARRAY\[(.+?)\]", loops)[1].replace("'", "").split(", ")) == hidden - {"arm"}  # issue #4039
     assert "WHERE k !~ '^([A-Za-z0-9]+_)*arms?$'" in BODY  # the same name rule as the gate's KEY_RE
     mig = (ROOT / "services/orion-sql-db/manual_migration_prediction_v1.sql").read_text()
     grants = " ".join(_gate().granted_relations(mig))
@@ -254,10 +257,17 @@ def test_the_grant_parser_stops_at_each_statement_and_skips_comments():
 
 def _fake(arm_cols, default="0", readable=(), sweep=(True, ["#rows|1"]), fallback="0", viewdef="ok",
           view_strip=(), window="closed|0|7", mode="open|7|7", choices="ok", hidden=(), uncovered=(),
-          reading="ok", reading_values="ok", ungranted_scope=(), statement_timeout=("statement_timeout=5min",)):
+          reading="ok", reading_values="ok", ungranted_scope=(), statement_timeout=("statement_timeout=5min",),
+          open_whole=(), row_marks=(), owner_rights=(), draws="0|0|0"):
     def read(q: str) -> list[str]:
+        if "#owner_rights" in q:
+            return list(owner_rights)
         if "#statement_timeout" in q:
             return list(statement_timeout)
+        if "#open_whole" in q:
+            return list(open_whole)
+        if "#row_marks" in q:
+            return list(row_marks) if "orion_scope.attention_loop_outcome" in q else []
         if "#targetlist" in q:
             return []
         if "#uncovered" in q:
@@ -276,6 +286,8 @@ def _fake(arm_cols, default="0", readable=(), sweep=(True, ["#rows|1"]), fallbac
             return [mode]
         if "experience_blind_window" in q:
             return [window]
+        if "t.ended_at IS NOT NULL" in q:
+            return [draws]
         # The turn-record strip check and the bus-fallback view check both call pg_get_viewdef.
         if "strip_arm_keys" in q:
             return list(view_strip)
@@ -305,7 +317,19 @@ def test_gate_passes_when_all_clear(capsys):
     assert g.main([], read, run, named=rel, host_runs_sql_db=lambda: True) == 0
     assert g.main(["--line"], read, run, named=rel, host_runs_sql_db=lambda: True) == 0
     assert capsys.readouterr().out.strip().splitlines()[-1] == (
-        "ok columns=1 rows_read=1 hidden=0 uncovered=0 retried=0 assessed=0")
+        "ok columns=1 rows_read=1 hidden=0 uncovered=0 retried=0 assessed=0 known_open=0 "
+        "arms_known=arousal_spell_understanding,cooling_act,feeling_transition_understanding,orion_self_test,personality_holdback,prime_holdback")
+
+
+def test_a_function_that_reads_with_its_owners_rights_fails_the_gate(capsys):
+    """None exists today. One that orion_readonly can call returns what its owner reads, and no grant shows it."""
+    g = _gate()
+    rel = _all_granted()
+    read, run = _fake([], readable=sorted(rel), owner_rights=["public.lend()"])
+    assert g.main(["--line"], read, run, named=rel, host_runs_sql_db=lambda: True) == 1
+    out = capsys.readouterr().out
+    assert "failed reason=owner_rights_function" in out and "public.lend()" in out
+    assert "owner_rights_function" in g.LABEL_KINDS      # so the standing yes waits while one exists
 
 
 def test_gate_skips_only_where_no_sql_db_should_run(capsys):
@@ -344,10 +368,36 @@ def test_gate_fails_on_each_kind_of_problem(capsys):
         "reading_view": _fake([], readable=sorted(rel), reading="definition"),
         "reading_values": _fake([], readable=sorted(rel), reading_values="values: decision"),
         "no_statement_timeout": _fake([], readable=sorted(rel), statement_timeout=()),
+        "new_column": _fake([], readable=sorted(rel), open_whole=["orion_metacog.id", "orion_metacog.which_group"]),
+        "row_mark": _fake([], readable=sorted(rel), row_marks=["features_at_close.terminal (8 rows)"]),
     }
     for kind, (read, run) in cases.items():
         assert g.main(["--line"], read, run, named=rel, host_runs_sql_db=lambda: True) == 1, kind
         assert f"failed reason={kind}" in capsys.readouterr().out, kind
+
+
+def test_a_lost_column_fails_the_gate_though_its_table_still_reads(capsys):
+    """Orion's review of PR #5977, round 3. The SQL itself runs in tests/test_play_ledger_pg.py."""
+    g, rel = _gate(), _all_granted()
+    fake, run = _fake([], readable=sorted(rel))
+    asked = []
+
+    def read(q):
+        if "#named_columns" not in q:
+            return fake(q)
+        asked.append(q)
+        return ["public.prediction_action_bet.shadow"]
+
+    assert g.main(["--line"], read, run, named=rel, host_runs_sql_db=lambda: True) == 1
+    assert capsys.readouterr().out.startswith(
+        "failed reason=grant_column_missing problems=1 kinds=grant_column_missing first=orion_readonly cannot read "
+        "public.prediction_action_bet.shadow (2026-12-25_grant_orion_readonly_prediction_action_bet.sql)")
+    assert "('public.prediction_action_bet', 'shadow')" in asked[0] and "('public.chat_turn_path', " in asked[0]
+    assert g.main([], read, run, named=rel, host_runs_sql_db=lambda: True) == 1
+    assert "apply: python3 scripts/apply_orion_readonly_grant.py scripts/sql/2026-12-25_grant_orion_readonly_prediction_action_bet.sql" in capsys.readouterr().out
+    # The whole table closed: one finding for the table, not one for each column.
+    fake, run = _fake([], readable=sorted(rel - {"public.prediction_action_bet"}))
+    assert [k for k, _ in g.problems(read, run, named=rel)] == ["grant_missing"]
 
 
 def test_the_two_hourly_line_names_a_changed_reading_view_even_when_it_is_not_first(capsys):
@@ -391,6 +441,20 @@ def test_a_hidden_mark_fails_before_its_window_closes_and_a_still_hidden_one_aft
     assert "public.experience_shown_shuffle" not in g.named_anywhere()
 
 
+def test_a_draw_of_orion_s_own_test_is_hidden_until_its_test_has_ended(capsys):
+    """Issue #3291. The query itself runs on Postgres in orion/self_tests/tests/test_store_pg.py."""
+    g = _gate()
+    view, base = "orion_scope.orion_self_test_draw", "public.orion_self_test_draw"
+    for draws, extra, code in (("0|0|0", {view}, 0), ("0|8|8", {view}, 0), ("1|9|8", {view}, 1), ("0|0|8", {view}, 1),
+                               ("", {view}, 1), ("0|0|0", {view, base}, 1)):
+        readable = _all_granted() | extra
+        read, run = _fake([], readable=sorted(readable), draws=draws)
+        assert g.main(["--line"], read, run, named=readable, host_runs_sql_db=lambda: True) == code, (draws, extra)
+        if code:
+            assert "failed reason=blind_mark" in capsys.readouterr().out
+    assert base not in g.named_anywhere() and view in g.named_anywhere()
+
+
 def test_the_arm_of_the_mode_comparison_is_open_until_it_starts_and_hidden_while_it_runs(capsys):
     """Issue #5157: scout_look.picked_by and reach. Nothing is hidden before the first context-led look."""
     g = _gate()
@@ -414,7 +478,8 @@ def test_a_hidden_column_is_really_tried_and_not_only_asked_about():
         read, run = _fake([], readable=sorted(rel))
         found = g.problems(read, run, named=rel, attempt=lambda column: tried.append(column) or error)
         assert bool(found) is bad and {k for k, _ in found} <= {"blind_mark"}
-        assert {"public.scout_look.picked_by", "public.scout_look.reach", "public.exploration_work.mode", "public.experience_shown_shuffle.shuffled"} <= set(tried)
+        assert {"public.scout_look.picked_by", "public.scout_look.reach", "public.exploration_work.mode", "public.experience_shown_shuffle.shuffled",
+                "public.orion_self_test_draw.lost", "public.orion_self_test_draw.elsewhere"} <= set(tried)
 
 
 def test_the_attention_test_progress_grant_is_checked_forward_and_opens_nothing_else():
@@ -561,7 +626,8 @@ def test_hidden_columns_are_listed_but_never_fail_the_gate(capsys):
     assert "HIDDEN public.bus_fallback_log.payload (no read view on that table shows it)" in out
     assert "FAIL" not in out
     assert g.main(["--line"], read, run, named=rel, host_runs_sql_db=lambda: True) == 0
-    assert capsys.readouterr().out.strip() == "ok columns=1 rows_read=1 hidden=2 uncovered=0 retried=0 assessed=0"
+    assert capsys.readouterr().out.strip() == "ok columns=1 rows_read=1 hidden=2 uncovered=0 retried=0 assessed=0 known_open=0 " \
+        "arms_known=arousal_spell_understanding,cooling_act,feeling_transition_understanding,orion_self_test,personality_holdback,prime_holdback"
 
 
 def test_hidden_columns_follow_the_view_definition_not_a_hand_list():

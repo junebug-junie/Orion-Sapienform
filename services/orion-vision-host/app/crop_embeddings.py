@@ -21,7 +21,7 @@ those; the thumbnail is made from the exact same crop list the embedder is
 handed, so a no-embed-zone box structurally cannot get one -- the host writes
 a small JPEG (``THUMB_MAX_SIDE`` px, quality ``THUMB_QUALITY``) named by the
 sha256 of its bytes under ``VISION_CROP_THUMB_DIR`` and returns
-``thumb_ref="thumb:<sha256>"`` on the object. At most one thumbnail per
+``thumb_ref="thumb:<sha256>"`` on the object. Except for people at the outdoor cameras (next part), at most one thumbnail per
 stream AND label per ``VISION_CROP_THUMB_MIN_INTERVAL_SEC``
 (``ThumbRateLimiter``; per label since 2026-10-20 so a parked car cannot use
 up a passing person's slot), and only on the router's triggered tier when the
@@ -30,6 +30,12 @@ default (``VISION_CROP_THUMB_RETENTION_DAYS=0``, Juniper 2026-10-20). A
 positive value makes a background thread in ``ThumbStore`` (never the detect
 path) delete thumbnails not written for that many days. The Hub serves them read-only
 by hash (``/api/vision/crop-thumbs/<sha256>``).
+
+**Full-size person crops (2026-12-24).** At the cameras in ``VISION_FULL_CROP_STREAMS`` a passing person is gone in
+seconds, and a face in a 160 px copy is too small to read again. There every picture of a person who is new or has moved
+(``Whereabouts``) is kept, small and full size, on both tiers: the first look at somebody is always a baseline one.
+A person who stays put goes back to the slot, and after ``STILL_FULL_SEC`` gets no more full-size pictures, so a
+figure on the patio that reads as a person cannot fill the disk.
 
 A box whose bottom-center is outside a no-embed zone can still contain its
 pixels, so any box that INTERSECTS a no-embed zone
@@ -65,7 +71,8 @@ profile asks for.
 ``want_crop_faces``, the same crops ``face_fn`` sees also get
 ``adaface_embedding`` (512-d, unit), ``adaface_model_id``, ``adaface_norm``,
 ``adaface_face_px`` and ``adaface_face_prob``. It finds its own face, down to 20 px,
-so it can exist where the facenet vector does not. No picture is saved for such a
+so it can exist where the facenet vector does not. Where that finds none, the head is enlarged 3 times and
+searched again; such a face has its own ``adaface_model_id``. No picture is saved for such a
 face. Shadow only: nothing live reads it, and a failure costs only it.
 """
 
@@ -83,6 +90,7 @@ import numpy as np
 from loguru import logger
 from PIL import Image
 
+from orion.vision.stationary import box_iou
 from orion.vision.zones import (
     DEFAULT_ZONES_PATH,
     Zone,
@@ -116,6 +124,15 @@ ThumbFn = Callable[[Image.Image], Optional[str]]
 THUMB_REF_PREFIX = "thumb:"
 THUMB_MAX_SIDE = 160
 THUMB_QUALITY = 70
+# The same crop at its own size, ``<root>/full/<the thumbnail's hash>.jpg``. No field and no row names it: whoever has the
+# thumbnail's reference has this one, and deleting the thumbnail deletes both (app/picture_files.py).
+FULL_CROP_DIR = "full"
+FULL_CROP_QUALITY = 92
+FULL_CROP_LABEL = "person"
+SAME_SPOT_IOU = 0.8          # a box overlapping an earlier one this much has not moved
+SAME_SPOT_FORGET_SEC = 120.0  # an empty spot is forgotten after this: the next person there is new
+STILL_FULL_SEC = 300.0       # full-size pictures of somebody who stays put, for this long
+FULL_CROPS_PER_DAY = 5000    # per camera, whatever moves: about 300 MB. A guard for the disk, far above a busy day
 DEFAULT_THUMB_RETENTION_DAYS = 0.0  # 0 = keep forever
 # A ``.tmp`` left by a crash mid-write is removed after this, even when photos are kept forever.
 STALE_TMP_SEC = 86400.0
@@ -141,6 +158,49 @@ class ThumbRateLimiter:
                 return False
             self._last[key] = now
             return True
+
+
+class Whereabouts:
+    """How long the person in this box has been in the same spot, per camera. In memory only: after a restart everybody
+    is new once."""
+
+    def __init__(self, clock: Callable[[], float] = time.monotonic) -> None:
+        self._clock = clock
+        self._spots: Dict[str, List[Dict[str, Any]]] = {}
+        self._kept: Dict[str, Tuple[int, int]] = {}
+        self._lock = threading.Lock()
+
+    def still_for(self, stream_id: str, box: Sequence[float]) -> float:
+        """Seconds in this spot; 0.0 for somebody new or moved. The spot keeps its first box, so a slow walk leaves it."""
+        now = self._clock()
+        with self._lock:
+            spots = [s for s in self._spots.get(stream_id, []) if now - s["seen"] <= SAME_SPOT_FORGET_SEC]
+            self._spots[stream_id] = spots
+            for s in spots:
+                if box_iou(s["box"], box) >= SAME_SPOT_IOU:
+                    s["seen"] = now
+                    return max(now - s["since"], 1e-3)
+            spots.append({"box": [float(v) for v in box], "since": now, "seen": now})
+            return 0.0
+
+    def under_daily_cap(self, stream_id: str) -> bool:
+        """False once the camera had its share: no more full-size pictures, and small ones only through the slot."""
+        day = int(self._clock() // 86400)
+        with self._lock:
+            kept_day, n = self._kept.get(stream_id, (day, 0))
+        return kept_day != day or n < FULL_CROPS_PER_DAY
+
+    def count_full(self, stream_id: str) -> int:
+        """Counts one full-size picture, before it is written: a folder that refuses them must reach the cap too, or
+        nothing holds the small ones back. Returns how many this day (24-hour spans from the start)."""
+        day = int(self._clock() // 86400)
+        with self._lock:
+            kept_day, n = self._kept.get(stream_id, (day, 0))
+            n = n + 1 if kept_day == day else 1
+            self._kept[stream_id] = (day, n)
+        if n == FULL_CROPS_PER_DAY:
+            logger.warning(f"[CROP] {stream_id}: {n} full-size person crops, no more for up to 24 hours")
+        return n
 
 
 def thumb_slot_key(stream_id: str, label: Any) -> str:
@@ -218,13 +278,26 @@ class ThumbStore:
             os.replace(tmp, path)
         return f"{THUMB_REF_PREFIX}{digest}"
 
+    def put_full(self, crop: Image.Image, thumb_ref: str) -> None:
+        """The crop at full size beside its thumbnail. A 160 px copy of a body has a face of about 20 px: too small to
+        read again with a better model."""
+        folder = self.root / FULL_CROP_DIR
+        folder.mkdir(parents=True, exist_ok=True)
+        digest = thumb_ref.split(":", 1)[1]
+        now = self._clock()
+        tmp = folder / f".{digest}.{os.getpid()}.tmp"
+        crop.convert("RGB").save(tmp, format="JPEG", quality=FULL_CROP_QUALITY)
+        os.utime(tmp, (now, now))
+        os.replace(tmp, folder / f"{digest}.jpg")
+
     def prune(self, now: Optional[float] = None) -> int:
         now = self._clock() if now is None else now
         if not self.root.is_dir():
             return 0
         keep_forever = self.retention_sec <= 0
         removed = 0
-        for p in self.root.iterdir():
+        full = self.root / FULL_CROP_DIR
+        for p in [*self.root.iterdir(), *(full.iterdir() if full.is_dir() else ())]:
             is_tmp = p.name.endswith(".tmp")
             if not (p.name.endswith(".jpg") or is_tmp):
                 continue
@@ -334,6 +407,9 @@ def attach_crop_embeddings(
     osnet_model_id: Optional[str] = None,
     adaface_fn: Optional[Callable[[List[Image.Image]], List[Optional[Any]]]] = None,
     adaface_model_id: Optional[str] = None,
+    full_crop_fn: Optional[Callable[[Image.Image, str], None]] = None,
+    full_crop_streams: Sequence[str] = (),
+    whereabouts: Optional[Whereabouts] = None,
 ) -> Dict[str, int]:
     """Mutates ``objects`` in place: sets ``zone`` on every tracked-label box and
     ``embedding``/``embedding_ref`` (and ``thumb_ref``, when ``thumb_fn`` is
@@ -420,8 +496,14 @@ def attach_crop_embeddings(
     tier = str(request.get("dispatch_tier") or "").strip()
     thumb_allowed = not tier or tier == "triggered"
 
+    keep_full = full_crop_fn is not None and stream_id in full_crop_streams
+
     for row, i in enumerate(to_embed):
         obj = objects[i]
+        full = keep_full and _norm_label(obj.get("label")) == FULL_CROP_LABEL
+        still = whereabouts.still_for(stream_id, obj["box_xyxy"]) if full and whereabouts is not None else 0.0
+        room = whereabouts is None or whereabouts.under_daily_cap(stream_id)
+        passing = full and room and still == 0.0      # new or moved: neither the tier nor the slot holds it back
         obj["embedding"] = [float(x) for x in vecs[row].tolist()]
         obj["embedding_ref"] = _crop_ref(frame_key, obj["box_xyxy"], model_id, embed_profile)
         obj["embedding_model_id"] = body_model_id
@@ -429,14 +511,24 @@ def attach_crop_embeddings(
         # Same crop the embedder saw -- the only pixels a thumbnail is ever
         # made from. A thumbnail failure costs the picture, not the vector.
         obj["thumb_ref"] = None
-        if thumb_fn is not None and thumb_allowed and (
-                thumb_limiter is None or thumb_limiter.take(thumb_slot_key(stream_id, obj.get("label")))):
+        if thumb_fn is not None and (passing or (thumb_allowed and (
+                thumb_limiter is None or thumb_limiter.take(thumb_slot_key(stream_id, obj.get("label")))))):
             try:
                 obj["thumb_ref"] = thumb_fn(crops[row])
             except Exception as exc:
                 logger.warning(f"[CROP] thumbnail write failed: {exc}")
             if obj["thumb_ref"]:
                 stats["thumbs"] += 1
+                if full and room and still < STILL_FULL_SEC:
+                    n = whereabouts.count_full(stream_id) if whereabouts is not None else 0
+                    try:
+                        full_crop_fn(crops[row], obj["thumb_ref"])
+                        stats["full_crops"] = stats.get("full_crops", 0) + 1
+                        # One line each, about 40 a day: a quiet day and a dead writer look different.
+                        logger.info(f"[CROP] {stream_id}: full-size person crop {n} of at most {FULL_CROPS_PER_DAY}, "
+                                    f"{crops[row].width}x{crops[row].height}")
+                    except Exception as exc:
+                        logger.warning(f"[CROP] full-size crop write failed: {exc}")
 
     if osnet_fn is not None:
         _attach_osnet(objects, to_embed, crops, osnet_fn=osnet_fn, model_id=osnet_model_id, stats=stats)
@@ -463,7 +555,7 @@ def _attach_adaface(
 ) -> None:
     """Shadow AdaFace vector (app/adaface_shadow.AdafaceHit) on embedded crops of a face label.
     ``adaface_model_id`` is set on every crop the model looked at, face or not, so "no face" and "the model was off"
-    are different rows. A failure costs the vectors of this frame and nothing else. Its crops carry "failed:<model id>"."""
+    are different rows. A face found only in the enlarged head carries that recipe's own id. A failure costs the vectors of this frame and nothing else. Its crops carry "failed:<model id>"."""
     rows = [row for row, i in enumerate(embedded) if _norm_label(objects[i].get("label")) in labels]
     for i in embedded:
         objects[i].update(dict.fromkeys(ADAFACE_KEYS))
@@ -484,7 +576,7 @@ def _attach_adaface(
         if hit is None:
             continue
         objects[embedded[row]].update(
-            adaface_embedding=[float(x) for x in hit.vector],
+            adaface_model_id=hit.model_id, adaface_embedding=[float(x) for x in hit.vector],
             adaface_norm=round(float(hit.norm), 4), adaface_face_px=round(float(hit.face_px), 1),
             adaface_face_prob=round(float(hit.face_prob), 4))
         stats["adaface"] += 1

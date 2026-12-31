@@ -52,6 +52,7 @@ from orion.hub.chat_turn_path import (
     refused_for_no_gpu,
 )
 from orion.schemas.durable_run import CuriosityTurnRequestV1, CuriosityTurnResultV1
+from orion.schemas.thought import TURN_REFUSED_PREFIX
 
 RunTurn = Callable[[CuriosityTurnRequestV1], Awaitable[CuriosityTurnResultV1]]
 
@@ -99,6 +100,13 @@ class HarnessTurnNotRun(HarnessStepFailed):
     refused it before running it (TURN_NOT_RUN_ERRORS). Same retry policy as its base; the class name is
     what run_acts reads to close the run's act with ran=False (#4125). A turn that ran and came back empty, refused, cut short
     or without its receipt stays a plain HarnessStepFailed: that is a real miss."""
+
+
+class HarnessStepDeclined(HarnessStepFailed):
+    """Orion chose not to do this turn. It was asked and answered, so it is not ``HarnessTurnRefused`` (never ran), and
+    their no is not asked again (``never_retry``)."""
+
+    never_retry = True
 
 
 class HarnessTurnNoGpu(HarnessStepFailed):
@@ -200,6 +208,8 @@ async def run_harness_step(
         failed = HarnessStepFailed
         if not result.ok and result.error in TURN_REFUSED_FOR_GOOD:
             failed = HarnessTurnRefused
+        elif not result.ok and str(result.error or "").startswith(TURN_REFUSED_PREFIX):
+            failed = HarnessStepDeclined
         elif not result.ok and result.error in TURN_NOT_RUN_ERRORS:
             failed = HarnessTurnNotRun
         elif not result.ok and persist_as == "chat" and refused_for_no_gpu(

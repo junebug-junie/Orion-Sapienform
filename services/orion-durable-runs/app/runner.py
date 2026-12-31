@@ -4,10 +4,11 @@ attention surface, so the sequencing is observable on the same table as the
 processes it belongs to).
 
 Resume rule, stated once: a thread is unfinished when the compiled graph's
-state snapshot still has a `next` node. That is LangGraph's own signal, not a
-status we keep separately, so a crash between two nodes and a node that
-raised look the same to the sweep -- both are "re-invoke with `None` input on
-this thread", which continues from the next node with every earlier node's
+state snapshot still has a `next` node, or a task whose results are saved while
+the checkpoint after it is not (`pending_node`, issue #5801). That is LangGraph's
+own signal, not a status we keep separately, so a crash between two nodes and a
+node that raised look the same to the sweep -- both are "re-invoke with `None`
+input on this thread", which continues from there with every earlier node's
 result intact. A thread older than `max_age_hours` is abandoned instead
 (one `abandoned` state event), never resumed into a different day's material.
 
@@ -20,8 +21,11 @@ share ONE checkpointer/Postgres pool -- LangGraph's saver keys purely by
 run_ids stay unique across workflows (they already are: callers generate
 them, same as today).
 
-The one place this needs care: the resume sweep discovers unfinished threads
-BEFORE it knows which graph each one belongs to (`unfinished_threads`).
+Unfinished unadmitted work is rows in ``durable_runner_open_runs`` with
+``terminal IS NULL``. The sweep opens those checkpoint ids only. It does not
+list ``public.checkpoints``. GPU-booked runs are found from
+``durable_admission_runs`` by admission reconcile, not here.
+
 `_peek_workflow` reads the raw checkpoint's `channel_values["workflow"]`
 directly off the shared checkpointer (`aget_tuple`, langgraph's own stable
 Checkpoint TypedDict field -- verified against the installed langgraph
@@ -90,7 +94,10 @@ from orion.schemas.durable_run import (
 )
 from orion.schemas.self_sense import CHANNEL_SELF_SENSE_EVAL_WRITE, KIND_SELF_SENSE_EVAL_WRITE, SelfSenseEvalV1
 from orion.schemas.gpu_pool import GpuLeaseRefV1
+from orion.durable_runs.open_run_store import open_run_store_for
 from orion.evals.self_sense_runner import envelope_correlation_id as self_sense_envelope_correlation_id
+
+from langgraph.graph import START
 
 from app.graph import CuriosityRunState, Deps, build_curiosity_graph, failed_turn_correlation_id, finish_detail
 from app.self_sense_graph import Deps as SelfSenseDeps
@@ -233,53 +240,43 @@ def sweep_window(before: dict | None, after: dict | None, took_s: float,
     return out
 
 
-# Each thread's newest checkpoint, ids only. The saver's own `alist(None)` returns EVERY checkpoint of every
-# thread with its blobs and writes, and decodes them on the event loop: live 2026-12-22, 125k rows, a 19 s
-# freeze of the whole service every ~4 min (issue #5219). Grouped in the primary key's own order, so Postgres
-# walks that index once and sorts nothing. A thread with more than one namespace gets one row for each; the
-# highest checkpoint_id wins, as in `alist`.
-NEWEST_CHECKPOINTS_SQL = """
-SELECT thread_id, checkpoint_ns, max(checkpoint_id) AS checkpoint_id
-  FROM checkpoints
- GROUP BY thread_id, checkpoint_ns
-"""
 
 
-@dataclass
-class _SweepHead:
-    """A thread's newest checkpoint as the sweep read it. ``workflow`` "": not this sweep's to resume.
-    ``finished``: the graph had no next node there, so there is nothing to ask until the thread moves."""
-
-    checkpoint_ns: str
-    checkpoint_id: str
-    ts: datetime | None
-    workflow: str
-    finished: bool = False
-
-
-def _read_head(ns: str, checkpoint_id: str, checkpoint: dict[str, Any]) -> _SweepHead:
+def _head_values(checkpoint: dict[str, Any]) -> dict[str, Any]:
+    """A raw checkpoint's channels. LangGraph's first checkpoint holds the whole input under ``__start__`` and nothing
+    else, so a run killed right there would read as having no ``workflow`` and be driven through curiosity's graph."""
     values = checkpoint.get("channel_values") or {}
-    workflow_raw = values.get("workflow")
-    if values.get("admission") or workflow_raw in SELF_DRIVEN_WORKFLOWS:
-        # The admission runtime owns admitted threads (including workflows this runner never registers, e.g.
-        # reading.turn / reverie.visual), and self-driven ones have their own writer (app/situation_driver.py):
-        # never resumed by this sweep, not even a skip warning.
-        return _SweepHead(ns, checkpoint_id, None, "")
-    ts = None
-    ts_raw = checkpoint.get("ts")
-    if isinstance(ts_raw, str):
-        try:
-            ts = datetime.fromisoformat(ts_raw.replace("Z", "+00:00"))
-        except ValueError:
-            ts = None
-    workflow = str(workflow_raw) if isinstance(workflow_raw, str) and workflow_raw else DEFAULT_WORKFLOW
-    return _SweepHead(ns, checkpoint_id, ts, workflow)
+    first = values.get(START)
+    return {**first, **values} if isinstance(first, dict) else values
+
+
+def pending_node(snap: Any, nodes: list[str]) -> str | None:
+    """The node a thread still has to get past, None when its graph has ended (or it has no checkpoint).
+
+    ``next`` alone does not say that. LangGraph saves a node's writes first and the next checkpoint after, and between
+    the two the node is off ``next`` but still in ``tasks``. A run that stopped there is not finished: resuming it
+    applies the saved writes, without running the node again, and goes on (issue #5801; issue #4816 for admitted runs).
+    A thread that holds only its input is at its first node."""
+    if not snap:
+        return None
+    name = snap.next[0] if snap.next else (snap.tasks[0].name if snap.tasks else None)
+    return nodes[0] if name == START else name
+
+
+def _asked_at(state: dict[str, Any]) -> datetime | None:
+    """When the run was asked for. None on a run saved before this was kept."""
+    try:
+        asked = datetime.fromisoformat(str(state.get("requested_at") or ""))
+    except ValueError:
+        return None
+    return asked if asked.tzinfo else asked.replace(tzinfo=timezone.utc)
 
 
 class DurableRunner:
     _corr_for_admission = staticmethod(_corr_uuid)
     def __init__(self, settings: Settings, *, bus: OrionBusAsync | None, checkpointer: Any,
-                 sweep_checkpointer: Any = None, pool_stats: Callable[[], dict | None] | None = None) -> None:
+                 sweep_checkpointer: Any = None, pool_stats: Callable[[], dict | None] | None = None,
+                 open_runs: Any = None) -> None:
         self._settings = settings
         # The checkpointer pool's counters (psycopg_pool get_stats: totals since start). Each sweep logs how much
         # they grew during it (durable_run_sweep_window), so "a read waited for a connection while the sweep ran"
@@ -287,12 +284,9 @@ class DurableRunner:
         self._pool_stats = pool_stats
         self._bus = bus
         self._checkpointer = checkpointer
-        # The resume sweep (`unfinished_threads`) reads on its own saver over the same connection
-        # pool. LangGraph's Postgres saver takes ONE asyncio.Lock for every call and `alist` holds it until the
-        # listing ends. Live 2026-12-02: the listing of 84.5k checkpoints ran 3-5 min, every 120 s, and every
-        # `GET /runs/<id>` and checkpoint write waited behind it (Hub's round-up reads timed out at 15 s; a
-        # granted pool hold was not heartbeated within its 90 s and was taken back). None: the shared saver.
+        # Kept so older callers can still pass a second saver. Discovery no longer lists checkpoints.
         self._sweep_checkpointer = sweep_checkpointer if sweep_checkpointer is not None else checkpointer
+        self._open_runs = open_run_store_for(checkpointer, open_runs)
         self._reader: WorldviewReader | None = (
             WorldviewReader(host=settings.graph_host, port=settings.graph_port, graph_name=settings.graph_own)
             if settings.graph_host
@@ -313,18 +307,19 @@ class DurableRunner:
                 finish_detail=self_sense_finish_detail,
             ),
         }
-        # thread_id -> what the last sweep learned from that thread's newest checkpoint (`unfinished_threads`).
-        # A head is read again only when its checkpoint_id moves. That rests on this: a row's content never changes
-        # under the same id. The graphs are the only writers and every new state gets a new id (the saver's upsert
-        # can touch an existing id only to write that same checkpoint again), its blobs are DO NOTHING on conflict,
-        # and app/checkpoint_prune.py only deletes. Code that UPDATEs a checkpoint in place would break the sweep.
-        self._sweep_heads: dict[str, _SweepHead] = {}
         self._sweep_lock = asyncio.Lock()
-        # What the last listing saw, for durable_run_sweep_window: `moved` is checkpoints read, `finished_cached`
-        # and `not_ours` are threads skipped from memory. `moved` at 0 for long while runs are being written means
-        # the memory is wrong, not that all is quiet (Orion, PR #5757 r2 Q5). Empty: the listing failed.
+        # What the last listing saw, for durable_run_sweep_window: `listed` is unfinished rows read from the
+        # open-run list. Empty: the listing failed.
         self._sweep_stats: dict[str, int] = {}
         self.last_sweep: dict[str, int] = {}
+        # Old runs whose last step is done, given one try in this process to save their end (`resume_unfinished`).
+        self._end_tried: set[str] = set()
+        # Runs reported `abandoned` by this process: one row each, even while the mark that ends them cannot be saved.
+        self._abandoned_told: set[str] = set()
+        # Run ids being started or picked up right now, before their task is in `_active` (see `_claimed`).
+        self._claims: set[str] = set()
+        # The last request for an id that came while a sweep held it.
+        self._asked_again: dict[str, DurableRunRequestV1] = {}
         self._active: dict[str, asyncio.Task[None]] = {}
         # thread_id -> node the resume picked up at; consumed by the first
         # state event after a resume so `resumed_from_node` is stamped once.
@@ -361,7 +356,7 @@ class DurableRunner:
             return None
         if tup is None or not tup.checkpoint:
             return None
-        values = tup.checkpoint.get("channel_values") or {}
+        values = _head_values(tup.checkpoint)
         workflow = values.get("workflow")
         return str(workflow) if isinstance(workflow, str) and workflow else DEFAULT_WORKFLOW
 
@@ -468,6 +463,7 @@ class DurableRunner:
         """Tool-free gateway call under the supplied hold; no recall changes frozen evidence."""
         import time
 
+        from orion.cognition.model_output import AnswerCutAtMaxTokens
         from orion.core.bus.bus_schemas import ChatRequestPayload, LLMMessage
 
         if self._bus is None:
@@ -502,14 +498,19 @@ class DurableRunner:
         result = decoded.envelope.payload if isinstance(decoded.envelope.payload, dict) else {}
         raw = result.get("raw") if isinstance(result.get("raw"), dict) else {}
         if raw.get("error"):
+            # Strata and Lapilli lanes refuse JSON that ran out of tokens, so no text and no finish_reason come back.
+            if "finish_reason=length" in str((raw.get("details") or {}).get("message") or ""):
+                raise AnswerCutAtMaxTokens(f"answer_cut_at_max_tokens:{brief.max_tokens}")
             raise RuntimeError(f"gateway_error:{raw.get('error')}")
-        text = str(result.get("content") or result.get("text") or "")
-        if not text.strip():
-            raise RuntimeError("gateway_empty_text")
         usage = raw.get("usage") if isinstance(raw.get("usage"), dict) else {}
         choices = raw.get("choices") if isinstance(raw.get("choices"), list) else []
         first = choices[0] if choices and isinstance(choices[0], dict) else {}
         finish_reason = first.get("finish_reason") if isinstance(first.get("finish_reason"), str) else None
+        text = str(result.get("content") or result.get("text") or "")
+        if not text.strip():
+            if finish_reason == "length":
+                raise AnswerCutAtMaxTokens(f"answer_cut_at_max_tokens:{brief.max_tokens}")
+            raise RuntimeError("gateway_empty_text")
         logger.info("frozen_evidence_judged purpose=%s run=%s chars=%s usage=%s finish_reason=%s",
                     purpose, run_id, len(text), usage, finish_reason)
         return {"text": text, "finish_reason": finish_reason,
@@ -966,9 +967,25 @@ class DurableRunner:
         refused outright rather than silently resumed through the wrong
         graph's node/edge schema (review finding, 2026-09-21)."""
         run_id = request.run_id
-        if run_id in self._active:
+        if self._claimed(run_id):
             logger.info("durable_run_already_active run=%s", run_id)
+            if run_id not in self._active:
+                self._asked_again[run_id] = request      # a sweep holds it, and may be ending it: see `resume_unfinished`
             return
+        # Claimed before the first await: a sweep that lists this id between the insert and the drive leaves it alone.
+        self._claims.add(run_id)
+        try:
+            await self._start_claimed(request)
+        finally:
+            self._claims.discard(run_id)
+            self._asked_again.pop(run_id, None)      # the same request twice at once is one start
+
+    def _claimed(self, run_id: str) -> bool:
+        """Someone in this process drives the run, or is deciding to: one driver per run id."""
+        return run_id in self._active or run_id in self._claims
+
+    async def _start_claimed(self, request: DurableRunRequestV1) -> None:
+        run_id = request.run_id
         existing_workflow = await self._peek_workflow(run_id)
         if existing_workflow is not None and existing_workflow != request.workflow:
             logger.error(
@@ -980,25 +997,78 @@ class DurableRunner:
         if spec is None:
             logger.error("durable_run_unknown_workflow run=%s workflow=%s", run_id, request.workflow)
             return
-        snapshot = await spec.graph.aget_state(self._config(run_id))
-        if snapshot and snapshot.values:
-            if not snapshot.next or snapshot.values.get("admission"):
-                return
-            logger.info("durable_run_request_for_existing_thread run=%s -> resume", run_id)
-            self._spawn(spec, run_id, None, resumed_from=snapshot.next[0] if snapshot.next else None)
-            return
         initial: CuriosityRunState = {
             "run_id": run_id,
             "correlation_id": request.correlation_id,
             "workflow": spec.workflow,
             "brief": request.brief.model_dump(mode="json"),
             "attempt": 0,
+            "requested_at": request.requested_at.isoformat(),
         }
-        self._spawn(spec, run_id, initial, resumed_from=None)
+        try:
+            snapshot = await spec.graph.aget_state(self._config(run_id))
+        except Exception as exc:  # noqa: BLE001
+            # Not terminal: an earlier start of this id may be saved and listed, and then a sweep still resumes it.
+            await self._refused(spec, initial, spec.nodes[0], "run_state_not_read", exc, terminal=False)
+            return
+        if snapshot and snapshot.values:
+            node = pending_node(snapshot, spec.nodes)
+            if node is None or snapshot.values.get("admission"):
+                return
+            logger.info("durable_run_request_for_existing_thread run=%s -> resume", run_id)
+            if await self._listed(spec, request, dict(snapshot.values), node, terminal=False):
+                self._spawn(spec, run_id, None, resumed_from=node)
+            return
+        # Insert before the drive: a crash between two saves still leaves this id on the list.
+        if await self._listed(spec, request, initial, spec.nodes[0], terminal=True):
+            self._spawn(spec, run_id, initial, resumed_from=None)
+
+    async def _listed(self, spec: WorkflowSpec, request: DurableRunRequestV1, state: CuriosityRunState, node: str,
+                      *, terminal: bool) -> bool:
+        """Put the run on the open-run list. When that fails the run is refused, with a `failed` event: a run nobody
+        can find after a restart must not start, and the asker was already told `accepted`."""
+        try:
+            await self._open_runs.record_start(request.run_id, spec.workflow, request.requested_at)
+        except Exception as exc:  # noqa: BLE001
+            await self._refused(spec, state, node, "open_run_not_recorded", exc, terminal=terminal)
+            return False
+        self._abandoned_told.discard(request.run_id)      # a new try: if it is abandoned too, that is said again
+        return True
+
+    async def _refused(self, spec: WorkflowSpec, state: CuriosityRunState, node: str, why: str, exc: Exception,
+                       *, terminal: bool) -> None:
+        logger.error("durable_run_refused run=%s why=%s err=%s", state["run_id"], why, exc)
+        await self._emit_state(state, spec=spec, node=node, status="failed", terminal=terminal,
+                               detail={"error": f"{why}: {type(exc).__name__}: {exc}"[:500], "node": node})
+
+    async def _mark_if_ended(self, spec: WorkflowSpec, run_id: str) -> None:
+        """After the last step was reported. That is not the end while the checkpoint after it is missing (issue #5801):
+        the run then stays listed. Never raises: the end was already reported, and an error would report it again."""
+        try:
+            snap = await spec.graph.aget_state(self._config(run_id))
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("durable_run_end_not_read run=%s err=%s -- the next sweep retries", run_id, exc)
+            return
+        if snap and snap.values and pending_node(snap, spec.nodes) is None:
+            await self._mark_ended(run_id, snap.values)
+
+    async def _mark_ended(self, run_id: str, values: dict[str, Any]) -> None:
+        """Take an ended run off the list. A failed write never raises: the end is in the checkpoint, so the next sweep
+        reads it there and marks the row. Raising here reported the end twice and stopped the sweep for every other run."""
+        status = values.get("status") if values.get("status") in ("failed", "abandoned") else "completed"
+        try:
+            await self._open_runs.mark_terminal(run_id, status)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("durable_run_end_not_recorded run=%s status=%s err=%s -- the next sweep retries",
+                           run_id, status, exc)
 
     def _spawn(
         self, spec: WorkflowSpec, run_id: str, initial: CuriosityRunState | None, *, resumed_from: str | None
     ) -> None:
+        if run_id in self._active:
+            # Both callers await something after their own check, so the other one can get here first.
+            logger.info("durable_run_already_active run=%s", run_id)
+            return
         if resumed_from:
             self._resumed_from[run_id] = resumed_from
         task = asyncio.create_task(self._drive(spec, run_id, initial), name=f"durable-run-{run_id}")
@@ -1010,41 +1080,54 @@ class DurableRunner:
         graph = spec.graph
         nodes = spec.nodes
         last_state: CuriosityRunState = initial or {}
+        ended = False
         try:
             # astream with stream_mode="updates" yields one item per completed
             # node: {node_name: {returned keys}}. The checkpoint for that node
-            # is written by the compiled graph before the next node starts.
-            async for update in graph.astream(initial, config, stream_mode="updates"):
+            # is written by the compiled graph before the next node starts: durability="sync". LangGraph's default saves
+            # in the background, so after a refused save the later steps still ran, and ran again on the resume.
+            async for update in graph.astream(initial, config, stream_mode="updates", durability="sync"):
                 for node, delta in (update or {}).items():
+                    if node.startswith("__"):
+                        continue   # LangGraph's own note, e.g. __metadata__ beside a step applied from saved writes
                     snap = await graph.aget_state(config)
                     last_state = dict(snap.values) if snap and snap.values else last_state
                     if node == nodes[-1]:
-                        # A graph whose last node says it failed (self_sense_eval with no answers)
-                        # is reported failed; every other graph's finish returns "completed".
-                        final = "failed" if last_state.get("status") == "failed" else "completed"
-                        await self._emit_state(
-                            last_state, spec=spec, node=node, status=final, detail=spec.finish_detail(last_state),
-                            terminal=True,
-                        )
+                        await self._emit_end(spec, last_state)
+                        ended = True
                     else:
                         status = "resumed" if run_id in self._resumed_from else "running"
                         await self._emit_state(last_state, spec=spec, node=node, status=status)
+            if not ended:
+                snap = await graph.aget_state(config)
+                if snap and snap.values and pending_node(snap, nodes) is None:
+                    await self._emit_end(spec, dict(snap.values))
+            else:
+                await self._mark_if_ended(spec, run_id)
         except Exception as exc:  # noqa: BLE001 -- the thread stays resumable at its next node
             snap = None
             try:
                 snap = await graph.aget_state(config)
             except Exception:  # noqa: BLE001
                 pass
-            node = (snap.next[0] if snap and snap.next else nodes[0])
+            node = pending_node(snap, nodes)
+            if node is None and snap and snap.values:
+                # The graph ended and the read after it raised, so the end was not reported yet. Nothing is left to
+                # resume; stamping a new attempt here would run a finished run again from its first node.
+                logger.warning("durable_run_error_after_end run=%s err=%s", run_id, exc)
+                await self._emit_end(spec, dict(snap.values))
+                return
+            # Only a first node that is still to run gets a new attempt. Not one whose results are saved (it is off
+            # `next`), and not a thread that could not be read: "unknown" is not "at the first node".
+            stamp = bool(snap and snap.values and snap.next and node == nodes[0])
+            node = node or nodes[0]
             state = dict(snap.values) if snap and snap.values else (initial or {"run_id": run_id, "correlation_id": ""})
-            if node == nodes[0]:
+            if stamp:
                 # A failed harness turn cannot record its own attempt (the node
                 # raised before returning), so stamp it on the thread as if
                 # START had written it: `next` stays harness_turn, the sweep
                 # re-issues the turn as attempt+1. Verified against the saver.
                 try:
-                    from langgraph.graph import START
-
                     attempt = int(state.get("attempt") or 0) + 1
                     await graph.aupdate_state(config, {"attempt": attempt}, as_node=START)
                     state["attempt"] = attempt
@@ -1052,6 +1135,14 @@ class DurableRunner:
                     logger.warning("durable_run_attempt_stamp_failed run=%s", run_id, exc_info=True)
             logger.warning("durable_run_node_failed run=%s node=%s err=%s -- resumable", run_id, node, exc)
             await self._emit_state(state, spec=spec, node=node, status="failed", detail=self._failed_detail(spec, node, state, exc))
+
+    async def _emit_end(self, spec: WorkflowSpec, state: CuriosityRunState) -> None:
+        """A graph whose last node says it failed (self_sense_eval with no answers) is reported failed; every other
+        graph's finish returns "completed"."""
+        final = "failed" if state.get("status") == "failed" else "completed"
+        await self._emit_state(state, spec=spec, node=spec.nodes[-1], status=final, detail=spec.finish_detail(state),
+                               terminal=True)
+        await self._mark_if_ended(spec, state["run_id"])
 
     @staticmethod
     def _failed_detail(spec: WorkflowSpec, node: str, state: dict[str, Any], exc: BaseException) -> dict[str, Any]:
@@ -1070,83 +1161,49 @@ class DurableRunner:
 
     # --- resume -------------------------------------------------------------
 
-    async def _newest_checkpoints(self) -> dict[str, tuple[str, str]]:
-        """thread_id -> (checkpoint_ns, checkpoint_id) of its newest checkpoint."""
-        saver = self._sweep_checkpointer
-        pool = getattr(saver, "conn", None)
-        if pool is not None:
-            async with pool.connection() as conn:
-                rows = await (await conn.execute(NEWEST_CHECKPOINTS_SQL)).fetchall()
-            newest: dict[str, tuple[str, str]] = {}
-            for r in rows:
-                thread_id, ns, checkpoint_id = str(r["thread_id"]), str(r["checkpoint_ns"]), str(r["checkpoint_id"])
-                if thread_id not in newest or checkpoint_id > newest[thread_id][1]:
-                    newest[thread_id] = (ns, checkpoint_id)
-            return newest
-        # A saver with no database (LangGraph's in-memory one): its listing is newest first.
-        newest = {}
-        async for cp in saver.alist(None):
-            cfg = (cp.config or {}).get("configurable") or {}
-            thread_id = str(cfg.get("thread_id") or "")
-            if thread_id:
-                newest.setdefault(thread_id, (str(cfg.get("checkpoint_ns") or ""), str(cfg.get("checkpoint_id") or "")))
-        return newest
-
     async def unfinished_threads(self) -> list[tuple[str, str, datetime | None, str]]:
-        """One caller at a time: `GET /runs/unfinished` during a first sweep waits and then reads what that sweep
-        remembered, instead of reading every thread a second time."""
+        """Unfinished unadmitted runs from the short list. Checkpoints open by run id only."""
         async with self._sweep_lock:
             return await self._unfinished_threads()
 
     async def _unfinished_threads(self) -> list[tuple[str, str, datetime | None, str]]:
-        """(thread_id, next_node, checkpoint_ts, workflow) for every thread whose newest checkpoint still has a
-        next node. Only threads that moved since the last call are read (``_sweep_heads``), one checkpoint each.
-        `workflow` comes off the raw checkpoint, strictly BEFORE any graph-specific `aget_state` call; see the
-        module docstring for why that ordering matters."""
-        # MATERIALISE the listing before asking for any state: the saver serialises its cursor use behind one
-        # asyncio.Lock, and a saver call made inside an open `alist` deadlocked the runner at boot (live,
-        # 2026-09-07 01:16Z). The listing and the checkpoint reads use the sweep's own saver (see __init__);
-        # `aget_state` is the graph's own call on the shared saver, one short read at a time.
-        stats = self._sweep_stats = {"threads": 0, "moved": 0, "finished_cached": 0, "not_ours": 0, "unfinished": 0}
+        """(thread_id, next_node, checkpoint_ts, workflow) for every open-run row with ``terminal IS NULL``
+        whose graph still has a node to get past (``pending_node``)."""
+        stats = self._sweep_stats = {"listed": 0, "unfinished": 0}
         started = time.monotonic()
-        newest = await self._newest_checkpoints()
+        rows = await self._open_runs.list_unfinished()
         stats["list_ms"] = round((time.monotonic() - started) * 1000)
-        stats["threads"] = len(newest)
-        for gone in self._sweep_heads.keys() - newest.keys():   # pruned since the last call
-            self._sweep_heads.pop(gone, None)
+        stats["listed"] = len(rows)
         out: list[tuple[str, str, datetime | None, str]] = []
-        for thread_id, (ns, checkpoint_id) in newest.items():
-            head = self._sweep_heads.get(thread_id)
-            if head is None or (head.checkpoint_ns, head.checkpoint_id) != (ns, checkpoint_id):
-                cp = await self._sweep_checkpointer.aget_tuple({"configurable": {
-                    "thread_id": thread_id, "checkpoint_ns": ns, "checkpoint_id": checkpoint_id}})
-                if cp is None:
-                    continue   # pruned between the listing and this read
-                head = self._sweep_heads[thread_id] = _read_head(ns, checkpoint_id, cp.checkpoint or {})
-                stats["moved"] += 1
-            if not head.workflow:
-                stats["not_ours"] += 1
-                continue
-            if head.finished:
-                stats["finished_cached"] += 1
-                continue
-            spec = self._spec_for(head.workflow)
+        for row in rows:
+            thread_id = str(row["run_id"])
+            workflow = str(row["workflow"])
+            spec = self._spec_for(workflow)
             if spec is None:
                 logger.warning("durable_run_resume_unknown_workflow thread=%s workflow=%s -- skipped",
-                               thread_id, head.workflow)
+                               thread_id, workflow)
                 continue
             snap = await spec.graph.aget_state(self._config(thread_id))
-            if not snap or not snap.next:
-                # Kept against the LISTED id: if the thread moved meanwhile, its new id is read next time. Pending
-                # writes that land on this same id later cannot bring a next node back: LangGraph works out the next
-                # nodes from the checkpoint alone, and a write only takes its own node off that list.
-                head.finished = True
-                continue
-            if snap.values.get("admission"):
+            if snap and snap.values.get("admission"):
                 continue  # admission runtime owns these graph interrupts
-            out.append((thread_id, str(snap.next[0]), head.ts, head.workflow))
+            node = pending_node(snap, spec.nodes)
+            started_at = row.get("started_at")
+            ts = started_at if isinstance(started_at, datetime) else None
+            if node is None:
+                if snap and snap.values:
+                    await self._mark_ended(thread_id, snap.values)
+                else:
+                    # start_run inserted, first save not written yet: still unfinished, at the first node.
+                    out.append((thread_id, spec.nodes[0], ts, workflow))
+                continue
+            out.append((thread_id, node, ts, workflow))
         stats["unfinished"] = len(out)
         return out
+
+    async def _input_of(self, thread_id: str) -> dict[str, Any]:
+        """What a run that holds only its input was asked for, so its rows carry its own correlation id."""
+        tup = await self._checkpointer.aget_tuple(self._config(thread_id))
+        return {"run_id": thread_id, "correlation_id": "", **(_head_values(tup.checkpoint) if tup else {})}
 
     async def resume_unfinished(self) -> dict[str, int]:
         counts = {"resumed": 0, "abandoned": 0, "active": 0}
@@ -1154,44 +1211,100 @@ class DurableRunner:
         self.last_sweep = {}
         threads = await self.unfinished_threads()
         self.last_sweep = dict(self._sweep_stats)   # this sweep's own; a later GET /runs/unfinished starts new ones
-        for thread_id, next_node, ts, workflow in threads:
-            if thread_id in self._active:
+        for thread_id, _listed_node, ts, workflow in threads:
+            if self._claimed(thread_id):
                 counts["active"] += 1
                 continue
-            # unfinished_threads() already filters to registered workflows
-            # only -- an unresolvable spec here would be a real invariant
-            # break, not a routine skip, so it fails loudly rather than a
-            # silent `continue` (review finding, 2026-09-21).
-            spec = self._spec_for(workflow)
-            assert spec is not None, f"unfinished_threads returned an unregistered workflow: {workflow}"
-            # An unparseable/missing checkpoint timestamp is UNKNOWN age, not
-            # zero age -- treating it as brand new disabled the one guard that
-            # stops a stale checkpoint from resuming into a different day's
-            # material. Unknown is the unsafe case, so it fails toward
-            # abandonment (bounded by max_age_hours), never toward a silent
-            # immediate resume.
-            age_h = ((now - ts).total_seconds() / 3600.0) if ts is not None else float("inf")
-            if age_h > self._settings.max_age_hours:
-                snap = await spec.graph.aget_state(self._config(thread_id))
-                state = dict(snap.values) if snap and snap.values else {"run_id": thread_id, "correlation_id": ""}
-                await self._emit_state(
-                    state, spec=spec, node=next_node, status="abandoned", detail={"age_hours": round(age_h, 1)}
-                )
-                # Mark terminal so the sweep stops seeing it: drive the thread
-                # to END by updating state to a terminal status and clearing next.
-                await spec.graph.aupdate_state(self._config(thread_id), {"status": "abandoned"}, as_node=spec.nodes[-1])
-                counts["abandoned"] += 1
-                continue
-            logger.info("durable_run_resume run=%s from=%s age_h=%.1f", thread_id, next_node, age_h)
-            snap = await spec.graph.aget_state(self._config(thread_id))
-            state = dict(snap.values) if snap and snap.values else {"run_id": thread_id, "correlation_id": ""}
-            # Receipt at the moment of pickup -- a resumed harness_turn takes
-            # 10-40 minutes to complete, and the table should say "resumed"
-            # before then, not after.
-            await self._emit_state(state, spec=spec, node=next_node, status="resumed", resumed_from=next_node)
-            self._spawn(spec, thread_id, None, resumed_from=next_node)
-            counts["resumed"] += 1
+            # A request for this id that lands while it is picked up waits for the claim. It is started below: a no-op
+            # when the run was resumed, and the only way it can run when this sweep ended it.
+            self._claims.add(thread_id)
+            try:
+                outcome = await self._resume_one(thread_id, ts, workflow, now)
+            finally:
+                self._claims.discard(thread_id)
+            if outcome is not None:
+                counts[outcome] += 1
+            again = self._asked_again.pop(thread_id, None)
+            if again is not None:
+                await self.start_run(again)
         return counts
+
+    async def _resume_one(self, thread_id: str, ts: datetime | None, workflow: str, now: datetime) -> str | None:
+        """Pick up or abandon one claimed run. What it did, as `resume_unfinished` counts it; None: nothing to do."""
+        # unfinished_threads() already filters to registered workflows
+        # only -- an unresolvable spec here would be a real invariant
+        # break, not a routine skip, so it fails loudly rather than a
+        # silent `continue` (review finding, 2026-09-21).
+        spec = self._spec_for(workflow)
+        assert spec is not None, f"unfinished_threads returned an unregistered workflow: {workflow}"
+        # Read again: the listing can be minutes old, and a run that ended since has nothing to resume or abandon.
+        snap = await spec.graph.aget_state(self._config(thread_id))
+        next_node = pending_node(snap, spec.nodes)
+        if next_node is None and not (snap and snap.values):
+            return await self._abandon_never_saved(spec, thread_id, ts, now)
+        if next_node is None:
+            await self._mark_ended(thread_id, snap.values)
+            return None
+        # Issue #5801's shape, named wherever this run is reported: an ordinary resume looks the same otherwise.
+        in_the_gap = not (snap and snap.next)
+        gap = {"checkpoint_missing": True} if in_the_gap else {}
+        only_the_end_unsaved = next_node == spec.nodes[-1] and in_the_gap
+        state = dict(snap.values) if snap and snap.values else await self._input_of(thread_id)
+        # An unparseable/missing checkpoint timestamp is UNKNOWN age, not
+        # zero age -- treating it as brand new disabled the one guard that
+        # stops a stale checkpoint from resuming into a different day's
+        # material. Unknown is the unsafe case, so it fails toward
+        # abandonment (bounded by max_age_hours), never toward a silent
+        # immediate resume.
+        # A run is as old as its request: every failed first step writes a new checkpoint, so the checkpoint's
+        # own time alone would let a first step that always fails be retried with no end.
+        asked = _asked_at(state)
+        born = min(ts, asked) if ts is not None and asked is not None else ts
+        age_h = ((now - born).total_seconds() / 3600.0) if born is not None else float("inf")
+        # A run whose last step is done has no work left to do on the wrong day: let it end as what it is. Once
+        # per process: an end that still cannot be saved is abandoned like any other old run.
+        too_old = age_h > self._settings.max_age_hours
+        if too_old and only_the_end_unsaved and thread_id not in self._end_tried:
+            self._end_tried.add(thread_id)
+            too_old = False
+        if too_old:
+            if thread_id not in self._abandoned_told:
+                await self._emit_state(
+                    state, spec=spec, node=next_node, status="abandoned",
+                    detail={"age_hours": round(age_h, 1), **gap},
+                )
+                self._abandoned_told.add(thread_id)
+            # Mark terminal so the sweep stops seeing it: drive the thread
+            # to END by updating state to a terminal status and clearing next.
+            try:
+                await spec.graph.aupdate_state(
+                    self._config(thread_id), {"status": "abandoned"}, as_node=spec.nodes[-1])
+            except Exception as exc:  # noqa: BLE001 -- one run that cannot be marked must not end the sweep for the rest
+                logger.warning("durable_run_abandon_unsaved run=%s err=%s", thread_id, exc)
+                return None
+            self._abandoned_told.discard(thread_id)
+            await self._mark_ended(thread_id, {"status": "abandoned"})
+            return "abandoned"
+        logger.info("durable_run_resume run=%s from=%s age_h=%.1f checkpoint_missing=%s",
+                    thread_id, next_node, age_h, in_the_gap)
+        # Receipt at the moment of pickup -- a resumed harness_turn takes
+        # 10-40 minutes to complete, and the table should say "resumed"
+        # before then, not after.
+        await self._emit_state(state, spec=spec, node=next_node, status="resumed", resumed_from=next_node,
+                               detail=gap)
+        self._spawn(spec, thread_id, None, resumed_from=next_node)
+        return "resumed"
+
+    async def _abandon_never_saved(self, spec: WorkflowSpec, run_id: str, ts: datetime | None, now: datetime) -> str:
+        """Listed, but the process died before the first save. The list holds no brief, so there is nothing to run again:
+        driving it raised "no input" at every sweep. It ends here, with a receipt. The asker may send it again."""
+        if run_id not in self._abandoned_told:
+            age = {"age_hours": round((now - ts).total_seconds() / 3600.0, 1)} if ts is not None else {}
+            await self._emit_state({"run_id": run_id, "correlation_id": ""}, spec=spec, node=spec.nodes[0],
+                                   status="abandoned", detail={"never_saved": True, **age})
+            self._abandoned_told.add(run_id)
+        await self._mark_ended(run_id, {"status": "abandoned"})
+        return "abandoned"
 
     async def sweep_forever(self, stop: asyncio.Event) -> None:
         previous_end: dict | None = None

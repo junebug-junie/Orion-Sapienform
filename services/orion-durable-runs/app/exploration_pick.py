@@ -73,10 +73,10 @@ async def _whole(fn: Callable[[], Any]) -> Any:
 class ExplorationPicker:
     def __init__(self, dsn: Callable[[], str], share: int, *, market: Callable[[], Any], call: Call, prime_no: Callable[[], Awaitable[Optional[str]]],
                  connect: Callable[[str], AbstractContextManager[Any]] = _connect,
-                 budget: Callable[..., Any] = PostgresCallBudget,
+                 budget: Callable[..., Any] = PostgresCallBudget, lane_full: Optional[Callable[[Any], Optional[str]]] = None,
                  now: Callable[[], datetime] = lambda: datetime.now(timezone.utc)) -> None:
         self.dsn, self.share, self._market, self._call, self._connect, self._budget = dsn, share, market, call, connect, budget
-        self._prime_no = prime_no
+        self._prime_no, self._lane_full = prime_no, lane_full       # lane_full: rule R33, None while it is switched off
         self.now, self.since, self._not_before = now, now(), None
         self._one = asyncio.Lock()
         self.counts: dict[str, int] = {}
@@ -138,6 +138,9 @@ class ExplorationPicker:
             await _whole(guard.__enter__)
             if not guard.allowed:
                 return no(str(guard.refusal_reason))
+            if self._lane_full is not None and (why := await _whole(lambda: self._lane_full(conn))) is not None:
+                guard.mark_refund(why)
+                return no(why)
             if market is None:
                 guard.mark_refund("body_market_off")
                 return no("body_market_off")
@@ -149,7 +152,7 @@ class ExplorationPicker:
             verdict = bind_verdict(decision, now, None)
             if verdict.why != "funded":
                 # Stricter than the rule for held work: a look does not wait, and the design admits no model work on a full lane, so
-                # ``queued_at_pool`` is a no too. Full means the market's hourly line. The live queue is rule R33, not built (issue #5619).
+                # ``queued_at_pool`` is a no too. Full means the market's hourly line. The live queue is rule R33, above, behind its own switch.
                 why = f"body: {getattr(decision, 'reason', None) or 'no_answer'}"
                 guard.mark_refund(why)
                 return no(why)

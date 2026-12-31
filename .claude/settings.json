@@ -42,6 +42,16 @@
           },
           {
             "type": "command",
+            "command": "python3 \"$CLAUDE_PROJECT_DIR/scripts/check_feeling_noticed_live.py\" --session-start",
+            "timeout": 15
+          },
+          {
+            "type": "command",
+            "command": "python3 \"$CLAUDE_PROJECT_DIR/scripts/check_who_said_memories.py\" --session-start",
+            "timeout": 30
+          },
+          {
+            "type": "command",
             "command": "sh \"$CLAUDE_PROJECT_DIR/scripts/install_gh_shim.sh\" --session-start",
             "timeout": 10
           },
@@ -172,6 +182,11 @@
             "type": "command",
             "command": "python3 \"$CLAUDE_PROJECT_DIR/scripts/hooks/pull_request_brief_gate.py\"",
             "timeout": 15
+          },
+          {
+            "type": "command",
+            "command": "python3 \"$CLAUDE_PROJECT_DIR/scripts/hooks/public_text_gate.py\"",
+            "timeout": 150
           }
         ]
       },

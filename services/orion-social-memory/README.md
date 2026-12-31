@@ -38,7 +38,7 @@ Embodiment `GET /summary` is unchanged.
 ```bash
 curl -fsS 'http://localhost:8765/health'
 curl -fsS 'http://localhost:8765/summary?platform=hub&room_id=hub-direct&participant_id=juniper'
-curl -fsS 'http://localhost:8765/town-continuity?platform=aitown&room_id=aitown-town&thread_id=juniper-feld--nico-sable&speaker_id=nico-sable'
+curl -fsS 'http://localhost:8765/town-continuity?platform=aitown&room_id=aitown-town&thread_id=<her slug in orion/town_cast.py>--nico-sable&speaker_id=nico-sable'
 curl -fsS 'http://localhost:8765/inspection?platform=hub&room_id=hub-direct&participant_id=juniper'
 curl -fsS -X POST 'http://localhost:8765/ingest-turn' \
   -H "Authorization: Bearer $SOCIAL_MEMORY_INGEST_TOKEN" \

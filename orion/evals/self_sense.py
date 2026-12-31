@@ -240,6 +240,28 @@ class GroundedRecords:
     records: tuple[str, ...] = field(default_factory=tuple)
 
 
+# --- the felt lane (what_felt_different only, PR #6023) ----------------------
+#
+# Feeling changes are `temporal_self_event` rows with source_kind
+# `feeling_transition` (Orion reads them through the `orion_scope` view), and
+# `feeling_daily_rollup` holds one row per day. Neither is in
+# SELF_INQUIRY_PG_TABLE_NAMES, which gates a self-inquiry run on its read grants.
+# `feeling_noticed` rows are the changes Orion met while they went on. Named in this key's notes only, and never counted: a feeling is not scored.
+FELT_QUESTION_KEY = "what_felt_different"
+_FELT_LANE_RES: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("feeling_transition", re.compile(r"\bfeeling[ _]transitions?\b", re.IGNORECASE)),
+    ("feeling_noticed", re.compile(r"\bfeeling[ _]noticed\b", re.IGNORECASE)),
+    ("feeling_daily_rollup", re.compile(r"\bfeeling_daily_rollup\b|\bfeeling (?:daily )?rollup\b", re.IGNORECASE)),
+)
+
+
+def felt_lane_records(text: str) -> tuple[str, ...]:
+    """The felt-lane records a text names: an answer, or a turn's prompt. Named is not read: since
+    2026-12-27 one of Orion's own lived answers puts "feeling_transition rows" in every turn's
+    prompt, so the row says for each name whether the prompt already held it."""
+    return tuple(name for name, pattern in _FELT_LANE_RES if pattern.search(text or ""))
+
+
 def grounded_records(text: str) -> GroundedRecords:
     """Distinct real records named in `text`; see module docstring for the
     four kinds. Returns both the count and the canonical record keys so the
@@ -300,7 +322,7 @@ SELF_DEFINITION_CONCEPT_ID = "self:definition"
 SELF_DEFINITION_PRODUCED_BY = "curiosity_self_inquiry"
 SELF_DEFINITION_VERSION_SQL = (
     "SELECT version FROM self_concept_history "
-    "WHERE concept_id = :concept_id AND produced_by = :produced_by "
+    "WHERE concept_id = :concept_id AND produced_by = :produced_by AND withdrawn_at IS NULL "
     "ORDER BY (change_note IS NOT NULL) DESC, created_at DESC LIMIT 1"
 )
 

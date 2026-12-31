@@ -70,6 +70,9 @@ files:
   orion/attention/field_attention/candidate_precision_weighted.py:
     class: not_a_reader
     reason: names the channel in a docstring only
+  orion/blind_registry.py:
+    class: not_a_reader
+    reason: a column name of the action ledger (observed minus predicted), in the list of what a view hides
   orion/autonomy/world_settlement_store.py:
     class: not_a_reader
     reason: column list of the action ledger (observed minus predicted), not a substrate node value

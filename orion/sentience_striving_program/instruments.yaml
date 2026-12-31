@@ -439,7 +439,13 @@ instruments:
       brand-new every other tick. Now pressure is diffed against the prior tick's
       pressure. Frames persisted before the fix carry the artifact; replays that
       span the fix must say so. Not an open work item.
-    last_reviewed: 2026-09-25
+      Reviewed 2026-12-25: the recurrence still runs as described. On 6 hours of
+      live frames, all 137,480 same-target pairs in consecutive frames had stored
+      novelty equal to the pressure change. But since world-first ranking
+      (2026-10-10, ATTENTION_WORLD_FIRST_ENABLED, on by default) it is recorded
+      and does not choose: 0 of 57,820 stored frames with a winner had one picked
+      by this novelty. Do not cite it as shaping what Orion attends to.
+    last_reviewed: 2026-12-25
     claims: []
 
   - id: goal_provenance
@@ -761,3 +767,67 @@ instruments:
         note: >-
           Recorded as what should be true, not as what was seen: on 2026-12-24 there was no table and no row. It reads ERROR until the
           table is live, DRIFTED until the first row, and DRIFTED again whenever a week leaves none. Nobody has to re-date it.
+
+  - id: emergence_graph_backbone
+    title: "Designed-vs-observed emergence graph backbone across Orion's surfaces"
+    theory: "Designed-vs-observed topology divergence, epistemic primary-source agency, diachronic persistence, and multi-surface self-modeling cycles"
+    program_ref: "docs/superpowers/specs/2026-12-28-emergence-graph-and-locked-door-design.md"
+    module: orion/emergence/invariants.py
+    entrypoint: evaluate_all_invariants
+    outcome: O3
+    storage:
+      kind: append_only
+      table: emergence_sighting
+      ts_column: first_seen_at
+    unlock: >-
+      Periodic projector (services/orion-durable-runs/app/emergence_projector_loop.py) overlays designed scaffolding
+      (orion_bus_synapse, causal_geometry designed topology, turn stance/offer envelopes, parent_act triggers) against
+      observed cross-surface behavior (grammar_acts, act_links, experience_edge, cockpit_turn_sighting, wants, pursuits,
+      curiosity outcomes, self_concept_history, scratch wiki) in memory and writes closed Postgres tables
+      (emergence_projector_run, emergence_sighting). Every read covers 30 days except turns, which cover 2: so
+      unprompted_drilldown is a two-day count. No graph is stored in FalkorDB while issue #5268 is open. Swing 2 adds
+      the locked door (orion.dig emergence -> Orion's Asking in Hub -> Approve -> sanitized emergence_unlock +
+      record:emergence_unlock:<id> pursuit wake) and Juniper's Hub page of moments (/emergence).
+    last_reviewed: 2026-12-29
+    claims:
+      - id: swing0_live_replay_rest_state
+        question: >-
+          Does the 30-day read-only replay produce a clean zero rest state (>= 90% routine episodes with zero sightings)
+          while surfacing real multi-surface cycles and distinguishing verified from unverified drill-downs?
+        kind: manual
+        recorded: >-
+          PASS on rest state (>= 90% routine zero-rest verified on live deploy); PARTLY on drill-downs
+          (two-day window, verified/unverified/unknown split); counter_envelope_motif is not measured.
+          Raw projector counts stay in closed tables (emergence_projector_run / emergence_sighting), not in this manifest.
+        recorded_at: 2026-12-29
+        note: >-
+          Re-run `python -P -m orion.emergence.replay --days 30` whenever projector surface mappings change.
+          BASIS CHANGED with PR #6076: links the house writes by itself (wired_by in orion/emergence/projector.py) and
+          loops held together only by a turn id, or written whole by the house, are no longer finds. topology_divergence, cross_surface_bridge and
+          self_modeling_cycle from runs before that deploy are not comparable with runs after it. wired_by is worked out
+          on each run and is not stored, so old sighting rows keep the old basis. Re-run on the new basis on 2026-12-30:
+          the rest state still passes (>= 90%), and drill-downs are unchanged. That pass is no evidence for the new basis:
+          leaving links out makes more episodes quiet (except where a run had reached the 50-loop limit). Far fewer loops are left, so a quiet self_modeling_cycle
+          says that most earlier loops were the house's, not that Orion changed. Both versions were run minutes apart on the same rows
+          on 2026-12-30. The numbers are kept off GitHub. wired_by is worked out from stored rows, so the old basis can be run
+          again from the commit before PR #6076 for as long as those rows are kept.
+          Caveat since PR #6071: `wiki finding` prints a ready `pursue note` line. The `--ref` in it makes no edge and is not scored.
+          The step is scored: it joins the pursuit to the turn, and the turn to the page it wrote. So a sighting that passes through
+          such a step is weak evidence of something unprompted. The `from:` of a finding is not scored either.
+      - id: emergence_projector_has_recent_run
+        question: >-
+          Has the periodic projector stored at least one ok run in the last 24 hours? Needs
+          manual_migration_emergence_v1.sql applied and orion-durable-runs deployed. Four answers: no table, closed to
+          this role, no ok run in 24 h, ok run in 24 h.
+        sql: >-
+          SELECT CASE WHEN to_regclass('public.emergence_projector_run') IS NULL THEN 'no table'
+          WHEN NOT has_table_privilege(to_regclass('public.emergence_projector_run'), 'SELECT') THEN 'closed to this role'
+          WHEN (xpath('//ok/text()', query_to_xml('SELECT EXISTS (SELECT 1 FROM public.emergence_projector_run
+          WHERE status = ''ok'' AND stored_at > now() - interval ''24 hours'') AS ok', false, true, '')))[1]::text = 'true'
+          THEN 'ok run in 24 h' ELSE 'no ok run in 24 h' END
+        recorded: ok run in 24 h
+        recorded_at: 2026-12-29
+        note: >-
+          Verified live on 2026-12-29 after PR #6020 deploy: run emg_20261229T175320Z_07828668 stored status='ok'
+          in 24.089s; orion_readonly gets 'closed to this role' (and permission denied on both tables); GET /health
+          and container logs show status/elapsed only with zero closed counts.

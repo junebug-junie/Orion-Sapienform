@@ -54,7 +54,7 @@ class Settings(BaseSettings):
     # NOT load-tested against 3 sequential Mind calls per turn plus whatever
     # metacog_background traffic is mid-wait. metacog is a real 4-slot shared
     # resource (memory-consolidation, vision-council, reverie, hub's concept
-    # classifier, and orion-cortex-exec's daily metacog/journal draft all use
+    # classifier, and orion-cortex-exec's daily journal draft all use
     # it too) and orion-llm-gateway/.env_example's own LLM_GATEWAY_UPSTREAM_
     # MAX_INFLIGHT comment documents a 2026-09-05 flood that starved metacog
     # calls for 19 min (a gateway thread-pool sizing issue since fixed by
@@ -189,6 +189,14 @@ class Settings(BaseSettings):
     PRIME_CONCERN_CONTEST_ENABLED: bool = Field(default=True, alias="PRIME_CONCERN_CONTEST_ENABLED")
     # The score lead a scored waiting concern needs over a scored held one. A bracketed default to grade on live data.
     PRIME_CONCERN_CONTEST_MARGIN: float = Field(default=0.1, ge=0.0, le=1.0, alias="PRIME_CONCERN_CONTEST_MARGIN")
+    # What Prime holds is decided in about 2 hours (design 2026-12-24-prime-two-hour-rule-design.md; orion/prime/decide.py,
+    # app/prime_decide_side.py): taken on (now or later), handed to curiosity, or let go. The clock stands still while something Orion
+    # took on about it or a question about it is open, and while it waits for a slot. A quarter of the time in, a thought is told to decide;
+    # half the time in, Prime is woken for it, outside the daily limit; at the end it leaves the list as undecided, and only if a finished
+    # thought was told to decide. A promise to Juniper that leaves unkept is one email through the gate. Several take-ons in one answer.
+    # Needs PRIME_INTENTION_TAKE_ON_ENABLED. false: concerns fade as before (instant rollback; owed emails wait). Shipped ON.
+    PRIME_CONCERN_DECIDE_ENABLED: bool = Field(default=True, alias="PRIME_CONCERN_DECIDE_ENABLED")
+    PRIME_CONCERN_DECIDE_HOURS: float = Field(default=2.0, ge=0.5, le=24.0, alias="PRIME_CONCERN_DECIDE_HOURS")
     # Living Prime Part 2, every turn ends back in Prime (orion/prime/handback.py, app/prime_loop.py): Prime listens
     # to the cockpit hops Hub already publishes (orion:cockpit:hop) and folds each finished chat, curiosity, consult
     # and letter turn into its state on the tick. A turn that made a promise opens a concern (at most 1 held, 4 a
@@ -206,7 +214,7 @@ class Settings(BaseSettings):
     # Runs ordered for one day at most: a run that wrote nothing is ordered again while the deadline holds.
     PRIME_DAY_LETTER_MAX_ATTEMPTS: int = Field(default=3, ge=1, le=10, alias="PRIME_DAY_LETTER_MAX_ATTEMPTS")
     # The letter turn's budget per attempt (the run's timeout_sec).
-    PRIME_DAY_LETTER_TURN_TIMEOUT_SEC: float = Field(default=1800.0, ge=60.0, le=3600.0,
+    PRIME_DAY_LETTER_TURN_TIMEOUT_SEC: float = Field(default=3600.0, ge=60.0, le=3600.0,
                                                      alias="PRIME_DAY_LETTER_TURN_TIMEOUT_SEC")
     # The letter runs' shared admission deadline, counted from the act's open (every attempt must finish by it).
     PRIME_DAY_LETTER_RUN_DEADLINE_HOURS: float = Field(default=12.0, gt=0.0, le=48.0,
@@ -217,6 +225,19 @@ class Settings(BaseSettings):
     # the chat a promise to Juniper was made in, or waits for the next daily letter. false = no move, no frame section, no
     # order, nothing watched (runs already ordered finish or expire). Shipped ON.
     PRIME_INTENTION_TAKE_ON_ENABLED: bool = Field(default=True, alias="PRIME_INTENTION_TAKE_ON_ENABLED")
+    # Juniper is told as Prime acts (app/prime_gate_side.py; docs/superpowers/specs/2026-12-23-prime-gate-and-email-design.md): a take-on's
+    # order carries Prime's words for the email, Prime may write to her with or without a move, and Hub hears of refused moves.
+    # false = none of that, and take-ons go as before. Deploy orion-hub first: an older Hub refuses the order's new key. Shipped ON.
+    PRIME_GATE_ENABLED: bool = Field(default=True, alias="PRIME_GATE_ENABLED")
+    # Understanding Step 1b (docs/superpowers/specs/2026-12-16-mind-as-prime-faculty-design.md): each thought asks orion-durable-runs for
+    # the standing picture and reads it in place of YOUR LAST READING. On a share of thoughts it is held back, which Orion cannot
+    # see. The same key in orion-durable-runs must be on too. false = no call, and the frame as before. Shipped OFF.
+    UNDERSTANDING_REACHES_PRIME_ENABLED: bool = Field(default=True, alias="UNDERSTANDING_REACHES_PRIME_ENABLED")
+    # Join 5, step 9d (docs/superpowers/specs/2026-12-16-mind-as-prime-faculty-design.md): each thought asks orion-durable-runs
+    # for Orion's own words (self:definition story + self:showing:prime) and reads them at the start of the frame. On a share of
+    # thoughts they are held back, which Orion cannot see. The same key in orion-durable-runs must be on too. Waits for the step
+    # 9c rerun and Juniper's yes. false = no call, and the frame as before. Shipped OFF.
+    PRIME_READS_SELF_ENABLED: bool = Field(default=False, alias="PRIME_READS_SELF_ENABLED")
     # One fix from a written daily letter (orion/chores/letter_chore.py): Prime is offered each letter once, and may say
     # no. Needs the take-on switch above. false = no new offer; one already taken on still finishes. Shipped ON.
     PRIME_LETTER_CHORE_ENABLED: bool = Field(default=True, alias="PRIME_LETTER_CHORE_ENABLED")
@@ -226,6 +247,13 @@ class Settings(BaseSettings):
     # chore adapter (turn_timeout_sec). The ceiling stays 3600 so an env bump cannot make every carry two hours.
     PRIME_INTENTION_TURN_TIMEOUT_SEC: float = Field(default=3600.0, ge=60.0, le=3600.0,
                                                     alias="PRIME_INTENTION_TURN_TIMEOUT_SEC")
+    # Projects (issue #4524, orion/prime/project_concerns.py): how many attempts ONE active project may use
+    # on a UTC day before Prime stops opening its concern again. An attempt is a finished step, a finished
+    # project_step intention that wrote no step, or a concern that got its answer. 2 = a project can take a
+    # second step the same day. A concern Prime let go of (dropped, faded) still closes the day at any value:
+    # asked again the same way at once, a no would mean nothing. 1 is the pace before this key existed.
+    # The ceiling is 6, the widest attempt count the step read can see; past it the count would understate.
+    PRIME_PROJECT_ATTEMPTS_PER_DAY: int = Field(default=2, ge=1, le=6, alias="PRIME_PROJECT_ATTEMPTS_PER_DAY")
     # Game company patch 4 (orion/prime/sitting.py): a game sitting wakes Prime twice at most (open past 3 min, end),
     # at most 2 thoughts name one sitting, and the frame shows one line while someone plays. false = no wake, no line.
     PRIME_SITTING_WAKE_ENABLED: bool = Field(default=True, alias="PRIME_SITTING_WAKE_ENABLED")
@@ -250,6 +278,17 @@ class Settings(BaseSettings):
     PRIME_HUNGER_READ_SEC: float = Field(default=300.0, ge=15.0, alias="PRIME_HUNGER_READ_SEC")
     # orion-prediction base URL for the learning need (GET /learning-progress, choice-as-EFE Step 1). Empty = off.
     PRIME_PREDICTION_URL: str = Field(default="http://orion-athena-prediction:8132", alias="PRIME_PREDICTION_URL")
+    # A need can bring a want Orion named for it, or come as an open need (orion/prime/wants.py; design 2026-12-25-need-reaches-want).
+    # orion-durable-runs has the same setting and makes the offers; both must be true. false = Prime's frame and prompt are as before.
+    ORION_NEED_REACH_ENABLED: bool = Field(default=False, alias="ORION_NEED_REACH_ENABLED")
+    # Prime can take up a want of Orion's that nothing offered (orion/prime/wants_menu.py;
+    # docs/superpowers/specs/2026-12-25-orion-pursuit-design.md, amendment of 2026-12-30).
+    # Needs PRIME_INTENTION_TAKE_ON_ENABLED and event mode. false = no read, no section in the frame, no move.
+    PRIME_WANTS_MENU_ENABLED: bool = Field(default=False, alias="PRIME_WANTS_MENU_ENABLED")
+    # After a thought that made a choice has ended, a second question: was one of the duties or articles at work in it, or none
+    # (orion/prime/values.py; the same amendment, part 4). Nothing of it is ever given to Prime at a thought, so it is not in
+    # orion/prime/reads.py. false = no second call and no record.
+    PRIME_VALUES_ENABLED: bool = Field(default=False, alias="PRIME_VALUES_ENABLED")
     # The work agenda (issue #5158, app/prime_agenda.py). Where the explorers' findings are read (GET /exploration/findings). Empty = the agenda is
     # off: no read, no section in the frame, no thread, no wake.
     PRIME_EXPLORER_URL: str = Field(default="http://orion-athena-explorer:8133", alias="PRIME_EXPLORER_URL")
@@ -259,6 +298,20 @@ class Settings(BaseSettings):
     AGENDA_DAILY_BUDGET: int = Field(default=8, ge=0, alias="AGENDA_DAILY_BUDGET")
     # How long a finding, a kept thread or a look Prime asked for waits before it expires. The clock stops while Prime is OFF.
     AGENDA_ITEM_TTL_HOURS: float = Field(default=72.0, gt=0.0, alias="AGENDA_ITEM_TTL_HOURS")
+    # Prime can ask a camera one question and gets the answer in a later thought (docs/superpowers/specs/2026-12-25-prime-looks-design.md;
+    # orion/prime/look.py, app/prime_look_side.py). Ships false: a new move changes what Prime reads, and turning it on is
+    # Juniper's yes (with a new test id if a test in config/attention_win_test.json is open then). false = no move, no section in the frame,
+    # nothing sent, read or written.
+    PRIME_LOOK_ENABLED: bool = Field(default=False, alias="PRIME_LOOK_ENABLED")
+    # Looks in any 24 h. One a thought and one at a time come on top of it.
+    PRIME_LOOK_DAILY_LIMIT: int = Field(default=6, ge=0, le=48, alias="PRIME_LOOK_DAILY_LIMIT")
+    # How long an answer may take before the look ends as unknown. At most 120: the cortex verb itself gives up at 130.
+    PRIME_LOOK_TIMEOUT_SEC: float = Field(default=90.0, ge=30.0, le=120.0, alias="PRIME_LOOK_TIMEOUT_SEC")
+    # May Prime ask for an investigation of a thread (move ``investigate``), or for a replicant's review of a finding (move ``request_review``)?
+    # issue #5159, step 7b. false = the move is in no prompt and nothing is asked. orion-durable-runs has its own switch for each, and must be on first.
+    # Turning one on changes what Prime can do. While an attention winner test is open (config/attention_win_test.json) that ends the test.
+    PRIME_INVESTIGATIONS_ENABLED: bool = Field(default=False, alias="PRIME_INVESTIGATIONS_ENABLED")
+    PRIME_REVIEW_REQUESTS_ENABLED: bool = Field(default=False, alias="PRIME_REVIEW_REQUESTS_ENABLED")
     # Do a sentinel's changes also feed the surprise need (orion/prime/hunger.py surprise_needs)? orion-durable-runs has the same
     # setting, and both must be true. Ships false: a decision for Juniper.
     SENTINEL_HUNGER_ROAD: bool = Field(default=False, alias="SENTINEL_HUNGER_ROAD")
@@ -328,11 +381,6 @@ class Settings(BaseSettings):
     # refuse a focus Prime queued or a regulate signal on curiosity, each an act. Off: stances are recorded on
     # the plan row only. Shipped ON.
     CURIOSITY_REPLICA_ANSWERS_ENABLED: bool = Field(default=True, alias="CURIOSITY_REPLICA_ANSWERS_ENABLED")
-    # Holdback: refusals recorded but not applied; challenges recorded but not shown to Prime (deterministic draw).
-    CURIOSITY_REPLICA_REFUSAL_HOLDBACK_FRACTION: float = Field(default=0.2, ge=0.0, le=1.0,
-                                                               alias="CURIOSITY_REPLICA_REFUSAL_HOLDBACK_FRACTION")
-    CURIOSITY_REPLICA_CHALLENGE_HOLDBACK_FRACTION: float = Field(default=0.2, ge=0.0, le=1.0,
-                                                                 alias="CURIOSITY_REPLICA_CHALLENGE_HOLDBACK_FRACTION")
     # Caps: answers in any 24 h, and the least time between two answers (the Prime-replica loop guard).
     CURIOSITY_REPLICA_ANSWERS_PER_DAY: int = Field(default=3, ge=0, alias="CURIOSITY_REPLICA_ANSWERS_PER_DAY")
     CURIOSITY_REPLICA_ANSWER_REFRACTORY_SEC: float = Field(default=1800.0, ge=0.0,

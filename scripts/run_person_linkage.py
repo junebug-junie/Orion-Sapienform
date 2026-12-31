@@ -38,6 +38,7 @@ if str(ROOT) not in sys.path:
 
 import yaml  # noqa: E402
 
+from orion.graph.compact_reply import read_rows  # noqa: E402
 from orion.person_model import linkage as L  # noqa: E402
 from orion.person_model.extract import PERSON_LABEL  # noqa: E402
 from orion.person_model.merge_log import plan_entries  # noqa: E402
@@ -75,21 +76,13 @@ class Graph:
         if params:
             prefix = "CYPHER " + " ".join(f"{k}={json.dumps(v)}" for k, v in params.items()) + " "
             cypher = prefix + cypher
-        res = self.r.execute_command("GRAPH.RO_QUERY", GRAPH, cypher)
-        return res[1] if len(res) > 1 else []
-
-
-def parse_labels(raw) -> Tuple[str, ...]:
-    """GRAPH.RO_QUERY (non-compact) returns labels(n) as the string "[A, B]"."""
-    if isinstance(raw, (list, tuple)):
-        return tuple(str(x) for x in raw)
-    return tuple(x.strip() for x in str(raw).strip("[]").split(",") if x.strip())
+        return [list(row.values()) for row in read_rows(self.r, GRAPH, cypher)]
 
 
 def collapse_same_question(decisions: list) -> list:
     """Review cards that ask the same question become one card: same anchor and
     same folded candidate label (a graph node and a mention cluster both reading
-    "juniper feld"; a "Zed" split card and the "zed" node merge that depends on
+    "juniper quill"; a "Zed" split card and the "zed" node merge that depends on
     it). The kept card (a split card first, then a graph node) lists the others,
     and an exported answer applies to all of them."""
     review = [d for d in decisions if d.group == "needs_your_call"]
@@ -350,7 +343,6 @@ def main() -> int:
                     "RETURN n.node_id, n.label, labels(n), n.provenance_producer, n.entity_type, n.evidence_refs_json ORDER BY n.node_id")
         nodes = {}
         for nid, label, labels, producer, etype, ev in rows:
-            labels = parse_labels(labels)
             try:
                 refs = tuple(sorted(json.loads(ev or "[]")))
             except Exception:
@@ -362,7 +354,7 @@ def main() -> int:
                       for r in pg_all(conn, "select node_id, alias_norm, alias_text, alias_class, referent_kind, grounded_in, valid_until::text "
                                       "from referent_alias order by node_id, alias_norm")]
         prompts = pg_all(conn, "select id, prompt, created_at::text from chat_history_log where prompt is not null and length(prompt) > 0 order by created_at, id")
-        memories = pg_all(conn, "select memory_id, statement from episode_memory where statement is not null order by created_at, memory_id")
+        memories = pg_all(conn, "select memory_id, statement from episode_memory where statement is not null and invalid_reason is distinct from 'forgotten' order by created_at, memory_id")
         prog("load postgres rows", len(prompts), len(prompts), note=f"aliases={len(alias_rows)} memories={len(memories)}")
 
         # --- anchors: person referents (+ their name aliases)

@@ -114,10 +114,10 @@ def test_a_turn_says_when_its_github_copy_was_held_or_had_names_left_out():
     got = _node("""
       api.onFrame({kind: "session_thread_turn", thread_id: "held", turn_id: "h0", speaker: "session", text: "x", title: "t", status: "asked"}, doc, fetchFn);
       await thread("held").children[0].handlers.click();
-      return all(thread("held").children[1]).map(n => n.textContent).filter(t => t.startsWith("Not posted") || t.startsWith("May not") || t.startsWith("Private names"));
+      return all(thread("held").children[1]).map(n => n.textContent).filter(t => t.startsWith("Not posted") || t.startsWith("May not") || t.startsWith("Private words"));
     """)
     assert got == ["Not posted on GitHub: the privacy check held it (mesh_edge_unavailable).",
-                   "Private names left out of the GitHub copy, lines: 2",
+                   "Private words left out of the GitHub copy, lines: 2",
                    "Not posted on GitHub: pull_request_closed.",
                    "May not be on GitHub, no clear answer from it: github_error:ReadTimeout."]
 
@@ -219,8 +219,8 @@ def test_the_page_links_the_asset_and_app_js_hands_it_the_frames():
     for user in ("agent-claude-trace", "consult", "session-threads", "app"):
         assert template.index("/static/js/chat-scroll.js?") < template.index(f"/static/js/{user}.js?")
     # Only chat-scroll.js sets the chat thread's scroll to its end (issue #4953). Every page script is
-    # read, so a new writer cannot bring the jump back. The other two scroll their own log boxes.
-    own_box = {"chat-scroll.js", "service-logs-ui.js", "retro-panel.js"}
+    # read, so a new writer cannot bring the jump back. The others scroll their own boxes (two logs, and the embodiment panel's copy of the thread).
+    own_box = {"chat-scroll.js", "service-logs-ui.js", "retro-panel.js", "embodiment-panel.js"}
     pages = [p for p in (HUB / "static" / "js").rglob("*.js") if not p.name.endswith(".test.js") and "vendor" not in p.parts]
     pages += (HUB / "templates").rglob("*.html")
     jumps = {p.name for p in pages
@@ -236,6 +236,8 @@ def test_the_page_links_the_asset_and_app_js_hands_it_the_frames():
         "consult.js": ["if (r.top < c.top) container.scrollTop -= c.top - r.top;",
                        "else if (r.bottom > c.bottom) container.scrollTop += r.bottom - c.bottom;"],
         "session-threads.js": [], "agent-claude-trace.js": [], "index.html": [],
+        # Its own copy of the thread (a side column in the embodiment panel), never #conversation itself.
+        "embodiment-panel.js": ["if (atBottom || !chatBox.dataset.seen) chatBox.scrollTop = chatBox.scrollHeight;"],
     }
     names_chat = re.compile(r"""conversationDiv|["'#]conversation["']""")
     write = re.compile(r"scrollTop\s*([-+*/]?=(?!=)|\+\+|--)|\.scroll(To|By|IntoView|IntoViewIfNeeded)?\s*(\?\.)?\s*\(")

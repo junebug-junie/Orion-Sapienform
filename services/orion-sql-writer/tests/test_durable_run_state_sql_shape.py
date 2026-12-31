@@ -123,3 +123,15 @@ def test_understanding_state_is_accepted_by_real_writer_route():
     })
     values = event.model_dump(exclude={"schema_version"})
     assert model(**values).workflow == "mind.understanding"
+
+
+def test_commission_state_is_accepted_by_real_writer_route():
+    # Consumer side of issue #5159, step 7b: sql-writer must accept the new workflow value before orion-durable-runs submits the first
+    # exploration.commission run.
+    model, schema = MODEL_MAP["DurableRunStateSQL"]
+    event = schema.model_validate({
+        "run_id": "exploration-commission-r1", "workflow": "exploration.commission", "thread_id": "exploration-commission-r1", "node": "finish",
+        "status": "completed", "correlation_id": "trace-ec", "detail": {"ask": "investigate", "verdict": "not_connected", "opened": 3},
+    })
+    values = event.model_dump(exclude={"schema_version"})
+    assert model(**values).workflow == "exploration.commission"

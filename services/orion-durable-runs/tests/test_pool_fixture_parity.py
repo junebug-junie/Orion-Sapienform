@@ -107,6 +107,10 @@ OTHER_SHAPES = {
     # No production gpu_lease caller sends retryable=True today (durable-runs' holds use acquire_hold).
     "retryable-background": dict(work_class="metacog", holder="x", priority="background", kind="request",
                                  deadline_sec=10.0, retryable=True),
+    # The shape of orion/evals/leased_llm.py's hold in an open debug lane: the session it belongs to, and the proof.
+    "operator-debug-lane-hold": dict(work_class="operator_agent", holder="operator:eval", priority="background",
+                                     kind="hold", deadline_sec=60.0, request_id="operator:eval:1",
+                                     debug=("session-1", "a" * 64)),
 }
 
 
@@ -135,6 +139,8 @@ def test_the_fixture_sends_what_the_real_client_sends_for_every_gateway_call_sit
     assert sites["gateway-attach-under-hold"]["route"] == "agent" and sites["gateway-attach-under-hold"]["hold"] == HOLD
     attach, _ = asyncio.run(_real_and_fixture_payloads(sites["gateway-attach-under-hold"]))
     assert attach["verb"] == "attach" and "route" not in attach
+    debug, _ = asyncio.run(_real_and_fixture_payloads(OTHER_SHAPES["operator-debug-lane-hold"]))
+    assert (debug["debug_session"], debug["debug_proof"]) == ("session-1", "a" * 64)
 
 
 def test_the_fixture_drops_only_the_kwargs_it_handles_itself():

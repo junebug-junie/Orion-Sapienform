@@ -41,16 +41,19 @@ from orion.schemas.reading_resonance import READING_RESONANCE_WORKFLOW, ReadingR
 from app.reading_resonance_store import persist_resonance
 from app.journal_compose_graph import build_journal_compose_graph, finish_detail as journal_compose_finish_detail
 from app.harness_smoke_graph import (
-    build_chat_turn_graph, build_consult_turn_graph, build_harness_smoke_graph, build_intention_carry_graph,
+    build_chat_turn_graph, build_consult_turn_graph, build_harness_smoke_graph, build_intention_carry_graph, build_pursuit_turn_graph, pursuit_turn_finish_detail,
     chat_turn_finish_detail, consult_turn_finish_detail, intention_carry_finish_detail, intention_carry_view,
     build_session_roundup_graph, kept_cut_short, session_roundup_finish_detail,
+    build_orion_pr_fix_graph, orion_pr_fix_finish_detail,
     finish_detail as harness_smoke_finish_detail,
 )
 from app.harness_step import harness_step_correlation_id
 from orion.schemas.chat_turn_run import CHAT_ORION_TURN_STEP_KEY, CHAT_ORION_TURN_WORKFLOW
 from orion.schemas.consult_turn_run import CONSULT_ORION_TURN_STEP_KEY, CONSULT_ORION_TURN_WORKFLOW
 from orion.schemas.intention import INTENTION_CARRY_STEP_KEY, INTENTION_CARRY_WORKFLOW
+from orion.schemas.orion_pursuit import PURSUIT_TURN_STEP_KEY, PURSUIT_TURN_WORKFLOW
 from orion.schemas.session_roundup_run import SESSION_ROUNDUP_STEP_KEY, SESSION_ROUNDUP_WORKFLOW
+from orion.schemas.orion_pr_fix_run import ORION_PR_FIX_STEP_KEY, ORION_PR_FIX_WORKFLOW
 from orion.schemas.harness_step_run import HARNESS_ECHO_SMOKE_STEP_KEY, HARNESS_ECHO_SMOKE_WORKFLOW
 from app.pr_field_note_graph import build_pr_field_note_graph, finish_detail as pr_field_note_finish_detail
 from app.pr_field_note_ledger import FieldNoteLedger
@@ -62,6 +65,10 @@ from orion.schemas.pr_review_brief_run import PR_REVIEW_BRIEF_WORKFLOW
 from app.reminiscence_graph import build_reminiscence_graph, finish_detail as reminiscence_finish_detail, pending_step
 from app.reminiscence_ledger import ReminiscenceLedger
 from app.reminiscence_now import ReminiscenceNow
+from app import look_back_event, look_back_marks
+from app.look_back_graph import build_look_back_graph, finish_detail as look_back_finish_detail, pending_step as look_back_pending_step
+from app.look_back_store import LookBackStore
+from orion.schemas.look_back_run import LOOK_BACK_WORKFLOW
 from orion.schemas.reminiscence_run import REMINISCENCE_WORKFLOW
 from app.dream_day_graph import (
     DreamDayDeps, build_dream_day_graph, check_persist_wiring, finish_detail as dream_day_finish_detail,
@@ -72,8 +79,13 @@ from app.integration_measure_graph import (
 )
 from app.integration_measure_store import store_measure
 from orion.schemas.integration_measure import INTEGRATION_MEASURE_WORKFLOW, last_window_end
+from app.expecting_step import ExpectingDeps, expecting_started
 from app.understanding_graph import UnderstandingDeps, build_understanding_graph, finish_detail as understanding_finish_detail
 from orion.schemas.understanding import UNDERSTANDING_WORKFLOW
+from app.commission_graph import build_commission_graph, finish_detail as commission_finish_detail
+from app.commissions import CommissionReads, Commissions, build_deps as build_commission_deps, is_on as commission_is_on
+from app.prime_presence import pick_refusal_now
+from orion.schemas.exploration_commission import EXPLORATION_COMMISSION_WORKFLOW
 from app.dream_carry_graph import (
     DEFAULT_CHILD_MAX_ATTEMPTS as DREAM_CARRY_DEFAULT_CHILD_MAX_ATTEMPTS,
     DEFAULT_CHILD_MIN_WINDOW_SEC as DREAM_CARRY_DEFAULT_CHILD_MIN_WINDOW_SEC,
@@ -82,11 +94,14 @@ from app.dream_carry_graph import (
     DEFAULT_FINISH_GRACE_SEC as DREAM_CARRY_DEFAULT_FINISH_GRACE_SEC, DreamCarryDeps, build_dream_carry_graph,
     finish_detail as dream_carry_finish_detail, terminal_detail as dream_carry_terminal_detail,
 )
+from orion.durable_runs.turn_identity import WONDER_MAX_TURNS, wonder_turn_correlation_id
 from orion.schemas.dream_carry import DREAM_CARRY_WORKFLOW, dream_hop_dispatch_id
 from orion.schemas.curiosity_compaction import CURIOSITY_COMPACTION_WORKFLOW
 from orion.curiosity.compaction_store import Store as CuriosityCompactionStore
 from app.curiosity_compaction_graph import build_curiosity_compaction_graph, finish_detail as curiosity_compaction_finish_detail
-from app.episode_distill_graph import build_episode_distill_graph, finish_detail as episode_distill_finish_detail
+from app.episode_distill_graph import (
+    build_episode_distill_graph, failed_split_detail, finish_detail as episode_distill_finish_detail,
+)
 from orion.schemas.memory_episode import MEMORY_EPISODE_DISTILL_WORKFLOW
 from orion.schemas.journal_compose_run import JOURNAL_COMPOSE_WORKFLOW
 from app.admitted_self_sense_graph import build_admitted_self_sense_graph
@@ -158,8 +173,12 @@ WORK_NODES = {READING_RESONANCE_WORKFLOW: {"judge"}, DEFAULT_WORKFLOW: {"run_sta
               CONSULT_ORION_TURN_WORKFLOW: {"harness_step"},
               # The carry turn of a concern Prime took on: the same single-step graph.
               INTENTION_CARRY_WORKFLOW: {"harness_step"},
+              # The next turn of a pursuit: the same single-step graph.
+              PURSUIT_TURN_WORKFLOW: {"harness_step"},
               # Orion's hourly read of the messages coding sessions sent: the same single-step graph.
               SESSION_ROUNDUP_WORKFLOW: {"harness_step"},
+              # Orion's fresh-session self-fix turn for an Orion-authored PR: the same single-step graph.
+              ORION_PR_FIX_WORKFLOW: {"harness_step"},
               # Juniper's Hub chat turns: the same single-step graph at interactive priority.
               CHAT_ORION_TURN_WORKFLOW: {"harness_step"},
               # One harness turn (plus verify_receipt) under the hold; precheck and finish need none.
@@ -167,23 +186,30 @@ WORK_NODES = {READING_RESONANCE_WORKFLOW: {"judge"}, DEFAULT_WORKFLOW: {"run_sta
               # One harness turn per step (five hops, then the cross-read), each under the run's one hold;
               # precheck and finish need none.
               REMINISCENCE_WORKFLOW: {"step"},
+              # Two calls for each act looked back at, all under the run's one hold; precheck and finish need none.
+              LOOK_BACK_WORKFLOW: {"step"},
               # The day dream's one turn under the hold; it releases the hold once its answer is
               # checkpointed. gather and persist need none.
               DREAM_DAY_WORKFLOW: {"dream"},
               # About a CPU-hour in a child process, no hold. A restart in it starts it again.
               INTEGRATION_MEASURE_WORKFLOW: {"measure"},
-              # Understanding's one model call; it lets the hold go before it stores anything.
-              UNDERSTANDING_WORKFLOW: {"synthesize"}}
+              # Understanding's picture call, and then its guesses under a hold of their own. Each lets its hold go before
+              # anything is stored.
+              UNDERSTANDING_WORKFLOW: {"synthesize", "expect"},
+              # An investigation or a review Prime asked for: one thing per pass, no hold. A restart in it does that one again.
+              EXPLORATION_COMMISSION_WORKFLOW: {"work"}}
 # Workflows whose one step is a harness turn on app/harness_step.py: workflow -> its step key.
 HARNESS_STEP_WORKFLOWS = {HARNESS_ECHO_SMOKE_WORKFLOW: HARNESS_ECHO_SMOKE_STEP_KEY,
                           PR_FIELD_NOTE_WORKFLOW: PR_FIELD_NOTE_STEP_KEY,
                           CONSULT_ORION_TURN_WORKFLOW: CONSULT_ORION_TURN_STEP_KEY,
                           INTENTION_CARRY_WORKFLOW: INTENTION_CARRY_STEP_KEY,
+                          PURSUIT_TURN_WORKFLOW: PURSUIT_TURN_STEP_KEY,
                           SESSION_ROUNDUP_WORKFLOW: SESSION_ROUNDUP_STEP_KEY,
+                          ORION_PR_FIX_WORKFLOW: ORION_PR_FIX_STEP_KEY,
                           CHAT_ORION_TURN_WORKFLOW: CHAT_ORION_TURN_STEP_KEY,
                           DREAM_DAY_WORKFLOW: DREAM_DAY_STEP_KEY}
 # Workflows of several harness steps on that seam: workflow -> (state -> the step key not yet done).
-HARNESS_MULTI_STEP_WORKFLOWS = {REMINISCENCE_WORKFLOW: pending_step}
+HARNESS_MULTI_STEP_WORKFLOWS = {REMINISCENCE_WORKFLOW: pending_step, LOOK_BACK_WORKFLOW: look_back_pending_step}
 # Interrupt nodes the driver resumes only once the run's checkpointed ``retry_at`` has passed, and
 # whose loop iterations are not lifecycle facts (no run.<status> / run.resumed event per wake).
 TIMED_WAIT_NODES = frozenset({"retry_wait", "image_wait"})
@@ -269,6 +295,9 @@ def _role_dsn(uri: str) -> str:
 
 
 from app.admitted_graph import LISTENER_WAIT_HOLD_KEY, HoldLost, HoldYielded
+from app.pursuit_now import PursuitNow
+from app.pursuit_store import keep_marked_shown
+from app.pursuit_turns import PursuitTurnRunner
 
 # release() reasons of a pool take-back (HoldLost / HoldPreempted / HoldYielded): the node goes
 # straight back to resource_wait, so a hold the pool already re-granted is kept for it.
@@ -281,6 +310,7 @@ def _in_place(reason: str | None) -> bool:
 
 
 class AdmissionRuntime:
+    pursuit_turns = None    # app.pursuit_turns.PursuitTurns, set by main.py
     _pending_page_full = False    # whether the last tick's pending page was full (reconcile)
 
     def __init__(self, settings, runner, pool, *, store=None, clock=None, holds=None, market_getter=None,
@@ -306,6 +336,8 @@ class AdmissionRuntime:
         # terminal. Logged to want_ledger, never obeyed: admission below is unchanged.
         # Patch D: curiosity investigate's bid BINDS (``_economy_gate`` in ``register``).
         self.bids = make_bidder(settings, market_getter)
+        self._commission_market = market_getter or (lambda: None)
+        self.commission_deps, self._commission_reads = self._commission_deps(settings, runner)
         if settings.lease_heartbeat_sec * 2 > self.holds.hold_ttl_sec:
             # Two missed beats must still land inside the pool's TTL, or a slow bus expires a
             # healthy run's hold mid-turn.
@@ -361,9 +393,16 @@ class AdmissionRuntime:
             # Intentions Prime took on: one carry turn per run, on the same seam (orion/schemas/intention.py).
             INTENTION_CARRY_WORKFLOW: build_intention_carry_graph(
                 lambda request: runner._run_turn(request), admission_deps, runner._checkpointer),
+            # The next turn of a pursuit (app/pursuit_turns.py). main.py sets pursuit_turns once the database pool is up.
+            PURSUIT_TURN_WORKFLOW: build_pursuit_turn_graph(
+                PursuitTurnRunner(lambda: self.pursuit_turns, lambda request: runner._run_turn(request), PursuitNow()), admission_deps, runner._checkpointer),
             # Session threads: Orion's hourly round-up turn (orion/schemas/session_roundup_run.py).
             SESSION_ROUNDUP_WORKFLOW: build_session_roundup_graph(
                 lambda request: runner._run_turn(request), admission_deps, runner._checkpointer),
+            # Orion self-fix turn: fresh single-PR turn for an Orion-authored PR (orion/schemas/orion_pr_fix_run.py).
+            ORION_PR_FIX_WORKFLOW: build_orion_pr_fix_graph(
+                lambda request: runner._run_turn(request), admission_deps, runner._checkpointer,
+                head_of=self._pr_head),
             # Durable chat turns: Juniper's Hub chat turns (orion/schemas/chat_turn_run.py).
             CHAT_ORION_TURN_WORKFLOW: build_chat_turn_graph(
                 lambda request: runner._run_turn(request), admission_deps, runner._checkpointer),
@@ -384,6 +423,16 @@ class AdmissionRuntime:
                 ledger=ReminiscenceLedger(getattr(settings, "reminiscence_ledger_dir", "/mnt/orion-fcc/self")),
                 # Integration patch 7b: the memory organ reads Orion's now in the where_i_am_now hop.
                 now=ReminiscenceNow(enabled=bool(getattr(settings, "reminiscence_now_enabled", True)))),
+            # The daily look-back: for each act a call with no tools, then a turn with them, each checked against Orion's files.
+            LOOK_BACK_WORKFLOW: build_look_back_graph(
+                lambda request: runner._run_turn(request), lambda *args, **kwargs: runner._call_verb_reply(*args, **kwargs),
+                admission_deps, runner._checkpointer, store=LookBackStore(getattr(settings, "look_back_ledger_dir", "/mnt/orion-fcc/self")),
+                cover=lambda act_ids, until: look_back_marks.cover(self.pool, act_ids, until),
+                uncover=lambda act_ids: look_back_marks.uncover(self.pool, act_ids),
+                enabled=lambda: bool(getattr(settings, "look_back_enabled", True)),
+                chronicle=lambda day: look_back_event.store_day(
+                    self.pool, LookBackStore(getattr(settings, "look_back_ledger_dir", "/mnt/orion-fcc/self")), day,
+                    getattr(settings, "orion_situation_timezone", "America/Denver"))),
             # The day dream Patch 2: one turn that reads the closed Denver day; code keeps what it remembers.
             DREAM_DAY_WORKFLOW: build_dream_day_graph(
                 self._dream_day_deps(runner), admission_deps, runner._checkpointer,
@@ -394,6 +443,8 @@ class AdmissionRuntime:
             # Understanding Step 1a (shadow): Orion's standing picture between turns.
             UNDERSTANDING_WORKFLOW: build_understanding_graph(
                 self._understanding_deps(runner), admission_deps, runner._checkpointer),
+            # An investigation or a review Prime asked for (issue #5159, step 7b). Off by default.
+            EXPLORATION_COMMISSION_WORKFLOW: build_commission_graph(admission_deps, runner._checkpointer, deps=self.commission_deps),
             # Bound lazily (like reading's run_turn): resolved on the runner at call time.
             ORION_DAY_WORKFLOW: build_orion_day_graph(OrionDayDeps(
                 run_turn=lambda request: runner._run_turn(request),
@@ -401,6 +452,7 @@ class AdmissionRuntime:
                 publish_journal=lambda entry: runner._publish_journal(entry),
                 load_brief=self._orion_day_brief,
                 read_letter_inputs=lambda window_end: read_orion_letter_inputs(self.pool, window_end),
+                mark_pursuits_shown=lambda turn_id, ids: keep_marked_shown(self.pool, turn_id, ids),
             ), admission_deps, runner._checkpointer),
             # Dream carry-through (2026-10-10). Late-bound: text/finish steps go to orion-dream through
             # the runner; image hops are child reverie.visual runs submitted to this same runtime.
@@ -494,21 +546,33 @@ class AdmissionRuntime:
         return (f"next:{','.join(snap.next)}:{int(state.get('attempt') or 0)}:{self._runtime_boot_id()}",
                 "next+attempt+boot")
 
+    def _pr_head(self, number: int) -> str | None:
+        """A pull request's head commit now, from GitHub (public, no login). Blocking; raises when GitHub does not answer."""
+        from app.pr_field_note_poll import GitHubPublic
+
+        repo = getattr(self.settings, "field_note_github_repo", "junebug-junie/Orion-Sapienform")
+        return (GitHubPublic(repo).pull(number).get("head") or {}).get("sha")
+
     def _carry_grace_sec(self) -> float:
         return float(getattr(self.settings, "dream_carry_finish_grace_sec", DREAM_CARRY_DEFAULT_FINISH_GRACE_SEC))
 
     def _carry_past_deadline(self, workflow: str | None, state: dict) -> bool:
         """A dream.carry run past its deadline: the graph routes it to finish (partial), so the driver
-        must wake it rather than wait on the pool or fail it."""
+        must wake it rather than wait on the pool or fail it. The same for an understanding run that waits
+        for a seat to guess with: its picture is stored, and it ends as completed without guesses."""
         deadline = (state.get("admission") or {}).get("deadline_at")
-        return workflow == DREAM_CARRY_WORKFLOW and bool(deadline) and self.now() >= datetime.fromisoformat(deadline)
+        return (workflow == DREAM_CARRY_WORKFLOW or self._guessing(workflow, state)) and bool(deadline) and self.now() >= datetime.fromisoformat(deadline)
+
+    @staticmethod
+    def _guessing(workflow: str | None, state: dict) -> bool:
+        return workflow == UNDERSTANDING_WORKFLOW and expecting_started(state)
 
     def _driver_deadline(self, workflow: str | None, state: dict) -> datetime | None:
         """When the driver itself fails a run that is still pending. dream.carry's graph owns its
         deadline (a partial finish, then finish retries for the grace); the driver only backstops it
         once the graph's own bound (deadline + grace) is well past."""
         deadline = (state.get("admission") or {}).get("deadline_at")
-        if not deadline:
+        if not deadline or self._guessing(workflow, state):  # app/expecting_step.py ends its own waiting
             return None
         at = datetime.fromisoformat(deadline)
         if workflow == DREAM_CARRY_WORKFLOW:
@@ -546,8 +610,12 @@ class AdmissionRuntime:
             return consult_turn_finish_detail(state)
         if workflow == INTENTION_CARRY_WORKFLOW:
             return intention_carry_finish_detail(state)
+        if workflow == PURSUIT_TURN_WORKFLOW:
+            return pursuit_turn_finish_detail(state)
         if workflow == SESSION_ROUNDUP_WORKFLOW:
             return session_roundup_finish_detail(state)
+        if workflow == ORION_PR_FIX_WORKFLOW:
+            return orion_pr_fix_finish_detail(state)
         if workflow == CHAT_ORION_TURN_WORKFLOW:
             return chat_turn_finish_detail(state)
         if workflow == PR_FIELD_NOTE_WORKFLOW:
@@ -556,13 +624,33 @@ class AdmissionRuntime:
             return pr_review_brief_finish_detail(state)
         if workflow == REMINISCENCE_WORKFLOW:
             return reminiscence_finish_detail(state)
+        if workflow == LOOK_BACK_WORKFLOW:
+            return look_back_finish_detail(state)
         if workflow == DREAM_DAY_WORKFLOW:
             return dream_day_finish_detail(state)
         if workflow == INTEGRATION_MEASURE_WORKFLOW:
             return integration_measure_finish_detail(state)
         if workflow == UNDERSTANDING_WORKFLOW:
             return understanding_finish_detail(state)
+        if workflow == EXPLORATION_COMMISSION_WORKFLOW:
+            return commission_finish_detail(state)
         return finish_detail(state)
+
+    def _commission_deps(self, settings, runner):
+        """Late-bound: the bus, the pool and the market are read per call."""
+        deps, reads = build_commission_deps(
+            settings, pool=lambda: self.pool, dsn=lambda: self.pool.conninfo, market=lambda: self._commission_market(),
+            call=lambda *args, **kwargs: runner.verb_payload(*args, **kwargs), prime_no=lambda: pick_refusal_now(lambda: runner._bus.redis),
+            now=lambda: self.now())
+        return deps, reads
+
+    def commissions(self) -> Commissions:
+        """What main's two routes use (app/commissions.py)."""
+        async def state_of(run_id: str) -> dict:
+            return dict((await self._graph_for(EXPLORATION_COMMISSION_WORKFLOW).aget_state(self.config(run_id))).values or {})
+
+        return Commissions(is_on=lambda ask: commission_is_on(self.settings, ask), share=self.settings.exploration_call_share,
+                           reads=self._commission_reads, submit=self.submit, state_of=state_of, now=lambda: self.now())
 
     def _integration_measure_deps(self, settings) -> IntegrationMeasureDeps:
         """The pool and its DSN are read when a run needs them: tests build this runtime with stand-in pools."""
@@ -574,19 +662,60 @@ class AdmissionRuntime:
 
     def _understanding_deps(self, runner) -> UnderstandingDeps:
         """Late-bound: the bus and the pool are read per call. ``understanding_wake`` is the grader loop's, set in main."""
+        from app import expecting_store as guesses
         from app import understanding_store as store
+        from app.temporal_self_store import ExperienceStore
+        from app.understanding_picture import reaches_prime, record_version_use
+
+        async def note_use(run_id, shown, record):
+            return await record_version_use(ExperienceStore(self.pool), run_id, shown, record, now=self.now())
+
+        store.findings_on = bool(getattr(self.settings, "understanding_findings_enabled", False))
+        on = bool(getattr(self.settings, "understanding_expecting_enabled", True))
+        self.expecting_client = guesses.PredictionClient(lambda: getattr(self.settings, "physiology_prediction_url", ""))
 
         async def read_events(ids):
             async with self.pool.connection() as conn:
                 return await store.read_events(conn, ids)
 
+        # Reply outcomes (mind design step 4), off by default: ``understanding_replies`` stays None, and the gather is what it was.
+        self.understanding_replies = None
+        if getattr(self.settings, "understanding_reply_outcomes_enabled", False):
+            from app.understanding_replies import UnderstandingReplies
+
+            self.understanding_replies = UnderstandingReplies(self.pool, now=self.now)
+        extra = {"situation": self.understanding_replies.lines} if self.understanding_replies is not None else {}
+
+        async def lost_texts(texts):
+            try:
+                async with self.pool.connection() as conn:
+                    return await guesses.read_lost_texts(conn, texts)
+            except Exception as exc:  # noqa: BLE001 -- a record nobody can read takes nothing out
+                logger.warning("understanding_records_unread err=%s: %s", type(exc).__name__, str(exc)[:200])
+                return set()
+
+        async def read_for_guesses(version_id, at):
+            async with self.pool.connection() as conn:
+                claims = await store.read_claims(conn, version_id)
+                [turn] = await store._all(conn, guesses.LAST_TURN_SQL, {"at": at, "since": at - timedelta(days=2)})
+                return claims, await guesses.read_roots(conn, claims), await guesses.open_roots(conn), turn["at"]
+
         return UnderstandingDeps(
             gather=lambda brief, run_id: store.gather_run(
-                self.pool, lambda key: runner._bus.redis.get(key), brief, run_id, now=self.now()),
+                self.pool, lambda key: runner._bus.redis.get(key), brief, run_id, now=self.now(), expecting=on,
+                reads_self=bool(getattr(self.settings, "understanding_reads_self_enabled", False)),
+                feeling=bool(getattr(self.settings, "arousal_spell_understanding_enabled", False)),
+                feeling_transitions=bool(getattr(self.settings, "feeling_understanding_enabled", False)), **extra),
             ask=lambda *args, **kwargs: runner._call_verb_reply(*args, **kwargs),
-            read_events=read_events,
-            persist=lambda run_id, record: store.persist(self.pool, run_id, record),
-            wake_grader=lambda: getattr(self, "understanding_wake", lambda: None)())
+            read_events=read_events, read_self=lambda shown, **how: store.read_self_again(self.pool, shown, **how),
+            persist=lambda run_id, record, answers: store.persist(self.pool, run_id, record, answers),
+            lost_texts=lost_texts if on else None,
+            expecting=ExpectingDeps(
+                menu=lambda at, words: self.expecting_client.menu(at, words), read=read_for_guesses,
+                ask=lambda *args, **kwargs: runner._call_verb_reply(*args, **kwargs),
+                place=lambda rows: self.expecting_client.place(rows)) if on else None,
+            wake_grader=lambda: getattr(self, "understanding_wake", lambda: None)(),
+            note_use=note_use if reaches_prime(self.settings) else None)
 
     def _dream_day_deps(self, runner) -> DreamDayDeps:
         """The day dream's reads and its write (app/dream_day_store.py). Late-bound on the runner, like the
@@ -769,6 +898,10 @@ class AdmissionRuntime:
         corr = recorded_turn_correlation_id(state)
         if corr:
             detail["turn_correlation_id"] = corr
+        if workflow == ORION_DAY_WORKFLOW:   # the day with no letter is the one whose tries matter most
+            detail["letter_failures"] = list(state.get("letter_failures") or [])
+        if workflow == MEMORY_EPISODE_DISTILL_WORKFLOW:   # parts that were answered and then lost with the run
+            detail.update(failed_split_detail(state))
         if urgent is not None:
             detail["urgent"] = urgent
         return detail
@@ -793,6 +926,8 @@ class AdmissionRuntime:
             if request.brief.window_end > last_window_end(self.now()):
                 # Its id would be spent on a window that is not over, or whose last rows are still arriving.
                 raise ValueError(f"integration.measure is refused: the window that ends {request.brief.window_end} is not settled yet")
+        if request.workflow == EXPLORATION_COMMISSION_WORKFLOW and not commission_is_on(self.settings, request.brief.request.ask):
+            raise ValueError("exploration.commission is switched off (EXPLORATION_INVESTIGATIONS_ENABLED, EXPLORATION_REVIEWS_ENABLED)")
         payload = request.model_dump(mode="json")
         row = await self.store.submit(payload)
         self._wake.set()
@@ -1204,8 +1339,8 @@ class AdmissionRuntime:
             # under a turn whose run holds a hold).
             detail["turn_correlation_id"] = turn_correlation_id(state)
         elif state.get("workflow") in (REVERIE_VISUAL_WORKFLOW, DREAM_CARRY_WORKFLOW, SELF_SENSE_WORKFLOW,
-                                       HARNESS_ECHO_SMOKE_WORKFLOW, PR_FIELD_NOTE_WORKFLOW, REMINISCENCE_WORKFLOW,
-                                       CONSULT_ORION_TURN_WORKFLOW, INTENTION_CARRY_WORKFLOW, SESSION_ROUNDUP_WORKFLOW,
+                                       HARNESS_ECHO_SMOKE_WORKFLOW, PR_FIELD_NOTE_WORKFLOW, REMINISCENCE_WORKFLOW, LOOK_BACK_WORKFLOW,
+                                       CONSULT_ORION_TURN_WORKFLOW, INTENTION_CARRY_WORKFLOW, SESSION_ROUNDUP_WORKFLOW, ORION_PR_FIX_WORKFLOW, PURSUIT_TURN_WORKFLOW,
                                        CHAT_ORION_TURN_WORKFLOW, ORION_DAY_WORKFLOW, DREAM_DAY_WORKFLOW) \
                 and state.get("step_correlation_id"):
             # The step's own turn identity, on the event log BEFORE the turn runs: a turn that hangs
@@ -1342,6 +1477,8 @@ class AdmissionRuntime:
         except (HoldLost, RunControlPending, WorkflowDeadline):
             raise
         except Exception as exc:
+            if getattr(exc, "never_retry", False) is True:
+                raise    # Orion's no is an answer: a hold the pool took back meanwhile does not ask them again
             reply = await self._requeued_reply(lease)
             if reply is not None:
                 raise self._taken_back(lease, reply, admission) from exc
@@ -1618,6 +1755,9 @@ class AdmissionRuntime:
         ids: list[str] = []
         try:
             ids.append(turn_correlation_id(state))
+            if (state.get("brief") or {}).get("line") == "wonder":
+                # One sitting is several harness turns: whichever is running is the one to stop.
+                ids.extend(wonder_turn_correlation_id(ids[0], n) for n in range(1, WONDER_MAX_TURNS + 1))
         except Exception:  # noqa: BLE001 -- state may lack lease/run_id
             pass
         meta = state.get("harness_turn_meta") if isinstance(state.get("harness_turn_meta"), dict) else {}
@@ -1791,8 +1931,9 @@ class AdmissionRuntime:
             deadline = self._driver_deadline(workflow, state)
             # Open yield: admission.deadline_at is still the pre-session one. The grant extends it.
             # Self-sense publish/finish hold no GPU and finish publishing answers already in hand (#5491).
+            # A step whose results are saved but not its checkpoint is off next and still in tasks (issue #5801).
             if (deadline and self.now() >= deadline
-                    and not (workflow == SELF_SENSE_WORKFLOW and snap.next in (("publish",), ("finish",)))
+                    and not (workflow == SELF_SENSE_WORKFLOW and (snap.next or tuple(t.name for t in snap.tasks)) in (("publish",), ("finish",)))
                     and not await self._open_yield(state)):
                 released = await self.release(state, "deadline")
                 error = self._deadline_error(workflow)
@@ -1903,7 +2044,10 @@ class AdmissionRuntime:
                         if node in ("resource_request", "resource_wait") and _economy_held(state):
                             continue  # still held by the economy: one hold cycle, no status rows
                         checkpoint = self._ckpt_id(snap)
-                        await self.store.record_event(run_id, "run."+status, {"node": node},
+                        detail = {"node": node}
+                        if status == "retrying" and state.get("waits_for"):     # a commission that a gate told "not now": one row for each no
+                            detail["waits_for"] = state["waits_for"]
+                        await self.store.record_event(run_id, "run."+status, detail,
                             event_id=f"{run_id}:{checkpoint}:{node}:{status}")
                     if state.get("status") in TERMINAL and not snap.next:
                         await self._terminal(run_id, state["status"], state, workflow=workflow)
@@ -2368,6 +2512,10 @@ class AdmissionRuntime:
                     | {"outcome": values.get("outcome"), "hop_ids": values.get("hop_ids"),
                        "next_step": pending_step(values)}}
                    if workflow == REMINISCENCE_WORKFLOW else {}),
+                **({"look_back": {k: (values.get("brief") or {}).get(k) for k in ("day", "items")}
+                    | {"outcome": values.get("outcome"), "answer_ids": values.get("answer_ids"),
+                       "next_step": look_back_pending_step(values)}}
+                   if workflow == LOOK_BACK_WORKFLOW else {}),
                 **({"orion_day": {
                     "letter_date": (values.get("brief") or {}).get("letter_date"),
                     "letter_ready": bool(values.get("note_md")),

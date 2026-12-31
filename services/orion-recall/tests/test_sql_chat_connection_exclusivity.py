@@ -42,7 +42,7 @@ class _ExclusiveConn:
             await asyncio.sleep(0.01)  # a real round-trip yields to the loop
             self.queries.append(query)
             for table, rows in self._rows_by_table.items():
-                if f"FROM {table}\n" in query:
+                if f"FROM {table} AS t\n" in query:
                     return rows
             return []
         finally:
@@ -106,7 +106,7 @@ def test_one_table_failure_does_not_discard_the_other(monkeypatch, failing) -> N
             # connection after an error on it.
             if self._busy:
                 raise InterfaceError("cannot perform operation: another operation is in progress")
-            if f"FROM {bad}\n" in query:
+            if f"FROM {bad} AS t\n" in query:
                 self._busy = True
                 try:
                     await asyncio.sleep(0.01)

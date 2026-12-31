@@ -323,6 +323,14 @@ def test_a_row_emailed_by_another_process_since_the_sweep_read_is_not_resent():
     assert notify.sent == []
 
 
+def test_an_email_gmail_will_cut_says_so_at_the_top(monkeypatch):
+    letter = _letter()
+    assert "View entire message" not in email.render_html(letter, [])
+    monkeypatch.setattr(email, "GMAIL_CLIP_BYTES", 1000)
+    html = email.render_html(letter, [])
+    assert html.index("View entire message") < html.index('data-section="note"')
+
+
 def test_large_html_logs_the_gmail_clip_warning(caplog, monkeypatch):
     table = {LETTER_DATE: _row(_letter())}
     monkeypatch.setattr(odm, "GMAIL_CLIP_BYTES", 10)
@@ -648,3 +656,63 @@ def test_an_unmeasured_self_sense_answer_reads_not_scored_in_both_letter_formats
     for out in (email.render_text(letter, []), email.render_html(letter, [])):
         assert first.question in out and "not scored" in out
         assert "self-label" not in out
+
+
+# --- pull requests and reviews -------------------------------------------------------------------
+
+
+def _with_prs(built=True, **over):
+    from orion.schemas.orion_day import BodyChangeReviewLetterV1, BuiltDayV1, BuiltPrV1, OrionDaySourceStatusV1
+
+    def review(n, rnd, impact, **kw):
+        return BodyChangeReviewLetterV1(brief_id=f"rb:{n}:{rnd}", pr_number=n, written_at=AFTER_SLOT, impact=impact,
+                                        round_index=rnd, code_record=impact is None, **kw)
+
+    m = _material()
+    status = OrionDaySourceStatusV1(status="ok", count=1) if built else OrionDaySourceStatusV1(
+        status="error", count=0, error="TimeoutError: ")
+    return m.model_copy(update={
+        "built": BuiltDayV1(prs=[
+            BuiltPrV1(number=5402, title="Open <one>", state="opened", opened_by="a Claude session"),
+            BuiltPrV1(number=5401, title="Merged one", state="merged", opened_by="Juniper", made_with=["Claude Opus"])]) if built else None,
+        "body_change_reviews": [review(5401, 1, "FIRST-ROUND words."), review(5401, 2, "SECOND-ROUND words."),
+                                review(5402, 1, None, impact_refused=True), review(5300, 1, "UNLISTED words.")],
+        "body_change_review_passing": 9, "body_change_review_prs": 3,
+        "sources": {**m.sources, "built": status}, **over})
+
+
+def test_pull_requests_and_every_review_have_their_own_section_whatever_the_letter_says():
+    letter = _letter(material=_with_prs())
+    html = _section(email.render_html(letter, []), "pull-requests")
+    text = email.render_text(letter, [])
+    text = text[text.index("## Pull requests and reviews"):]
+    for body in (html, text):
+        order = [body.index(x) for x in ("Merged one", "SECOND-ROUND words.", "5402", "UNLISTED words.")]
+        assert order == sorted(order)   # merged, then open, then a reviewed one GitHub did not list
+        assert "2 pull requests on GitHub; 9 reviews by Orion on 3 pull requests, 4 of them kept here." in body
+        assert "a check refused the review" in body
+    assert "Open &lt;one&gt;" in html and "/pull/5401" in html
+    # Gmail hides everything past ~102 KB: the HTML has the newest round, the text part has them all.
+    assert "FIRST-ROUND words." in text and "FIRST-ROUND words." not in html and "round 2 (and 1 earlier)" in html
+    assert email.render_text(letter, []).index("Threads I am carrying") < email.render_text(letter, []).index("## Pull requests")
+
+
+def test_a_github_list_that_could_not_be_read_is_said_and_the_reviews_still_show():
+    letter = _letter(material=_with_prs(built=False))   # 2026-12-22
+    html = _section(email.render_html(letter, []), "pull-requests")
+    assert "could not be read from GitHub for this day (TimeoutError)" in html and "SECOND-ROUND words." in html
+
+
+def test_reviews_that_could_not_be_read_are_said_never_shown_as_none():
+    from orion.schemas.orion_day import OrionDaySourceStatusV1
+
+    failed = OrionDaySourceStatusV1(status="error", count=0, error="TimeoutError: ")
+    m = _with_prs(body_change_reviews=[], body_change_review_passing=0, body_change_review_prs=0)
+    for built in (m.built, None):    # the whole section also stays when the day has no list
+        letter = _letter(material=m.model_copy(update={"built": built, "sources": {**m.sources, "reviews": failed}}))
+        for body in (_section(email.render_html(letter, []), "pull-requests"), email.render_text(letter, [])):
+            assert "reviews could not be read for this day (TimeoutError)" in body.replace("&#39;", "'")
+
+
+def test_a_day_with_no_pull_requests_has_no_such_section():
+    assert 'data-section="pull-requests"' not in email.render_html(_letter(), [])

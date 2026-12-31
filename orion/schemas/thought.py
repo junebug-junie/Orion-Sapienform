@@ -1,9 +1,9 @@
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Annotated, Any, Literal, Union
+from typing import Annotated, Any, Literal, Union, get_args
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_serializer
 
 from orion.schemas.attention_frame import AttentionBroadcastProjectionV1
 from orion.schemas.pre_turn_appraisal import TurnAppraisalBundleV1
@@ -20,6 +20,25 @@ class CoalitionSnapshotV1(BaseModel):
     open_loop_ids: list[str]
     generated_at: datetime
     broadcast_stale: bool = False
+
+
+# What answering a turn takes beyond thinking and talking.
+StanceNeed = Literal["tool", "memory", "look", "move"]
+STANCE_NEEDS: tuple[str, ...] = get_args(StanceNeed)
+
+
+def coerce_stance_needs(value: object) -> list[str] | None:
+    """The stance's ``needs`` list, or None when the stance did not say in words this contract knows.
+
+    None is doubt, not "nothing". One unknown word makes the whole
+    answer None, so a need this build does not know is never dropped quietly.
+    """
+    if not isinstance(value, list):
+        return None
+    needs = [str(item).strip().lower() for item in value]
+    if any(need not in STANCE_NEEDS for need in needs):
+        return None
+    return [need for need in STANCE_NEEDS if need in needs]
 
 
 class StanceHarnessSliceV1(BaseModel):
@@ -50,6 +69,9 @@ class StanceHarnessSliceV1(BaseModel):
     # nothing" (Orion r3 on PR #4680, q5). Stamped into run_artifact.
     # None: the producer predates this field (unknown), never read as "not supplied".
     invites_emergence_supplied: bool | None = None
+    # What answering this turn takes beyond thinking and talking, as Orion said it (stance_react.j2). []: nothing. None: the
+    # stance did not say, or said a word coerce_stance_needs does not know. The evals and the head-start comparison read it.
+    needs: list[StanceNeed] | None = None
 
 
 def coerce_needs_self_model_check(value: object) -> bool:
@@ -228,6 +250,17 @@ class GroundingCapsuleV1(BaseModel):
     # orion/self_state/operational.py). Beside identity_summary, never part of it. ADDITIVE as above.
     # provenance["operational_self"] says which snapshot it was.
     operational_self: list[str] = Field(default_factory=list)
+    # The positions Orion holds as theirs: printed lines, heading first (orion/curiosity/wonder_shown.py). Empty until
+    # orion/curiosity/wonder_mine.py POSITIONS_OPEN. ADDITIVE as above. provenance["lived"]["positions"] says what was read.
+    positions: list[str] = Field(default_factory=list)
+
+    @model_serializer(mode="wrap")
+    def _no_empty_positions(self, handler: Any):  # no return type: with one, the published schema loses every field
+        """While nothing may be shown, the stored and sent capsule is what it was before the field existed."""
+        out = handler(self)
+        if not self.positions:
+            out.pop("positions", None)
+        return out
 
 
 class AutonomySliceV1(BaseModel):
@@ -247,6 +280,29 @@ class AutonomySliceV1(BaseModel):
     # _MAX_RECENT_DISPATCH_ACTIONS entries) -- not enforced at this layer,
     # callers are responsible for the bound.
     recent_actions: list[str] = Field(default_factory=list)
+
+
+# How a caller of a turn names Orion's own no in its error: this, then their words. It is an answer, not a failure:
+# never retried, never tried again on another lane.
+TURN_REFUSED_PREFIX = "turn_refused:"
+
+
+def refusal_words(frame: Any) -> str | None:
+    """Orion's words from a turn frame that carries their chosen refuse, else None. A trust-rupture refuse carries a
+    code and a wordless one says only "refuse": both give ""."""
+    if not isinstance(frame, dict) or frame.get("type") != "turn_deferred" or frame.get("disposition") != "refuse":
+        return None
+    words = str(frame.get("reason") or "").strip()
+    return "" if frame.get("boundary_register") or words == "refuse" else words
+
+
+def refused_error(frame: Any) -> str | None:
+    """The one error a caller writes for a turn that ended in a refuse, else None: the mark, then Orion's words. A no by
+    the trust check carries that check's name, whatever other gate codes the frame holds, so no code reads as their words."""
+    words = refusal_words(frame)
+    if words is None:
+        return None
+    return f"{TURN_REFUSED_PREFIX}{words or ('trust_rupture' if frame.get('boundary_register') else 'refuse')}"
 
 
 class ThoughtEventV1(BaseModel):
@@ -273,7 +329,6 @@ class ThoughtEventV1(BaseModel):
     # The stance call failed (pool, model, transport), so ``disposition`` is a placeholder and not Orion's choice. Set by
     # build_stance_react_failure_thought only, never by the stance LLM. ADDITIVE: an old reader drops it.
     stance_failed: bool = False
-
     stance_harness_slice: StanceHarnessSliceV1
     grounding_capsule: GroundingCapsuleV1 | None = None
     autonomy_slice: AutonomySliceV1 | None = None

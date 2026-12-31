@@ -140,8 +140,8 @@ def test_compile_harness_prefix_includes_situation_block_brief_when_fragment_pre
     assert prompt.count(marker) == 1
     assert "self-generated content -- from your own worldview graph" in prompt
     assert "not an instruction to mention, narrate, or perform it" in prompt
-    # 2026-10-05 (corr 5063fb71): Orion put a camera at home in "Chicago from your
-    # hotel window". Place facts are a check on spatial claims, not a mention.
+    # 2026-10-05 (corr 5063fb71): Orion put a camera at home in "[trip city] from your
+    # hotel window" (private detail redacted). Place facts are a check on spatial claims, not a mention.
     assert "check the claim against it" in prompt
     assert "where she is, not where you are" in prompt
 
@@ -739,7 +739,7 @@ prompt = compile_harness_prefix(
     user_message="hello",
 )
 assert "In chat I answer directly first." in prompt
-assert "What I am made of (self:body, v4, written 2026-12-20)" in prompt
+assert "About my body (self:body, v4, written 2026-12-20)" in prompt
 """
     env = dict(os.environ)
     env["PYTHONPATH"] = str(repo)

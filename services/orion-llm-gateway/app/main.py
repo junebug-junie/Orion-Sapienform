@@ -24,6 +24,7 @@ from orion.schemas.vector.schemas import VectorUpsertV1
 
 from orion.gpu_pool.client import Lease, LeaseUnavailable
 from orion.llm.call_usage import run_usage_publisher
+from orion.llm.routes import WONDER_ROUTE
 from orion.schemas.llm_call_usage import LLM_CALL_USAGE_CHANNEL
 
 from .ctx_overflow import CONTEXT_OVERFLOW_ERROR
@@ -44,6 +45,9 @@ from .settings import settings
 from .vllm_effort import with_supported_effort
 
 logger = logging.getLogger("orion-llm-gateway")
+# An embedded reply is kept in orion_main_store, which Orion's shell can read. The words of a wonder call may not be: a rival is one
+# half of a blind test. Hub writes no rival until /health names its route here.
+NOT_EMBEDDED_ROUTES = frozenset({WONDER_ROUTE})
 bus_handle: Optional[Any] = None
 app = FastAPI()
 app.include_router(register_anthropic_passthrough_routes())
@@ -79,6 +83,7 @@ async def health() -> Dict[str, Any]:
         "service": settings.service_name,
         "node": settings.node_name,
         "routes": routes,
+        "not_embedded_routes": sorted(NOT_EMBEDDED_ROUTES),
     }
 
 
@@ -735,7 +740,9 @@ async def handle_chat(env: BaseEnvelope) -> BaseEnvelope:
         f"corr={typed_req.correlation_id} keys={resp_keys}",
         flush=True,
     )
-    if bus_handle and text:
+    # skip_embedding_publish: the caller's reply stays out of the vector store (Prime's answer about a value, orion-mind app/prime_values_side.py).
+    if (bus_handle and text and not NOT_EMBEDDED_ROUTES & {typed_req.payload.route, route_used}
+            and (typed_req.payload.options or {}).get("skip_embedding_publish") is not True):
         doc_id = str(typed_req.correlation_id or env.id)
         try:
             asyncio.create_task(

@@ -1,8 +1,8 @@
 """The stance system prompt's examples are one-shot anchors for the metacog model.
 
-corr beab81a3: with only the operational smoketest example, Juniper's work-travel
-news came back as "Acknowledge the update without over-interpreting." / "Stay
-concise and operational." / "Operational update on work travel..." -- the
+corr beab81a3: with only the operational smoketest example, a personal update from
+Juniper came back as "Acknowledge the update without over-interpreting." / "Stay
+concise and operational." / "Operational update on ..." -- the
 example's phrasing, reused. These tests keep a contrasting example present and
 keep every example valid, so the prompt cannot teach labels the handoff rejects.
 """

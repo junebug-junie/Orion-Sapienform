@@ -31,6 +31,7 @@ services:
       - path: .env
         required: false
     environment:
+      - SERVICE_NAME=hub-retro-gateway
       - RECALL_PG_DSN=${HUB_PG_DSN:?set HUB_PG_DSN in services/orion-hub/.env}
       - POSTGRES_URI=${HUB_PG_DSN:?set HUB_PG_DSN in services/orion-hub/.env}
       - DATABASE_URL=${HUB_PG_DSN:?set HUB_PG_DSN in services/orion-hub/.env}
@@ -111,6 +112,8 @@ services:
       # Power bills added on the Orion Energy tab (scripts/energy_bill_routes.py): Hub drops one JSON
       # file per bill here and orion-energy picks it up. Only its bill inbox, not the rest of its data.
       - ${HUB_ENERGY_BILL_INBOX_HOST:-/mnt/storage-warm/orion-energy/bills/inbox}:/var/lib/orion/energy-bill-inbox
+      # Juniper's one-click wiki clears (orion/ways/record.py): Hub writes here; harness governor mounts :ro.
+      - ${HUB_WIKI_CLEARS_HOST:-/mnt/storage-warm/orion-wiki-clears}:/var/lib/orion/wiki-clears
       # Reverie tab (read-only): orion-thought's visual chain writes real
       # generated images here (orion.reverie.visual_storage). Same absolute
       # path in/out (network_mode: host, no path translation needed), :ro
@@ -158,6 +161,10 @@ services:
       # (asyncpg ignores it). Host networking makes the hub look like the Docker
       # gateway (172.18.0.1) by IP; the headroom alarm groups by this name.
       - PGAPPNAME=orion-hub
+      # Embodiment panel: the car camera on the Pi (scripts/embodiment_panel_routes.py).
+      - HUB_BODY_RETINA_URL=${HUB_BODY_RETINA_URL:-http://100.124.50.72:8733}
+      # Embodiment panel, house map: the car's planner on this host (scripts/body_map_routes.py).
+      - HUB_BODY_ROAM_URL=${HUB_BODY_ROAM_URL:-http://127.0.0.1:8134}
       # Swing B: same projects root the governor uses (orion/dig/project.py).
       - ORION_PROJECTS_ROOT=${ORION_PROJECTS_ROOT:-/mnt/orion-fcc/projects}
       # Writable mount of /mnt/orion-fcc/attachments. Not the sandbox tree.
@@ -169,10 +176,14 @@ services:
       - HUB_CHAT_DURABLE_ENABLED=${HUB_CHAT_DURABLE_ENABLED:-true}
       - HUB_CURIOSITY_MAX_QUEUED_INVESTIGATIONS=${HUB_CURIOSITY_MAX_QUEUED_INVESTIGATIONS:-1}
       - HUB_CURIOSITY_DURABLE_RUNS_URL=${HUB_CURIOSITY_DURABLE_RUNS_URL:-http://127.0.0.1:8124}
+      - HUB_BODY_LENS_CACHE_PATH=${HUB_BODY_LENS_CACHE_PATH:-/mnt/orion-fcc/body_lens/atlas_latest.json}
+      - HUB_BODY_TAB_ENABLED=${HUB_BODY_TAB_ENABLED:-true}
       - HUB_MIND_URL=${HUB_MIND_URL-http://127.0.0.1:6611}
       - ENDOGENOUS_OUTREACH_STRAIN_REPORT_ENABLED=${ENDOGENOUS_OUTREACH_STRAIN_REPORT_ENABLED:-true}
       - ENDOGENOUS_OUTREACH_STRAIN_REPORT_MIN_EPISODE_SEC=${ENDOGENOUS_OUTREACH_STRAIN_REPORT_MIN_EPISODE_SEC:-3600}
       - HUB_CURIOSITY_TEMPORAL_SELF_FACT_ENABLED=${HUB_CURIOSITY_TEMPORAL_SELF_FACT_ENABLED:-true}
+      - HUB_CURIOSITY_SHOWN_CHOICE_ENABLED=${HUB_CURIOSITY_SHOWN_CHOICE_ENABLED:-false}
+      - HUB_SELF_TESTS_ENABLED=${HUB_SELF_TESTS_ENABLED:-false}
       - HUB_CURIOSITY_URGENT_ENABLED=${HUB_CURIOSITY_URGENT_ENABLED:-true}
       - HUB_CURIOSITY_URGENT_TURN_TIMEOUT_SEC=${HUB_CURIOSITY_URGENT_TURN_TIMEOUT_SEC:-900}
       - HUB_CURIOSITY_URGENT_TIMEOUT_SEC=${HUB_CURIOSITY_URGENT_TIMEOUT_SEC:-1200}
@@ -184,6 +195,10 @@ services:
       - HUB_CURIOSITY_DREAM_HYPOTHESES_PER_RUN=${HUB_CURIOSITY_DREAM_HYPOTHESES_PER_RUN:-3}
       - HUB_CURIOSITY_ORION_DAY_CORRECTIONS_ENABLED=${HUB_CURIOSITY_ORION_DAY_CORRECTIONS_ENABLED:-true}
       - HUB_CURIOSITY_FOCUS_ENABLED=${HUB_CURIOSITY_FOCUS_ENABLED:-true}
+      - HUB_CURIOSITY_ASK_JUNIPER_ENABLED=${HUB_CURIOSITY_ASK_JUNIPER_ENABLED:-true}
+      - HUB_ASK_ANSWER_MEMORY_ENABLED=${HUB_ASK_ANSWER_MEMORY_ENABLED:-true}
+      - HUB_JUNIPER_GUESS_ENABLED=${HUB_JUNIPER_GUESS_ENABLED:-true}
+      - HUB_TAKEN_BACK_MARKS_ENABLED=${HUB_TAKEN_BACK_MARKS_ENABLED:-true}
       - HUB_CURIOSITY_ROLE_TEACH_DISCLOSURE=${HUB_CURIOSITY_ROLE_TEACH_DISCLOSURE:-true}
       # Core service identity
       - PROJECT=${PROJECT}
@@ -271,6 +286,7 @@ services:
       - HUB_SESSION_ROUNDUP_RUN_DEADLINE_SEC=${HUB_SESSION_ROUNDUP_RUN_DEADLINE_SEC:-27000}
       - HUB_SESSION_ROUNDUP_PROMPT_MAX_CHARS=${HUB_SESSION_ROUNDUP_PROMPT_MAX_CHARS:-100000}
       - HUB_SESSION_ROUNDUP_PR_COMMENTS=${HUB_SESSION_ROUNDUP_PR_COMMENTS:-true}
+      - HUB_ORION_PR_FIX_ENABLED=${HUB_ORION_PR_FIX_ENABLED:-true}
       - HUB_SESSION_ROUNDUP_GITHUB_REPO=${HUB_SESSION_ROUNDUP_GITHUB_REPO:-junebug-junie/Orion-Sapienform}
       - HUB_SESSION_ROUNDUP_DURABLE_URL=${HUB_SESSION_ROUNDUP_DURABLE_URL:-http://127.0.0.1:8124}
       - HUB_SESSION_ROUNDUP_TZ=${HUB_SESSION_ROUNDUP_TZ:-America/Denver}
@@ -290,6 +306,10 @@ services:
       - HUB_AITOWN_ADMIN_KEY=${HUB_AITOWN_ADMIN_KEY:-}
       - HUB_AITOWN_WORLD_ID=${HUB_AITOWN_WORLD_ID:-}
       - HUB_DEV_UNIVERSE_URL=${HUB_DEV_UNIVERSE_URL:-http://100.92.216.81:8790}
+      # Daily work-in-play page (scripts/arcs_roundup_loop.py).
+      - HUB_ARCS_ROUNDUP_ENABLED=${HUB_ARCS_ROUNDUP_ENABLED:-true}
+      - HUB_ARCS_ROUNDUP_TZ=${HUB_ARCS_ROUNDUP_TZ:-America/Denver}
+      - HUB_ARCS_ROUNDUP_HOUR=${HUB_ARCS_ROUNDUP_HOUR:-6}
       - HUB_ATTENTION_TRACKER_ENABLED=${HUB_ATTENTION_TRACKER_ENABLED:-true}
       - SUBSTRATE_TELEMETRY_BASE_URL=${SUBSTRATE_TELEMETRY_BASE_URL:-}
       - SUBSTRATE_TELEMETRY_READ_TOKEN=${SUBSTRATE_TELEMETRY_READ_TOKEN:-}
@@ -488,6 +508,10 @@ services:
       - AUTONOMY_GRAPH_QUERY_URL=${AUTONOMY_GRAPH_QUERY_URL:-}
       - AUTONOMY_GRAPH_UPDATE_URL=${AUTONOMY_GRAPH_UPDATE_URL:-}
       - AUTONOMY_GRAPH_TIMEOUT_SEC=${AUTONOMY_GRAPH_TIMEOUT_SEC:-30}
+      # Emergence locked door (Swing 2, scripts/emergence_routes.py).
+      - ORION_EMERGENCE_DOOR_ENABLED=${ORION_EMERGENCE_DOOR_ENABLED:-true}
+      - ORION_WAYS_ENABLED=${ORION_WAYS_ENABLED:-true}
+      - ORION_EMERGENCE_UNLOCK_TTL_HOURS=${ORION_EMERGENCE_UNLOCK_TTL_HOURS:-72}
 
     runtime: nvidia
 

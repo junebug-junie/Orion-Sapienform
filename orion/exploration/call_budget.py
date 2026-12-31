@@ -1129,6 +1129,11 @@ class InMemoryCallBudget:
         )
         return True
 
+    def planned_calls(self, plan_batch_id: str) -> tuple[bool, list[str]]:
+        """Whether this batch was ever planned, and which of its calls are held and not sent yet."""
+        rows = sorted((ev for ev in self._events.values() if ev.plan_batch_id == plan_batch_id), key=lambda ev: (ev.reserved_at, ev.call_id))
+        return bool(rows), [ev.call_id for ev in rows if ev.status == "reserved" and ev.dispatched_at is None]
+
     def refund_calls(
         self,
         call_ids: Sequence[str],
@@ -1712,6 +1717,14 @@ WHERE call_id = %(call_id)s
 RETURNING call_id
 """
 
+# The planned calls of one run, first planned first. ``waiting``: held, and not sent yet.
+PLANNED_CALLS_SQL = """
+SELECT call_id, (status = 'reserved' AND dispatched_at IS NULL) AS waiting
+FROM model_call_budget_event
+WHERE plan_batch_id = %(plan_batch_id)s
+ORDER BY reserved_at, call_id
+"""
+
 SELECT_RESERVED_FOR_SWEEP_SQL = """
 SELECT call_id, reserved_at, hourly_claimed_at, plan_batch_id, dispatched_at
 FROM model_call_budget_event
@@ -2134,6 +2147,11 @@ class PostgresCallBudget:
                 {"call_id": call_id, "now": utc_now, "reason": reason, "sent_but_no_model_ran": sent_but_no_model_ran},
             ).fetchone()
             return row is not None
+
+    def planned_calls(self, plan_batch_id: str) -> tuple[bool, list[str]]:
+        """Whether this batch was ever planned, and which of its calls are held and not sent yet."""
+        rows = self.conn.execute(PLANNED_CALLS_SQL, {"plan_batch_id": plan_batch_id}).fetchall()
+        return bool(rows), [_row_value(r, "call_id", 0) for r in rows if _row_value(r, "waiting", 1)]
 
     def refund_calls(
         self,

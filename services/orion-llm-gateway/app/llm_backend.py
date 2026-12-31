@@ -1356,6 +1356,16 @@ def _execute_openai_chat(
                         route=route, served_by=served_by, spark_meta=spark_meta, trace_id=body.trace_id,
                     ), "error_body")
                 if not strata_json:
+                    # Lapilli holds an answer to its JSON format but cannot finish one that runs out of tokens. Cut or
+                    # empty JSON is a failure here as it is on Strata: cortex-exec would close the braces and pass it on.
+                    if backend_name == "lapilli" and payload.get("response_format"):
+                        content, finish = strata_structured.first_content(raw_data)
+                        if finish == "length" or not content.strip():
+                            return _upstream_failure_result(
+                                backend_name=backend_name, url=url, status=502,
+                                message=f"structured output was incomplete (finish_reason={finish}, {len(content)} characters)",
+                                route=route, served_by=served_by, spark_meta=spark_meta, trace_id=body.trace_id,
+                            )
                     break
                 content, finish = strata_structured.first_content(raw_data)
                 verdict = strata_structured.check(
@@ -1788,7 +1798,7 @@ def run_llm_chat(body: ChatBody, plan: Optional[ChatDispatchPlan] = None) -> Dic
         base_url = route_target.url
         route_url = base_url
         served_by = route_target.served_by
-        if plan.work_class in GPU3_WORK_CLASSES and backend == "llamacpp":
+        if plan.work_class in GPU3_WORK_CLASSES:
             body = body.model_copy(update={"options": with_gpu3_route_defaults(
                 body.options or {}, plan.work_class)})
         if backend == "vllm":

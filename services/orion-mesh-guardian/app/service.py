@@ -3,8 +3,10 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import re
 import time
 from typing import Any
+from urllib.parse import urlsplit
 
 from pathlib import Path
 
@@ -24,6 +26,7 @@ from .remediator import docker_cli_selfcheck, execute_remediation
 from .roster import NEVER_REMEDIATE_IDS, RosterDocument, RosterEntry, load_roster, validate_roster
 from .settings import Settings
 from .stability import (
+    FALKORDB_LOGINS,
     STOPPED_STATES,
     AlertGate,
     ContainerState,
@@ -31,6 +34,12 @@ from .stability import (
     CrashLoopTracker,
     StabilityAlert,
     StoppedContainerTracker,
+    damage_unwatched_alert,
+    damaged_edge_alert,
+    falkordb_crash_alert,
+    falkordb_login_alert,
+    falkordb_login_key,
+    falkordb_logins_unwatched_alert,
     graph_inflation_alert,
     qualify,
     remote_restart_counts,
@@ -56,10 +65,15 @@ class MeshGuardianService:
         self._tasks: list[asyncio.Task] = []
         self._equilibrium_queue: asyncio.Queue = asyncio.Queue(maxsize=8)
         self._crash_loops = CrashLoopTracker()
+        self._falkordb_seen: tuple[str, int, float] | None = None  # container key, restarts, when read
+        self._crash_cards: list[StabilityAlert] = []  # not yet taken by notify
         self._stopped = StoppedContainerTracker()
         self._bus_disconnects = CounterRiseTracker()
         self._alert_gate = AlertGate()
+        self._login_cards: set[str] = set()  # lost logins whose card notify took
+        self._login_check_failures = 0
         self._stability_cycles = 0
+        self._damage_scan_failures = 0
         self._stability_started_at: float | None = None
         self._falkordb = None
         self._gpu_active = ActiveProbeTracker()
@@ -286,6 +300,7 @@ class MeshGuardianService:
             ("stopped", self._check_stopped_containers),
             ("bus_redis", self._check_bus_redis),
             ("falkordb", self._check_falkordb),
+            ("bus_graph_damage", self._check_bus_graph_damage),
         )
         for name, check in checks:
             try:
@@ -302,6 +317,12 @@ class MeshGuardianService:
         self._stability_cycles += 1
         delivered = await self._publish_alerts(alerts, now, heartbeat_name="stability")
         self._stopped.confirm(delivered)
+        self._confirm_crash_cards(delivered)
+        # A login card that notify did not take is offered again next minute, not after REALERT_AFTER_SEC.
+        self._login_cards.update(a.key for a in delivered if a.kind == "falkordb_login_lost")
+        for alert in alerts:
+            if alert.kind == "falkordb_login_lost" and alert.key not in self._login_cards:
+                self._alert_gate.forget(alert.key)
         return alerts
 
     async def _publish_alerts(
@@ -450,7 +471,7 @@ class MeshGuardianService:
         except Exception as exc:
             info["local"] = f"error:{type(exc).__name__}"
             logger.warning("stability local docker restart counts failed: %s", exc)
-        alerts: list[StabilityAlert] = []
+        alerts: list[StabilityAlert] = await self._falkordb_crashes(counts, now)
         if self.settings.remote_container_watch_enabled:
             snapshot = self.latest_snapshot
             resting = await self._resting()
@@ -478,6 +499,34 @@ class MeshGuardianService:
         # must not reset another host's (or its own) restart history.
         return alerts + self._crash_loops.observe(counts, now, read_hosts=read_hosts), info
 
+    async def _falkordb_crashes(self, counts: dict[str, int], now: float) -> list[StabilityAlert]:
+        """A card at the first crash, not the third: each one loses graph writes. A crash happens once,
+        so its card is offered every cycle until notify takes it."""
+        container = urlsplit(self.settings.falkordb_uri).hostname
+        for key, count in counts.items():
+            if key.split("@", 1)[0].rpartition("/")[2] != container:
+                continue
+            seen, self._falkordb_seen = self._falkordb_seen, (key, count, now)
+            if seen is None:
+                break  # the first look: what happened before it is unknown
+            # Another container, or a lower count: it was made again or restarted by hand, from 0.
+            before = seen[1] if seen[0] == key and count >= seen[1] else 0
+            if count <= before:
+                break
+            log = None
+            try:
+                log = await asyncio.wait_for(_docker_log(key.rpartition("@")[2], since=seen[2] - 60), 30.0)
+            except Exception as exc:
+                logger.warning("falkordb crash report could not be read: %r", exc)
+            self._crash_cards += falkordb_crash_alert(key, before, count, log)
+            break
+        return list(self._crash_cards)
+
+    def _confirm_crash_cards(self, delivered: list[StabilityAlert]) -> None:
+        self._crash_cards = [card for card in self._crash_cards if card not in delivered]
+        for card in self._crash_cards:
+            self._alert_gate.forget(card.key)
+
     async def _check_stopped_containers(self, now: float) -> tuple[list[StabilityAlert], object]:
         """This host's containers that should run and do not (stability.stopped_containers). Own
         check, own docker read: it only inspects the few non-running containers, and a failure
@@ -502,7 +551,7 @@ class MeshGuardianService:
         alerts += snapshot_alerts("bus-redis", persistence, save_config=await _save_config(redis), now=now)
         return alerts, {"disconnections": total, "bgsave_sec": persistence.get("rdb_current_bgsave_time_sec")}
 
-    async def _check_falkordb(self, now: float) -> tuple[list[StabilityAlert], object]:
+    def _connect_falkordb(self) -> None:
         if self._falkordb is None:
             import redis.asyncio as aioredis
 
@@ -512,11 +561,64 @@ class MeshGuardianService:
                 socket_connect_timeout=5.0,
                 decode_responses=True,
             )
+
+    async def _check_bus_graph_damage(self, now: float) -> tuple[list[StabilityAlert], object]:
+        """Its own check, so a FalkorDB that is down counts as a failed scan too."""
+        graph = self.settings.falkordb_bus_graph
+        try:
+            self._connect_falkordb()
+            result = await self._falkordb.execute_command(
+                "GRAPH.RO_QUERY", graph, "MATCH ()-[e]->() WHERE size(keys(e)) = 0 RETURN type(e), count(e)"
+            )
+            _header, rows, _stats = result
+            by_type = {str(name): int(n) for name, n in rows}
+            if by_type and not await self._reading_empty_edges_fails(graph):
+                # An ordinary edge without properties is harmless; orion_recall holds 33,000 of them.
+                self._damage_scan_failures = 0
+                return [], {"damaged_edges": 0, "empty_edges": sum(by_type.values())}
+        except Exception as exc:
+            self._damage_scan_failures += 1
+            error = type(exc).__name__
+            logger.warning("stability damaged-edge check failed: %s", exc)
+            return damage_unwatched_alert(graph, self._damage_scan_failures, error), f"error:{error}"
+        self._damage_scan_failures = 0
+        return damaged_edge_alert(graph, by_type), {"damaged_edges": sum(by_type.values())}
+
+    async def _reading_empty_edges_fails(self, graph: str) -> bool:
+        """What tells damage from an ordinary empty edge: reading any property of a damaged one fails
+        the query, where an ordinary one gives null."""
+        import redis.exceptions
+
+        try:
+            await self._falkordb.execute_command(
+                "GRAPH.RO_QUERY", graph, "MATCH ()-[e]->() WHERE size(keys(e)) = 0 RETURN count(e.count)"
+            )
+        except redis.exceptions.ResponseError as exc:
+            if "undefined attribute" not in str(exc):
+                raise
+            return True
+        return False
+
+    async def _check_falkordb(self, now: float) -> tuple[list[StabilityAlert], object]:
+        self._connect_falkordb()
         persistence = await self._falkordb.info("persistence")
         alerts = snapshot_alerts(
             "falkordb", persistence, save_config=await _save_config(self._falkordb), now=now
         )
         info: dict[str, object] = {"bgsave_sec": persistence.get("rdb_current_bgsave_time_sec")}
+        try:
+            users = [u.decode() if isinstance(u, bytes) else str(u) for u in await self._falkordb.acl_users()]
+            alerts += falkordb_login_alert(users)
+            for key in map(falkordb_login_key, set(FALKORDB_LOGINS) & set(users)):  # back: a later loss is a new card
+                self._alert_gate.forget(key)
+                self._login_cards.discard(key)
+            info["logins"] = len(users)
+            self._login_check_failures = 0
+        except Exception as exc:
+            self._login_check_failures += 1
+            alerts += falkordb_logins_unwatched_alert(self._login_check_failures, type(exc).__name__)
+            info["logins"] = f"error:{type(exc).__name__}"
+            logger.warning("stability falkordb-login check failed: %s", exc)
         # Own try: a missing/renamed graph or a query timeout must not discard
         # the snapshot alerts above (the stuck-save detector is the critical one).
         try:
@@ -574,6 +676,21 @@ async def _docker_restart_counts(socket_path: str = "/var/run/docker.sock", tran
             body = detail.json()
             lines.append(f"{body['Id']} {body['Name']} {body['RestartCount']}")
     return _parse_restart_counts("\n".join(lines))
+
+
+async def _docker_log(container_id: str, *, since: float, socket_path: str = "/var/run/docker.sock", transport=None) -> str:
+    """What a container printed since then."""
+    import httpx
+
+    transport = transport or httpx.AsyncHTTPTransport(uds=socket_path)
+    async with httpx.AsyncClient(transport=transport, base_url="http://docker", timeout=30.0) as client:
+        resp = await client.get(
+            f"/containers/{container_id}/logs", params={"stdout": "true", "stderr": "true", "since": str(int(since))}
+        )
+        resp.raise_for_status()
+        # Docker puts 8 bytes before each piece: the stream, three zeros, the length. The last length
+        # byte can be a letter, which would join the first word of the line.
+        return re.sub(rb"[\x00-\x02]\x00{3}[\x00-\xff]{4}", b"", resp.content).decode("utf-8", "replace")
 
 
 def _parse_docker_time(value: object) -> float | None:

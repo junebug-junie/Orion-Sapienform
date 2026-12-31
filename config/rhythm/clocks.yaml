@@ -20,6 +20,12 @@
 # (run_id LIKE 'reminiscence-%'), and the pass doubles it for the driver (#5048).
 # Spec: docs/superpowers/specs/2026-12-02-mind-rhythm-topology-and-ignition-design.md
 
+# When a model lane counts as full for Orion's own background work (R33 of the spec above). A lane is a pool role. It is full while a request
+# that could use it has waited lane_full_wait_s, and for 10 minutes after one gave up having waited lane_gave_up_wait_s.
+# Read by orion/exploration/lane_rule.py.
+lane_full_wait_s: 600
+lane_gave_up_wait_s: 250
+
 clocks:
   # --- band 0: reflex, 0.03 s to 15 s ---
 
@@ -164,6 +170,24 @@ clocks:
     notes: >
       Census outreach decision, configured 10 s. decided_at defaults to now()
       on insert. A spoken outreach is a chat_turn, not this row.
+
+  orion-durable-runs.pursuit_turns:
+    organ: pursuit
+    band: 0
+    configured_sec: 15
+    configured_from: const:TICK_SEC
+    source:
+      table: UNVERIFIED
+      time_column: UNVERIFIED
+    notes: >
+      Looks for a choice Orion stored in a pursuit that is due, every 15 s
+      (services/orion-durable-runs/app/pursuit_turns.py TICK_SEC). A pass that
+      finds nothing due writes no row, so orion_pursuit_turn holds the turns and
+      not the passes. Measure table UNVERIFIED. A stopped loop still shows in the rows:
+      a pursuit with state waiting, no active_turn_id, wake_at more than 5 minutes
+      ago and due_seen_at NULL was due and nobody looked. An idle loop has none.
+      So does an orion_pursuit_turn row with claimed_at more than 5 minutes ago,
+      ended_at NULL and no durable_admission_runs row: claimed, never sent.
 
   orion-mind.prime_tick:
     organ: prime
@@ -698,6 +722,20 @@ clocks:
       a second row. No temporal_self_event kind is dedicated to a reminiscence
       hop.
 
+  orion-durable-runs.look_back:
+    organ: memory
+    band: 4
+    configured_sec: 86400
+    configured_from: const:LOOK_BACK_HOUR_LOCAL
+    source:
+      table: durable_admission_runs
+      time_column: created_at
+      filter_sql: "run_id LIKE 'look-back-%'"
+    notes: >
+      The daily look-back. LOOK_BACK_POLL_SEC=600 inside Denver hours 9 to 20,
+      so the clock is daily. This clock keeps rows whose run_id starts with
+      look-back-. A same-day retry (suffix -a2) is a second row.
+
   # --- band 5: character, 7 to 30 days ---
 
   orion-field-digester.plasticity_half_life:
@@ -800,6 +838,7 @@ clocks:
 # a kind that is gone.
 exemptions:
   ORION_PHYSIOLOGY_RELIEF_INTERVAL_SEC: "daily SHADOW batch learner (needs-not-cost Patch 3): relearns need relief over 30 days into physiology_need_relief; not a mind loop, writes no temporal_self_event"
+  ORION_EMERGENCE_PROJECTOR_INTERVAL_SEC: "periodic Swing 1 emergence-graph projector, scored in memory, into closed Postgres receipts; not a mind loop, writes no temporal_self_event"
   ORION_HEARTBEAT_INTERVAL_SEC: "sql-writer process liveness, not the orion-heartbeat mind tick"
   CIRCE_QWEN_HEARTBEAT_INTERVAL_SEC: "vision-host model process liveness"
   HEALTH_INTERVAL_SECONDS: "vision frame-router and retina process health, not a mind loop"
@@ -832,6 +871,7 @@ exemptions:
   MESH_GUARDIAN_STABILITY_INTERVAL_SEC: "mesh stability probe"
   MESH_GUARDIAN_GPU_PROBE_INTERVAL_SEC: "mesh GPU probe"
   HARNESS_FCC_SANDBOX_SYNC_INTERVAL_SEC: "harness sandbox file sync"
+  ORION_WIKI_ARCHIVE_INTERVAL_SEC: "scratch wiki daily archive housekeeping, not a mind loop"
   SQL_WRITER_FALLBACK_WATCH_INTERVAL_SEC: "sql-writer fallback watch, not a mind loop"
   SELF_MONITOR_PROBE_INTERVAL_SEC: "self-monitor probe of other processes, not the metacog tick"
   COCREATION_SIGNALS_GIT_DELTA_POLL_INTERVAL_SEC: "dev-telemetry git poll, not a mind loop"
@@ -929,6 +969,7 @@ exemptions:
   SUBSTRATE_STREET_ATTENTION_TICK_INTERVAL_SEC: "street attention substrate tick, not a census mind clock"
   SUBSTRATE_ROOM_ATTENTION_TICK_INTERVAL_SEC: "room arrival attention substrate tick, not a census mind clock"
   SUBSTRATE_STRAIN_ATTENTION_TICK_INTERVAL_SEC: "strain attention substrate tick, not a census mind clock"
+  FEELING_ATTENTION_TICK_INTERVAL_SEC: "feeling attention substrate tick, not a census mind clock"
   SUBSTRATE_PERCEPTION_PREDICTION_ERROR_TICK_INTERVAL_SEC: "perception error substrate tick, not the prediction clock"
   SUBSTRATE_EPISODIC_TICK_INTERVAL_SEC: "episodic tick, off unless enabled, not a census mind clock"
   AFFECT_AMBIENT_INTERVAL_SEC: "ambient affect capture, not a census mind clock"
@@ -968,13 +1009,27 @@ exemptions:
   temporal_kind:project_step: "one closed project step; not a period loop. The experience is the step row, not a scheduler tick"
   temporal_kind:replica_thought: "one closed curiosity-replica act; it rides each replica-arm curiosity run and Prime's focus questions, not its own period loop"
   temporal_kind:finding_bet: "one graded curiosity finding bet; the grader pass is the poll, the experience is the settled bet row"
+  temporal_kind:expectation_result: "one settled guess Orion made from their standing picture; the settler pass is the poll, the experience is the settled row"
   temporal_kind:body_change_review: "one written review brief per round-up answer on a PR; event-driven, the round-up is the clock"
   temporal_kind:embodied_action: "one finished body car drive action (terminal outcome row); event-driven, not a period loop. The runtime heartbeat is body state, not a mind clock"
   temporal_kind:embodied_body_event: "one body car state change (mode/owner/fault/leaf); event-driven, not a period loop"
+  temporal_kind:embodied_roam: "one ended free roam of the body car (its last segment stored); event-driven, not a period loop. The planner's 3 s look is the car's steering, not a mind clock"
   temporal_kind:exploration_finding: "one finding of the explorers that came on Prime's agenda; event-driven, the explorers' own turn is the clock (issue #5158)"
   temporal_kind:chore: "one chore moment (offered, refused, taken, review, blocked, done); event-driven, not a period loop"
   temporal_kind:letter_chore: "one moment of a fix picked from a daily letter (offered, refused, taken, review, nothing_to_fix, blocked, unclear, never_ran); event-driven, not a period loop"
   temporal_kind:camera_switch: "Juniper turned a camera off or on with Hub's button; event-driven, not a period loop"
+  temporal_kind:name_told: "a turn carried a camera's name for somebody to Orion, once per person and visit; it rides the turn, not its own period loop"
+  temporal_kind:name_correction: "Juniper said a camera's name was wrong, or took that back; event-driven, not a period loop"
+  temporal_kind:who_told: "Juniper said who somebody was that no camera could name, or took that back; event-driven, not a period loop"
+  temporal_kind:autopilot_turn: "a chat turn that had lines on autopilot is over; it rides the turn, not its own period loop"
+  temporal_kind:camera_answer: "a camera answered a question Prime asked; it rides Prime's own thoughts, not its own period loop"
+  temporal_kind:choice_sitting: "one sitting in which Orion chose what to read, test or tell Juniper; it rides each reading, curiosity run and message, not its own period loop"
+  temporal_kind:understanding_version: "one new version of the standing picture; it rides each mind.understanding run, which starts after a chat turn or, with none, at most every 6 h"
+  temporal_kind:feeling_noticed: "one feeling change that won attention; written when the contest is won and brought up to date when a run or a chat meets it, not on a period"
   temporal_kind:feeling_transition: "shadow Feeling transition event (onset, escalation, valence_up, valence_shift, stagnation, recovered); budgeted event-driven transition on the existing temporal_self.update cadence (TEMPORAL_SELF_TICK_SEC), not its own period loop (Patch 1)"
   ORION_HECATE_PROJECT_SESSIONS_TICK_SEC: "hecate project session watchdog tick (wake/ready/heat/deadline check); active only during bounded 3-hour hecate sessions, not a continuous mind clock (spec 2026-12-16 section 5)"
+  temporal_kind:pursuit_moment: "one moment of something Orion took up on purpose (opened, a choice, a pause, an ending); written when it happens, not on a period"
+  temporal_kind:way_moment: "one moment when a way is born, rewritten, or rested (not one per use); written when it happens, not on a period"
   temporal_kind:orion_want: "one act on one of Orion's wants (said, changed, dropped with dig want); written when Orion chooses, not on a period (issue #4693)"
+  temporal_kind:look_back_day: "one a day at most: Orion looked back at a few of their own acts; written when that day's look_back.daily run ends, or after its window"
+  temporal_kind:wonder_sitting: "one finished wonder sitting (opening or closing); rides the curiosity tick when idle and tension exists, up to 3/day, not its own fixed period loop (docs/superpowers/specs/2026-12-25-orion-wonders-design.md)"

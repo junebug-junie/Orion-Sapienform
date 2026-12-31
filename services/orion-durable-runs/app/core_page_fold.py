@@ -29,6 +29,7 @@ apart: the loop ran and had nothing to fold, spent its budget, was outside the w
 from __future__ import annotations
 
 import asyncio
+import inspect
 import json
 import logging
 import time
@@ -41,8 +42,8 @@ from zoneinfo import ZoneInfo
 from orion.memory.pages import juniper as _juniper
 from orion.memory.pages.registry import FOLD_SPECS, selected_specs  # noqa: F401 -- re-exported for main.py
 from orion.memory.pages.fold import (
-    CURRENT_PAGE_SQL, MAX_VERSION_SQL, PERSON_FACT_KIND, PRODUCED_BY, FoldSpec, PageCheck, current_page_from_row, handle_map,
-    retry_note, with_retry_note,
+    CURRENT_PAGE_SQL, MAX_VERSION_SQL, MAX_WIKI_LINKS, PERSON_FACT_KIND, PRODUCED_BY, FoldSpec, PageCheck,
+    current_page_from_row, handle_map, retry_note, with_retry_note,
 )
 from orion.memory.pages.guard import (
     GuardReport, PageVersion, PinCheck, Veto, drop_removed, drop_vetoed, guard_report, page_refs, page_sentences, pin_check, pin_note, pin_retry_note, pins_for,
@@ -56,7 +57,8 @@ from orion.memory.pages.guard_sql import (
     ATTEMPT_INSERT_SQL, ATTEMPTS_TODAY_SQL, VETO_REFUSED_TODAY_SQL, GUARD_UPSERT_SQL, TICK_UPSERT_SQL, VETO_TABLE_MISSING,
     VETO_VALVE_SQL, HISTORY_SQL, PROMPT_QUOTES_SQL, RECORD_SQL, REVIEWED_BEFORE_SQL, REVIEWED_SQL, LAST_ATTEMPT_BEFORE_SQL,
     HER_WORDS_UNREADABLE, REMOVED_FACT_PAGE_ALL_DROPPED, REMOVED_FACT_SENTENCES_DROPPED, VETO_NEWEST_SQL, VETO_SQL,
-    episode_ids, error_counts, error_kinds, facts_to_check, gone_refs, guard_row, history_params, ids_by_kind, prompt_quotes_from_rows,
+    TAKEN_BACK_SQL, episode_ids, error_counts, error_kinds, facts_to_check, gone_refs, guard_row, history_params, ids_by_kind,
+    memories_to_check, prompt_quotes_from_rows,
     records_from_rows, versions_from_rows, vetoes_from_rows, with_prompt_quotes,
 )
 
@@ -179,6 +181,26 @@ def _exception_type_only(val: str) -> str:
         if part[:1].isupper() or part.endswith(("Error", "Exception")):
             return part
     return parts[0] if parts else s
+
+
+def _build_fold_prompt(spec: FoldSpec, sources: Any, shown: Any, *, allow_wiki_links: bool) -> str:
+    try:
+        params = inspect.signature(spec.prompt).parameters
+    except (TypeError, ValueError):
+        params = {}
+    if "allow_wiki_links" in params:
+        return spec.prompt(sources, shown, allow_wiki_links=allow_wiki_links)
+    return spec.prompt(sources, shown)
+
+
+def _check_folded_page(spec: FoldSpec, text: str, handles: Any, *, allow_wiki_links: bool) -> PageCheck:
+    try:
+        params = inspect.signature(spec.check).parameters
+    except (TypeError, ValueError):
+        params = {}
+    if "max_wiki_links" in params:
+        return spec.check(text, handles, max_wiki_links=MAX_WIKI_LINKS if allow_wiki_links else 0)
+    return spec.check(text, handles)
 
 
 class CorePageFolder:
@@ -423,7 +445,8 @@ class CorePageFolder:
         kept = self._without_removed(current, gone, result)
         shown, result.alias_sentences_dropped = prompt_current(kept, aliases, sources)
         result.notes.extend(drop_notes(kept, shown, result.alias_sentences_dropped))
-        prompt = self.spec.prompt(sources, shown)
+        wiki_links_on = bool(getattr(s, "core_page_wiki_links_enabled", True))
+        prompt = _build_fold_prompt(self.spec, sources, shown, allow_wiki_links=wiki_links_on)
         for line in (alias_note(aliases), veto_note(vetoes), pin_note(pins, fallback=pins.fallback), note):
             prompt = with_retry_note(prompt, line)
         if not dry_run:
@@ -439,7 +462,10 @@ class CorePageFolder:
             return result
         result.latency_ms = int((time.monotonic() - started) * 1000)
         result.model = reply.get("model")
-        check = apply_referent_check(self.spec.check(str(reply.get("text") or ""), handles), aliases, handles)
+        check = apply_referent_check(
+            _check_folded_page(self.spec, str(reply.get("text") or ""), handles, allow_wiki_links=wiki_links_on),
+            aliases, handles,
+        )
         result.check = check.as_dict()
         result.errors = list(check.errors)
         result.page_text = check.clean_text
@@ -589,16 +615,21 @@ class CorePageFolder:
         return kept
 
     async def _gone_facts(self, current: Any, sources: list) -> set[str]:
-        """The person facts the stored page cites that are no longer live (issue #5328). Raises when the
-        database cannot say. The clock is read after the rows: a fact removed since the tick began is
+        """The person facts the stored page cites that are no longer live (issue #5328), and the memories it cites
+        that Juniper took back ("Forget this" on a question card). Raises when the database cannot say. The clock is read after the rows: a fact removed since the tick began is
         missing from ``sources`` and must not count as live."""
         refs = facts_to_check(current.content, sources) if current is not None else []
-        if not refs:
+        memories = memories_to_check(current.content, sources) if current is not None else []
+        if not refs and not memories:
             return set()
+        rows, taken_back = [], []
         async with self.pool.connection() as conn:
-            rows = [dict(r) for r in await (await conn.execute(
-                RECORD_SQL[PERSON_FACT_KIND], {"ids": ids_by_kind(refs)[PERSON_FACT_KIND]})).fetchall()]
-        return gone_refs(refs, rows, self.now())
+            if refs:
+                rows = [dict(r) for r in await (await conn.execute(
+                    RECORD_SQL[PERSON_FACT_KIND], {"ids": ids_by_kind(refs)[PERSON_FACT_KIND]})).fetchall()]
+            if memories:
+                taken_back = [str(r["ref"]) for r in await (await conn.execute(TAKEN_BACK_SQL, {"ids": memories})).fetchall()]
+        return gone_refs(refs, rows, self.now()) | set(taken_back)
 
     async def _with_her_words(self, sources: list, result: FoldResult) -> list:
         """Episode sources with their verified chat_prompt evidence quotes (Juniper's own words), so the

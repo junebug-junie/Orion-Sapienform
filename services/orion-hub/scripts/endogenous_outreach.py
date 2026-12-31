@@ -295,9 +295,12 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from orion.cognition.cortex_payload_extract import looks_like_error_text
 from orion.temporal_self.attach_states import LEFT_OUT_STATES, UNSHOWN_RECORD_STATES
 from orion.core.bus.bus_schemas import BaseEnvelope, ServiceRef
+from orion.quiet_hours import in_quiet_hours
 from orion.rest_mode.state import LLM_HOST
 from orion.rest_mode.store import RestReader
 from orion.schemas.notify import HubNotificationEvent
+from orion.schemas.said import speaker_is_juniper_sql, words_are_junipers_sql
+from orion.schemas.thought import TURN_REFUSED_PREFIX, refused_error
 from orion.situational.perception_reader import fetch_presence, fetch_room_visits, presence_fragment
 from orion.regulation.arousal_view import AROUSAL_STRAINED_REASON
 from scripts.arousal_reader import ArousalReader
@@ -511,16 +514,6 @@ _TICK_ECONOMY: "contextvars.ContextVar[Optional[Dict[str, Any]]]" = contextvars.
 STRAIN_SHADOW_BID_MIN_WINDOW_SEC = 600.0
 
 
-def in_quiet_hours(local_hour: int, start_hour: int, end_hour: int) -> bool:
-    """True inside [start, end). ``start == end`` or either < 0 disables."""
-    if start_hour < 0 or end_hour < 0 or start_hour == end_hour:
-        return False
-    if start_hour < end_hour:
-        return start_hour <= local_hour < end_hour
-    # Wraps midnight, e.g. 23 -> 8.
-    return local_hour >= start_hour or local_hour < end_hour
-
-
 # Quiet hours / daily cap / cooldown bound the *background* endogenous tick.
 # Curiosity Door-A (a finished run that asked to share) opts out via
 # `skip_schedule_gates` -- Juniper 2026-09-22: if Orion burned a run and has
@@ -635,7 +628,7 @@ class OutreachContext:
     curiosity_content_ids: List[str] = field(default_factory=list)
     # Orion's running situation (orion:situation:latest, the situation.update graph): where
     # Juniper is and which away-facts have ended. Enrichment only (not in is_empty()); it is
-    # what stops a two-day-old "I'm in Chicago" turn from reading as tonight.
+    # what stops a two-day-old "I'm in [trip city]" turn from reading as tonight.
     situation: Optional[Dict[str, Any]] = None
     # Why the situation block is or isn't there ("ok", "no_key", "bus_not_connected", "error:...").
     situation_status: Optional[str] = None
@@ -1096,7 +1089,9 @@ def _age_phrase(seconds: float) -> str:
 # Sources of a message Juniper typed in Hub. Rows with other sources (NULL: dream-cycle and
 # Collapse Mirror automation; collapse_mirror_reply) have a prompt but are not her talking now.
 _JUNIPER_CHAT_SOURCES = ("hub_orion", "hub_ws", "hub_http")
-_JUNIPER_SOURCE_SQL = "source IN ('hub_orion', 'hub_ws', 'hub_http')"
+_JUNIPER_SPOKE_SQL = f"source IN ('hub_orion', 'hub_ws', 'hub_http') AND {speaker_is_juniper_sql()}"
+# A row with no prompt is Orion's own line.
+_NOT_ANOTHERS_TURN_SQL = f"(COALESCE(btrim(prompt), '') = '' OR {speaker_is_juniper_sql()})"
 
 
 def _seconds_since_juniper_spoke() -> Optional[float]:
@@ -1111,7 +1106,7 @@ def _seconds_since_juniper_spoke() -> Optional[float]:
     with engine.connect() as conn:
         value = conn.execute(text(
             "SELECT EXTRACT(EPOCH FROM ((now() AT TIME ZONE 'UTC') - max(created_at))) "
-            "FROM chat_history_log WHERE COALESCE(prompt, '') <> '' AND " + _JUNIPER_SOURCE_SQL
+            "FROM chat_history_log WHERE COALESCE(prompt, '') <> '' AND " + _JUNIPER_SPOKE_SQL
         )).scalar()
     return None if value is None else float(value)
 
@@ -1126,7 +1121,7 @@ def _juniper_spoke_since(epoch: float) -> bool:
         return False
     with engine.connect() as conn:
         row = conn.execute(text(
-            "SELECT 1 FROM chat_history_log WHERE COALESCE(prompt, '') <> '' AND " + _JUNIPER_SOURCE_SQL +
+            "SELECT 1 FROM chat_history_log WHERE COALESCE(prompt, '') <> '' AND " + _JUNIPER_SPOKE_SQL +
             " AND created_at > (to_timestamp(:t) AT TIME ZONE 'UTC') LIMIT 1"
         ), {"t": float(epoch)}).first()
     return row is not None
@@ -1197,7 +1192,7 @@ def situation_lines(situation: Optional[Dict[str, Any]], now: datetime, tz: Any)
         if end is not None and end > now:
             lines.append(f"- She said: {fact['gist']} (until {end.astimezone(tz):%a %b %d, %H:%M})")
     for fact in juniper.get("recent") or []:
-        # What Juniper herself said lately (the 4:30am flight home sat only here on 10-09).
+        # What Juniper herself said lately (the time of her trip home sat only here on 10-09).
         if fact.get("voice") != "juniper_said":
             continue
         said = _parse_situation_dt(fact.get("valid_from"))
@@ -1224,6 +1219,8 @@ def _fetch_recent_turns(session_id: Optional[str]) -> List[Tuple[str, str]]:
     (``client_meta.unsolicited``, every outreach door) are left out. Juniper already got them, and
     the tick re-reading them is how one finding reached her three times on 2026-11-09 (15:05,
     16:03, 16:53 UTC). See ``scripts/outreach_door_policy.py``.
+
+    A turn somebody else spoke is left out whole. A clip from the car that is only assumed to be hers stays, without her name.
     """
     from scripts.pg_engine import get_engine
 
@@ -1241,12 +1238,13 @@ def _fetch_recent_turns(session_id: Optional[str]) -> List[Tuple[str, str]]:
         if session_id:
             rows = conn.execute(
                 text(
-                    """
-                    SELECT prompt, response,
+                    f"""
+                    SELECT prompt, response, {words_are_junipers_sql()} AS words_are_hers,
                            EXTRACT(EPOCH FROM ((now() AT TIME ZONE 'UTC') - created_at)) AS age_sec
                     FROM chat_history_log
                     WHERE session_id = :sid
                       AND coalesce(client_meta->>'unsolicited', '') <> 'true'
+                      AND {_NOT_ANOTHERS_TURN_SQL}
                     ORDER BY created_at DESC LIMIT :lim
                     """
                 ),
@@ -1255,11 +1253,12 @@ def _fetch_recent_turns(session_id: Optional[str]) -> List[Tuple[str, str]]:
         else:
             rows = conn.execute(
                 text(
-                    """
-                    SELECT prompt, response,
+                    f"""
+                    SELECT prompt, response, {words_are_junipers_sql()} AS words_are_hers,
                            EXTRACT(EPOCH FROM ((now() AT TIME ZONE 'UTC') - created_at)) AS age_sec
                     FROM chat_history_log
                     WHERE coalesce(client_meta->>'unsolicited', '') <> 'true'
+                      AND {_NOT_ANOTHERS_TURN_SQL}
                     ORDER BY created_at DESC LIMIT :lim
                     """
                 ),
@@ -1268,11 +1267,12 @@ def _fetch_recent_turns(session_id: Optional[str]) -> List[Tuple[str, str]]:
 
     turns: List[Tuple[str, str]] = []
     for row in reversed(list(rows)):  # oldest first
-        # Dated (2026-10-09): undated two-day-old turns ("still in Chicago for another night")
+        # Dated (2026-10-09): undated two-day-old turns ("still in [trip city]")
         # read as tonight and Orion wrote to her as if she were still there.
         age = row.get("age_sec")
         when = f"({_age_phrase(float(age))}) " if age is not None else ""
-        for role, raw in (("Juniper", row.get("prompt")), ("Orion", row.get("response"))):
+        asker = "Juniper" if row["words_are_hers"] else "Someone at the car"
+        for role, raw in ((asker, row.get("prompt")), ("Orion", row.get("response"))):
             body = str(raw or "").strip()
             if not body:
                 continue
@@ -1730,6 +1730,16 @@ def is_pass_response(text: str) -> bool:
 # --------------------------------------------------------------------------
 # Runtime
 # --------------------------------------------------------------------------
+
+
+def orion_refused(debug: Any) -> bool:
+    """The turn behind an empty text ended in Orion's own no (``refused_error``), not in a failure."""
+    return isinstance(debug, dict) and str(debug.get("error") or "").startswith(TURN_REFUSED_PREFIX)
+
+
+def no_text_reason(debug: Any) -> str:
+    """The decision row's reason for a compose that brought no text: Orion declined, or it came back empty."""
+    return ORION_DECLINED_REASON if orion_refused(debug) else "empty_generation"
 
 
 class EndogenousOutreach:
@@ -2788,7 +2798,7 @@ class EndogenousOutreach:
         text = str(raw_text or "").strip()
         if not text:
             return finish(
-                {"outreach": False, "reason": "empty_generation", "generation": gen_debug},
+                {"outreach": False, "reason": no_text_reason(gen_debug), "generation": gen_debug},
             )
         # The choice point: which topic Orion picked, or none. Fields every later row of this
         # tick carries (the subject ledger reads ``choice`` back; the readings door reads
@@ -3094,7 +3104,7 @@ class EndogenousOutreach:
         base = {"outreach": False, "generation": gen_debug, "correlation_id": correlation_id}
         if not text:
             return self._strain_record(
-                {**base, "reason": "empty_generation"},
+                {**base, "reason": no_text_reason(gen_debug)},
                 forced=force, episode=episode, composed=True, grounding=grounding,
             )
         if is_pass_response(text):
@@ -3321,6 +3331,16 @@ class EndogenousOutreach:
                 },
                 forced=False,
             )
+        finally:
+            self._last_result = previous
+
+    def record_gate_email(self, *, notification_id: str, gate_ids: list[str]) -> Dict[str, Any]:
+        """One row for one email the gate sent (scripts/prime_gate.py), so what Orion told her is in one history. Its source is in
+        ``CAP_EXEMPT_SOURCES``: it uses up none of the day's chat messages. Like ``record_blocked``, not this loop's last result."""
+        previous = self._last_result
+        try:
+            return self._record({"outreach": True, "reason": "sent", "source": "prime_gate", "correlation_id": notification_id,
+                                 "gate_ids": gate_ids[:50]}, forced=False)
         finally:
             self._last_result = previous
 
@@ -3921,11 +3941,9 @@ class EndogenousOutreach:
         REACHABLE failure shapes because this is the first time outreach's
         own turn ever touches the agent lane at all -- undelivered for the
         whole tick even though the identical prompt might succeed on chat).
-        The one exception this does NOT special-case: a genuine Thought
-        defer/refuse (`no_final_frame`) is retried too, on the theory that
-        "never silently drop the message" outweighs the small extra cost of
-        one more RPC that will very likely also decline -- see the SECOND
-        attempt's own budget below, which is what actually bounds that cost.
+        A Thought defer (`no_final_frame`) is retried too. A refuse is NOT:
+        since 2026-12-26 stance is asked, so a refuse is Orion's own no, and
+        asking again on another lane would be fishing for a yes.
 
         On a literal timeout specifically (and ONLY then -- see
         `_cancel_abandoned_attempt`'s own docstring for exactly what this
@@ -3978,7 +3996,7 @@ class EndogenousOutreach:
         )
         debug["lane"] = "agent"
         debug["correlation_id"] = correlation_id
-        if text:
+        if text or orion_refused(debug):
             return text, debug
 
         agent_lane_error = debug.get("error")
@@ -4132,8 +4150,9 @@ class EndogenousOutreach:
             detail = ""
             if isinstance(other, dict):
                 detail = str(other.get("error") or other.get("reason") or "")[:240]
+            refused = refused_error(other)
             return "", {
-                "error": "no_final_frame",
+                "error": "no_final_frame" if refused is None else refused[:240],
                 "frame_type": other_type,
                 "detail": detail,
                 "elapsed_sec": elapsed,

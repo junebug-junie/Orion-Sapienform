@@ -34,8 +34,10 @@ def test_pool_ships_on_in_every_config_surface() -> None:
         assert f"{key}=${{{key}:-" in compose, key
 
 
-def test_start_passes_settings_into_pool_config(monkeypatch: Any) -> None:
+def test_start_passes_settings_into_pool_config(monkeypatch: Any, tmp_path: Path) -> None:
     import app.main as main
+
+    monkeypatch.setenv("HARNESS_FCC_ENV_PATH", str(tmp_path / "fcc.env"))  # never the real ~/.fcc/.env
 
     captured: dict[str, Any] = {}
 

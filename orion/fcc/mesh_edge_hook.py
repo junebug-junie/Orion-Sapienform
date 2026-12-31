@@ -10,6 +10,7 @@ quotes a core-page or lived-memory sentence verbatim, or repeats a run of 8+ of 
 is blocked (exit 2; stderr goes back to the
 model). Reads (``gh pr view``, ``gh api`` GET) pass untouched.
 
+A run of words from Juniper's chat, or a topic read out of it, blocks the write too (``MeshEdgeGuard.public_hits``).
 The same writes are blocked when they hold a private name: a word on the repo's hashed list or the name of a
 person Orion knows (``orion/privacy/public_text.py``). Text this hook cannot read before the command runs is a refusal
 too (``body_files``). Not seen: a GitHub write inside a script file, or
@@ -19,6 +20,9 @@ program is not held for using HTTP alone: that would stop calls to Orion's own s
 ``git push`` is not read here: git's own pre-push hook (``orion/privacy/pre_push.py``) sees exactly what is sent, and it is
 the only check a push gets before it is public. So a push typed to skip that hook is blocked here (``push_skips_check``);
 one that skips it from inside a script is not seen. CI reads the pushed files against the hashed list, once they are public.
+
+A helper agent can read one of Orion's pursuits and cannot write to one (``helper_pursuit_write``): a helper has its parent's
+turn id, so nothing after this hook can tell them apart. Claude Code marks a helper's call with ``agent_id``.
 
 With ``--gh-read-only`` (session round-up turns, issue #4141) every GitHub write is blocked outright:
 durable-runs may re-send a round-up turn, so a write there could land twice, and Hub posts the
@@ -1510,7 +1514,22 @@ def decide(payload: Dict[str, Any], *, guard_loader: Optional[Callable[[], Any]]
                 "GIT_CONFIG_...). GitHub is public. Push without that; if the check refuses, it says where the name is.")
     if not any(map(is_github_write, commands)):
         return None
-    from orion.memory.mesh_edge import MeshEdgeUnavailable, load_guard
+    from orion.memory.mesh_edge import note_public_write
+
+    refusal = _judge_write(commands, cwd, guard_loader)
+    note_public_write("gh", _why_held(refusal))
+    return refusal
+
+
+def _why_held(refusal: Optional[str]) -> str:
+    """The kind of refusal, for the count (``note_public_write``). Read from its fixed start: the end can quote chat."""
+    start = (refusal or "")[:len(BLOCK_MARKER) + 60]
+    return "" if not refusal else "chat" if "repeats words from" in start else "unchecked" if "could not be checked" in start else "other"
+
+
+def _judge_write(commands: List[str], cwd: Optional[str], guard_loader: Optional[Callable[[], Any]]) -> Optional[str]:
+    """Why this GitHub write may not go out, or None."""
+    from orion.memory.mesh_edge import MeshEdgeUnavailable, chat_sources, load_guard, with_this_turn
     from orion.privacy.public_text import lines_with_names, load_hashes, unescaped
 
     if any(hidden_body(c) for c in commands if is_github_write(c)):
@@ -1534,12 +1553,12 @@ def decide(payload: Dict[str, Any], *, guard_loader: Optional[Callable[[], Any]]
                 "Write the file in one command, then make the GitHub write in the next, with --body-file <full path>.")
     text = "\n".join(parts.values())
     try:
-        guard = (guard_loader or load_guard)()
+        guard = with_this_turn((guard_loader or load_guard)())
+        hits = guard.public_hits(text)
     except MeshEdgeUnavailable as exc:
         return (f"{BLOCK_MARKER} Blocked: this GitHub write could not be checked for private memory "
                 f"text ({exc}). GitHub is public. Do not retry this write in this turn; say that it was "
                 "held and why.")
-    hits = guard.find(text)
     if not hits:
         hashes = load_hashes()   # a list that cannot load raises: main() holds the write
         named = [f"{where} (line {', '.join(map(str, lines[:5]))})" for where, body in parts.items()
@@ -1549,15 +1568,23 @@ def decide(payload: Dict[str, Any], *, guard_loader: Optional[Callable[[], Any]]
         return (f"{BLOCK_MARKER} Blocked: this GitHub write holds a private name or contact detail in "
                 f"{'; '.join(named)}. GitHub is public. Say who it is without the name (\"a child\", \"a visitor\"), "
                 "then write again. Juniper's name is fine.")
+    if all(h.source.startswith("chat_") for h in hits):
+        where = "; ".join(f'"{q}"' for q in guard.chat.quoted(text))
+        return (f"{BLOCK_MARKER} Blocked: this GitHub write repeats words from {chat_sources(hits)}: {where}. "
+                "GitHub is public and chat is not. Say it without those words, or leave it out, then write again.")
     kinds = sorted({h.source.split(":", 1)[0] for h in hits})
+    wiki_ids = sorted({h.source for h in hits if h.source.startswith("wiki:")})
     verbatim = sum(1 for h in hits if h.kind == "verbatim")
     near = len(hits) - verbatim
     what = ", ".join(part for part in (
         f"quotes {verbatim} sentence(s) verbatim" if verbatim else "",
         f"repeats a run of {guard.shingle_n}+ words from {near} sentence(s)" if near else "",
     ) if part)
+    named = ", ".join(kinds)
+    if wiki_ids:
+        named = f"{named}; {', '.join(wiki_ids)}"
     return (f"{BLOCK_MARKER} Blocked: this GitHub write {what} from your core pages or stored "
-            f"memories ({', '.join(kinds)}). GitHub is public and those lines stay inside your mesh. "
+            f"memories, or Juniper's chat ({named}). GitHub is public and those lines stay inside your mesh. "
             "Rewrite the text in your own words without quoting them, then write again.")
 
 
@@ -1634,12 +1661,17 @@ def _folder(payload: Dict[str, Any]) -> Optional[str]:
     return own if os.path.isabs(own) else (os.path.normpath(os.path.join(turn, own)) if turn else None)
 
 
+# Claude Code lets a command run when its hook takes too long, so this stands well above the slowest check: the database reads of the
+# filter, and ASK_IN_ALL_SEC for the question to Hub.
+HOOK_TIMEOUT_SEC = 180
+
+
 def hook_entry(python_bin: str, *, gh_read_only: bool = False) -> Dict[str, Any]:
     """The PreToolUse entry for ``--settings`` (every tool that runs a shell command). ``gh_read_only`` adds the flag that
     blocks every GitHub write."""
     parts = [python_bin, str(Path(__file__).resolve())] + ([READ_ONLY_FLAG] if gh_read_only else [])
     cmd = " ".join(shlex.quote(p) for p in parts)
-    return {"matcher": _SHELL_TOOLS, "hooks": [{"type": "command", "command": cmd}]}
+    return {"matcher": _SHELL_TOOLS, "hooks": [{"type": "command", "command": cmd, "timeout": HOOK_TIMEOUT_SEC}]}
 
 
 def _error_path_message(payload: Dict[str, Any], exc: BaseException, *, gh_read_only: bool) -> Optional[str]:
@@ -1677,6 +1709,67 @@ def _error_path_message(payload: Dict[str, Any], exc: BaseException, *, gh_read_
 _ANY_GITHUB = re.compile(r"\bgh(?:\.real)?\b|github\.com|\bgit\b[^\n]*\bpush\b", re.IGNORECASE)
 
 
+# --- a helper and Orion's pursuits (docs/superpowers/specs/2026-12-25-orion-pursuit-design.md) ---------------------------------------
+# `dig pursue` opens a pursuit, adds to its trail and says what comes next. Those are Orion's choices. A helper runs under the same turn
+# id, so Hub cannot refuse it. Here it can be seen: Claude Code sends agent_id with a helper's call (proven on 2.1.358, 2026-12-26).
+# Writes fail closed: a command that names the dig kit and `pursue`, and is not plainly one of the reads, is refused. Not seen: a write inside
+# a script file, one whose words are put together from pieces, and a new `claude` started from Bash, which is no helper to this hook.
+_DIG_WORD = r"(?:orion[./]dig(?:/__main__\.py)?|(?<![\w.-])dig)"
+_DIG_NAMED = re.compile(_DIG_WORD + r"(?![\w-]|/\w)")        # the command, not a file under orion/dig
+_PURSUE_WORD = re.compile(r"(?<![\w-])pursue(?![\w-])")
+# The whole of a read: `pursue`, `pursue help`, `pursue show <id> [--all]`, and then the command ends. More words can be an open.
+_PURSUIT_READ = re.compile(_DIG_WORD + r"[ \t]+(?:--dig(?:[ \t]+|=)[\w.-]+[ \t]+)?(pursue)(?:[ \t]+(?:help|show[ \t]+pursuit_[0-9a-f]{12}(?:[ \t]+--all)?))?"
+                           r"(?=[ \t]*(?:$|[;&|)\n]|\d?>)|[ \t]+#)")
+# Every form that writes needs --because. Under xargs the words come from somewhere else.
+_PURSUIT_WRITES = re.compile(r"--because(?![\w-])|(?<![\w-])(?:xargs|parallel)(?![\w-])")
+_DIG_OTHER = re.compile(r"orion[./]dig(?:/__main__\.py)?[ \t]+(?:--dig(?:[ \t]+|=)[\w.-]+[ \t]+)?(?!pursue(?![\w-]))[a-z][a-z-]*[^\n;&|()<>$`]*")
+_DIG_BUILT = re.compile(r"orion[./]dig(?:/__main__\.py)?[ \t]+(?:--dig(?:[ \t]+|=)[^ \t\n;&|]+[ \t]+)?[$`]")     # python -m orion.dig $what
+_PURSUIT_CODE = re.compile(r"orion\.dig(?:\.|[ \t]+import[ \t]+[\w, \t]*?)pursuit\b")
+_PURSUIT_HTTP = re.compile(r"/pursuits/(?:acts|steps|turns)\b|/api/orion/pursuits\b|/pursuits/[^\s/]+/(?:stop|read)\b|skills\.pursuit\b")
+_CALLS_OUT = re.compile(r"\b(?:curl|wget|https?|httpx|requests|urllib|urlopen|fetch|redis(?:-cli)?|publish)\b", re.IGNORECASE)
+PURSUIT_MESSAGE = (f"{BLOCK_MARKER} Blocked: a helper cannot open a pursuit, add to its trail or choose what is next. Those are Orion's own choices. "
+                   "Read one with `pursue` or `pursue show <id>`, and put what you found in your answer. If this command only writes the words "
+                   "down, use the Write tool.")
+
+
+def _shell_texts(payload: Dict[str, Any]) -> List[str]:
+    """Every command or program this call runs, in any language, as written."""
+    given = payload.get("tool_input")
+    given = given if isinstance(given, dict) else {}
+    listed = given.get("commands", [])
+    listed = listed if isinstance(listed, list) else [listed]
+    return [str(t) for t in [given.get("command"), given.get("code"), *(c.get("command") if isinstance(c, dict) else c for c in listed)] if t]
+
+
+def _may_write_pursuit(text: str) -> bool:
+    scan = _unfold(text)
+    for s, e in reversed(_literal_regions(scan)):       # words that echo or grep only prints or looks for
+        scan = scan[:s] + " " * (e - s) + scan[e:]
+    scan = re.sub(r"[\"'\\]", "", scan)                 # "pursue", pur\sue and pur""sue are one word to bash
+    if _PURSUIT_HTTP.search(scan) and _CALLS_OUT.search(scan):
+        return True
+    if _PURSUIT_CODE.search(scan) or _DIG_BUILT.search(scan):
+        return True
+    if not _DIG_NAMED.search(scan):
+        return False
+    others = [m.span() for m in _DIG_OTHER.finditer(scan)]      # the word is an argument of another command: dig know pursue
+    named = [m.start() for m in _PURSUE_WORD.finditer(scan) if not any(s < m.start() < e for s, e in others)]
+    if not named:
+        return False
+    reads = {m.start(1) for m in _PURSUIT_READ.finditer(scan)}
+    return bool(_PURSUIT_WRITES.search(scan)) or any(at not in reads for at in named)
+
+
+def helper_pursuit_write(payload: Dict[str, Any]) -> Optional[str]:
+    """The refusal for a helper's call that may write to a pursuit, else None. Orion's own calls carry no agent_id and always pass."""
+    if not payload.get("agent_id") or not re.match(_SHELL_TOOLS, str(payload.get("tool_name") or "")):
+        return None
+    try:
+        return PURSUIT_MESSAGE if any(map(_may_write_pursuit, _shell_texts(payload))) else None
+    except Exception:  # noqa: BLE001 -- this check failed: hold what names a pursuit, let the rest go
+        return PURSUIT_MESSAGE if re.search(r"pursu", str(payload.get("tool_input"))) else None
+
+
 def main(argv: Optional[List[str]] = None) -> int:
     gh_read_only = READ_ONLY_FLAG in (sys.argv[1:] if argv is None else argv)
     repo = str(Path(__file__).resolve().parents[2])
@@ -1689,9 +1782,16 @@ def main(argv: Optional[List[str]] = None) -> int:
     if not isinstance(payload, dict):
         return 0
     try:
-        message = decide(payload, gh_read_only=gh_read_only)
+        message = helper_pursuit_write(payload) or decide(payload, gh_read_only=gh_read_only)
     except Exception as exc:  # noqa: BLE001
         message = _error_path_message(payload, exc, gh_read_only=gh_read_only)
+        if message and not gh_read_only:
+            try:
+                from orion.memory.mesh_edge import note_public_write
+
+                note_public_write("gh", "unchecked")
+            except Exception:  # noqa: BLE001 -- the write is held either way
+                pass
     if message is None:
         return 0
     sys.stderr.write(message + "\n")

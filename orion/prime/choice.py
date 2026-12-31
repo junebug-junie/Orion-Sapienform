@@ -233,8 +233,9 @@ def resolve_pick(answer: Any, shown: Sequence[ShownConcern]) -> tuple[Optional[s
     """(pick, why-not). pick is a shown concern_id or PICK_NONE; None with the reason when the answer
     made no usable pick."""
     ids = {c.concern_id for c in shown}
-    move_cid = getattr(getattr(answer, "move", None), "concern_id", None)
-    move_cid = move_cid if move_cid in ids else None
+    # Everything this thought acts on: the move's concern, and the ones it takes on beside it.
+    acted = {cid for a in (getattr(answer, "move", None), *(getattr(answer, "take_on", None) or ()))
+             if (cid := getattr(a, "concern_id", None)) in ids}
     if "pick" in getattr(answer, "model_fields_set", set()):
         raw = answer.pick
         pick = PICK_NONE if raw is None else str(raw).strip()
@@ -244,11 +245,11 @@ def resolve_pick(answer: Any, shown: Sequence[ShownConcern]) -> tuple[Optional[s
             return None, "pick_not_shown"
         # The prompt says a move about a concern picks it: a pick that contradicts the act Orion took is
         # not evidence either way (it would be a false decline or a false departure).
-        if move_cid is not None and pick != move_cid:
+        if acted and pick not in acted:
             return None, "pick_conflicts_move"
         return pick, None
-    if move_cid is not None:
-        return move_cid, None
+    if len(acted) == 1:
+        return acted.pop(), None
     return None, "no_pick"
 
 

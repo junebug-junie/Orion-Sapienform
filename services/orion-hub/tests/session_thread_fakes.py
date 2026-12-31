@@ -15,7 +15,8 @@ from scripts import session_roundup_loop as srl
 
 STORE_FUNCTIONS = ("intake_precheck", "add_message", "recent_threads", "threads_for_pr", "pr_numbers_with_threads", "get_thread", "thread_turns", "threads_with_status",
                    "roundup_exists", "mark_round", "release_threads", "store_answer", "fail_round", "requeue_unparsed",
-                   "set_pr_comment_url", "set_post_merge_issue_url", "set_public_receipt", "pending_for", "mark_delivered", "add_hub_line",
+                   "requeue_judgment_missing", "accept_salvaged_review",
+                   "set_pr_comment_url", "set_post_merge_issue_url", "set_public_receipt", "set_pr_fix", "open_pr_fixes", "pr_fix_writer_until", "pending_for", "mark_delivered", "add_hub_line",
                    "load_review_brief", "upsert_review_brief_pending", "drop_pending_review_brief",
                    "load_prior_review_reason", "fail_pending_review_brief")
 
@@ -84,7 +85,7 @@ class FakeStore:
         return f"{prefix}{self.n}"
 
     def _add_turn(self, thread_id, speaker, body, *, session_id=None, roundup_id=None, meta=None, turn_id=None):
-        turn = dict(turn_id=turn_id or self._id("u"), seq=len(self.turns) + 1, thread_id=thread_id, speaker=speaker, body=body,
+        turn = dict(turn_id=turn_id or self._id("u"), seq=max((u["seq"] for u in self.turns), default=0) + 1, thread_id=thread_id, speaker=speaker, body=body,
                     session_id=session_id, roundup_id=roundup_id, delivered_at=None, pr_comment_url=None,
                     meta=copy.deepcopy(meta or {}), created_at=self.clock.now)
         self.turns.append(turn)
@@ -218,6 +219,23 @@ class FakeStore:
                 out.append((dict(thread), turn))
         return out
 
+    async def requeue_judgment_missing(self, pool, *, thread_id, roundup_id, body, meta, text):
+        existing = next((u for u in self.turns if u["thread_id"] == thread_id and u["roundup_id"] == roundup_id
+                         and u["speaker"] == "orion"), None)
+        created = existing is None
+        turn = existing or self._add_turn(thread_id, "orion", body, roundup_id=roundup_id,
+                                          meta={**meta, core.JUDGMENT_MISSING_META: True, "requeued": True})
+        thread = self.threads[thread_id]
+        hub = None
+        if thread["status"] == "reading" and thread["last_roundup_id"] == roundup_id:
+            thread.update(roundup_failures=0, status="held", status_reason=None, updated_at=self.clock.now)
+            for u in self.turns:
+                if u["roundup_id"] == roundup_id and u["thread_id"] == thread_id and u["speaker"] == "session":
+                    u["roundup_id"] = None
+            hub = self._add_turn(thread_id, "hub", text, roundup_id=roundup_id,
+                                 meta={core.JUDGMENT_MISSING_META: True})
+        return dict(thread), dict(turn), hub, created
+
     async def requeue_unparsed(self, pool, *, thread_id, roundup_id, body, meta, reason, text_for):
         existing = next((u for u in self.turns if u["thread_id"] == thread_id and u["roundup_id"] == roundup_id
                          and u["speaker"] == "orion"), None)
@@ -244,8 +262,33 @@ class FakeStore:
     async def set_public_receipt(self, pool, turn_id, receipt):
         next(u for u in self.turns if u["turn_id"] == turn_id)["meta"]["public_receipt"] = dict(receipt)
 
+    async def set_pr_fix(self, pool, turn_id, record):
+        next(u for u in self.turns if u["turn_id"] == turn_id)["meta"]["orion_pr_fix"] = copy.deepcopy(record)
+
+    async def open_pr_fixes(self, pool):
+        return [dict(turn_id=u["turn_id"], body=u["body"], roundup_id=u["roundup_id"], fix=copy.deepcopy(u["meta"]["orion_pr_fix"]),
+                     superseded=any(n["speaker"] == "orion" and n["thread_id"] == u["thread_id"] and n["seq"] > u["seq"]
+                                    and not any(n["meta"].get(k) for k in ("requeued", "unparsed", "closing_note")) for n in self.turns),
+                     **{k: self.threads[u["thread_id"]].get(k) for k in ("thread_id", "title", "branch", "pr_number")})
+                for u in self.turns if u["speaker"] == "orion" and (u["meta"].get("orion_pr_fix") or {}).get("state") in ("due", "running")]
+
+    async def pr_fix_writer_until(self, pool, now):
+        fixes = [u["meta"].get("orion_pr_fix") or {} for u in self.turns if u["speaker"] == "orion"]
+        ends = [datetime.fromisoformat(f["writer_until"]) for f in fixes if f.get("state") == "ended" and f.get("writer_until")]
+        return max((e for e in ends if e > now), default=None)
+
     async def set_pr_comment_url(self, pool, turn_id, url):
         next(u for u in self.turns if u["turn_id"] == turn_id)["pr_comment_url"] = url
+
+    async def accept_salvaged_review(self, pool, *, thread_id, turn_id, meta, status):
+        if self.threads[thread_id]["status"] != "failed":
+            return False
+        turn = next(u for u in self.turns if u["turn_id"] == turn_id)
+        turn.update(meta=dict(meta), seq=max(u["seq"] for u in self.turns) + 1)
+        self.turns.sort(key=lambda u: u["seq"])
+        self.threads[thread_id].update(status=status, status_reason=None, roundup_failures=0,
+                                       updated_at=self.clock.now)
+        return True
 
     def _claimable(self, u, session_id):
         if u["speaker"] != "orion" or u["meta"].get("requeued") is True:
@@ -374,6 +417,7 @@ class FakeDurable:
         self.previews: Dict[int, Any] = {}
         self.preview_exc: Optional[BaseException] = None
         self.brief_submits: List[Dict[str, Any]] = []
+        self.fix_submits: List[Any] = []   # orion_pr_fix.orion_turn requests, as durable-runs validates them
 
     async def body_map_preview(self, pr_number: int):
         self.preview_calls.append(int(pr_number))
@@ -399,6 +443,12 @@ class FakeDurable:
             self.brief_submits.append(req.model_dump(mode="json"))
             if self.refuse_with:
                 return self.refuse_with, "refused"
+            return 202, "{}"
+        if req.workflow == "orion_pr_fix.orion_turn":
+            self.fix_submits.append(req)
+            if self.refuse_with:
+                return self.refuse_with, "refused"
+            self.runs.setdefault(req.run_id, {"status": "running"})
             return 202, "{}"
         assert req.workflow == "session_roundup.orion_turn" and req.admission is not None
         self.submits.append(dict(run_id=req.run_id, prompt=req.brief.prompt, thread_ids=list(req.brief.thread_ids),
@@ -471,6 +521,8 @@ class FakeCommenter:
     async def post(self, pr_number, body, *, branch=None, receipt=None):
         if receipt is not None:
             receipt.update(self.receipt)
+            if not self.fail or receipt.get("maybe_posted"):
+                receipt.setdefault("posted_text", body)
         self.branches.append(branch)
         self.posts.append((pr_number, body))
         if self.fail:

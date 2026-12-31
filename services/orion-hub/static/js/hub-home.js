@@ -1,14 +1,14 @@
 (function (global) {
   // Hub home, tidier layout (2026-12-22). This file moves nothing and draws no Orion words of its own:
   // every count and teaser is read from what the older modules already wrote into the page
-  // (app.js, vision-asks.js, chores.js, people.js, memory-pages.js, projects.js, wants.js).
+  // (app.js, vision-asks.js, chores.js, people.js, sitting.js, memory-pages.js, projects.js, arcs.js, wants.js, shown.js, self-tests.js, pursuits.js).
   //   - top bar: three buttons with counts that open pop-ups (attention, notifications, schedules)
   //   - World Pulse ticker and reader, from the run app.js loaded (event orion:world-pulse)
-  //   - six tiles over one swipeable deck, which can also open large
+  //   - twelve tiles over one swipeable deck, which can also open large (two of them only while their switch is on)
   //   - chat card: "Orion is asking", the more menu, the turn settings line
   //   - Walkway stories / history as two tabs of one card
   const UNKNOWN = "–";
-  const NOT_LOADED = /loading|could not|can't reach|did not load|went wrong|not set up/i;
+  const NOT_LOADED = /loading|could not|can't reach|did not load|went wrong|not set up|unread|no work-in-play page yet|daily write is off/i;
 
   function leadingNumber(text) {
     const m = /^\s*(\d+)/.exec(String(text || ""));
@@ -26,9 +26,11 @@
   // rows: how many cards the list holds; status: the card's own status line.
   function tileCount(kind, status, rows) {
     // The card's own total comes first: a list may be capped, or hold people joined into others.
+    // Arcs/wiki leftover cards must not paint a number when the status is unread or not loaded.
+    if ((kind === "arcs" || kind === "wiki") && NOT_LOADED.test(String(status || ""))) return UNKNOWN;
     const n = leadingNumber(status);
     if (n !== null) return String(n);
-    if (kind === "chores") return UNKNOWN;
+    if (kind === "chores" || kind === "sitting") return UNKNOWN;
     const known = kind === "people" && String(status || "").match(/\d+(?= (?:person|people|animals?)\b)/g);
     if (known) return String(known.reduce(function (sum, x) { return sum + Number(x); }, 0));
     if (!rows && (!String(status || "").trim() || NOT_LOADED.test(status))) return UNKNOWN;
@@ -186,11 +188,17 @@
     // ---- tiles and decks ----
     const body = $("hubDeckBody");
     const KINDS = {
-      asks: ["visionAsksStatus", "visionAsksList", "[data-ask-id]"], chores: ["choresStatus", null, ""],
-      people: ["peopleStatus", "peopleList", "[data-person-id]"], pages: ["memoryPagesStatus", "memoryPagesTabs", "button"],
-      projects: ["projectsStatus", "projectsList", "[data-project-id]"], wants: ["wantsStatus", "wantsList", "[data-want-id]"],
+      asks: ["visionAsksStatus", "visionAsksList", "[data-ask-id]", "ownQuestionsList"], chores: ["choresStatus", null, ""],
+      people: ["peopleStatus", "peopleList", "[data-person-id]"], sitting: ["sittingStatus", null, ""], pages: ["memoryPagesStatus", "memoryPagesTabs", "button"],
+      wiki: ["wikiStatus", "wikiList", "[data-wiki-slug]"],
+      projects: ["projectsStatus", "projectsList", "[data-project-id]"],
+      arcs: ["arcsStatus", "arcsList", "[data-arc-id]"],
+      wants: ["wantsStatus", "wantsList", "[data-want-id]"],
+      shown: ["shownStatus", "shownList", "[data-shown-id]"],
+      selftests: ["selfTestsStatus", "selfTestsList", "[data-self-test-id]"],
+      pursuits: ["pursuitsStatus", "pursuitsList", "[data-pursuit-id]"],
     };
-    function rail() { const k = KINDS[body.getAttribute("data-deck")]; return k && k[1] && k[1] !== "memoryPagesTabs" ? $(k[1]) : null; }
+    function rail() { const k = KINDS[body.getAttribute("data-deck")]; return k && k[1] && k[1] !== "memoryPagesTabs" && k[1] !== "wikiList" ? $(k[1]) : null; }
     function pick(kind) {
       body.setAttribute("data-deck", kind);
       doc.querySelectorAll("[data-hub-tile]").forEach(function (t) { t.setAttribute("aria-pressed", String(t.getAttribute("data-hub-tile") === kind)); });
@@ -214,7 +222,9 @@
         tile.addEventListener("click", function () { pick(kind); });
         const paint = function () {
           const list = k[1] && $(k[1]);
-          const rows = !list ? 0 : Array.from(list.children).filter(function (c) { return c.matches(k[2]) || c.querySelector(k[2]); }).length;
+          // Orion's own questions stand in a block above the checks (vision-asks.js). They wait for her too.
+          const cards = [list, k[3] && $(k[3])].reduce(function (all, box) { return all.concat(box ? Array.from(box.children) : []); }, []);
+          const rows = cards.filter(function (c) { return c.matches(k[2]) || c.querySelector(k[2]); }).length;
           const n = tileCount(kind, text(k[0]), rows);
           tile.querySelector("[data-hub-tile-count]").textContent = n;
           tile.querySelector("[data-hub-tile-teaser]").textContent = text(k[0]);
@@ -222,7 +232,8 @@
         };
         watch(k[0], paint);
         if (k[1]) watch(k[1], paint);
-        if (k[1] && kind !== "pages") keepPlaces($(k[1]), k[2]);
+        if (k[3] && $(k[3])) watch(k[3], paint);
+        if (k[1] && kind !== "pages" && kind !== "wiki") keepPlaces($(k[1]), k[2]);
       });
       const step = function (d) { const l = rail(); if (l) l.scrollBy({ left: d * Math.max(240, l.clientWidth * 0.8), behavior: "smooth" }); };
       $("hubDeckPrev").addEventListener("click", function () { step(-1); });

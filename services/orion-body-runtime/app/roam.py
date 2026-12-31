@@ -43,7 +43,7 @@ from pydantic import ValidationError
 from app.body_state import ROAM_SOURCE, ActiveCommand, _ts
 from app.bus import decode_action_request, envelope_json
 from app.motion_gate import TELEMETRY_FRESH_S, MotionRequest
-from app.serial_protocol import MAX_TTL_MS, MotorAck, MotorNak, Senses, Telemetry, format_motor_v2, format_stop
+from app.serial_protocol import DIST_FAR, MAX_TTL_MS, MotorAck, MotorNak, Senses, Telemetry, format_motor_v2, format_stop
 from app.session import (
     ENDED_BY_OPERATOR, REQUEST_MAX_AGE_S, TAKEOVER_WINDOW_S, WINDOW_CLOSED, Lease, _flag, clean_who, new_window_lease,
 )
@@ -80,6 +80,16 @@ STEER_MAX_AGE_S = 3.0       # a steer asked for longer ago than this is refused:
 BUS_LOST_S = 10.0           # the bus unreachable this long: STOP could not arrive, so the roam ends
 LINK_SILENT_S = 1.0         # no Uno telemetry this long: the roam ends link_lost
 ACK_LOST_S = 1.0            # a motor line with no ack this long: the roam ends fault
+# --- the eyes (front distance sensor, firmware v2.2) ------------------------
+# Measured on the car 2026-12-31, tape from the eyes: 9.9 -> 8, 20.1 -> 20 to 21, 50 -> 50, 100 -> 100 to 102 cm, and
+# a chair leg at about 30 -> 31 to 32 (docs/hardware/orion-body-wiring.md). The three distances below are chosen, not
+# measured: how far the car rolls on after a stop is UNVERIFIED until a roam with sensor rows is read.
+EYES_NOSE_CM = 1            # the camera sticks out 0.6 cm ahead of the eyes: the car's nose is this much nearer
+EYES_STOP_CM = 30           # nearer than this: no forward motion (the same as STOP_LINE)
+EYES_CLEAR_CM = 40          # ... and the turn in place goes on until this much is open (CLEAR_LINE)
+EYES_FULL_CM = 80           # open at least this far: the eyes do not slow the car (FULL_LINE)
+EYES_FRESH_S = 0.5          # the nearest reading of this long counts, so one missed ping does not open the way.
+                            # No reading in it: the eyes are lost, and the car goes at its slow pace on the camera alone
 # --- the reflex -----------------------------------------------------------
 STOP_LINE = 0.25            # free floor ahead below this: no forward motion
 CLEAR_LINE = 0.40           # ... and the turn in place goes on until the floor ahead is above this
@@ -211,6 +221,8 @@ class Seen:
     pace: str = "cruise"                       # the steer's pace word, "cruise" with no steer
     last_left: int = 0                         # what the motors were told on the last tick
     last_right: int = 0
+    range_cm: Optional[int] = None             # what the eyes read: cm, DIST_FAR = nothing within 2 m, None = no reading
+    eyes_lost: bool = False                    # the eyes should read and do not: slow pace only
 
 
 @dataclass(frozen=True)
@@ -235,6 +247,22 @@ def _side(d: int) -> str:
     return "left" if d < 0 else "right"
 
 
+def range_free(range_cm: Optional[int]) -> Optional[float]:
+    """What the eyes read, on the camera's scale of free floor ahead (0 to 1), so both go through the same rules:
+    EYES_STOP_CM is STOP_LINE, EYES_CLEAR_CM is CLEAR_LINE, EYES_FULL_CM is FULL_LINE, straight lines between.
+    None: no reading, so the eyes say nothing."""
+    if range_cm is None:
+        return None
+    if range_cm == DIST_FAR:
+        return 1.0
+    d = max(0.0, float(range_cm) - EYES_NOSE_CM)
+    points = ((0.0, 0.0), (EYES_STOP_CM, STOP_LINE), (EYES_CLEAR_CM, CLEAR_LINE), (EYES_FULL_CM, FULL_LINE))
+    for (d0, f0), (d1, f1) in zip(points, points[1:]):
+        if d < d1:
+            return f0 + (f1 - f0) * (d - d0) / (d1 - d0)
+    return 1.0
+
+
 def reflex(state: Reflex, seen: Seen, paces: Paces) -> tuple[Reflex, Drive]:
     """Decide the phase and the two motor speeds for one tick. Pure.
 
@@ -250,6 +278,10 @@ def reflex(state: Reflex, seen: Seen, paces: Paces) -> tuple[Reflex, Drive]:
        4 s with no rise in the free floor ahead counts as one escape (so three in a minute end "stuck").
     6. Else cruise: forward speed from the pace word, scaled down as the floor ahead shrinks; turn
        toward the freest sector, leaned by the steer.
+
+    The eyes look straight ahead. Their distance caps the three middle sectors, so "ahead" is the worse
+    of what the camera and the eyes say: the eyes can stop the car, and can never open a way the camera
+    calls blocked. With the eyes lost the pace is slow, whatever was asked.
     """
     now = seen.now
     ev: list[tuple[str, Any]] = []
@@ -271,10 +303,15 @@ def reflex(state: Reflex, seen: Seen, paces: Paces) -> tuple[Reflex, Drive]:
         state = replace(state, phase="cruising", hold_why=None)
 
     free = tuple(seen.free)
+    near = range_free(seen.range_cm)
+    eyes_nearer = near is not None and near < min(free[3:6])
+    if near is not None:
+        free = free[:3] + tuple(min(f, near) for f in free[3:6]) + free[6:]
+    pace_now = "slow" if seen.eyes_lost else seen.pace
     slow = paces.speed("slow")
     ahead = min(free[3:6])
     left_free, right_free = _mean(free[:4]), _mean(free[5:])
-    freer = -1 if left_free > right_free else 1
+    freer = -1 if left_free >= right_free else 1   # a tie goes left, as it does for the heading below
 
     if state.phase == "escaping" and state.escape_started is not None:
         t = now - state.escape_started
@@ -306,9 +343,12 @@ def reflex(state: Reflex, seen: Seen, paces: Paces) -> tuple[Reflex, Drive]:
         told = max(abs(seen.last_left), abs(seen.last_right))
         turning_in_place = state.phase == "avoiding"
         on_open_floor = state.phase == "cruising" and ahead >= FULL_LINE and seen.last_left > 0 and seen.last_right > 0
-        pace = "slow" if turning_in_place else seen.pace
+        pace = "slow" if turning_in_place else pace_now
         limit = paces.learn_limit(pace)
-        if still_for >= LEARN_AFTER_S and (turning_in_place or on_open_floor) and told < limit:
+        if (still_for >= LEARN_AFTER_S and (turning_in_place or on_open_floor)
+                and told < limit and paces.speed(pace) < limit):
+            # The pace itself must be under the limit, not only what this tick told the motors. On 2026-12-27 a car held
+            # by a thing was told 149 of 150 for one tick; that "raise" of 1 stored 150 as the slow pace too.
             # This speed does not move the car. Raise the pace it belongs to and start the clock again.
             # Past the limit (two steps in one roam, or the ceiling) stillness is stuck, not too slow.
             learned = (pace, min(limit, told + LEARN_STEP))
@@ -327,6 +367,8 @@ def reflex(state: Reflex, seen: Seen, paces: Paces) -> tuple[Reflex, Drive]:
             (-1 if seen.bias < 0 else 1) if abs(seen.bias) >= BIAS_PICKS_SIDE else freer)
         avoid_since, avoid_best = state.avoid_since, state.avoid_best
         if state.phase != "avoiding":
+            if eyes_nearer:
+                ev.append(("near", seen.range_cm))   # the eyes, not the camera, stopped the car here
             ev.append(("avoid", _side(d)))
             avoid_since, avoid_best = now, ahead
         elif avoid_since is None or ahead >= avoid_best + AVOID_GAIN:
@@ -343,7 +385,7 @@ def reflex(state: Reflex, seen: Seen, paces: Paces) -> tuple[Reflex, Drive]:
                         avoid_best=avoid_best),
                 Drive(d * slow, -d * slow, "avoiding", tuple(ev), learned=learned))
 
-    base = paces.speed(seen.pace)
+    base = paces.speed(pace_now)
     scale = max(0.0, min(1.0, (ahead - STOP_LINE) / (FULL_LINE - STOP_LINE)))
     fwd = slow + (base - slow) * scale
     # The freest sector, smoothed over its neighbours. Ties go to the sector nearest straight on.
@@ -544,8 +586,11 @@ class Run:
     # Pace floors raised in this roam and not yet proven: used while it runs, stored only once the
     # camera saw the car move at them. A car held off the floor proves nothing, so nothing is stored.
     trial: dict[str, int] = field(default_factory=dict)
+    trial_pinned: bool = False                 # the last raise came with a thing at the nose: never stored
     moving_ticks: int = 0
     unmeasured_since: Optional[float] = None
+    close_up: bool = False                     # the last tick's frame was one blurred surface at the nose
+    eyes_lost: Optional[bool] = None           # as of the last tick; None before the first one
 
 
 @dataclass
@@ -568,6 +613,8 @@ class RoamDriver:
         self.ended: Optional[Ended] = None
         self.inbox = Inbox()
         self.out = Outbound(rt)
+        # What the eyes read lately: (when, cm). Kept while no roam runs too, so the first tick already knows.
+        self._ranges: deque[tuple[float, Optional[int]]] = deque(maxlen=60)
         self.floors: dict[str, int] = {p: v for p, v in rt.store.roam_floors().items() if p in ROAM_PACE_SPEEDS}
         self.requests_bad = 0
         self._last_status = -1e9
@@ -610,14 +657,23 @@ class RoamDriver:
 
     def _fresh_nav(self) -> Optional[dict]:
         """The cached camera reflex, or None when the car is blind: no answer yet, the frame is older
-        than FRAME_FRESH_S, or the frame is too dark to tell floor from not floor."""
+        than FRAME_FRESH_S, or the frame is too dark to tell floor from not floor. A lit frame that shows one
+        blurred surface (close_up) is not blind: something is at the nose, and its nine sectors read 0."""
         n = self._nav_raw()
-        if n is None or n.get("floor_seen") is not True:
+        if n is None or (n.get("floor_seen") is not True and n.get("close_up") is not True):
             return None
         age = self.rt.wall() - float(n["ts"])
         if age > FRAME_FRESH_S or age < -FRAME_FRESH_S:
             return None
         return n
+
+    def _range(self, now: float) -> tuple[Optional[int], bool]:
+        """(the nearest thing the eyes read in the last EYES_FRESH_S, eyes lost). "Nothing within 2 m" counts only
+        when no reading in that time saw a thing: a ping that misses must not open the way."""
+        got = [cm for at, cm in self._ranges if 0.0 <= now - at <= EYES_FRESH_S and cm is not None]
+        if not got:
+            return None, True
+        return min((cm for cm in got if cm != DIST_FAR), default=DIST_FAR), False
 
     def _want_nav(self, on: bool) -> None:
         if self.rt.retina is not None:
@@ -933,11 +989,16 @@ class RoamDriver:
             self.end("fault", detail=f"uno_fault:{t.fault}")
 
     def on_senses(self, s: Senses) -> None:
-        """One reading of the car's own sensors. Kept with the running segment, and only that: no driving rule
-        reads it. Readings past the row cap are left out and counted (at 15 a second a segment fills half of it)."""
+        """One reading of the car's own sensors. The distance goes to the reflex (_range). The whole reading is kept
+        with the running segment; no driving rule reads the rest of it. Readings past the row cap are left out and
+        counted (at 15 a second a segment fills half of it)."""
+        self._ranges.append((self.rt.mono(), s.dist_cm))
         r = self.run
         if r is None:
             return
+        near = range_free(s.dist_cm)
+        if near is not None and near < STOP_LINE and r.left > 0 and r.right > 0:
+            r.last_tick = -1e9   # driving at a near thing: decide on the next loop, not up to TICK_S later
         if len(r.seg.senses) >= ROAM_SENSE_TRACE_MAX_ROWS:
             r.seg.senses_cut += 1
             return
@@ -1076,10 +1137,18 @@ class RoamDriver:
             r.seg.events.append([self._t_ms(r, now), "steer_expired", r.steer.decision_id])
             r.steer = None
             changed = True   # the panel shows the steer in force: say at once that it is gone
+        close_up = nav is not None and nav.get("close_up") is True
+        if close_up and not r.close_up:
+            r.seg.events.append([self._t_ms(r, now), "close_up", None])
+        r.close_up = close_up
+        range_cm, eyes_lost = self._range(now)
+        if eyes_lost != bool(r.eyes_lost):
+            r.seg.events.append([self._t_ms(r, now), "eyes", "lost" if eyes_lost else "back"])
+        r.eyes_lost = eyes_lost
         peak, total = rt.retina.take_shift() if rt.retina is not None else (None, 0.0)
         seen = Seen(now=now, free=None if nav is None else tuple(nav["free"]), shift_px=peak,
                     bias=r.steer.bias if r.steer else 0.0, pace=r.steer.pace if r.steer else "cruise",
-                    last_left=r.left, last_right=r.right)
+                    last_left=r.left, last_right=r.right, range_cm=range_cm, eyes_lost=eyes_lost)
         ceiling = int(ls.speed_ceiling or ROAM_DEFAULT_CEILING)
         self._prove_learning(r, peak)
         r.reflex, drive = reflex(r.reflex, seen, self.paces(ceiling))
@@ -1094,6 +1163,8 @@ class RoamDriver:
                 r.escapes += 1
                 r.seg.escapes += 1
         if drive.learned is not None:
+            near = range_free(range_cm)
+            r.trial_pinned = close_up or (near is not None and near < STOP_LINE)
             self._learn(r, *drive.learned, ceiling)
         changed = changed or drive.phase != r.phase
         r.phase = drive.phase
@@ -1174,6 +1245,8 @@ class RoamDriver:
         Kept in the SQLite store, so the next roam starts from it. A roam that ends first stores nothing."""
         if not r.trial or shift_px is None:
             return   # a shift that was not measured is no evidence either way
+        if r.trial_pinned:
+            return   # the thing at the nose held the car, not a low speed: good for this roam only
         told = max(abs(r.left), abs(r.right))
         if shift_px < STALL_SHIFT_PX or told < min(r.trial.values()):
             r.moving_ticks = 0

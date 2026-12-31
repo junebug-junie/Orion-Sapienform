@@ -199,6 +199,21 @@ def test_a_step_looks_asks_kev_steers_and_stores_the_decision():
     assert [p.place_id for p in rig.world.saved_places] == [d.place_id]
 
 
+@pytest.mark.parametrize("close_up", [True, False])
+def test_a_blurred_close_up_reads_differently_from_a_wall_in_the_stored_decision(close_up):
+    async def go():
+        rig = Rig()
+        rig.world.nav = Nav(free=[0.0] * 9, frame_age_ms=120, shift_px=None, floor_seen=not close_up, ts=T0,
+                            close_up=close_up)
+        await (await started(rig)).svc.tick()
+        return rig
+
+    opts = {o.option_id: o for o in run(go()).decisions()[0].options}
+    assert "turn_around" in opts and [opts[s].free for s in ("left", "ahead", "right")] == [0.0] * 3
+    assert all(("blurred" in opts[s].summary) is close_up for s in ("left", "ahead", "right"))
+    assert ("free floor 0%" in opts["ahead"].summary) is not close_up
+
+
 def test_the_second_look_at_the_same_view_is_a_known_place_and_kev_sees_the_last_choice():
     async def go():
         rig = await started(Rig())

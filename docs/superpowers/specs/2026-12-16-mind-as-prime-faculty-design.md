@@ -169,7 +169,7 @@ Chat already starts with `self:definition`, through the shared `SelfStateReader`
 - Some acts carry the mark "chosen by Orion": Orion may pick one of their own a day. The story keeps that mark beside the act.
 - **It is a road to choosing.** The story shapes Orion's words about themself. Chat reads those today, and Prime would from 9d. So from the day of the join, those answers can reach a choice.
 
-*Specified 2026-12-31* in rev 13 of `2026-12-17-orion-evolving-self-design.md`, a proposal. It adds a feeling Orion noticed and put into words, takes the code's own mood lines out of the story, and gives the order for all three joins: the trial closes, 9c is measured, then the feeling words and the "was it worth doing?" answers go in on one day. Wonder positions follow after that design's test 2. Wonder pages stay out.
+*Specified 2026-12-31* in rev 13 of `2026-12-17-orion-evolving-self-design.md`, a proposal. It adds a feeling Orion noticed and put into words, takes the code's own mood lines out of the story, tells what did not happen, lets Orion take a line back, and gives the order for all three joins: the trial closes, 9c is measured, then the feeling words and the "was it worth doing?" answers go in on one day. Wonder positions follow after that design's test 2. Wonder pages stay out.
 
 **What this does not add:** no new organ, store, schedule or score of selfhood.
 

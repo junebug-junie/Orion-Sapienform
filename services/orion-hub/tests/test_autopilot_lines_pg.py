@@ -242,6 +242,34 @@ def test_a_late_no_does_not_take_the_line_from_the_turn_that_has_it(world):
     assert world.rows("settled, told_in, told_answered, tellings") == [("told_later", "m3", ["m2", "m3"], 2)]
 
 
+def test_a_message_tried_again_does_not_settle_a_line_that_another_turn_has_now(world):
+    world.ack("a", line="A")
+    world.lines.ended("a", "failed")
+    assert [e.line for e in world.tell("m2")] == ["A"]
+    world.lines.give_back("m2")
+    assert [e.line for e in world.tell("m3")] == ["A"]
+    world.ack("b", line="B")
+    world.lines.ended("b", "failed")
+    assert [e.line for e in world.tell("m2")] == ["B"]
+    world.lines.answered(["m2"], answered_in="m2", session_id=S, told=1, told_settled=True)
+    assert dict(world.rows("line, settled")) == {"A": None, "B": "told_later"}
+    world.lines.ended("m3", "failed")
+    assert [e.line for e in world.tell("m4")] == ["A"]
+
+
+@pytest.mark.parametrize("own_first", [True, False])
+def test_its_own_late_reply_that_nobody_checked_counts_as_one_that_knew_of_it(world, own_first):
+    world.ack("m1")
+    world.lines.ended("m1", "failed")
+    assert len(world.tell("m2")) == 1
+    late = [lambda: world.lines.answered(["m1"], answered_in="m1", session_id=S, seen=["m1"], settled=None),
+            lambda: world.lines.answered(["m2"], answered_in="m2", session_id=S, told=1, told_settled=False)]
+    for step in late if own_first else late[::-1]:
+        step()
+        step()    # a repeat counts nothing
+    assert world.rows("settled, tellings") == [("told_open", 2)] and world.tell("m3") == []
+
+
 @pytest.mark.parametrize("told_between", [False, True])
 @pytest.mark.parametrize("judge, settled", [(True, "reply"), (False, "open"), (None, "unseen")])
 def test_a_reply_whose_first_save_failed_still_closes_its_own_line(world, told_between, judge, settled):

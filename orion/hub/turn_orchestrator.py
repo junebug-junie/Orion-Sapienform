@@ -2460,7 +2460,6 @@ async def _publish_unified_turn_chat_history(
         claim_chat_turn_effect,
         keep_chat_turn_fact,
     )
-    from scripts.autopilot_lines import autopilot_lines
     from scripts.chat_history import (
         build_chat_history_envelope,
         build_chat_turn_envelope,
@@ -2612,14 +2611,7 @@ async def _publish_unified_turn_chat_history(
 
     # Not from this run when an earlier attempt's reply was saved: its judge spoke about another text. A quick ack that came after
     # the motor was asked was never settled: this reply did not know of it.
-    # Without the attempt's record nobody knows if the motor was told of the earlier lines. It counts as told and not checked.
-    told = 1 if run.grounding_status == ATTEMPT_RECORD_MISSING else run.earlier_lines_told or 0
-    autopilot_lines.answered(
-        [persist_id, *(m.id for m in later)], answered_in=persist_id, session_id=session_id,
-        seen=[*([persist_id] if knew_first_reply or not saved_now else []), *(m.id for m in later if m.ack)],
-        settled=getattr(run.reflection, "settles_first_reply", None) if saved_now else None,
-        told=told if saved_now else None,
-        told_settled=getattr(run.reflection, "settles_earlier_lines", None))
+    _close_autopilot_lines(run, later, persist_id=persist_id, session_id=session_id, saved_now=saved_now, knew_first_reply=knew_first_reply)
 
     # 2026-08-14: the third, raw-dict legacy publish to `chat_history_channel`
     # was deleted here (the WS twin of the one in
@@ -2667,6 +2659,22 @@ async def _publish_unified_turn_chat_history(
         _PROMISE_ACT_TASKS.add(task)
         task.add_done_callback(_PROMISE_ACT_TASKS.discard)
         _promise_turn_mark("logged")  # the task logs this turn's one promise_ledger line
+
+
+def _close_autopilot_lines(
+    run: HarnessRunV1, later: Sequence[Any], *, persist_id: str, session_id: str | None, saved_now: bool = True, knew_first_reply: bool = False,
+) -> None:
+    """The reply is saved: say what became of the lines that its turn knew of. A repeat of the same reply changes nothing."""
+    from scripts.autopilot_lines import autopilot_lines
+
+    # Without the attempt's record nobody knows if the motor was told of the earlier lines. It counts as told and not checked.
+    told = 1 if run.grounding_status == ATTEMPT_RECORD_MISSING else run.earlier_lines_told or 0
+    autopilot_lines.answered(
+        [persist_id, *(m.id for m in later)], answered_in=persist_id, session_id=session_id,
+        seen=[*([persist_id] if knew_first_reply or not saved_now else []), *(m.id for m in later if m.ack)],
+        settled=getattr(run.reflection, "settles_first_reply", None) if saved_now else None,
+        told=told if saved_now else None,
+        told_settled=getattr(run.reflection, "settles_earlier_lines", None))
 
 
 async def settle_saved_reply(
@@ -2722,6 +2730,9 @@ async def settle_saved_reply(
             # If that attempt knew of the quick ack is not known here. Then "not checked" is true, and "did not know of it" may be false.
             knew_first_reply=True)
         return
+    if run is not None:
+        # The attempt can have died between its publish and this.
+        _close_autopilot_lines(run, run.interjections or [], persist_id=persist_correlation_id, session_id=session_id, knew_first_reply=True)
     session = str(session_id or "anonymous")
     await _publish_reply_say_act(bus, correlation_id=persist_correlation_id, session_id=session,
                                  source_label=source_label, client_meta=client_meta, durable=True)

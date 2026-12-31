@@ -41,9 +41,12 @@ _TELL_AGAIN_SQL = f"""
 UPDATE chat_autopilot_line SET told_in = NULL, told_at = NULL WHERE told_in = :message_id AND {_BEING_TOLD}
 """
 # A reply that is saved outranks an end that was written while it was still on its way, and "it settled its own line" outranks what
-# is known of a later reply. A line from before this Hub started may have been known to its reply, so it is never called unseen.
+# is known of a later reply. Its own reply knew of the line; when nobody checked that reply and a later turn was already told, it
+# is counted here, else when the line is told (_TELL_SQL). A line from before this Hub started may have been known to its reply, so it is never called unseen.
 _ANSWERED_SQL = """
 UPDATE chat_autopilot_line SET turn_end = 'answered', ended_at = CASE WHEN turn_end = 'answered' THEN ended_at ELSE now() END, end_inferred = false, answered_in = :answered_in,
+  tellings = tellings + CASE WHEN turn_end IS DISTINCT FROM 'answered' AND kind = 'ack' AND line IS NOT NULL AND cardinality(told_turns) > 0
+    AND message_id = ANY(CAST(:seen AS text[])) AND :settled = 'unknown' THEN 1 ELSE 0 END,
   session_id = coalesce(session_id, :session_id),
   settled = CASE WHEN kind = 'ack' AND line IS NOT NULL
     THEN CASE WHEN message_id = ANY(CAST(:seen AS text[])) AND :settled = 'reply' AND settled IS DISTINCT FROM 'told_later' THEN 'reply'
@@ -77,6 +80,11 @@ UPDATE chat_autopilot_line SET settled = :told, told_in = CASE WHEN :told = 'tol
   told_at = CASE WHEN :told <> 'told_later' OR told_in = :answered_in THEN told_at END
 WHERE {_NOT_SETTLED} AND :answered_in = ANY(told_answered) AND (:told = 'told_later' OR (settled = 'told_unknown'
   AND told_answered[cardinality(told_answered)] = :answered_in AND coalesce(told_in, :answered_in) = :answered_in))
+"""
+# A message that is tried again may be told of other lines than its dead attempt was. What it no longer has, its reply does not settle.
+_FORGET_SQL = """
+UPDATE chat_autopilot_line SET told_turns = array_remove(told_turns, :message_id)
+WHERE :message_id = ANY(told_turns) AND NOT :message_id = ANY(told_answered) AND told_in IS DISTINCT FROM :message_id
 """
 # A line comes back when its turn died or was put off, when the judge said that its reply left something of it standing, when
 # that reply was written without knowing of it, or when no judge gave an answer. And one more time when the reply that was told
@@ -207,7 +215,7 @@ class AutopilotLines:
         """The earlier lines in this thread that no reply settled. From here on they belong to this message's turn."""
         if not session_id:
             return []
-        asked = self._thread.submit(self._run, *self._sweeps(), (_TELL_SQL, {
+        asked = self._thread.submit(self._run, *self._sweeps(), (_FORGET_SQL, {"message_id": message_id}), (_TELL_SQL, {
             "session_id": str(session_id), "message_id": message_id, "most": HARNESS_EARLIER_LINES_MAX,
             "her_max": HER_MESSAGE_MAX_CHARS}))
         try:

@@ -91,6 +91,29 @@ def test_a_reply_without_its_attempts_record_counts_as_told_and_not_checked(monk
     assert [(kw["told"], kw["told_settled"]) for _, kw in ANSWERED] == [(1, None)]
 
 
+def test_a_retry_that_finds_the_reply_in_history_still_says_what_it_settled(monkeypatch):
+    """The first attempt published the reply and died before it closed the lines."""
+    import scripts.autopilot_lines as lines_of
+    from unittest.mock import AsyncMock
+
+    monkeypatch.setattr(lines_of.autopilot_lines, "answered", lambda ids, **kw: ANSWERED.append((ids, kw)))
+    monkeypatch.setattr(orch, "_publish_reply_say_act", AsyncMock())
+    run = _run(LATER, settles=True)
+    run.earlier_lines_told, run.reflection.settles_earlier_lines = 1, True
+
+    def again(run):
+        ANSWERED.clear()
+        asyncio.run(orch.settle_saved_reply(
+            bus=_FakeBus(redis=_FakeRedis()), run=run, turn_id="attempt-1", persist_correlation_id=CHAT, in_history=True,
+            session_id="sess-1", user_message="the red one?", payload={"mode": "orion"}, utterance_origin=None, client_meta=None,
+            turn_origin=None, persist_attempt=1, user_sent_at=None, open_acts=False))
+        return ANSWERED
+
+    assert again(run) == [([CHAT, LATER.id], {"answered_in": CHAT, "session_id": "sess-1", "seen": [CHAT, LATER.id],
+                                              "settled": True, "told": 1, "told_settled": True})]
+    assert again(None) == [], "without the record nothing is known"
+
+
 def test_a_third_message_is_found_in_the_prompt_too(monkeypatch):
     third = HarnessInterjectionV1(id="33333333-3333-4333-8333-333333333333", text="é, and the green?\n\nthat too", said_at=LATER.said_at)
     turn, lines = _save(monkeypatch, _run(LATER, third))

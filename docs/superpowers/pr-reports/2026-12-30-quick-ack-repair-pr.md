@@ -86,7 +86,7 @@ orion-hub (socket handler, lanes, turn orchestrator, page), orion-harness-govern
 ```text
 services/orion-hub, full: 2 failed, 7709 passed, 980 skipped. Both failures are also on main:
   test_the_real_repo_is_clean, test_pdf_fills_fields_and_saves_nothing
-services/orion-hub/tests/test_autopilot_lines_pg.py and the four files beside it, on a throwaway Postgres 16, after the last change: 206 passed
+services/orion-hub/tests/test_autopilot_lines_pg.py and the four files beside it, on a throwaway Postgres 16, after the last change: 328 passed (with the durable delivery files)
 orion/harness temporal_self schemas, after the last change: 2139 passed
 services/orion-durable-runs/tests/test_autopilot_turn_postgres.py: 6 passed
 orion/harness hub fcc temporal_self schemas understanding integration wants: 3329 passed
@@ -201,6 +201,14 @@ A third independent review, of those five fixes, found three more. All are fixed
 - Finding: a reply whose attempt left no record counted as never told.
   - Fix: it counts as told and not checked.
   - Evidence: `test_a_reply_without_its_attempts_record_counts_as_told_and_not_checked`
+- Finding, on a second look by the same reviewer: a retry that found the reply already saved never said what that reply had settled.
+  - Fix: it does, from the first attempt's record.
+  - Evidence: `test_a_retry_that_finds_the_reply_in_history_still_says_what_it_settled`
+- Finding: a message that was tried again could settle a line that it no longer had.
+  - Evidence: `test_a_message_tried_again_does_not_settle_a_line_that_another_turn_has_now`
+- Finding: a line's own late reply that nobody checked was not counted when a later turn was already told.
+  - Evidence: `test_its_own_late_reply_that_nobody_checked_counts_as_one_that_knew_of_it`
+- Left as it is: when a message is tried again, and the reply of its dead attempt is saved after all, that telling is not counted.
 - Left as it is: when a reply's first save failed and no judge answered either, the row stays `unseen`, and the line can come back twice instead of once.
 
 ## Restart required

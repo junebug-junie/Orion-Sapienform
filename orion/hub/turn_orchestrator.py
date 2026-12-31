@@ -60,7 +60,8 @@ from orion.schemas.look_back_run import is_look_back_turn
 from orion.common_ground.fence import (
     Fence, StoredIds, fence_run_request, fence_stance_request, their_lines, turn_listener)
 from orion.schemas.listener import ListenerV1
-from orion.schemas.said import said_at_door, speaker_is_juniper
+from orion.common_ground.keep_nothing import quiet
+from orion.schemas.said import SPEAKER_UNKNOWN, SaidV1, said_at_door, speaker_is_juniper
 from orion.schemas.self_sense import SELF_SENSE_SESSION_ID
 from orion.schemas.pre_turn_appraisal import (
     PreTurnAppraisalOptionsV1,
@@ -1369,6 +1370,22 @@ async def dispatch_unified_harness_run(
         )
 
 
+class _AnotherListener(Exception):
+    """The message says that somebody else is speaking, and the turn was already started for one person. It starts again from nothing."""
+
+
+def _said_in(fenced_for: ListenerV1 | None, *, at_the_door: Any, said: SaidV1 | None, source: str | None, turn_origin: str | None,
+             client_meta: Mapping[str, Any] | None) -> SaidV1 | None:
+    """The Said fields of the turn's rows, from the decision that fenced it. None: Juniper's turn, and the row says what it always did.
+    A fenced turn whose door names no speaker is somebody's: never Juniper's by default."""
+    if at_the_door is not None:
+        return at_the_door.said
+    if fenced_for is None or said is not None:
+        return said
+    door = said_at_door(source=source, prompt="said", turn_origin=turn_origin, client_meta=client_meta)
+    return door if not speaker_is_juniper(door.speaker) else SaidV1(speaker=SPEAKER_UNKNOWN, speaker_basis="none", door=door.door)
+
+
 async def _their_recent_lines(listener: ListenerV1, correlation_id: str, stored_ids: StoredIds | None) -> list[Any]:
     """What the one known person listening said to Orion before, in any session. A read that fails gives no lines, and says so."""
     if listener.kind != "someone":
@@ -1422,8 +1439,14 @@ async def _execute_unified_turn_body(
     listener: ListenerV1 | None = None,
     door: str | None = None,
     stored_ids: StoredIds | None = None,
+    at_the_door: Any = None,
+    said: SaidV1 | None = None,
 ) -> list[dict[str, Any]]:
     """Orion capability: unified Hub chat turn.
+
+    ``at_the_door``: the car's own decision about this message (services/orion-hub/scripts/car_door.py CarTurn), in place of ``listener``.
+    The stance may find that the person said who they are; then this object says who hears the reply from there on. ``said``: who spoke
+    and how we know, from a door that knows it.
 
     ``listener``: who hears the reply (orion/schemas/listener.py decide_listener). With HUB_LISTENER_FENCE_ENABLED, a turn anybody but
     Juniper hears loads only what orion/common_ground/producers.py lists for them, and has no tools. A caller that gives none, and
@@ -1479,6 +1502,15 @@ async def _execute_unified_turn_body(
 
     cfg = settings or hub_settings
     payload = dict(payload or {})
+    if at_the_door is not None:
+        at_the_door.refresh()
+        listener = at_the_door.listener
+        utterance_origin = None if at_the_door.fenced or at_the_door.own_line else "juniper"
+    keep_nothing = at_the_door is not None and at_the_door.no_write
+    if keep_nothing:
+        payload["no_write"] = True
+        bus = quiet(bus)
+        emit_observation_fn = lambda **_kw: None  # noqa: E731
     fenced_for = turn_listener(listener, utterance_origin=utterance_origin, door=door,
                                fence_on=getattr(cfg, "HUB_LISTENER_FENCE_ENABLED", False) is True)
     fence: Fence | None = None
@@ -1722,7 +1754,9 @@ async def _execute_unified_turn_body(
         # Integration patch 7d: the stance's arc cites are filed under this turn's organ.
         turn_workflow=turn_workflow_label(payload, reading_only=reading_only, utterance_origin=utterance_origin),
         # Only an explicit False turns it off (a session round-up, set by Hub's _generate, issue #4131).
-        background_metacog=payload.get("background_metacog", True) is not False,
+        background_metacog=payload.get("background_metacog", True) is not False and not keep_nothing,
+        asks_who_speaks=at_the_door is not None and not at_the_door.own_line,
+        keep_nothing=keep_nothing,
     )
     if fence:
         stance_req = fence_stance_request(stance_req, fenced_for, gate="hub_stance_request")
@@ -1744,6 +1778,20 @@ async def _execute_unified_turn_body(
     react_result = await ThoughtClient(bus).react(stance_req, correlation_id=correlation_id)
     thought_elapsed_ms = int((asyncio.get_running_loop().time() - thought_started) * 1000)
     thought = react_result.thought
+    if fence and thought is not None and not thought.stance_failed and thought.listener_applied != fenced_for.kind:
+        # An orion-thought from before the fence: it wrote this from everything it knows of Juniper.
+        logger.error("listener_fence_not_applied corr=%s service=orion-thought listener=%s", correlation_id, fenced_for.kind)
+        return [{"type": "turn_error", "phase": "stance", "correlation_id": correlation_id, "finalize_ran": False,
+                 "error": "listener_fence_not_applied"}]
+    if at_the_door is not None and thought is not None:
+        claim, before = thought.spoken_name, at_the_door.listener
+        thought = thought.model_copy(update={"spoken_name": None})
+        if await at_the_door.heard(claim, heard_message):
+            if before.kind != "unknown":
+                raise _AnotherListener    # what was read for the one before is in this stance
+            fenced_for = at_the_door.listener
+            fence = fence.moved_to(fenced_for)
+            recent_turns = await _their_recent_lines(fenced_for, persist_correlation_id or correlation_id, stored_ids)
     thought_dump = _thought_as_cockpit_dict(
         thought,
         fallback_disposition=react_result.failure_reason or "stance_timeout",
@@ -2126,6 +2174,8 @@ async def _execute_unified_turn_body(
         pending_offers=promise_view.offer_quotes if promise_view is not None else [],
         # Only the curiosity path sets this (a project-step workdir). A chat payload cannot.
         workspace=workspace,
+        at_the_door=at_the_door.facts() if fence and at_the_door is not None else None,
+        keep_nothing=keep_nothing,
     )
     if fence:
         harness_req = fence_run_request(harness_req, fenced_for, gate="hub_run_request")
@@ -2157,6 +2207,7 @@ async def _execute_unified_turn_body(
             first_reply=harness_req.first_reply,
             earlier_lines=harness_req.earlier_lines,
             listener=harness_req.listener,
+            at_the_door=harness_req.at_the_door,
         )
     except Exception:
         logger.warning(
@@ -2294,6 +2345,13 @@ async def _execute_unified_turn_body(
                 "error": "harness_rpc_timeout",
             }
         ]
+    if fence and run.final_text and run.listener_applied != fenced_for.kind:
+        logger.error("listener_fence_not_applied corr=%s service=orion-harness-governor listener=%s", correlation_id, fenced_for.kind)
+        await _finish_cockpit(None, success=False)
+        return [{"type": "turn_error", "phase": "harness", "correlation_id": correlation_id, "finalize_ran": False,
+                 "error": "listener_fence_not_applied"}]
+    decided = _said_in(fenced_for, at_the_door=at_the_door, said=said, source=str(payload.get("chat_history_source") or "hub_orion"),
+                       turn_origin=turn_origin, client_meta=client_meta)
     # Prefer the real backend model HarnessRunner discovered from the CLI's own
     # stream-json events (run.fcc_served_model -- see orion/harness/fcc_motor.py's
     # _served_model_from_assistant) over the requested ~/.fcc/.env route alias
@@ -2332,6 +2390,7 @@ async def _execute_unified_turn_body(
             persist_attempt=persist_attempt,
             user_sent_at=user_sent_at,
             knew_first_reply=bool(first_reply),
+            decided=decided, open_say_act=fence is None,
         )
         degraded_frame = {
             "type": "turn_degraded",
@@ -2378,6 +2437,7 @@ async def _execute_unified_turn_body(
         persist_attempt=persist_attempt,
         user_sent_at=user_sent_at,
         knew_first_reply=bool(first_reply),
+        decided=decided, open_say_act=fence is None,
     )
     await _finish_cockpit(run, success=True)
     return _with_withheld_mark(_with_shown_pictures(_with_staged_count(_success_frames(
@@ -2441,6 +2501,7 @@ async def _publish_unified_turn_chat_history(
     user_sent_at: str | None = None,
     open_say_act: bool = True,
     knew_first_reply: bool = False,
+    decided: SaidV1 | None = None,
 ) -> None:
     """Orion capability: unified-turn persistence after successful handoff.
 
@@ -2601,7 +2662,7 @@ async def _publish_unified_turn_chat_history(
                 memory_tier="ephemeral",
                 client_meta=dict(client_meta) if client_meta else None,
                 timestamp=user_sent_at,
-                turn_origin=turn_origin, source_label=source_label,
+                turn_origin=turn_origin, source_label=source_label, decided=decided,
                 **reply_writer,
             )
         )
@@ -2612,7 +2673,7 @@ async def _publish_unified_turn_chat_history(
                 content=message.text, role="user", session_id=session, correlation_id=persist_id,
                 speaker=str(user_id or "user"), tags=[mode_tag], message_id=f"{message.id}:user",
                 memory_status="accepted", memory_tier="ephemeral", client_meta=dict(client_meta) if client_meta else None,
-                timestamp=message.said_at, turn_origin=turn_origin, source_label=source_label, **reply_writer))
+                timestamp=message.said_at, turn_origin=turn_origin, source_label=source_label, decided=decided, **reply_writer))
     envelopes.append(
         build_chat_history_envelope(
             content=response_text,
@@ -2643,6 +2704,7 @@ async def _publish_unified_turn_chat_history(
         reasoning_trace=reasoning_trace,
         thinking_source="orion_unified_turn",
         turn_origin=turn_origin,
+        decided=decided,
         **reply_writer,
     )
     # A durable turn (persist_correlation_id) can be sent again after Hub died or a publish failed. It is
@@ -2945,7 +3007,13 @@ async def execute_unified_turn(**kwargs: Any) -> list[dict[str, Any]]:
     try:
         with live_turns.opened(kwargs.get("correlation_id"), browser_turn_outside_docker=browser_turn_outside_docker,
                                at_the_car=at_the_car, origin=kwargs.get("utterance_origin")):
-            frames = await _execute_unified_turn_body(**kwargs)
+            try:
+                frames = await _execute_unified_turn_body(**kwargs)
+            except _AnotherListener:
+                # Nothing of the first start goes on: the second one reads only what the person who spoke may hear.
+                logger.info("unified_turn_started_again corr=%s reason=another_listener", kwargs.get("correlation_id"))
+                kwargs.update(emit_observation_fn=lambda **_kw: None, continuity_messages=None)
+                frames = await _execute_unified_turn_body(**kwargs)
             return frames
     except BaseException:
         if state["viewed"] and not state["logged"]:
@@ -3119,8 +3187,11 @@ async def run_unified_turn(
     listener: ListenerV1 | None = None,
     door: str | None = None,
     stored_ids: StoredIds | None = None,
+    at_the_door: Any = None,
+    said: SaidV1 | None = None,
 ) -> list[dict[str, Any]]:
-    """Execute unified turn and emit WS frames. ``listener``, ``door``, ``stored_ids``: as for ``execute_unified_turn``.
+    """Execute unified turn and emit WS frames. ``listener``, ``door``, ``stored_ids``, ``at_the_door``, ``said``: as for
+    ``execute_unified_turn``.
 
     The last four are for one attempt of a durable chat message (scripts/durable_chat_delivery.py): see
     ``_publish_unified_turn_chat_history``.
@@ -3143,6 +3214,8 @@ async def run_unified_turn(
     """
     from scripts.settings import settings as hub_settings
 
+    if at_the_door is not None and at_the_door.no_write:
+        bus = quiet(bus)    # the step frames below are published from here
     turn_started = time.monotonic()
     draft_first = bool(getattr(hub_settings, "HUB_UNIFIED_DRAFT_FIRST_ENABLED", False)) and (
         harness_step_relay is not None
@@ -3270,6 +3343,8 @@ async def run_unified_turn(
             listener=listener,
             door=door,
             stored_ids=stored_ids,
+            at_the_door=at_the_door,
+            said=said,
         )
     except Exception as exc:  # noqa: BLE001 -- re-raised below, after the drain flush
         # Held until the step drain has flushed, so a draft still queued is

@@ -643,6 +643,8 @@ class HarnessRunV1(BaseModel):
     # fcc_stream_stalled, fcc_nonzero_exit, ...), else None. None also on records
     # from governors that predate this field: absent means unknown, never "outside".
     stop_reason: str | None = None
+    # The listener kind the governor fenced this run for. Hub gives out no reply of a fenced turn without it.
+    listener_applied: str | None = None
     # HarnessRunRequestV1.workflow, copied by the governor (bus_listener._reply_and_artifact).
     # None on records from a Hub or governor that predates the field: absent means unknown.
     # No consumer validates this model with extra="forbid", so old readers drop the key.

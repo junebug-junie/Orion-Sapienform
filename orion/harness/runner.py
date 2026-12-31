@@ -659,6 +659,9 @@ class HarnessRunner:
             if isinstance(wonder_binding, dict)
             else None
         )
+        if wonder_pointer is None and getattr(request, "keep_nothing", False) is True:
+            # The Talk panel's "Don't keep what is said": the step records name the turn and hold none of its words.
+            wonder_pointer = f"not_kept:{request.correlation_id}"
         map_reminder_block: str | None = None
         held_way_offers: list[dict[str, Any]] = []
         refs_session = notes_session if wonder_binding is None else None  # chat replies only
@@ -697,6 +700,7 @@ class HarnessRunner:
             first_reply=None if wonder_binding is not None else getattr(request, "first_reply", None),
             earlier_lines=[] if wonder_binding is not None else list(getattr(request, "earlier_lines", None) or []),
             listener=getattr(request, "listener", None),
+            at_the_door=getattr(request, "at_the_door", None),
         )
 
         lived_block: dict[str, Any] | None = None

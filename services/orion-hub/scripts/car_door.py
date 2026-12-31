@@ -135,6 +135,12 @@ def session_now() -> Optional[str]:
     return f"car-{lease}" if lease else None
 
 
+def keeps_words() -> bool:
+    """May what is said on the drive that is running now be stored? For a record that belongs to no message."""
+    lease = _lease() if on() else None
+    return lease is None or (lease in _drives and not _drives[lease].no_write)
+
+
 class CarTurn:
     """One message from the car, or one line Orion starts there. What it is taken as is set when it comes in. While it waits, the
     person before it can say who they are; ``refresh`` takes that in when its turn starts."""
@@ -269,4 +275,4 @@ async def state() -> dict[str, Any]:
     return _state(await drive_now()) if on() else {"on": False}
 
 
-__all__ = ["CarTurn", "Choice", "Drive", "NoDrive", "choose", "drive_now", "listener_of", "message", "on", "orions_own_line", "session_now", "state"]
+__all__ = ["CarTurn", "Choice", "Drive", "NoDrive", "choose", "drive_now", "keeps_words", "listener_of", "message", "on", "orions_own_line", "session_now", "state"]

@@ -1667,6 +1667,8 @@ class PlanRunner:
                 metadata["structured_rejection_preview"] = str(final_text_diag["structured_rejection_preview"])[:500]
         if isinstance(ctx.get("grounding_capsule"), dict):
             metadata["grounding_capsule"] = ctx["grounding_capsule"]
+        if ctx.get("listener_applied"):
+            metadata["listener_applied"] = ctx["listener_applied"]
         if isinstance(ctx.get("autonomy_slice"), dict):
             metadata["autonomy_slice"] = ctx["autonomy_slice"]
         if isinstance(ctx.get("stance_prepare_overlap"), dict):

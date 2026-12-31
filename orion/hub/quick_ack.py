@@ -102,12 +102,14 @@ async def _line(verb: str, context: Mapping[str, Any], *, message_id: str, bus: 
 
 
 async def ack_line(*, user_message: str, before: str, doing: str, message_id: str, bus: Any,
-                   settings: Any, listener: Optional[ListenerV1] = None) -> tuple[Optional[str], Optional[str]]:
+                   settings: Any, listener: Optional[ListenerV1] = None, keep_nothing: bool = False) -> tuple[Optional[str], Optional[str]]:
     """``listener``: set for a turn somebody other than Juniper hears (orion/common_ground/fence.py turn_listener). That line is
     written from the message alone."""
     context: Mapping[str, Any] = {"user_message": user_message[:MESSAGE_MAX_CHARS], "before": before, "doing": doing}
     if is_fenced(listener):
         context = fence_context(context, listener, space="quick", correlation_id=message_id)
+    if keep_nothing:
+        context = {**context, "keep_nothing": True}    # cortex-exec then sends no trace of the call
     return await _line(ACK_VERB, context, message_id=message_id, bus=bus, settings=settings)
 
 

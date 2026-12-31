@@ -19,6 +19,7 @@ from starlette.websockets import WebSocketState
 from scripts.settings import settings
 from scripts.docker_caller_guard import is_docker_network_caller
 from scripts.cortex_request_builder import (
+    is_third_party_room,
     HubRequestValidationError,
     build_chat_request,
     build_continuity_messages,
@@ -74,6 +75,7 @@ from scripts.mutation_cognition_context import build_mutation_cognition_context
 from scripts.presence_session import inject_session_presence
 from scripts import chat_turn_affect
 from scripts.autopilot_lines import autopilot_lines
+from scripts import car_door
 from scripts import durable_chat_delivery
 from scripts import explore_talk
 from scripts import interjections
@@ -125,6 +127,11 @@ def _hub_source() -> Any:
     from orion.core.bus.bus_schemas import ServiceRef
 
     return ServiceRef(name=settings.SERVICE_NAME, node=settings.NODE_NAME, version=settings.SERVICE_VERSION)
+
+
+def _from_the_game_page(data: Dict[str, Any]) -> bool:
+    surface = data.get("surface_context")
+    return isinstance(surface, dict) and surface.get("surface") == "retro"
 
 
 def _durable_chat_applies(*, data: Dict[str, Any], bus: Any, speaker: Optional[str], connection_id: str, no_write: bool,
@@ -1339,7 +1346,9 @@ async def websocket_endpoint(websocket: WebSocket):
             and not (isinstance(surface, dict) and surface.get("surface") == "retro") and not rest_note_meta(data))
 
     def _keeps_lines(message: LaneMessage) -> bool:
-        return not bool(message.data.get("no_write", settings.HUB_DEFAULT_NO_WRITE))
+        """Whether its autopilot lines are stored. Not for a message somebody other than Juniper sent: they would come back in hers."""
+        return not (bool(message.data.get("no_write", settings.HUB_DEFAULT_NO_WRITE)) or (message.door and message.door.no_write)
+                    or _fenced_for(message) is not None)
 
     def _note_end(message: LaneMessage) -> None:
         """A message is over, and what was said to it on autopilot says how (scripts/autopilot_lines.py). The saved reply closed the
@@ -1361,6 +1370,7 @@ async def websocket_endpoint(websocket: WebSocket):
             message.ack = _keep_task(asyncio.create_task(_quick_ack(message, words, spoken=spoken)))
         if settings.HUB_INTERJECT_ENABLED and not message.data.get("attachments") and match_pr_review_claim(words) is None:
             async def outreach() -> Optional[str]:
+                await _settle_game_player(message)    # asked once, before the message is offered to a running turn
                 if not bus or bool(message.data.get("no_write", settings.HUB_DEFAULT_NO_WRITE)):
                     return None    # its turn would get no stamp either
                 return (await reply_stamp_for_session(message.data.get("session_id"))).get("in_reply_to")
@@ -1372,7 +1382,10 @@ async def websocket_endpoint(websocket: WebSocket):
     def _joins(running: LaneMessage, waiting: LaneMessage) -> bool:
         def kind(m: LaneMessage) -> tuple:
             return (str(m.data.get("session_id") or ""), str(m.data.get("mode") or "").strip().lower(),
-                    bool(m.data.get("no_write", settings.HUB_DEFAULT_NO_WRITE)), m.listener)
+                    bool(m.data.get("no_write", settings.HUB_DEFAULT_NO_WRITE)),
+                    (m.door.speaker, m.door.listener) if m.door else (m.origin, m.listener))
+        if waiting.door:
+            waiting.door.refresh()
         return not running.stopped and not running.answered and _is_orion_chat(running.data) and kind(running) == kind(waiting)
 
     def _say_aside(line: str, aside: str, *, session_id: Any) -> None:
@@ -1381,16 +1394,30 @@ async def websocket_endpoint(websocket: WebSocket):
                 line, tts_client, tts_q, correlation_id=quick_ack.speech_id(), session_id=str(session_id or "-"), aside=aside)))
 
     def _fenced_for(message: LaneMessage) -> Optional[ListenerV1]:
-        return turn_listener(message.listener, utterance_origin="juniper", fence_on=settings.HUB_LISTENER_FENCE_ENABLED)
+        return turn_listener(message.door.listener if message.door else message.listener, utterance_origin=message.origin,
+                             fence_on=settings.HUB_LISTENER_FENCE_ENABLED is True)
+
+    async def _settle_game_player(message: LaneMessage) -> None:
+        """Who sent a message from the game page, by what the page was told. A stated guest is fenced. When nobody was stated, the
+        page cannot tell, and Juniper's own game must lose nothing: such a turn keeps what it had before the fence."""
+        if settings.HUB_LISTENER_FENCE_ENABLED is not True or message.listener is not None or not _from_the_game_page(message.data):
+            return
+        from scripts.retro_commentary import who_plays
+
+        _player, sitting = await who_plays(bus)
+        stated = (sitting or {}).get("player_stated")
+        message.listener = juniper_alone() if stated in (None, "", "juniper") else ListenerV1(kind="unknown")
+        message.origin = "juniper" if stated == "juniper" else None
 
     async def _quick_ack(message: LaneMessage, words: str, *, spoken: bool) -> None:
         """One line on autopilot, beside the turn and never in front of it (orion/hub/quick_ack.py). Never raises."""
         chat_id, data = str(message.turn_id), message.data
         try:
+            await _settle_game_player(message)
             line, why = await quick_ack.ack_line(
                 user_message=words, before=quick_ack.before_lines([m for m in history if m.get("turn_id") != chat_id]),
                 doing=get_runtime_activity().doing_now(), message_id=chat_id, bus=rpc_bus or bus, settings=settings,
-                listener=_fenced_for(message))
+                listener=_fenced_for(message), keep_nothing=bool(message.door and message.door.no_write))
             if line:
                 await quick_ack.keep_ack(bus, chat_id, line)    # before the check: the turn can end while Redis is asked
                 if message.closed or message.stopped or message.answered:
@@ -1565,7 +1592,7 @@ async def websocket_endpoint(websocket: WebSocket):
             return
         # The car has no screen. The open page of the same thread shows the mark, without the sound.
         mark = {k: frame[k] for k in ("kind", "continuer_id", "turn_correlation_id", "surface")}
-        for other in explore_talk.browser_connections(data.get("session_id")):
+        for other in explore_talk.browser_connections(explore_talk.live_browser_session() if message.door else data.get("session_id")):
             lanes_there = _ACTIVE_TURNS_BY_CONNECTION.get(other)
             if lanes_there is not None:
                 await lanes_there.tell(mark)
@@ -1604,17 +1631,19 @@ async def websocket_endpoint(websocket: WebSocket):
                 if not explore_talk.car_claim_barred(connection_id):
                     _register_outbound_registries()
                 explore_talk.note_browser_session(connection_id, session_id)
-            if endogenous_outreach is not None:
+            if message.door is not None:
+                message.door.refresh()    # the one before it in the lane may have said who they are
+            if endogenous_outreach is not None and message.door is None:
                 # session_id is client-side (localStorage) and only reaches Hub
                 # here, so this is the one place outreach can learn which thread
                 # to post into.
                 endogenous_outreach.note_session(connection_id, session_id)
             _rr = getattr(scripts.main, "room_claude_relay", None)
-            if _rr is not None:
+            if _rr is not None and message.door is None:
                 _rr.note_session(connection_id, session_id)
             if not session_id and diagnostic:
                 logger.warning("Missing session_id; publishing chat history with session_id=unknown")
-            no_write = bool(data.get("no_write", settings.HUB_DEFAULT_NO_WRITE))
+            no_write = bool(data.get("no_write", settings.HUB_DEFAULT_NO_WRITE)) or bool(message.door and message.door.no_write)
 
             # Trace Verb & Test Stub Logic ---
             # 1. Default to general chat
@@ -1680,7 +1709,9 @@ async def websocket_endpoint(websocket: WebSocket):
                     data = dict(data, chat_history_source="retro_guest")
                     data.pop("source", None)
                     retro_origin, _retro_player = None, "guest"
-            if _retro_commentary is not None:
+            await _settle_game_player(message)
+            fenced = _fenced_for(message) is not None
+            if _retro_commentary is not None and not (message.door and fenced):    # what it notes is that Juniper spoke
                 _retro_commentary.note_human_message(surface=_surface_ctx.get("surface"), player=_retro_player,
                                                      text=data.get("text_input") or data.get("text") or transcript)
 
@@ -1696,6 +1727,13 @@ async def websocket_endpoint(websocket: WebSocket):
 
             if no_write:
                 logger.info("NO_WRITE active (WS) sid=%s", session_id)
+            if fenced and client_mode not in ("orion", "agent"):
+                # The older way below loads Juniper's history and recall and knows no fence.
+                client_mode, data = "orion", {**data, "mode": "orion"}
+            if fenced and not settings.ORION_UNIFIED_TURN_ENABLED:
+                await _safe_ws_send_json(websocket, {
+                    "error": "Orion's full turn is off, and there is no other way to answer somebody who is not Juniper.", "state": "idle"})
+                continue
 
             # ----------------------------
             # Hub-side short-term memory
@@ -1716,21 +1754,32 @@ async def websocket_endpoint(websocket: WebSocket):
             trace_id = message.turn_id or str(uuid.uuid4())
             her_item["turn_id"] = trace_id    # as its saved row (merge_live_lines)
             elsewhere = []
-            if explore_talk.is_car_socket(connection_id):
+            # What was said before, for this turn, and where its own lines go. A turn somebody else hears starts from nothing, and
+            # leaves nothing in the page's list: her next turn would read it as hers.
+            thread, thread_session = history, session_id
+            if fenced or message.door is not None:
+                thread = history[:1]
+            if message.door is not None and not fenced:
+                # Juniper alone at the car: she may hear what was said in her open thread. The car's lines do not go there.
+                thread_session = explore_talk.live_browser_session()
+                if thread_session:
+                    elsewhere = await _thread_for_the_car(thread, session_id=thread_session, connection_id=connection_id, turns=turns)
+                merge_live_lines(thread, message.door.lines_with_her_alone())
+            elif explore_talk.is_car_socket(connection_id) and message.door is None:
                 elsewhere = await _thread_for_the_car(history, session_id=session_id, connection_id=connection_id, turns=turns)
             # What this turn sees, frozen now. Another lane's reply can land on
             # `history` during the awaits below. It would then sit after her
             # message, and turn_orchestrator takes her message out of the
             # recent-conversation block only when it is the last item, so she
             # would read as having said it twice.
-            history_now = [dict(item) for item in history]
+            history_now = [dict(item) for item in thread]
             merge_live_lines(history_now, elsewhere)
             history_now.append(dict(her_item))
-            history.append(her_item)
+            thread.append(her_item)
             # The mark other lanes' turns see on her message until this turn is
             # over (turn_lanes._finish removes it, whatever way the turn ends).
             her_item[STILL_ANSWERING_KEY] = True
-            message.history_item = her_item
+            message.history_item = None if fenced else her_item    # her other lanes' turns read it
 
             message.correlation_id = trace_id
 
@@ -1744,10 +1793,10 @@ async def websocket_endpoint(websocket: WebSocket):
             # empty-list restore.
             turn_history = await blend_history_with_other_chats(
                 history_now,
-                session_id=session_id,
+                session_id=thread_session,
                 max_turns=turns,
                 max_age_hours=float(getattr(settings, "HUB_HISTORY_REHYDRATE_MAX_AGE_HOURS", 48.0)),
-                enabled=bool(getattr(settings, "HUB_HISTORY_ALL_CHATS_ENABLED", False)),
+                enabled=bool(getattr(settings, "HUB_HISTORY_ALL_CHATS_ENABLED", False)) and not fenced,
                 correlation_id=trace_id,
             )
 
@@ -1777,13 +1826,13 @@ async def websocket_endpoint(websocket: WebSocket):
             # the turn. Skipped when this turn will not be written anyway.
             reply_stamp: Dict[str, Any] = {}
             # A rest note (orion/rest_mode/notes.py) was sent by a button: it answers no outreach.
-            if bus and not no_write:
+            if bus and not no_write and not fenced:
                 reply_stamp = rest_note_meta(data) or await reply_stamp_for_session(session_id)
                 reply_stamp = lanes.first_to_answer(message, reply_stamp)
             # Deterministic chat claim for a named PR: do not enter the unified FCC turn.
             # A stopped message claims nothing (the stop check below ends it), and once the claim is being
             # made there is nothing left to stop.
-            if client_mode in ("orion", "agent") and not message.stopped:
+            if client_mode in ("orion", "agent") and not message.stopped and not fenced and retro_origin == "juniper":
                 from scripts.pr_review_claim_chat import handle_pr_review_claim_chat
 
                 could_stop, message.can_stop = message.can_stop, False
@@ -1809,13 +1858,16 @@ async def websocket_endpoint(websocket: WebSocket):
                         ),
                     )
                     if text:
-                        message.answered = append_live_assistant_reply(history, text, answering=her_item)
+                        message.answered = append_live_assistant_reply(thread, text, answering=her_item)
+                        if message.door is not None:
+                            await message.door.replied(turn_id=trace_id, words=transcript, reply=text)
                     if explore_talk.is_car_socket(connection_id):    # no screen there
                         explore_talk.note_car_turn_dispatch(connection_id, dispatch_tts_reply(
                             text=text, disable_tts=disable_tts, tts_client=tts_client, tts_q=tts_q, correlation_id=trace_id,
                             session_id=session_id, lane="pr_claim"), correlation_id=trace_id)
-                        _tell_open_pages(history, her_item, session_id=session_id, turns=turns)
-                    trim_history_window(history, turns)
+                        if message.door is None:
+                            _tell_open_pages(history, her_item, session_id=session_id, turns=turns)
+                    trim_history_window(thread, turns)
                     continue
             if client_mode in ("orion", "agent") and settings.ORION_UNIFIED_TURN_ENABLED:
                 if not settings.ORION_HARNESS_GOVERNOR_ENABLED:
@@ -1826,7 +1878,7 @@ async def websocket_endpoint(websocket: WebSocket):
                     # entries with nothing in between (review finding,
                     # 2026-08-22: caught on the sibling import-guard path
                     # below, applies here too -- same shape, same fix).
-                    _drop_history_item(history, her_item)
+                    _drop_history_item(thread, her_item)
                     await _safe_ws_send_json(
                         websocket,
                         await _with_biometrics(
@@ -1868,7 +1920,7 @@ async def websocket_endpoint(websocket: WebSocket):
                         trace_id,
                         exc,
                     )
-                    _drop_history_item(history, her_item)
+                    _drop_history_item(thread, her_item)
                     await _safe_ws_send_json(
                         websocket,
                         await _with_biometrics(
@@ -1885,7 +1937,7 @@ async def websocket_endpoint(websocket: WebSocket):
                 if message.stopped:
                     # Stopped before it reached the governor. She took it back, so
                     # it leaves the conversation too.
-                    _drop_history_item(history, her_item)
+                    _drop_history_item(thread, her_item)
                     await _safe_ws_send_json(websocket, {"state": "idle"})
                     continue
                 active_turn["correlation_id"] = trace_id
@@ -1963,11 +2015,11 @@ async def websocket_endpoint(websocket: WebSocket):
                 durable_frames: Optional[List[Dict[str, Any]]] = None
                 mutters = _muttering(trace_id, transcript, spoken=not is_text_input and not disable_tts, session_id=session_id,
                                      save=not no_write) \
-                    if _is_orion_chat(data) and _fenced_for(message) is None else contextlib.nullcontext()
+                    if _is_orion_chat(data) and not fenced else contextlib.nullcontext()
                 mutters.__enter__()
                 try:
                     brief = None
-                    if message.listener is None and _durable_chat_applies(data=data, bus=bus, speaker=retro_origin, connection_id=connection_id,
+                    if not fenced and _durable_chat_applies(data=data, bus=bus, speaker=retro_origin, connection_id=connection_id,
                                              no_write=no_write, session_id=session_id):
                         brief = durable_chat_delivery.brief_for(
                             data, chat_id=trace_id, session_id=session_id, text=transcript, mode=client_mode,
@@ -2000,13 +2052,15 @@ async def websocket_endpoint(websocket: WebSocket):
                             # reply can hand its stamp to this one while it runs (turn_lanes).
                             client_meta=reply_stamp,
                             # A guest on the game page is never Juniper (scripts/retro_commentary.py).
-                            utterance_origin="juniper" if retro_origin == "juniper" else None,
+                            utterance_origin="juniper" if retro_origin == "juniper" and message.origin == "juniper"
+                            and not (message.door and fenced) else None,
                             caller_outside_docker=outside_docker,
                             # Issue #5034: car_voice / typed stamped at the car
                             # claim gate; None for every browser turn.
                             turn_origin=str(data.get("turn_origin") or "").strip() or None,
                             user_sent_at=message.received_at,
                             listener=message.listener,
+                            at_the_door=message.door,
                         )
                 finally:
                     mutters.__exit__(None, None, None)
@@ -2096,9 +2150,12 @@ async def websocket_endpoint(websocket: WebSocket):
                         her_item["content"] = "\n\n".join([her_item["content"], *later])
                 message.declined, message.deferred = declined(orion_turn_frames), deferred(orion_turn_frames)
                 # Orion's reply joins history (see append_live_assistant_reply).
-                message.answered = append_live_assistant_reply(history, reply_text, answering=her_item)
-                trim_history_window(history, turns)
-                if explore_talk.is_car_socket(connection_id):
+                message.answered = append_live_assistant_reply(thread, reply_text, answering=her_item)
+                trim_history_window(thread, turns)
+                if message.door is not None:
+                    if reply_text:
+                        await message.door.replied(turn_id=trace_id, words=str(her_item["content"]), reply=reply_text)
+                elif explore_talk.is_car_socket(connection_id) and not fenced:
                     _tell_open_pages(history, her_item, session_id=session_id, turns=turns)
                 continue
 
@@ -2921,7 +2978,8 @@ async def websocket_endpoint(websocket: WebSocket):
         send=lambda frame: _safe_ws_send_json(websocket, frame),
         on_crash=_report_lane_crash,
         on_idle=_note_connection_idle,
-        on_drop=lambda message: _keep_unanswered_voice(message, connection_id=connection_id),
+        # Words from the car have their own session, which no page has open.
+        on_drop=lambda message: None if message.door else _keep_unanswered_voice(message, connection_id=connection_id),
         on_end=_note_end,
         take_back=lambda message: interjections.withdraw(message, bus=rpc_bus or bus, settings=settings),
     )
@@ -2951,6 +3009,7 @@ async def websocket_endpoint(websocket: WebSocket):
             # itself would pass for her at the car, and its reply's promises would be held as made to her.
             if isinstance(data, dict):
                 data.pop("turn_origin", None)
+            door = None
 
             # What the page did with a continuer. Not a message of hers: it starts no turn and marks nothing busy.
             if isinstance(data, dict) and data.get("type") == "continuer_report":
@@ -3034,9 +3093,19 @@ async def websocket_endpoint(websocket: WebSocket):
                         connection_id, client_meta.get("client_host"),
                         _CAR_SOCKETS[connection_id]["lease_id"],
                     )
-                # A car socket speaks into her open browser thread, never its
-                # own id and never "unknown": resolve it here per message.
-                data["session_id"] = explore_talk.resolve_car_browser_session(connection_id)
+                if car_door.on():
+                    # Who is there is Hub's to say (scripts/car_door.py), and so is the session. Of the message only what a car sends
+                    # is read: a surface, a source or a no_write in it says nothing.
+                    door = await car_door.message(connection_id)
+                    data = {k: data[k] for k in _CAR_FIELDS if k in data}
+                    data["session_id"] = door.session_id
+                    if door.no_write:
+                        data["no_write"] = True
+                    explore_talk.speaks_into(connection_id, door.session_id)
+                else:
+                    # A car socket speaks into her open browser thread, never its
+                    # own id and never "unknown": resolve it here per message.
+                    data["session_id"] = explore_talk.resolve_car_browser_session(connection_id)
                 if not data["session_id"]:
                     await _safe_ws_send_json(websocket, {
                         "error": "No open browser thread; the car cannot start a turn.",
@@ -3120,6 +3189,9 @@ async def websocket_endpoint(websocket: WebSocket):
                 can_stop=bool(settings.ORION_UNIFIED_TURN_ENABLED)
                 and str(data.get("mode") or "").strip().lower() in ("orion", "agent"),
             )
+            message.door = door
+            if _from_the_game_page(data) or is_third_party_room(data):
+                message.origin = None
             if data.get("audio") and not (data.get("text_input") or data.get("text") or data.get("content")):
                 message.hearing = _keep_task(asyncio.create_task(_hear(message)))
             elif _is_orion_chat(data):
@@ -3177,6 +3249,15 @@ _CAR_CLOCK_PROMPT = (
 )
 
 
+# The same line for whoever is there, when nobody has said that it is Juniper alone.
+_CAR_CLOCK_PROMPT_FENCED = _CAR_CLOCK_PROMPT.replace("to Juniper: a question about what she wants next here",
+                                                     "to whoever is there: a question about what they want next here")
+
+# What the car's program sends (services/orion-body talk_client.py, talk_once.py), and typed words, which its socket may carry too.
+_CAR_FIELDS = ("type", "audio", "audio_format", "format", "language", "audio_origin", "car_lease_id", "disable_tts", "client_audio_meta",
+               "speech_ended_ms_ago", "client_turn_id", "text_input", "text", "content")
+
+
 async def run_car_clock_line(
     *,
     connection_id: str,
@@ -3206,7 +3287,15 @@ async def run_car_clock_line(
     history: List[Dict[str, Any]] = [
         {"role": "system", "content": mini_personality_summary()}
     ]
-    await _rehydrate_connection_history(history, session_id=session_id)
+    door = await car_door.orions_own_line(connection_id) if car_door.on() else None
+    prompt = _CAR_CLOCK_PROMPT_FENCED if door and door.fenced else _CAR_CLOCK_PROMPT
+    if door is None:
+        await _rehydrate_connection_history(history, session_id=session_id)
+    else:
+        session_id = door.session_id
+        if not door.fenced:
+            await _rehydrate_connection_history(history, session_id=explore_talk.live_browser_session())
+            merge_live_lines(history, door.lines_with_her_alone())
     # Same guarded import shape as the live loop (issue #4407-era outage guard):
     # a broken import must not crash the clock task.
     from orion.hub.turn_orchestrator import run_unified_turn
@@ -3214,7 +3303,7 @@ async def run_car_clock_line(
     payload = {"mode": "orion", "audio_origin": "car", "car_lease_id": lease_id, "turn_origin": explore_talk.TURN_ORIGIN_CAR_CLOCK}
     row_meta: Dict[str, Any] = {"audio_origin": "car", "car_lease_id": lease_id}
     continuity = build_continuity_messages(
-        history=history, latest_user_prompt=_CAR_CLOCK_PROMPT, turns=int(settings.HUB_CONTEXT_TURNS), keep_timestamps=True)
+        history=history, latest_user_prompt=prompt, turns=int(settings.HUB_CONTEXT_TURNS), keep_timestamps=True)
 
     def speak(text: str) -> bool:
         if not text or websocket.client_state != WebSocketState.CONNECTED:
@@ -3238,7 +3327,7 @@ async def run_car_clock_line(
         bus=bus,
         correlation_id=correlation_id,
         session_id=session_id,
-        user_message=_CAR_CLOCK_PROMPT,
+        user_message=prompt,
         payload=payload,
         continuity_messages=continuity,
         with_biometrics=_with_biometrics,
@@ -3258,13 +3347,16 @@ async def run_car_clock_line(
         # capture never fires here: it lives in websocket_endpoint's turn block,
         # which this runner bypasses by calling run_unified_turn directly.
         utterance_origin=None,
-        # Said to Juniper, in her thread.
-        listener=juniper_alone(),
+        # Said to Juniper, in her thread. With the fence on: to whoever is at the car (scripts/car_door.py).
+        listener=door.listener if door else juniper_alone(),
+        at_the_door=door,
         caller_outside_docker=False,
         turn_origin=explore_talk.TURN_ORIGIN_CAR_CLOCK,
     )
     final_text = extract_unified_turn_final_text(frames) or ""
     speak(final_text)
+    if door is not None and final_text:
+        await door.replied(turn_id=correlation_id, words="", reply=final_text)
     return final_text
 
 

@@ -136,7 +136,12 @@ async def lifespan(app: FastAPI):
             stop_event=app.state.bus_stop_event, lane="agent", bus=app.state.dispatch_bus,
         )
     )
-    # Own stop flag: this listener stops only after both lanes have finished.
+    app.state.bus_task_fenced = asyncio.create_task(
+        run_bus_worker(
+            stop_event=app.state.bus_stop_event, lane="fenced", bus=app.state.dispatch_bus,
+        )
+    )
+    # Own stop flag: this listener stops only after the lanes have finished.
     app.state.cancel_stop_event = asyncio.Event()
     app.state.cancel_task = asyncio.create_task(run_cancel_worker(app.state.cancel_stop_event))
     # What Juniper says while a turn runs (app/interject_listener.py).
@@ -198,7 +203,7 @@ async def lifespan(app: FastAPI):
     app.state.bus_stop_event.set()
     # Each lane cancels its running turns at once and tells their callers (5 s at most). 10 s leaves
     # the warm pool's own stop (up to 15 s) room inside Docker's 30 s grace.
-    lanes = {app.state.bus_task_chat, app.state.bus_task_agent}
+    lanes = {app.state.bus_task_chat, app.state.bus_task_agent, app.state.bus_task_fenced}
     _, pending = await asyncio.wait(lanes, timeout=10)
     if pending:
         logger.error("governor_lane_stop_timeout lanes=%s budget_sec=10", len(pending))
@@ -310,6 +315,7 @@ async def health() -> JSONResponse:
             # not a crash -- see `_lane_alive`.
             "lane_chat_alive": _lane_alive(getattr(app.state, "bus_task_chat", None)),
             "lane_agent_alive": _lane_alive(getattr(app.state, "bus_task_agent", None)),
+            "lane_fenced_alive": _lane_alive(getattr(app.state, "bus_task_fenced", None)),
             # Warm chat pool (spec L5): slot states, hit/miss/respawn counters.
             # null = disabled or not started (chat turns spawn per turn).
             "fcc_warm_pool": _warm_pool_status(),

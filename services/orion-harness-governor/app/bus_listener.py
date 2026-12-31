@@ -12,7 +12,9 @@ from uuid import UUID, uuid4
 
 from orion.core.bus.async_service import OrionBusAsync
 from orion.core.bus.bus_schemas import BaseEnvelope, ServiceRef
-from orion.common_ground.fence import fence_run_request, fenced_cortex_client, is_fenced
+from orion.common_ground.fence import FENCED_RUN_REQUEST_CHANNEL, fence_run_request, fenced_cortex_client, is_fenced
+from orion.common_ground.keep_nothing import quiet, quiet_cortex_client
+from orion.common_ground.prompt import door_lines
 from orion.core.bus.resilience import run_subscription
 from orion.fcc import interject
 from orion.harness.cortex_client import HarnessCortexClient
@@ -527,7 +529,8 @@ def _finalize_notes(request: Any) -> str | None:
     """What the finalize judge is told the motor saw: the Prime block (living Prime Part 1) first, so
     the judge's notes clip (FINALIZE_SITUATION_NOTES_MAX_CHARS) can never cut it, then the Situation block. Without the Prime
     block a correct "I'm holding X [prime_concern:..]" would read as ungrounded to the judge."""
-    parts = [p for p in (getattr(request, "prime_block", None), request.situation_prompt_fragment) if p]
+    parts = [p for p in (getattr(request, "prime_block", None), request.situation_prompt_fragment,
+                         *door_lines(getattr(request, "at_the_door", None) if is_fenced(getattr(request, "listener", None)) else None)) if p]
     return "\n\n".join(parts) if parts else None
 
 
@@ -565,6 +568,9 @@ async def handle_harness_run_request(
     fenced = is_fenced(request.listener)
     if fenced:
         request = fence_run_request(request, request.listener, gate="governor")
+    if request.keep_nothing:
+        # The step records go on: Hub reads them as a sign of life, and they hold no words (orion/harness/runner.py).
+        bus = quiet(bus, answers=frozenset({reply_to, settings.channel_harness_run_step}))
     recall_debug, memory_digest = _recall_fields_from_thought(request.thought_event)
 
     refusal = validate_harness_run_request(request)
@@ -610,6 +616,8 @@ async def handle_harness_run_request(
     )
     if cortex_client is not None and hasattr(cortex, "otel_trace_id"):
         cortex.otel_trace_id = bound_trace_id
+    if request.keep_nothing:
+        cortex = quiet_cortex_client(cortex)
     substrate = substrate_client or HarnessSubstrateClient(
         bus,
         request_channel=settings.channel_finalize_appraisal_request,
@@ -1022,9 +1030,10 @@ async def handle_harness_run_request(
         outcome_molecule=chain.outcome_molecule,
         verdict_molecule_id=chain.verdict_molecule_id,
         grammar_event_ids=run.grammar_event_ids,
-        user_message=_her_message(request),
-        thought_event=request.thought_event,
-        reflection_imperative=chain.reflection.imperative,
+        # What an unresolved surprise was about is carried into Juniper's next turns. Not from a turn somebody else heard.
+        user_message="" if fenced else _her_message(request),
+        thought_event=None if fenced else request.thought_event,
+        reflection_imperative="" if fenced else chain.reflection.imperative,
         channel=settings.channel_post_turn_closure,
         bus=bus,
     )
@@ -1212,6 +1221,8 @@ async def _reply_and_artifact(
     for name in ("prime_block_dropped_lines", "prime_block_dropped_concerns", "prime_block_cut_concerns"):
         if getattr(run, name) is None:
             setattr(run, name, getattr(request, name, None))
+    if is_fenced(getattr(request, "listener", None)):
+        run.listener_applied = request.listener.kind
     if request is not None and run.earlier_lines_told is None:
         run.earlier_lines_told = len(getattr(request, "earlier_lines", None) or [])
     # Which chat message a durable attempt answered (issue #5655), failed and refused attempts included.
@@ -1279,6 +1290,8 @@ async def _reply_and_artifact(
 _LANE_DEFAULT_CHANNELS: dict[str, Callable[[], str]] = {
     "chat": lambda: settings.channel_harness_run_request,
     "agent": lambda: settings.channel_harness_run_request_agent,
+    # Turns somebody other than Juniper hears: a queue of their own, which only a governor with the fence reads.
+    "fenced": lambda: FENCED_RUN_REQUEST_CHANNEL,
 }
 
 

@@ -7,6 +7,7 @@ import uuid
 from time import perf_counter
 from typing import Callable, Optional
 
+from orion.common_ground.fence import FENCED_RUN_REQUEST_CHANNEL, is_fenced
 from orion.core.bus.async_service import OrionBusAsync
 from orion.core.bus.bus_schemas import BaseEnvelope, ServiceRef
 from orion.llm.routes import is_agent_route_model_label
@@ -146,7 +147,8 @@ class HarnessGovernorClient:
         reply_to = f"{settings.CHANNEL_HARNESS_RESULT_PREFIX}{correlation_id}"
         is_agent_lane = is_agent_route_model_label(request.fcc_model_label)
         request_channel = (
-            settings.CHANNEL_HARNESS_RUN_REQUEST_AGENT if is_agent_lane else settings.CHANNEL_HARNESS_RUN_REQUEST
+            FENCED_RUN_REQUEST_CHANNEL if is_fenced(request.listener)
+            else settings.CHANNEL_HARNESS_RUN_REQUEST_AGENT if is_agent_lane else settings.CHANNEL_HARNESS_RUN_REQUEST
         )
         poll_sec = max(
             0.1,

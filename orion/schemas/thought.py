@@ -350,6 +350,9 @@ class ThoughtEventV1(BaseModel):
     # Only when the request asked (StanceReactRequestV1.asks_who_speaks): the person said who they are. Hub checks it against the
     # words, uses it and takes it off (orion/hub/turn_orchestrator.py).
     spoken_name: SpokenNameV1 | None = None
+    # The listener kind this stance was fenced for, set by orion-thought once cortex-exec said the same. None on a turn that was to be
+    # fenced: an older service read the request and loaded everything, so Hub ends the turn.
+    listener_applied: str | None = None
 
     llm_profile: str = "brain"
     producer: str = "stance_react_v1"

@@ -19,6 +19,13 @@ from orion.schemas.thought import HubAssociationBundleV1, StanceReactRequestV1, 
 
 logger = logging.getLogger("orion.common_ground.fence")
 
+# Where Hub sends a run request for a fenced turn. An orion-harness-governor from before the fence does not listen here, so such a turn
+# can never reach one that would give it tools: Hub finds nobody there and ends the turn. Part of the contract, not a setting.
+FENCED_RUN_REQUEST_CHANNEL = "orion:harness:run:request:fenced"
+
+# Doors where the speaker hears the answer. At "hub" the answer goes to Juniper's page, also when the words are somebody else's.
+_ANSWERED_THERE = frozenset({"car", "game", "town", "reddit"})
+
 # Every id one person's words may be stored under. The person model fills it in; without it, only the id itself.
 StoredIds = Callable[[str], Iterable[str]]
 
@@ -56,6 +63,12 @@ class Fence:
     def __init__(self, listener: ListenerV1, gate: str, correlation_id: Any) -> None:
         self.listener, self.gate, self.correlation_id = listener, gate, str(correlation_id or "-")
         self.dropped: Counter[str] = Counter()
+
+    def moved_to(self, listener: ListenerV1) -> "Fence":
+        """The same gate, once it is known who is there. What was left out so far stays counted."""
+        out = Fence(listener, self.gate, self.correlation_id)
+        out.dropped = self.dropped
+        return out
 
     def allows(self, slot: str) -> bool:
         producer = PRODUCER_OF_SLOT.get(slot)
@@ -145,6 +158,7 @@ def fence_exec_ctx(ctx: dict[str, Any]) -> bool:
                 fence.drop(slot)
     ctx["skip_brain_reply_context"] = True
     ctx["recall"] = {"enabled": False}
+    ctx["listener_applied"] = listener.kind    # goes back with the result: an older cortex-exec does not say it
     fence.log()
     return True
 
@@ -161,7 +175,8 @@ def their_lines(rows: Sequence[Mapping[str, Any]], listener: ListenerV1, *, stor
                 limit: int) -> list[TurnWindowMessageV1]:
     """The exchanges the listener was part of, from stored chat rows, oldest first. By the stored speaker id only.
 
-    A row names one speaker and nobody else who was there, so two people listening share no row, and get none."""
+    A row names one speaker and nobody else who was there, so two people listening share no row, and get none. Orion's answer counts
+    only when it was given to that person: for words that Juniper brought, it was given to her."""
     if listener.kind != "someone":
         return []
     mine = {listener.people[0], *(stored_ids(listener.people[0]) if stored_ids else ())}
@@ -169,11 +184,12 @@ def their_lines(rows: Sequence[Mapping[str, Any]], listener: ListenerV1, *, stor
     for row in rows:
         if row.get("speaker") not in mine:
             continue
-        for role, words in (("user", row.get("prompt")), ("assistant", row.get("response"))):
+        heard = row.get("door") in _ANSWERED_THERE and row.get("speaker_basis") != "carrier_said"
+        for role, words in (("user", row.get("prompt")), ("assistant", row.get("response") if heard else None)):
             if str(words or "").strip():
                 out.append(TurnWindowMessageV1(role=role, content=str(words).strip(), at=row.get("created_at")))
     return out[-limit:] if limit > 0 else []
 
 
-__all__ = ["Fence", "StoredIds", "fence_context", "fence_exec_ctx", "fence_run_request", "fence_stance_request", "fence_thought",
+__all__ = ["FENCED_RUN_REQUEST_CHANNEL", "Fence", "StoredIds", "fence_context", "fence_exec_ctx", "fence_run_request", "fence_stance_request", "fence_thought",
            "fenced_cortex_client", "is_fenced", "listener_words", "their_lines", "turn_listener"]

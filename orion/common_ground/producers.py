@@ -39,6 +39,8 @@ PRODUCERS: tuple[Producer, ...] = (
        "run_request:recent_turns", "prompt:recent_turns", "stance_inputs:recent_conversation"),
     _p("first_reply", THERE, "What Orion already said to this same message, to these same people.",
        "run_request:first_reply", "prompt:first_reply", "finalize:first_reply"),
+    _p("at_the_door", THERE, "What was said at the car about who is there, and whether they were told that nothing is hidden from Juniper.",
+       "run_request:at_the_door", "prompt:at_the_door"),
     # Juniper alone: Hub
     _p("session_recent_lines", NOBODY, "The lines of this session, her other chats, and lines read back from storage.",
        "hub:continuity_messages", "quick:before"),
@@ -112,24 +114,25 @@ MECHANICS: frozenset[str] = frozenset({
         "bus", "correlation_id", "session_id", "user_message", "payload", "emit_observation_fn", "settings", "harness_rpc_bus",
         "harness_step_relay", "harness_step_queue", "cockpit_sink", "cockpit_run_holder", "utterance_origin", "client_meta", "urgent",
         "draft_preview", "turn_origin", "persist_correlation_id", "stored_user_message",
-        "chat_retry_remains", "persist_attempt", "user_sent_at", "listener", "door", "stored_ids")),
+        "chat_retry_remains", "persist_attempt", "user_sent_at", "listener", "door", "stored_ids",
+        "at_the_door", "said")),
     "hub:picture_origin_trusted",
     *(f"stance_request:{n}" for n in (
         "schema_version", "correlation_id", "session_id", "user_message", "stance_inputs", "llm_profile", "llm_route", "gpu_lease",
-        "caller_handles_lane_fallback", "turn_workflow", "background_metacog", "listener")),
+        "caller_handles_lane_fallback", "turn_workflow", "background_metacog", "listener", "asks_who_speaks", "keep_nothing")),
     *(f"stance_inputs:{n}" for n in ("user_message", "utterance_origin", "turn_origin")),
     *(f"stance:{n}" for n in (
         "session_id", "user_message", "stance_inputs", "metadata", "response_format", "chat_template_kwargs", "gpu_lease", "llm_route",
-        "llm_lane", "listener", "listener_words")),
+        "llm_lane", "listener", "listener_words", "asks_who_speaks", "keep_nothing")),
     # The stance's own words for this turn. They were written from a fenced stance.
     *(f"thought:{n}" for n in (
         "event_id", "correlation_id", "session_id", "created_at", "profile", "imperative", "tone", "evidence_refs",
         "repair_pressure_level", "trust_rupture_score", "disposition", "disposition_reasons", "boundary_register", "stance_failed",
-        "stance_harness_slice", "llm_profile", "producer", "model_id")),
+        "stance_harness_slice", "llm_profile", "producer", "model_id", "spoken_name", "listener_applied")),
     *(f"run_request:{n}" for n in (
         "gpu_lease", "inference_timeout_sec", "reply_budget_sec", "schema_version", "correlation_id", "thought_event", "user_message",
         "answer_contract", "fcc_model_label", "mode", "utterance_origin", "workflow", "no_write", "chat_correlation_id",
-        "heard_message", "draft_preview", "listener")),
+        "heard_message", "draft_preview", "listener", "keep_nothing")),
     *(f"prompt:{n}" for n in ("thought", "user_message", "answer_contract", "listener")),
     *(f"motor:{n}" for n in (
         "prompt", "correlation_id", "fcc_model_label", "timeout_sec", "gpu_lease", "pool_state", "turn_workflow", "gh_read_only",
@@ -140,7 +143,7 @@ MECHANICS: frozenset[str] = frozenset({
         "promise_ledger", "llm_route", "llm_lane", "gpu_lease", "allow_chat_fallback", "messages", "raw_user_text",
         "structured_output_schema", "structured_output_schema_name", "structured_output_method", "structured_output_thinking_policy",
         "max_tokens", "chat_template_kwargs", "metadata", "reflection", "listener_words")),
-    *(f"quick:{n}" for n in ("user_message", "listener_words")),
+    *(f"quick:{n}" for n in ("user_message", "listener_words", "keep_nothing")),
 })
 
 # Doors that keep Juniper's full context though somebody else reads the reply, by her decision, with a check on the reply in place of

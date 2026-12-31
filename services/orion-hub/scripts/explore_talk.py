@@ -606,13 +606,16 @@ class ExploreTalkClock:
             self._rearm_after_skip()
             return
         spoken = str(text).strip()
+        from scripts import car_door
+
+        kept = spoken[:SPOKE_TEXT_MAX] if car_door.keeps_words() else None
         self._store.record(
             "spoke", lease_id=lease_id, session_id=browser_session,
             correlation_id=correlation_id,
             extra={
                 "chars": len(spoken),
-                "text": spoken[:SPOKE_TEXT_MAX],
-                "text_truncated": len(spoken) > SPOKE_TEXT_MAX,
+                "text": kept,
+                "text_truncated": kept is None or len(spoken) > SPOKE_TEXT_MAX,
                 # sha256 of the FULL text handed to TTS, whatever the row keeps.
                 # This is what was fed to the speaker, not what came out of it:
                 # chunk_text_for_speech re-joins sentences with single spaces
@@ -736,6 +739,12 @@ def resolve_car_browser_session(connection_id: str) -> Optional[str]:
     return current
 
 
+def speaks_into(connection_id: str, session_id: str) -> None:
+    """With the fence on (scripts/car_door.py) the car has a session of its own. The playback rows name it."""
+    if connection_id in _car_sockets:
+        _car_sockets[connection_id]["session_id"] = session_id
+
+
 def take_pin_went_stale(connection_id: str) -> bool:
     """Consume the 'this car's pinned thread closed' flag, so the tick that
     notices it can store the reason instead of a bare no-thread skip."""
@@ -747,10 +756,14 @@ def take_pin_went_stale(connection_id: str) -> bool:
 
 
 def clock_browser_session() -> Optional[str]:
-    """The quiet clock speaks into the armed car socket's pinned thread."""
+    """The quiet clock speaks into the armed car socket's pinned thread, or, with the fence on, into the drive's own session."""
     cid = clock.armed_connection
     if not cid:
         return None
+    from scripts import car_door
+
+    if car_door.on():
+        return car_door.session_now()
     return resolve_car_browser_session(cid)
 
 

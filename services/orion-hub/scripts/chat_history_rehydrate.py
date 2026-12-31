@@ -286,7 +286,7 @@ def fetch_exchange_rows(stored_ids: Iterable[str], *, max_turns: int, exclude_co
     # One cached pool for this reader (scripts.pg_engine), never one per turn.
     with module_engine(__name__ + ".exchanges", uri).connect() as conn:
         rows = conn.execute(text(
-            "SELECT prompt, response, created_at, speaker, correlation_id FROM chat_history_log WHERE speaker = ANY(:ids) "
+            "SELECT prompt, response, created_at, speaker, speaker_basis, door, correlation_id FROM chat_history_log WHERE speaker = ANY(:ids) "
             "AND coalesce(client_meta->>'unsolicited', '') <> 'true' AND coalesce(client_meta->>'room_claude', '') = '' "
             "AND (:exclude_corr = '' OR coalesce(correlation_id, '') <> :exclude_corr) ORDER BY created_at DESC LIMIT :lim"
         ), {"ids": ids, "exclude_corr": str(exclude_correlation_id or ""), "lim": int(max_turns)}).mappings().all()

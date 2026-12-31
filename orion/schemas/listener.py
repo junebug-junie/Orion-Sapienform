@@ -11,7 +11,7 @@ from __future__ import annotations
 import re
 from typing import Iterable, Literal, Optional
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 from orion.schemas.said import SPEAKER_JUNIPER, SPEAKER_ORION
 
@@ -28,6 +28,15 @@ class ListenerV1(BaseModel):
     kind: ListenerKind
     # Who they are, sorted, Orion left out. Empty for unknown and public.
     people: list[str] = Field(default_factory=list, max_length=32)
+
+    @model_validator(mode="after")
+    def _says_one_thing(self) -> "ListenerV1":
+        """``juniper`` opens everything, so it may never stand beside another name."""
+        if self.kind == "juniper" and set(self.people) - {SPEAKER_JUNIPER}:
+            raise ValueError("kind juniper means Juniper alone")
+        if self.kind == "someone" and (len(self.people) != 1 or self.people == [SPEAKER_JUNIPER]):
+            raise ValueError("kind someone means one person who is not Juniper")
+        return self
 
 
 def is_known_person(value: str) -> bool:

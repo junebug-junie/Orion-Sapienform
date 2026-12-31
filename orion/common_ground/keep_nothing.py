@@ -1,0 +1,41 @@
+"""A turn whose words may not be stored ("Don't keep what is said", the Talk panel).
+
+Every record of a turn leaves its service as a publish on the bus, and orion-sql-writer stores it. So such a turn gets a bus that sends
+requests and answers, and nothing else: a record somebody adds later is stopped too, without being named here."""
+
+from __future__ import annotations
+
+import logging
+from typing import Any, Awaitable, Callable
+
+logger = logging.getLogger("orion.common_ground.keep_nothing")
+
+
+class KeepNothingBus:
+    """The bus of one turn. Requests (``rpc_request``), reads and everything else go through. ``publish`` reaches only ``answers``."""
+
+    def __init__(self, bus: Any, *, answers: frozenset[str] = frozenset()) -> None:
+        self._bus, self._answers = bus, answers
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._bus, name)
+
+    async def publish(self, channel: str, message: Any, *args: Any, **kwargs: Any) -> Any:
+        if channel in self._answers:
+            return await self._bus.publish(channel, message, *args, **kwargs)
+        logger.info("keep_nothing_not_published channel=%s", channel)
+        return None
+
+
+def quiet(bus: Any, *, answers: frozenset[str] = frozenset()) -> Any:
+    return bus if bus is None or isinstance(bus, KeepNothingBus) else KeepNothingBus(bus, answers=answers)
+
+
+def quiet_cortex_client(client: Callable[[Any], Awaitable[Any]]) -> Callable[[Any], Awaitable[Any]]:
+    """orion-cortex-exec publishes a trace of every plan, with the prompt and the answer. This tells it not to."""
+    async def call(plan_request: Any) -> Any:
+        return await client(plan_request.model_copy(update={"context": {**(plan_request.context or {}), "keep_nothing": True}}))
+    return call
+
+
+__all__ = ["KeepNothingBus", "quiet", "quiet_cortex_client"]

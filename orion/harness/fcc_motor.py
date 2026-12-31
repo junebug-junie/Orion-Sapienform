@@ -954,6 +954,9 @@ def _build_subprocess_env(
         env["CLAUDE_CODE_DISABLE_AUTO_MEMORY"] = "1"
     else:
         env.pop("CLAUDE_CODE_DISABLE_AUTO_MEMORY", None)
+    if no_tools:
+        # Without this the CLI puts the branch, the changed files and the newest commit titles of its folder in front of the model.
+        env["CLAUDE_CODE_DISABLE_GIT_INSTRUCTIONS"] = "1"
     # DOCKER_HOST is not set per turn: the governor container's own env points every docker
     # call at Orion's Docker door, and the container has no socket (spec 2026-12-03, A1).
     # A2: cold/spawn path stamps X-Orion-Turn via DOCKER_CONFIG (warm path sets a
@@ -965,6 +968,16 @@ def _build_subprocess_env(
     else:
         env.pop("DOCKER_CONFIG", None)
     return env
+
+
+def empty_folder() -> Path:
+    """Where a turn somebody other than Juniper hears runs: the CLI tells the model its folder, and in a git repo also what is in it.
+    Raises when it is not empty or is inside a repo, so such a turn fails and does not start in the wrong place."""
+    folder = Path(tempfile.gettempdir()).resolve() / "orion-empty-turn"
+    folder.mkdir(mode=0o700, exist_ok=True)
+    if any(folder.iterdir()) or any((parent / ".git").exists() for parent in (folder, *folder.parents)):
+        raise RuntimeError("the folder for a turn without tools is not empty, or is inside a git repo")
+    return folder
 
 
 TURN_CLOCK_ENV_KEYS = ("ORION_TURN_BUDGET_SEC", "ORION_TURN_DEADLINE_EPOCH", "ORION_TURN_STEP_STALL_SEC")
@@ -1491,7 +1504,7 @@ async def run_fcc_turn(
         gh_no_merge=gh_no_merge,
         max_output_tokens=max_output_tokens,
     )
-    io = _SpawnTurnIO(argv, cwd=workspace, env=spawn_env, limit=stream_read_limit, claude_bin=claude_bin)
+    io = _SpawnTurnIO(argv, cwd=str(empty_folder()) if no_tools else workspace, env=spawn_env, limit=stream_read_limit, claude_bin=claude_bin)
     held_final: Optional[Dict[str, object]] = None
     words = _WonderWords(wonder_binding) if wonder_binding is not None else None
     async for frame in _drive_fcc_turn(
@@ -1909,6 +1922,9 @@ def build_claude_argv(
         # Wonder sitting (design section 3): zero built-in tools (no Bash, no Read, no Web, no Task),
         # strict MCP config with ONLY the wonder hands server. ``no_tools``: no server either.
         argv.extend(["--tools", "", "--strict-mcp-config", "--setting-sources", ""])
+        if no_tools:
+            # No transcript of it on disk: nothing resumes such a turn, and no later one may find it.
+            argv.append("--no-session-persistence")
     elif reading_only:
         # Source models can fetch/search, but cannot reach shell, filesystem,
         # graph tools, memory writers or operator-installed MCP servers/plugins.

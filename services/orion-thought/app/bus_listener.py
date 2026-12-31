@@ -304,6 +304,10 @@ def build_stance_react_context(
         context = fence_context(context, request.listener, space="stance", correlation_id=request.correlation_id)
         # cortex-exec builds nothing of its own for this turn, and recalls nothing (fence_exec_ctx).
         context["listener"] = request.listener.model_dump(mode="json")
+    if request.asks_who_speaks:
+        context["asks_who_speaks"] = True
+    if request.keep_nothing:
+        context["keep_nothing"] = True
     return context
 
 
@@ -616,11 +620,12 @@ async def run_fenced_stance(request: StanceReactRequestV1, client: CortexExecCli
     Mind, no cues, no prepared context, and no capsule on the thought."""
     request = fence_stance_request(request, request.listener, gate="thought")
     exec_result, raw_payload = await execute_stance_react(request, client=client)
-    if _extract_grounding_capsule(exec_result) is not None or _extract_autonomy_slice(exec_result) is not None:
+    if ((exec_result or {}).get("metadata") or {}).get("listener_applied") != request.listener.kind:
         # A cortex-exec from before the fence built this stance from everything. Its words may carry any of it.
         raise RuntimeError("listener_fence_not_applied_by_cortex_exec")
     thought = parse_stance_react_payload(raw_payload, correlation_id=request.correlation_id, session_id=request.session_id)
-    return apply_stance_react_pipeline(thought, request, day_cue=None)
+    out = apply_stance_react_pipeline(thought, request, day_cue=None)
+    return out.model_copy(update={"listener_applied": request.listener.kind})
 
 
 async def run_stance_react(
@@ -799,6 +804,8 @@ async def handle_stance_react_request(
     corr = correlation_id or request.correlation_id or str(uuid4())
     causality = list(causality_chain or [])
     thought = await run_stance_react(request, bus=bus)
+    if not request.asks_who_speaks and thought.spoken_name is not None:
+        thought = thought.model_copy(update={"spoken_name": None})    # the model said more than it was asked
     payload = thought.model_dump(mode="json")
     envelope = BaseEnvelope(
         kind="thought.event.v1",
@@ -808,7 +815,8 @@ async def handle_stance_react_request(
         payload=payload,
     )
     await bus.publish(reply_to, envelope)
-    await bus.publish(settings.channel_thought_artifact, envelope)
+    if not request.keep_nothing:
+        await bus.publish(settings.channel_thought_artifact, envelope)
     logger.info(
         "stance_react complete corr=%s reply=%s artifact=%s disposition=%s",
         corr,

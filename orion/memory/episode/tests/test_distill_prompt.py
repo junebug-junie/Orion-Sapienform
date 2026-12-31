@@ -39,6 +39,27 @@ def test_prompt_carries_full_untruncated_text_and_marks_commands():
     assert '"memories"' in prompt and '"voice"' in prompt
 
 
+def test_a_reply_that_never_reached_its_room_is_labelled_and_the_label_cannot_be_quoted_as_said():
+    from orion.memory.episode.distill import with_room_notes
+    from orion.memory.episode.validate import validate_distillation
+
+    turns = turns_from_rows([{**ROWS[1], "response": "A lamp stands in the hall.", "speaker": "callsyne:u-7", "speaker_basis": "login",
+                              "door": "other"}])
+    assert "never quote it" not in render_prompt(episode_id="ep-1", turns=turns)
+    noted = turns_from_state(turns_to_state(with_room_notes(turns, {"c-1": " (never posted: nobody in the room got this reply)"})))
+    prompt = render_prompt(episode_id="ep-1", turns=noted)
+    assert "Orion (response; never posted: nobody in the room got this reply):\nA lamp stands in the hall." in prompt
+    assert "never quote it" in prompt
+
+    def kept(quote):
+        d = parse_distillation('{"memories": [{"purpose": "happened", "voice": "orion_thought", "channel": "chat", "statement": '
+                               '"I wrote that a lamp stands in the hall.", "stakes": "low", "stakes_reason": "none", "evidence": '
+                               '[{"turn": "t1", "field": "response", "quote": "%s"}]}]}' % quote)
+        return len(validate_distillation(d, noted, episode_id="ep-1").memories)
+
+    assert (kept("A lamp stands in the hall"), kept("nobody in the room got this reply")) == (1, 0)
+
+
 def test_parse_accepts_fenced_json_and_drops_malformed_items():
     text = '```json\n{"memories": [{"purpose": "happened", "voice": "juniper_said", "statement": "s"}, ' \
            '{"purpose": "bogus"}], "questions": []}\n```'
@@ -87,7 +108,7 @@ def test_template_states_its_version_and_matches_the_schema_default():
     from orion.memory.episode.distill import UNMARKED_TEMPLATE_VERSION, template_prompt_version
     from orion.schemas.memory_episode import MEMORY_EPISODE_DISTILL_PROMPT_VERSION
 
-    assert template_prompt_version() == MEMORY_EPISODE_DISTILL_PROMPT_VERSION == "memory_episode_distill.v7"
+    assert template_prompt_version() == MEMORY_EPISODE_DISTILL_PROMPT_VERSION == "memory_episode_distill.v8"
     assert "prompt_version" not in render_prompt(episode_id="e", turns=turns_from_rows(ROWS))  # a comment
     assert UNMARKED_TEMPLATE_VERSION == "memory_episode_distill.v2"
 

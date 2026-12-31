@@ -31,11 +31,13 @@ ALLOWED_HOOK_TURN_KINDS: frozenset[str] = frozenset({
     "intention_carry",
     "endogenous_outreach",
     "consult_orion_turn",
+    "orion_pr_fix",  # Orion fixing their own pull request. Not a review, so silence counts there (Juniper, 2026-12-31, issue #6048)
     # The durable names of the same turns. A real turn carries the tag above; a change to that must not switch reminders off.
     "pursuit.turn",
     "session_roundup.orion_turn",
     "intention.carry",
     "consult.orion_turn",
+    "orion_pr_fix.orion_turn",
 })
 
 

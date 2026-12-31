@@ -514,6 +514,29 @@ class MeshEdgeGuard:
             raise MeshEdgeUnavailable(self.chat_unread)
         return self.find(text) + (self.chat.find(text) if self.chat else [])
 
+    def room_hits(self, text: str, room: Iterable[str]) -> List[LeakHit]:
+        """``public_hits`` for a reply to a room of strangers. A chat match counts only when the matched words were not said in
+        that room: the room's own lines are in the chat log too, and Orion may quote them back. The matched run itself must
+        stand in one line of the room, so half a private sentence said there does not free the other half. Core pages,
+        memories, her card answers and what she took back get no such exception."""
+        if self.chat_unread:
+            raise MeshEdgeUnavailable(self.chat_unread)
+        hits = self.find(text)
+        if self.chat:
+            lines = [f" {' '.join(fold_words(normalize(line)))} " for line in room]
+            folded = fold_words(normalize(text))
+            hay = f" {' '.join(folded)} "
+
+            def outside(run: str) -> bool:
+                return not any(f" {run} " in line for line in lines)
+
+            n = self.chat.shingle_n
+            hits += [LeakHit(source=src, words=len(p.split())) for p, src in self.chat.phrases.items()
+                     if f" {p} " in hay and outside(p)]
+            hits += [LeakHit(source=src, words=n, kind="shingle") for i, src in self.chat._shingle_positions(folded)
+                     if outside(" ".join(folded[i:i + n]))]
+        return hits
+
     def redact_public(self, text: str, *, marker: str = REDACTION_MARKER) -> tuple[str, List[LeakHit]]:
         """``redact`` for GitHub: Juniper's chat words go too. Check ``public_hits`` on the result."""
         hits = self.public_hits(text)

@@ -2719,6 +2719,13 @@ def cmd_days(start: date, end: date, out: Out, runner=None, get_json=None) -> st
         read.chats = psql_rows(runner, days.chats_sql(a, b))
     except RuntimeError as exc:
         raise DigError(f"days: your records could not be read ({exc})") from exc
+    if ids := days.from_a_room(read.chats):
+        try:
+            notes = {r["id"]: r["note"] for r in psql_rows(runner, days.room_got_it_query(ids))}
+        except RuntimeError:
+            notes = dict.fromkeys(ids, "(whether the room got this reply could not be read)")
+        for chat in read.chats:
+            chat["room_note"] = notes.get(chat["id"], "")
     try:
         rows = _memory_rows(runner, start=first, end=last)
         read.memories = len(memories.select(rows, first, last).memories)

@@ -675,6 +675,30 @@ async def test_a_start_hub_could_not_write_down_is_told_when_it_can(w):
     assert "accepted Wed Dec 23, 10:30 PM" in mail.body_text and "What Orion wrote when it began:\n> x" in mail.body_text
 
 
+@pytest.mark.parametrize("door", ["told_later", "order_again"])
+async def test_a_start_that_had_already_ended_is_one_email_also_when_the_run_is_read_slowly(w, door):
+    w.durable.runs["intention-0000000000000001"] = {"status": "failed", "error": "boom"}
+    read = w.durable.get_run
+
+    async def slow(run_id):
+        await asyncio.sleep(0.3)
+        return await read(run_id)
+
+    w.durable.get_run = slow
+    if door == "told_later":
+        await w.ask(gate_id="act_000001", what="started", kind="take_on", act_id="act_000001", source="own_choice", run_id="intention-0000000000000001",
+                    deadline_at=T0 + timedelta(hours=24), to_juniper={"text": "x"})
+    else:
+        await w.take_on(status="exists")
+    assert await w.states() == {"starting": "already_told", "did_not_work": "sent"} and len(w.notify.got) == 1
+
+
+async def test_a_start_is_told_also_when_its_run_cannot_be_read(w):
+    w.durable.away = True
+    await w.take_on(status="exists")
+    assert await w.states() == {"starting": "sent"}
+
+
 # --- the end -----------------------------------------------------------------------------------------------------------------------------
 
 async def test_work_that_ends_well_is_told_once_with_what_orion_found(w):

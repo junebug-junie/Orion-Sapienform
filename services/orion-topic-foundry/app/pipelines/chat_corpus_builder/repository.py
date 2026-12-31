@@ -7,10 +7,14 @@ from typing import Any
 from psycopg2.extras import RealDictCursor
 
 from app.storage.pg import pg_conn
+from orion.schemas.said import SPEAKER_ORION, words_are_junipers_sql
 
 from .exclusions import cached_excluded_turn_ids
 
 logger = logging.getLogger(__name__)
+
+# Turns with Juniper, and what Orion said unasked. A stranger's words in an outside room are not training text.
+WHOSE_TURNS = f"({words_are_junipers_sql()} OR speaker = '{SPEAKER_ORION}')"
 
 
 def fetch_chat_turn_rows(*, start_at: datetime, end_at: datetime, limit: int) -> list[dict[str, Any]]:
@@ -31,6 +35,7 @@ def fetch_chat_turn_rows(*, start_at: datetime, end_at: datetime, limit: int) ->
         FROM chat_history_log
         WHERE created_at >= %s AND created_at < %s
           AND NOT (id = ANY(%s))
+          AND """ + WHOSE_TURNS + """
         ORDER BY created_at ASC
         LIMIT %s
     """

@@ -27,6 +27,8 @@ services:
       - ${BODY_LENS_CACHE_HOST:-/mnt/orion-fcc/body_lens}:${BODY_LENS_CACHE_DIR:-/mnt/orion-fcc/body_lens}
       # Orion's scratch wiki, read-only, for the emergence projector (app/emergence_projector_loop.py).
       - ${ORION_EMERGENCE_WIKI_HOST:-/mnt/orion-fcc/wiki}:${ORION_EMERGENCE_WIKI_DIR:-/mnt/orion-fcc/wiki}:ro
+      # The versions Juniper cleared by hand in Hub, read-only, so a way she cleared keeps its title in the chronicle (orion/ways/moments.py).
+      - ${HUB_WIKI_CLEARS_HOST:-/mnt/storage-warm/orion-wiki-clears}:/var/lib/orion/wiki-clears:ro
       # Deployed main, read-only, for the review-brief body map. Decision recorded 2026-12-06
       # on PR #4495: keep the whole checkout. The live atlas reads channels, config, and
       # service compose across this tree; the importer scan reads services/**/*.py. A narrower
@@ -326,6 +328,7 @@ services:
       # a mount with an empty target would stop compose.
       - ORION_EMERGENCE_WIKI_DIR=${ORION_EMERGENCE_WIKI_DIR-/mnt/orion-fcc/wiki}
       - ORION_WAYS_ENABLED=${ORION_WAYS_ENABLED:-true}
+      - ORION_WIKI_CLEARS_FILE=${ORION_WIKI_CLEARS_FILE:-/var/lib/orion/wiki-clears/clears.jsonl}
 
 networks:
   app-net:

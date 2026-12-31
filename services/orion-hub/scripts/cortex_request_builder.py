@@ -16,6 +16,7 @@ from orion.cognition.workflows import (
     workflow_registry_payload,
 )
 from orion.core.bus.bus_schemas import AttachmentRefV1
+from orion.schemas.carried import CARRIED_HISTORY_MAX_CHARS, carried_block, carried_of
 from orion.schemas.cortex.contracts import CortexChatRequest
 from scripts.settings import settings
 from orion.cognition.answer_contract_normalize import build_answer_contract_draft_for_hub
@@ -313,6 +314,10 @@ def build_continuity_messages(
             if keep_timestamps and item.get("answers"):
                 entry["answers"] = str(item["answers"])
             normalized.append(entry)
+            # Other people's words that came with her message: a line of their own, never inside hers. The unified turn only.
+            brought = carried_block(carried_of(item), max_chars=CARRIED_HISTORY_MAX_CHARS) if keep_timestamps else ""
+            if brought:
+                normalized.append({**{k: entry[k] for k in ("ts", "other_chat") if k in entry}, "role": "system", "content": brought})
 
     if max_msgs > 0 and len(normalized) > max_msgs:
         normalized = normalized[-max_msgs:]

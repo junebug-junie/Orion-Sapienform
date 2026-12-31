@@ -15,6 +15,7 @@ from typing import Any, Iterable, Optional
 from zoneinfo import ZoneInfo
 
 from orion.memory.episode.validate import DEFAULT_TZ, EpisodeTurn
+from orion.schemas.carried import carried_of, part_label
 from orion.schemas.memory_episode import EpisodeDistillationV1
 from orion.schemas.said import SPEAKER_ORION, SPEAKER_UNKNOWN
 
@@ -43,7 +44,7 @@ def template_prompt_version(path: Path | None = None) -> str:
 _WORKFLOW_REPLY = re.compile(r"^\s*Workflow\b")
 
 LOAD_TURNS_SQL = """
-SELECT correlation_id, prompt, response, created_at, speaker, speaker_basis, door
+SELECT correlation_id, prompt, response, created_at, speaker, speaker_basis, door, client_meta->'carried' AS carried
 FROM chat_history_log
 WHERE correlation_id = ANY(%s)
 ORDER BY created_at ASC
@@ -67,10 +68,12 @@ def _utc(value: Any) -> Optional[datetime]:
 
 
 def turns_from_rows(rows: Iterable[dict[str, Any]]) -> list[EpisodeTurn]:
-    """Rows of LOAD_TURNS_SQL -> labelled turns t1..tN in time order."""
+    """Rows of LOAD_TURNS_SQL -> labelled turns t1..tN in time order. Words Juniper brought with message t3 follow it as
+    t3.1, t3.2, one per person: they are never part of her own prompt."""
     ordered = sorted(rows, key=lambda r: (_utc(r.get("created_at")) or datetime.min.replace(tzinfo=timezone.utc)))
-    return [
-        EpisodeTurn(
+    out: list[EpisodeTurn] = []
+    for i, r in enumerate(ordered, start=1):
+        turn = EpisodeTurn(
             label=f"t{i}",
             correlation_id=str(r["correlation_id"]),
             prompt=str(r.get("prompt") or ""),
@@ -79,8 +82,16 @@ def turns_from_rows(rows: Iterable[dict[str, Any]]) -> list[EpisodeTurn]:
             is_command=is_workflow_command_reply(r.get("response")),
             speaker=r.get("speaker"), speaker_basis=r.get("speaker_basis"), door=r.get("door"),
         )
-        for i, r in enumerate(ordered, start=1)
-    ]
+        out.append(turn)
+        bundle = carried_of(r)
+        for part in bundle.parts if bundle else ():
+            # Only exact words are that person's. A summary, or words she did not describe, are nobody's for certain.
+            who = part.speaker if part.words == "own" else SPEAKER_UNKNOWN
+            out.append(EpisodeTurn(
+                label=f"{turn.label}.{part.n}", correlation_id=turn.correlation_id, prompt=part.text, response="",
+                created_at=turn.created_at, speaker=who, speaker_basis="carrier_said" if who != SPEAKER_UNKNOWN else "none",
+                door=turn.door, carried=part_label(part)))
+    return out
 
 
 def turns_to_state(turns: list[EpisodeTurn]) -> list[dict[str, Any]]:
@@ -95,6 +106,7 @@ def turns_to_state(turns: list[EpisodeTurn]) -> list[dict[str, Any]]:
             "speaker": t.speaker,
             "speaker_basis": t.speaker_basis,
             "door": t.door,
+            **({"carried": t.carried} if t.carried else {}),
         }
         for t in turns
     ]
@@ -109,7 +121,7 @@ def turns_from_state(items: list[dict[str, Any]]) -> list[EpisodeTurn]:
             response=str(i.get("response") or ""),
             created_at=_utc(i.get("created_at")),
             is_command=bool(i.get("is_command")),
-            speaker=i.get("speaker"), speaker_basis=i.get("speaker_basis"), door=i.get("door"),
+            speaker=i.get("speaker"), speaker_basis=i.get("speaker_basis"), door=i.get("door"), carried=i.get("carried"),
         )
         for i in items
     ]
@@ -117,6 +129,8 @@ def turns_from_state(items: list[dict[str, Any]]) -> list[EpisodeTurn]:
 
 def _speaker_label(turn: EpisodeTurn) -> str:
     who = turn.said_by
+    if turn.carried:
+        return f"Somebody else, {turn.carried}"
     if who is None:
         return "Juniper"
     if who == SPEAKER_UNKNOWN:
@@ -155,10 +169,12 @@ def render_prompt(
                 # A prompt nobody spoke (the car's timer) is not shown: the turn reads as Orion speaking first.
                 "prompt": "" if t.said_by == SPEAKER_ORION else t.prompt,
                 "speaker_label": _speaker_label(t),
+                "carried": bool(t.carried),
                 "response": t.response,
             }
             for t in turns
         ],
+        carried_words=any(t.carried for t in turns),
         somebody_else=any(t.said_by not in (None, SPEAKER_ORION) for t in turns),
     )
 

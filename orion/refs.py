@@ -167,7 +167,7 @@ KINDS: dict[str, RefKindSpec] = {
 # Every experience (a temporal_self_event row, its event_id), memory, named thing, belief and question is one string
 # ``<kind>:<id>``. Records written before this used other names for the same thing; those stay valid as aliases and are
 # read as the one form. This is wider than RefKind above: that set is what Prime may SEND, this is what a link may join.
-REF_KIND_ALIASES = {"episode_memory": "memory_episode", "chat_prompt": "chat_turn", "chat_response": "chat_turn"}
+REF_KIND_ALIASES = {"episode_memory": "memory_episode", "chat_prompt": "chat_turn", "chat_response": "chat_turn", "chat_carried": "chat_turn"}
 _REF_FORM_RE = re.compile(r"[a-z][a-z0-9_]{1,63}:[^\s\[\]]{1,400}")
 
 

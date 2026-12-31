@@ -6,6 +6,8 @@ after --since (give the time the first pull request went live):
 
   checked     memories in Juniper's voices whose quoted chat message has a recorded speaker
   wrong       of those, the ones that quote somebody else's message, or none of hers. Must be 0
+  wrong part  memories in Juniper's voices that rest on words she brought from somebody else (client_meta.carried). Must be 0
+  brought     her messages that brought other people's words, and how many parts
   not one row chat messages quoted in Juniper's voices whose id matches no chat row, or several. Must be 0: with none
               there is nobody to check, and with several another row can hide whose words they are
   no speaker  chat messages stored without a speaker, whatever their source. Must be 0. A row with no prompt has no words
@@ -82,10 +84,18 @@ WITH cited AS (
   SELECT DISTINCT e.source_id FROM episode_memory m
   JOIN episode_memory_evidence e ON e.memory_id = m.memory_id AND e.verified AND e.source_kind = 'chat_prompt'
   WHERE m.voice IN ({_VOICES}) AND m.created_at >= '{{since}}'::timestamptz
+), brought AS (
+  SELECT jsonb_array_length(c.client_meta->'carried'->'parts') AS parts FROM chat_history_log c
+  WHERE c.created_at >= '{{since}}'::timestamptz AT TIME ZONE 'UTC'
+    AND jsonb_typeof(c.client_meta->'carried'->'parts') = 'array'
 ), said AS (SELECT * FROM chat_history_log c WHERE c.created_at >= '{{since}}'::timestamptz AT TIME ZONE 'UTC')
 SELECT json_build_object(
   'checked', (SELECT count(*) FROM cited),
   'wrong', (SELECT count(*) FROM cited WHERE quotes_somebody OR NOT quotes_her),
+  'wrong_part', (SELECT count(DISTINCT m.memory_id) FROM episode_memory m
+                 JOIN episode_memory_evidence e ON e.memory_id = m.memory_id AND e.source_kind = 'chat_carried'
+                 WHERE m.voice IN ({_VOICES}) AND m.created_at >= '{{since}}'::timestamptz),
+  'brought', (SELECT count(*) FROM brought), 'parts', (SELECT COALESCE(sum(parts), 0) FROM brought),
   'not_one_row', (SELECT count(*) FROM quoted q
                   WHERE (SELECT count(*) FROM chat_history_log c WHERE c.correlation_id = q.source_id) <> 1),
   'no_speaker', (SELECT count(*) FROM said c WHERE c.speaker IS NULL
@@ -116,14 +126,15 @@ FROM cognition_traces WHERE verb = 'orion_response_repair' AND NOT coalesce(reca
 
 
 def judge(counts: dict[str, int]) -> tuple[int, str]:
-    numbers = (f"checked {counts['checked']}, wrong {counts['wrong']}, "
+    numbers = (f"checked {counts['checked']}, wrong {counts['wrong']}, resting on words she brought {counts['wrong_part']}, "
+               f"messages that brought words {counts['brought']} ({counts['parts']} parts), "
                f"quoted ids without exactly one row {counts['not_one_row']}, "
                f"chat messages with no speaker {counts['no_speaker']}, "
                f"messages from somebody else {counts['somebody_else']}, memories kept as someone said {counts['kept']}, "
                f"refused over who spoke {counts['refused']}, lost for the missing column {counts['lost']}")
-    if counts["wrong"] or counts["not_one_row"] or counts["no_speaker"] or counts["lost"]:
+    if counts["wrong"] or counts["wrong_part"] or counts["not_one_row"] or counts["no_speaker"] or counts["lost"]:
         return FAILED, f"FAILED: {numbers}"
-    if not counts["somebody_else"]:
+    if not counts["somebody_else"] and not counts["brought"]:
         return NOTHING_YET, f"nothing to judge yet, nobody else has spoken: {numbers}"
     if not counts["kept"] and not counts["refused"]:
         return NOTHING_YET, f"nothing to judge yet, no memory was kept or refused from their words: {numbers}"

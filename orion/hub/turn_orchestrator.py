@@ -57,6 +57,7 @@ from orion.schemas.harness_finalize import (
 )
 from orion.prime.handback import PLAY_GUEST_SOURCE, PLAY_LINE_SOURCE
 from orion.schemas.look_back_run import is_look_back_turn
+from orion.schemas.carried import carried_block, carried_of
 from orion.schemas.said import said_at_door, speaker_is_juniper
 from orion.schemas.self_sense import SELF_SENSE_SESSION_ID
 from orion.schemas.pre_turn_appraisal import (
@@ -1471,6 +1472,8 @@ async def _execute_unified_turn_body(
     # What Juniper said. On a durable chat retry of a cut-short reply, ``user_message`` also carries the retry note
     # and Orion's own cut text: that must never be read as her words (her tone, her word count).
     heard_message = user_message if stored_user_message is None else stored_user_message
+    # Other people's words she brought with it (orion/schemas/carried.py). Orion reads them beside her message, never as it.
+    brought_words = carried_block(carried_of(client_meta))
     # A durable chat message can take several attempts. It is heard once (issue #5669).
     from orion.hub.chat_turn_idempotency import (
         EFFECT_HEARD_TRACE, EFFECT_HEARD_TURN, FACT_CONVERSATION_PHASE,
@@ -1647,6 +1650,8 @@ async def _execute_unified_turn_body(
         # StanceReactRequestV1.user_message (Mind snapshot user_text).
         stance_inputs["harness_user_message"] = stance_view or user_message
     add_recent_conversation(stance_inputs, recent_turns)
+    if brought_words:
+        stance_inputs["words_juniper_brought"] = brought_words
     # Not copied into stance_inputs: stance_react.j2 renders every stance_inputs
     # key into the stance LLM prompt as "additional context". This is recall's
     # search text, not something stance should read (PR #2423 review).
@@ -2007,6 +2012,8 @@ async def _execute_unified_turn_body(
         enabled=bool(getattr(cfg, "HUB_CURIOSITY_ROLE_TEACH_DISCLOSURE", True)),
         progress_lines=progress_lines,
     )
+    # What the motor and its judge read. Hers alone stay ``heard_message``, and only those are stored as her prompt.
+    motor_message = f"{user_message}\n\n{brought_words}\n(End of the words she brought.)" if brought_words else user_message
     inference_timeout_sec, reply_budget_sec = _held_turn_budgets(payload, correlation_id)
     # Intention ledger D1 (shadow): the 5b judge sees Orion's open promises and the previous reply's
     # offers, so it can mark one kept or accepted. Judge only, never the motor. Only a turn that gets
@@ -2042,7 +2049,7 @@ async def _execute_unified_turn_body(
         reading_only=reading_only,
         correlation_id=correlation_id,
         thought_event=thought,
-        user_message=user_message,
+        user_message=motor_message,
         attachments=staged_attachments,
         recent_turns=recent_turns,
         permissions=ContextExecPermissionV1(
@@ -2066,7 +2073,7 @@ async def _execute_unified_turn_body(
         workflow=turn_workflow_label(payload, reading_only=reading_only, utterance_origin=utterance_origin),
         no_write=bool(payload.get("no_write") or payload.get("x_no_write")),
         chat_correlation_id=persist_correlation_id,
-        heard_message=stored_user_message,
+        heard_message=heard_message if brought_words else stored_user_message,
         first_reply=first_reply,
         earlier_lines=earlier_lines,
         situation_prompt_fragment=situation_prompt_fragment,
@@ -2094,7 +2101,7 @@ async def _execute_unified_turn_body(
     try:
         motor_boot_prompt = build_harness_prompt(
             thought=thought,
-            user_message=user_message,
+            user_message=motor_message,
             repair_overlay=map_repair_pressure_contract(harness_req.repair_pressure_contract),
             answer_contract=harness_req.answer_contract,
             attachments=list(harness_req.attachments or []),

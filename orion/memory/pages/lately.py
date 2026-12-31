@@ -41,6 +41,7 @@ from orion.memory.pages.fold import (
     CHAT_KIND, CORRECTION_RE, EPISODE_MEMORY_KIND, MAX_WIKI_LINKS, CurrentPage, FoldSpec, PageCheck, PageSource,
     _as_date, check_page, juniper_words, length_rule, render_text, source_lines, wiki_link_rule,
 )
+from orion.schemas.carried import carried_block, carried_of
 from orion.schemas.said import SPEAKER_ORION, words_are_junipers
 
 PAGE_LATELY = "page:lately"
@@ -79,7 +80,7 @@ ORDER BY l.occurred_at, l.record_id
 # chat_history_log.created_at is naive UTC.
 CHAT_SQL = f"""
 SELECT h.id::text AS record_id, h.prompt AS prompt, h.response AS response, h.created_at AS created_at,
-       h.speaker AS speaker, h.speaker_basis AS speaker_basis, h.door AS door
+       h.speaker AS speaker, h.speaker_basis AS speaker_basis, h.door AS door, h.client_meta->'carried' AS carried
 FROM chat_history_log h
 WHERE h.created_at > (now() AT TIME ZONE 'UTC') - interval '{WINDOW_DAYS} days'
   AND length(trim(coalesce(h.prompt, ''))) > 0
@@ -198,7 +199,8 @@ def sources_from_rows(episode_rows: Iterable[Mapping[str, Any]], chat_rows: Iter
             text = f"I spoke first: {answer}"
         else:
             who = "Juniper said" if hers else "Someone said, and I do not know that it was Juniper"
-            text = f"{who}: {said}" + (f" I answered: {answer}" if answer else "")
+            brought = carried_block(carried_of(row), max_chars=CHAT_PROMPT_CHARS)   # not hers, so never in juniper_words
+            text = f"{who}: {said}" + (f"\n{brought}\n" if brought else "") + (f" I answered: {answer}" if answer else "")
         out.append(PageSource(
             ref=f"{CHAT_KIND}:{row['record_id']}", kind=CHAT_KIND, text=text,
             label="Hub chat, not yet distilled into a memory", when=_local_date(row.get("created_at")),

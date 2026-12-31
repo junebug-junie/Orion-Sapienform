@@ -117,7 +117,7 @@ SELECT 'memory_episode:' || v.memory_id AS from_ref,
   'episode_memory_evidence:' || v.memory_id || ':' || v.source_kind || ':' || v.source_id AS evidence_ref,
   m.created_at AS observed_at
 FROM episode_memory_evidence v JOIN episode_memory m USING (memory_id)
-WHERE v.verified AND v.source_kind IN ('chat_prompt', 'chat_response', 'dream_ref')
+WHERE v.verified AND v.source_kind IN ('chat_prompt', 'chat_response', 'chat_carried', 'dream_ref')
   AND m.created_at > %(lo)s AND m.created_at <= %(hi)s
 """),
     LinkWriter("reading", f"""

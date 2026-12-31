@@ -448,6 +448,22 @@ input[type=range]::-moz-range-thumb {
 [data-role]:hover .om-msg-copy,
 .om-msg-copy:focus-within { opacity: 1; }
 
+/* ── Other people's words (carried-words.js). 16px fields: phone Safari zooms the page into anything smaller. ── */
+
+.cw-panel { border: 1px solid rgba(71, 85, 105, 0.9); border-radius: 0.6rem; padding: 0.6rem; max-height: 45vh; overflow-y: auto; -webkit-overflow-scrolling: touch; }
+.cw-panel.hidden { display: none; }
+.cw-head { font-size: 0.8rem; color: rgb(203 213 225); margin-bottom: 0.4rem; }
+.cw-row { display: flex; flex-wrap: wrap; gap: 0.4rem; padding: 0.4rem 0; border-top: 1px solid rgba(55, 65, 81, 0.7); }
+.cw-field { flex: 1 1 11rem; min-width: 0; min-height: 2.75rem; font-size: 16px; padding: 0.4rem 0.5rem; color: rgb(243 244 246); background: rgb(31 41 55); border: 1px solid rgb(55 65 81); border-radius: 0.5rem; }
+.cw-words { flex-basis: 100%; resize: vertical; }
+.cw-button { min-height: 2.75rem; padding: 0.4rem 0.8rem; font-size: 0.8rem; color: rgb(226 232 240); background: rgb(31 41 55); border: 1px solid rgb(55 65 81); border-radius: 0.5rem; }
+.cw-status { font-size: 0.8rem; color: rgb(252 211 77); min-height: 1rem; }
+.cw-foot { display: flex; gap: 0.4rem; }
+.cw-strip { margin: 0.3rem 0; }
+.cw-part { border-left: 3px solid rgb(100 116 139); padding: 0.1rem 0 0.1rem 0.6rem; margin-bottom: 0.4rem; }
+.cw-who { font-size: 0.72rem; color: rgb(148 163 184); }
+.cw-text { font-size: 0.85rem; color: rgb(203 213 225); white-space: pre-wrap; overflow-wrap: anywhere; max-height: 12rem; overflow-y: auto; }
+
 /* ── Composer attachments ── */
 
 .om-attach-status { font-size: 0.7rem; color: rgb(148 163 184); min-height: 0.9rem; }

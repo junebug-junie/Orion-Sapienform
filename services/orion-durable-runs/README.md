@@ -734,7 +734,7 @@ Once a day Orion looks back at three of their own acts from 3 to 10 days ago and
   A new day file has `page`, `work` and `searched`, and code from before them refuses it. An old day that is saved again gets none of them. The order of
   the restarts does not cover this: Orion's turn imports `/mnt/orion-fcc/repo` before the governor's own copy, and that checkout is synced only at the end of a deploy.
   So **pull outside 09:00-20:00 Denver time**, when nothing is drawn or saved. In between, `dig look-back` refuses with the reason and saves nothing. A rollback needs
-  those three keys taken out of the newer `self/look_back/<day>.json` files.
+  those three keys taken out of the newer `self/look_back/<day>.json` files, and `refused_saves` out of the lines of `self/looked_back.jsonl`: old code skips a line that has it.
 - **Run** (`app/look_back_graph.py`): two steps for each act under one hold. `first:<n>` is the cortex verb `self_now_turn`, which
   has no tools. Its reply is on disk before `answer:<n>`, a harness turn with Orion's tools, can start. That turn saves with `dig
   look-back write`. The step is done only when the reply holds the receipt and `self/looked_back.jsonl` holds that id. A reply that
@@ -750,7 +750,7 @@ Once a day Orion looks back at three of their own acts from 3 to 10 days ago and
   they are opened and closed with it. The act is covered once more right before its turn with tools, because Prime can have started the run after the day was drawn. Their `intention_close` row in `temporal_self_event` is covered only once
   `scripts/sql/2026-12-30_orion_scope_cover_the_run_of_a_concern.sql` is applied (it needs Juniper's yes; without it the question works and that row stays readable).
   Still readable for a concern's run: `orion_project_step.produced` and its `project_step`, `chore` and `letter_chore` lines in the chronology.
-- **How the answer was made.** `dig look-back write` keeps `lookups` and `touched_marks` with the answer, and on a second asking `read_earlier`
+- **How the answer was made.** `dig look-back write` keeps `lookups`, `touched_marks` and `refused_saves` with the answer, and on a second asking `read_earlier`
   (did the first answer come up?), from the turn's own session record (`orion/look_back/lookups.py`). "Cannot tell" is a value.
 - **The chronology** (`app/look_back_event.py`): one `temporal_self_event` a day, kind `look_back_day`, with the day and the ids of the acts that
   have a saved answer. No grade, no words. Written when the run finishes; the tick writes one that was missed.

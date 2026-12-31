@@ -51,13 +51,33 @@ def test_a_save_that_was_refused_and_tried_again_is_no_lookup(tmp_path):
     assert of(tmp_path) == Lookups(0, "no", refused=1)
 
 
+NO = "look-back: WHY: is 876 characters; at most 800. Nothing saved."
+GOT = "look-back 1 saved lb:2027-03-20:1:0123456789"
+
+
 def test_refused_saves_are_counted_over_restarts_and_only_for_this_number(tmp_path):
-    no, two = "look-back: WHY: is 876 characters; at most 800. Nothing saved.", core.save_command(2)
-    receipt = "look-back 1 saved lb:2027-03-20:1:0123456789"
-    turn(tmp_path, (SAVE, no), (SAVE, None), generation=0, last=1)             # the second try was cut off: not known to be a refusal
-    turn(tmp_path, (two, no), (SAVE + "\nls", "a guard refused the command"), (SAVE, receipt), (SAVE, None), generation=1)
-    assert of(tmp_path).refused == 2
-    assert NOT_KNOWN.refused is None
+    turn(tmp_path, (SAVE, NO), (SAVE, None), generation=0, last=1)             # the second try was cut off: not known to be a refusal
+    turn(tmp_path, (core.save_command(2), NO), (SAVE + "\nls", NO + "\na file"), (SAVE, GOT), (SAVE, None), generation=1)
+    assert of(tmp_path).refused == 2 and NOT_KNOWN.refused is None
+
+
+@pytest.mark.parametrize("command,result,failed,refused", [
+    ("grep -rn 'python -P -m orion.dig look-back write 1' /x", "a file", False, 0),
+    ("echo \"python -P -m orion.dig look-back write 1\"", "x", False, 0),
+    (core.save_command(2).replace("WHY: your words", "WHY: I ran\npython -P -m orion.dig look-back write 1"), NO, True, 0),
+    (SAVE + "\n" + SAVE, NO + "\n" + NO, True, 2),
+    (SAVE + "\n" + SAVE, NO + "\n" + GOT, False, 1),
+    (SAVE.replace("write 1", 'write "1"'), NO, True, 1),
+    (SAVE, "This command is not allowed here.", True, 1),                                       # a guard, before dig ran
+    # The answer may be saved: not known, never a guess.
+    (SAVE.replace("<<'EOF'", "<<'EOF' >/dev/null"), "", False, None), (SAVE, "Command running in background with ID: b1", False, None),
+    (SAVE, "Command timed out after 2m 0s", True, None), (SAVE, "<persisted-output> Output too large", False, None)])
+def test_only_a_try_that_was_refused_counts_and_an_unclear_end_is_not_known(tmp_path, command, result, failed, refused):
+    turn(tmp_path, (command, result), (SAVE, None))
+    if failed:
+        path = tmp_path / "projects" / "-app" / f"{session_id_for(KEY, 0)}.jsonl"
+        path.write_text(path.read_text().replace('"type": "tool_result"', '"type": "tool_result", "is_error": true'))
+    assert of(tmp_path).refused == refused
 
 
 @pytest.mark.parametrize("command,result,marks", [

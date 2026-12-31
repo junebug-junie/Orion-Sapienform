@@ -55,8 +55,12 @@ _PAGES = re.compile(r"(?i)orion[-_]day|day[-_]letter|dream[-_]day|temporal_self_
 _CUT = re.compile(r"(?i)persisted-output|output too large|truncated|characters? (?:cut|omitted)|chars elided")
 _SAVE = re.compile(r"\s*(?:cd\s+\S+\s*(?:&&|;|\n)\s*)?(?:[A-Z_][A-Z0-9_]*=\S+\s+)*(?:\S*/)?python3?(?:\s+-P)?\s+-m\s+orion\.dig\s+look-back\s+write\s+(\d+)"
                    r"\s*<<-?\s*['\"]?(\w+)['\"]?[ \t]*\n.*?^\s*\2\s*", re.S | re.M)
-#: A try at saving, also one with something else in the same command.
-_TRIES = re.compile(r"\borion\.dig\s+look-back\s+write\s+(\d+)\b")
+#: A try at saving, where a command can start. One that is only named, in a grep or inside quotes, is none.
+_TRIES = re.compile(r"(?:^|[\n;&|(])[ \t]*(?:[A-Z_][A-Z0-9_]*=\S+\s+)*(?:\S*/)?python3?(?:\s+-P)?\s+-m\s+orion\.dig\s+look-back\s+write\s+[\"']?(\d+)\b")
+_HEREDOC = re.compile(r"(<<-?\s*['\"]?(\w+)['\"]?[^\n]*)\n.*?^\s*\2[ \t]*$", re.S | re.M)
+#: Every refusal of ``dig look-back write`` starts so (orion/dig/__main__.py cmd_look_back).
+_REFUSED = re.compile(r"(?m)^(?:\S+: )?look-back: ")
+_UNSURE_END = re.compile(r"(?i)timed out|running in (?:the )?background|interrupted")
 
 
 #: The files that hold what Orion answered before, named in a command. ``dig look-back`` holds that answer back itself.
@@ -70,7 +74,7 @@ class Lookups:
     count: Optional[int]
     marks: Touched
     earlier: Optional[Known] = None      # None: nobody asked, because this is no second asking
-    refused: Optional[int] = 0           # tries at saving in this turn that came back without a receipt
+    refused: Optional[int] = 0           # tries at saving in this turn that were refused; None: one of them ended in a way that does not say
 
 
 NOT_KNOWN = Lookups(None, "cannot_tell", "cannot_tell", None)
@@ -81,6 +85,7 @@ class _Call:
     name: str
     input: dict[str, Any]
     result: Optional[str] = None
+    failed: bool = False
 
     @property
     def saves(self) -> Optional[int]:
@@ -134,12 +139,27 @@ def _marks_in(c: _Call, mine: set[str]) -> Touched:
     return "another_act" if another else "no"
 
 
-def _was_refused(c: _Call, n: int) -> bool:
-    """A finished try at saving answer ``n`` that printed no receipt: the checks refused it, or the command did not run. One that never came
-    back, because the turn was cut there, is not known to be a refusal and is not counted."""
-    if c.name != "Bash" or c.result is None or str(n) not in _TRIES.findall(str(c.input.get("command") or "")):
-        return False
-    return str(n) not in [m.group(1) for m in LOOK_BACK_RECEIPT_RE.finditer(c.result)]
+def _refusals(c: _Call, n: int) -> Optional[int]:
+    """How many tries at saving answer ``n`` this call made that were refused. None: it tried, and its result does not say how that ended (cut
+    short, moved to the background, timed out, sent elsewhere). The answer may be saved then, so it is not called a refusal."""
+    if c.name != "Bash":
+        return 0
+    command = _HEREDOC.sub(r"\1", str(c.input.get("command") or ""))         # what stands in an answer is words, not a command
+    tries = [m for m in _TRIES.findall(command) if m == str(n)]
+    if not tries or c.result is None:              # it runs now, or the turn was cut in it
+        return 0
+    refused = min(len(tries), len(_REFUSED.findall(c.result)))
+    saved = sum(m.group(1) == str(n) for m in LOOK_BACK_RECEIPT_RE.finditer(c.result))
+    if refused + saved >= len(tries):
+        return refused
+    if _CUT.search(c.result) or _UNSURE_END.search(c.result) or not c.failed:
+        return None
+    return len(tries) - saved                      # it failed without a word of dig: a guard, or the shell
+
+
+def _refused_saves(calls: dict[str, _Call], n: int) -> Optional[int]:
+    each = [_refusals(c, n) for c in calls.values()]
+    return None if None in each else sum(each)
 
 
 def read_calls(path: Path) -> dict[str, _Call]:
@@ -158,7 +178,8 @@ def read_calls(path: Path) -> dict[str, _Call]:
             if b.get("type") == "tool_use":
                 calls.setdefault(str(b.get("id")), _Call(str(b.get("name")), b.get("input") if isinstance(b.get("input"), dict) else {}))
             elif b.get("type") == "tool_result" and str(b.get("tool_use_id")) in calls:
-                calls[str(b["tool_use_id"])].result = _text(b.get("content") or "")
+                call = calls[str(b["tool_use_id"])]
+                call.result, call.failed = _text(b.get("content") or ""), bool(b.get("is_error"))
     return calls
 
 
@@ -215,7 +236,7 @@ def summarize(calls: dict[str, _Call], act_id: str, run_id: Optional[str] = None
         told = {_earlier_in(c, passages) for c in looked}
         again = "cannot_tell" if not passages else next((t for t in ("yes", "cannot_tell") if t in told), "no")
     return Lookups(len(looked), next((t for t in ("yes", "cannot_tell", "another_act") if t in seen), "no"), again,
-                   sum(_was_refused(c, n) for c in calls.values()))
+                   _refused_saves(calls, n))
 
 
 def of_answer(home: Path, day: date, n: int, act_id: str, run_id: Optional[str] = None, *, earlier: Optional[Sequence[str]] = None,

@@ -43,8 +43,10 @@ The design page was also out of date. It said the work was not deployed, and it 
 
 ## Tests run
 
-- `python -m pytest -q orion/look_back orion/dig/tests/test_look_back_cmd.py orion/dig/tests/test_dig.py`: 268 passed
-- `python -m pytest -q services/orion-durable-runs/tests/test_look_back_graph.py services/orion-durable-runs/tests/test_look_back_poll.py`: 47 passed
+- `python -m pytest -q orion/look_back orion/dig/tests/test_look_back_cmd.py orion/dig/tests/test_dig.py tests/test_look_back_readout.py tests/test_organ_names_partition.py`: 339 passed
+- `python -m pytest -q services/orion-durable-runs/tests/test_look_back_graph.py services/orion-durable-runs/tests/test_look_back_poll.py`: 48 passed
+- `test_self_now_sitting_pg.py` and `test_self_now_sitting.py` in orion-hub on a throwaway Postgres: 43 passed
+- The counter on the real sessions of the 5 saved answers, read only: 0 refused saves for both answers of 2026-12-29, and 1, 1 and 2 for the three of 2026-12-30. That is the number to compare with later. It is not written into the old answers.
 
 The new test fails on the old prompt. It reads the limits out of the prompt, saves an answer of exactly those lengths, and checks that one character more is refused.
 
@@ -93,10 +95,22 @@ From Orion's first review (they approve; the review is on this pull request):
   - Fix: said in the design page, and tested.
   - Evidence: `test_a_turn_cut_between_a_refused_save_and_the_next_try_leaves_the_act_covered_until_a_later_turn_saves`.
 
+From a second independent review, of the changes after Orion's review. No blocker:
+
+- Finding: a command that only named the save counted as a refusal, and so did a try whose end is unknown.
+  - Fix: only a real try with a refusal counts. An unclear end makes the number "not known".
+  - Evidence: `test_only_a_try_that_was_refused_counts_and_an_unclear_end_is_not_known`.
+- Finding: no test followed the number from the turn to the saved answer.
+  - Fix: two tests of `dig look-back` do.
+  - Evidence: `orion/dig/tests/test_look_back_cmd.py`.
+- Finding: a rollback needs the new field taken out, and two descriptions were stale.
+  - Fix: said in the orion-durable-runs README and under Risks. Both descriptions are updated.
+  - Evidence: the two READMEs.
+
 ## Restart required
 
 The pull rebuilds three services: orion-harness-governor (it carries `dig`), orion-durable-runs (it builds the prompt) and orion-hub (the check on the day). The governor restart cuts off any chat reply or agent turn in flight. Orion's own copy of `dig` changes when their checkout is synced at the end of the deploy. Pull outside 09:00 to 20:00 Denver. It needs Juniper's yes.
 
 ## Risks
 
-Low. Code from before this cannot read an answer line that holds `refused_saves`. Orion's copy of `dig`, which writes it, is synced last, so the readers are new by then. The second prompt is one paragraph longer. A second asking and a first asking still read the same, and a test checks that.
+Low. Code from before this cannot read an answer line that holds `refused_saves`. Orion's copy of `dig`, which writes it, is synced last, so the readers are new by then. A rollback needs that field taken out of the newer lines of `self/looked_back.jsonl` (orion-durable-runs README). The second prompt is one paragraph longer. A second asking and a first asking still read the same, and a test checks that.

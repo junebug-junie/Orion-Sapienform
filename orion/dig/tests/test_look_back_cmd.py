@@ -61,11 +61,11 @@ def test_write_prints_the_receipt_and_read_shows_the_words(home, capsys):
 def test_the_lookups_of_the_turn_are_kept_and_shown(home, capsys, tmp_path, monkeypatch):
     from orion.look_back import lookups
 
-    monkeypatch.setattr(lookups, "of_answer", lambda h, day, n, act_id, run_id, **again: lookups.Lookups(4, "another_act") if (act_id, run_id) == ("act_00000001", None) else None)
+    monkeypatch.setattr(lookups, "of_answer", lambda h, day, n, act_id, run_id, **again: lookups.Lookups(4, "another_act", None, 2) if (act_id, run_id) == ("act_00000001", None) else None)
     assert run(capsys, "look-back", "write", "1", said=form())[0] == 0
     (saved,), _ = core.load_answers(home / "self")
-    assert (saved.lookups, saved.touched_marks) == (4, "another_act")
-    assert "looked up before saving: 4; a mark of code came up: another act's" in run(capsys, "look-back")[1]
+    assert (saved.lookups, saved.touched_marks, saved.refused_saves) == (4, "another_act", 2)
+    assert "looked up before saving: 4; a mark of code came up: another act's; saves refused first: 2" in run(capsys, "look-back")[1]
 
 
 def test_it_lists_what_is_covered_now_and_until_when(home, capsys, monkeypatch):
@@ -138,8 +138,15 @@ def test_a_second_asking_keeps_whether_the_first_answer_was_read(home, capsys, m
 
 def test_a_save_outside_the_run_says_not_known(home, capsys):
     run(capsys, "look-back", "write", "1", said=form())
-    assert "looked up before saving: not known; a mark of code came up: cannot tell" in run(capsys, "look-back")[1]
+    assert "looked up before saving: not known; a mark of code came up: cannot tell; saves refused first: not known" in run(capsys, "look-back")[1]
 
+
+def test_a_refusal_starts_as_the_count_of_refused_saves_expects(home, capsys):
+    from orion.look_back.lookups import _REFUSED
+
+    for said in (form(WHY="x" * 900), form(RESTS_ON="the journal"), form(DIFFERENTLY=None), ""):
+        code, out, err = run(capsys, "look-back", "write", "1", said=said)
+        assert code != 0 and len(_REFUSED.findall(out + err)) == 1, out + err
 
 def test_the_second_asking_is_shown_beside_the_first_once_it_is_saved(home, capsys):
     first = core.write_answer(home / "self", TODAY, 1, worth="PARTLY", why="half", changed="x", rests="nothing", differently="x")[0]

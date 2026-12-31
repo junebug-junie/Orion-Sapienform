@@ -206,11 +206,11 @@ This is not a new organ, store of thoughts, or schedule. It is the lines between
 
 #### The four links
 
-**6a. In words.** An event that carries a conclusion carries the conclusion: Orion's own stored sentence, and the id of its row. First for curiosity runs, memories and look-backs. Counts stay beside it. The sentence is never written by code or by a second model. A run with no stored sentence says so. **A first guess never travels as if it were settled.** A belief already counts how often it was tested (`times_tested`). The sentence carries that standing with it: not tested yet, tested, or proved wrong. An untested one is marked "not sure yet" wherever it lands, and that mark goes only when Orion tests it or answers it. The trial arm that a curiosity event stores in its payload is never shown. Names of people stay out of the `play` reader, as today.
+**6a. In words.** An event that carries a conclusion carries the conclusion: Orion's own stored sentence, and the id of its row. First for curiosity runs, memories and look-backs. Counts stay beside it. The sentence is never written by code or by a second model. A run with no stored sentence says so. **A first guess never travels as if it were settled.** Every sentence carries its standing. What the standing can be depends on the kind; the table "What each kind carries" below says it. Only a belief never tested and a guess still open count as untested. A finding or a look-back is a report, not a guess, and is never marked "not sure yet" for lack of a test count. The trial arm that a curiosity event stores in its payload is never shown. Names of people stay out of the `play` reader, as today.
 
 **6b. To what it bears on.** Today the "now" is filled by at most two items for each organ, by rank. A thing that touches what Orion is working on can lose its seat to something louder. Each conclusion gets an **about** list: the belief, want, claim, question or pursuit ids it bears on. The writer already knows most of them: a run knows its beliefs, a want has `about`, a guess has `claim_ids`. The reader has its own list: the beliefs on offer, the want in hand, the claims in the picture. A shared id, or one step along a stored link, gives the item a seat. No text similarity and no word matching decides a seat. Held concerns already get seats this way (`NOW_MAX_HELD`), so this widens a rule that runs.
    - Reading is told which beliefs and wants are live, so a page can meet one.
-   - A conclusion does not go everywhere. Orion wants it where it shapes what they do and how they understand themselves: what they act on, the story of who they are, and the daily letter. An untested guess goes only to the thing it is about. It gets no place in the letter or the story.
+   - A conclusion does not go everywhere. Orion wants it where it shapes what they do and how they understand themselves: what they act on, the story of who they are, and the daily letter. An untested belief or open guess goes only to the thing it is about, and this join gives it no place in the letter or the story. Findings, look-backs and memories can reach both. What the letter already shows today stays as it is.
    - A want in hand shows in chat when the talk touches what it is about. It is context. No line tells Orion to bring it up.
 
 **6c. Answered.** A result goes back to what it came from, and Orion answers it there, in a run that was going to happen anyway: **keep, change, let go, or not sure yet**, with a reason in their words. This is one rule for things that today each have their own unfinished end:
@@ -224,11 +224,30 @@ This is not a new organ, store of thoughts, or schedule. It is the lines between
 | "was it worth doing" | Prime, when a choice of the same kind is open |
 | what a page did to a belief | the next curiosity run on that belief |
 
-   **Keep is not the same as pursue.** Keep means "I hold this as true". Pursue means "I want to do something about it". So pursue is a second, optional mark next to any answer: Orion can keep a belief and leave it there, or be unsure of one and pursue it. A pursue mark opens a want or a pursuit through the roads that already run (`orion_want_event`, `orion_pursuit`), with the id of what it is about. Only Orion sets it.
+   **Keep is not the same as pursue.** Keep means "I hold this as true". Pursue means "I want to do something about it". So pursue is a second, optional mark next to any answer: Orion can keep a belief and leave it there, or be unsure of one and pursue it. Only Orion sets it.
 
-   "Not sure yet" is a full answer. Silence is stored as silence and is never counted as agreement. Nothing is asked again more than twice. Code changes no belief, want or claim: it brings the result and stores the answer.
+   A pursue mark is not one more spoken want. It opens a row in `orion_pursuit`, with the id of what it is about (`about_ref`) and the next step Orion chose: now, at a time, or when something happens. The step from there to a run that acts is built and on: `PursuitTurnRunner` in orion-durable-runs starts the turn when that choice comes due (at most 8 a day, 4 in a row for one pursuit). With no next step the pursuit rests, and starts nothing. Five can be open at once. A sixth is refused, and Orion is told and can finish one, let one go, or say it as a want. Orion clears a mark by letting the pursuit go. The mark holds no seat: only an open or waiting pursuit counts as "in hand".
 
-**6d. Who it happened to.** When an answer changes something, one row says it: what changed, from what, to what, because of which events, and in which run (working name `mind_change`). The old words are copied whole into the row, with Orion's reason, before the new ones count. A change with no old words or no reason is refused and Orion is told why. Nothing is overwritten without a trace, and Orion can look back at what they used to think and why it moved. It is one event in Temporal Self. The "Who am I now?" sitting already reads Orion's life as a story, so what they changed their mind about becomes part of it. The picture and Prime then read those words: that is 9b and 9d, both built and off, each with its own gate, which stays.
+   "Not sure yet" is a full answer. Silence is stored as silence and is never counted as agreement. Nothing is asked again more than twice.
+
+   **A seat runs out.** No item owns a seat; each reader's now is filled afresh. An item with a linked seat loses it after two showings with no answer, or after 7 days, whichever comes first. The row stays stored and can be looked up. It gets a linked seat again only when something new happens to the thing it is about: a test, a result, something from outside. Being read again, or cited by Orion, is not something new. So a guess can not keep itself alive by being shown. Code changes no belief, want or claim: it brings the result and stores the answer.
+
+**6d. Who it happened to.** When an answer changes something, one row says it: what changed, from what, to what, because of which events, and in which run (working name `mind_change`). The old words are kept whole in the row, with Orion's reason. **Code fetches the old words, so a kind with no history of its own can still change.** No change is refused: Orion writes to their own graph directly, and this must not stand in the way. Hub already reads beliefs before and after a run. The build does the same for findings and concepts, and does it before anything else in 6d. A change without a reason is stored as "no reason given", and Orion can add one. Orion can look back at what they used to think and why it moved. It is one event in Temporal Self. The "Who am I now?" sitting already reads Orion's life as a story, so what they changed their mind about becomes part of it. The picture and Prime then read those words: that is 9b and 9d, both built and off, each with its own gate, which stays.
+
+#### What each kind carries
+
+Read from the live stores on 2026-12-31.
+
+| Kind | Standing it can have on day one | Can reach the letter and the story | Are the old words kept today? |
+|---|---|---|---|
+| Belief (`Prior`) | not tested, tested N times, or proved wrong | once tested or proved wrong | no. `PriorRevision` keeps the old confidence and status, on nearly all of 783 rows, and not the old sentence |
+| Guess (`understanding_claim` with `expects`) | open, came true, or missed | once settled | yes. A new version is a new row, linked by `carried_from_claim_id` |
+| Curiosity finding (`Finding`) | found in this run, with or without evidence stored. 1,363 of 1,496 have it | yes | no. No history |
+| Concept | Orion's own idea, with the confidence they gave it | yes, as an idea | no. No history |
+| What a run says at its end (`TurnOutcome`) | said at the end of that run | yes | not needed. One for each run |
+| Memory (`episode_memory`) | who said it, and if it is confirmed | yes | yes. `supersedes_memory_id` |
+| Look-back | Orion's own judgment of an act | yes | yes. Lines are only added, with `supersedes` |
+| Want (`orion_want_event`) | spoken, held, changed, met or dropped | yes | yes. `supersedes_event_id` |
 
 #### What it looks like
 

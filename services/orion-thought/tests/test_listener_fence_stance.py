@@ -169,13 +169,17 @@ async def test_junipers_stance_says_nothing_about_a_fence(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_a_stance_whose_words_are_not_kept_runs_no_mind_and_tells_cortex_exec(monkeypatch):
-    async def never(*a, **k):
-        raise AssertionError("the Mind service keeps its own records")
+    ran = []
+
+    async def mind(*a, **k):
+        ran.append(a)    # the Mind service keeps its own records
 
     monkeypatch.setattr(bl.settings, "mind_enrichment_enabled", True, raising=False)
-    monkeypatch.setattr(bl, "run_mind_for_thought", never)
+    monkeypatch.setattr(bl, "run_mind_for_thought", mind)
     client = _Client()
-    assert await bl._maybe_build_mind_coloring(request(keep_nothing=True), bus=None) is None
+    assert await bl._maybe_build_mind_coloring(request(keep_nothing=True), bus=None) is None and ran == []
+    await bl._maybe_build_mind_coloring(request(), bus=None)
+    assert len(ran) == 1
     await bl.run_stance_react(request(keep_nothing=True), bus=None, cortex_client=client)
     assert client.sent[0].context["keep_nothing"] is True
     await bl.run_stance_react(request(LISTENERS[2], keep_nothing=True), bus=None, cortex_client=_client_applied(client))

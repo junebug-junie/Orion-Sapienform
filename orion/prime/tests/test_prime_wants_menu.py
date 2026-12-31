@@ -104,8 +104,6 @@ def test_the_frame_says_which_places_changed_and_when():
     assert lines(wm.draw(SAID, busy=(), block=NOW), T + timedelta(minutes=20))[0] == "- These changed 20 minutes ago, and change every 6 hours."
     only_held = lines(wm.draw(events, busy=(), block=NOW, kept=()))
     assert not [line for line in only_held if "changed" in line]
-    # An orion-durable-runs from before 2026-12-31 does not say when.
-    assert not [line for line in lines(wm.draw(events, busy=(), block=NOW).model_copy(update={"drawn_from": None})) if "changed" in line]
 
 
 def test_names_that_could_not_be_read_are_said_even_with_nothing_to_show():
@@ -116,7 +114,7 @@ def test_names_that_could_not_be_read_are_said_even_with_nothing_to_show():
 
 def test_a_line_says_where_the_want_was_said_and_marks_a_graded_prompt():
     [want] = wm.draw([event(1)], busy=(), block=NOW).wants
-    line = lambda said_in: wm.frame_lines([want.model_copy(update={"said_in": said_in})], wm.WantsToTakeUpV1(open_wants=1), T)[0]  # noqa: E731
+    line = lambda said_in: wm.frame_lines([want.model_copy(update={"said_in": said_in})], wm.draw([event(1)], busy=(), block=NOW), T)[1]  # noqa: E731
     assert "(not held, said 9 days ago in a turn of kind chat): >" in line("chat")
     assert "said 9 days ago into a graded prompt (curiosity self sense eval)" in line("curiosity_self_sense_eval")
     assert "in a turn of kind session roundup)" in line("session_roundup:session-roundup-20261223T0200") and "in a turn with no record" in line(None)

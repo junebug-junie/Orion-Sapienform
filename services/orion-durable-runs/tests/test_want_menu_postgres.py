@@ -131,7 +131,7 @@ def test_with_no_hashed_list_of_names_nothing_is_listed_not_even_a_held_want(mon
 
 
 def drawn(w):
-    return w.sql("SELECT block_start, want_ids, open_wants, named_ids FROM orion_want_draw ORDER BY block_start")
+    return w.sql("SELECT block_start, want_ids, open_wants, named_ids, people_unnamed FROM orion_want_draw ORDER BY block_start")
 
 
 def test_each_block_keeps_one_draw_and_shows_that_one():
@@ -157,7 +157,14 @@ def test_a_want_that_names_somebody_never_leaves_this_service():
         got = await read_menu(w.pool, w.now)
         assert set(ids(got)) == {POND, WALL} and got.named == 2 and "Quillon" not in got.model_dump_json()
         [row] = await drawn(w)
-        assert row["want_ids"] == [WALL] and len(row["named_ids"]) == 2 and not set(row["named_ids"]) & {POND, WALL} and "named_ids" not in got.model_dump()
+        assert row["want_ids"] == [WALL] and len(row["named_ids"]) == 2 and not set(row["named_ids"]) & {POND, WALL} and row["people_unnamed"] == 0
+        # What goes over the wire: no name, no id of a want that was left out, and no field for them.
+        app = FastAPI()
+        app.include_router(build_want_menu_router(lambda: w.pool))
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://t") as client:
+            sent = await client.get(LIST_PATH)
+        assert sent.status_code == 200 and sent.json()["named"] == 2 and not {"named_ids", "people_unnamed"} & set(sent.json())
+        assert not [x for x in (TOWN, LATE, "Quillon") if x in sent.text]
         # A name learned in the middle of a block counts at once.
         await w.sql("INSERT INTO person VALUES ('Words', 'visitor', 'active')")
         await w.want("changed", w.now, want_id=WALL, words="learn from Words how the wall was built")
@@ -175,6 +182,14 @@ def test_while_the_people_can_not_be_read_the_held_wants_stay_and_nothing_is_dra
         assert set(ids(await read_menu(w.pool, w.now))) == {POND, WALL, TOWN} and len(await drawn(w)) == 1
         await w.sql("ALTER TABLE person RENAME TO gone")                    # a draw that is kept is not shown unchecked either
         assert ids(await read_menu(w.pool, w.now)) == [POND]
+    run(go)
+
+
+def test_people_whose_label_gives_no_name_are_counted_with_the_draw():
+    async def go(w):
+        await three(w)
+        await w.sql("INSERT INTO person VALUES ('Mail carrier', 'visitor', 'active'), ('zelda', 'visitor', 'active')")
+        assert (await read_menu(w.pool, w.now)).names_read is True and (await drawn(w))[0]["people_unnamed"] == 2
     run(go)
 
 

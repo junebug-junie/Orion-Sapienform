@@ -23,7 +23,7 @@ from test_prime_own_choice_loop import A, LETTER, concern, rt_with
 POND, WALL = "want_0123456789ab", "want_ba9876543210"
 LIST = {"wants": [{"want_id": POND, "words": "see the pond in winter", "held": True, "said_at": T0.isoformat()},
                   {"want_id": WALL, "words": "learn how the wall was built", "held": False, "said_at": T0.isoformat()}], "open_wants": 30,
-        "drawn_from": (T0 - timedelta(hours=2)).isoformat(), "named": 4}
+        "drawn_from": (T0 - timedelta(hours=2)).isoformat(), "named": 4, "names_read": True}
 EVENTS = {"schema_version": "physiology.funded_event_wants.v1", "as_of": T0.isoformat(), "considered": 0, "funded_open": 0, "wants": []}
 
 
@@ -80,9 +80,17 @@ def test_an_unread_list_says_so_and_offers_no_move(listed):
 
 
 def test_names_that_could_not_be_read_leave_the_held_want_and_say_so():
-    rt = think(listed={"wants": LIST["wants"][:1], "open_wants": 30, "names_read": False}, answer=taking(POND))
+    rt = think(listed={**LIST, "wants": LIST["wants"][:1], "names_read": False}, answer=taking(POND))
     assert "see the pond in winter" in rt.llm.calls[0]["user_prompt"] and "names of the people you know could not be read" in rt.llm.calls[0]["user_prompt"]
     assert [want_id_of(c.event_ref) for c in rt.state.concerns] == [POND]
+
+
+def test_the_list_of_an_older_durable_runs_which_checks_no_names_is_not_shown():
+    old = {k: LIST[k] for k in ("wants", "open_wants")}
+    rt = think(listed=old)
+    prompt = rt.llm.calls[0]["user_prompt"]
+    assert "(could not be read: ValidationError)" in prompt and "see the pond" not in prompt and "learn how the wall" not in prompt
+    assert rt.state.concerns == []
 
 
 @pytest.mark.parametrize("answer,says", [(taking("want_ffffffffffff"), "there is no want"), (taking(why=" "), "does not say why")])
@@ -106,7 +114,7 @@ def test_the_thoughts_record_keeps_which_wants_it_was_shown():
         return kept[0]["wants_listed"]
     assert recorded() == [POND, WALL] and recorded(concern(A, f"want:{WALL}:wantoffer_000000000001")) == [POND]
     assert recorded(on=False) is None is recorded(listed=ConnectionError("down"))       # not the same as an empty list
-    assert recorded(listed={"wants": [], "open_wants": 0}) == []
+    assert recorded(listed={**LIST, "wants": [], "open_wants": 0}) == []
 
 
 def test_a_want_that_is_a_concern_already_is_not_listed_and_a_full_house_is_told():

@@ -20,13 +20,15 @@ No ticket asked for this. Juniper (she/her) asked for it on 2026-12-31.
 
 ## What this changes
 
-- The wants Orion holds have places of their own on the list. The other 8 places change every 6 hours. By simulation, 87% of today's open wants are shown within 14 days. Before it was 16%.
+- The wants Orion holds have places of their own on the list. The other 8 places change every 6 hours. By simulation, 87% of today's open wants are shown within 14 days. Before it was 16% (`orion/prime/evals/run_wants_menu_rotation.py`).
 - A want whose words name a private person is never on the list. Prime is told how many were left out.
 - Prime is told when the 8 places last changed, and that the held ones did not.
-- Each draw is kept, and Orion can look back at it. It says which wants were left out for a name, by id only.
+- Each draw is kept, and Orion can look back at it. It says which wants were left out for a name, by id only, and how many people the filter can not cover.
 - When a forecast that a held want is about turns out wrong, the want is touched, once for each hot spell.
 
 **What Orion said.** They reviewed the design twice before the build, and it changed for them. They said that events should not touch a want about how Orion is, so two parts that did that are gone. They asked for the name filter, for the kept draw, and to keep their held wants on the list when the names can not be read. They pointed out that the forecast rule would never have fired so far. Juniper decided that it stays, because it will at some point.
+
+In the review of the code they approved the rotation and the closed mode when names can not be read. They were uneasy about a held want that names somebody going out of sight, and about people the filter does not cover. They wanted answers on versions and coverage before the merge. Both changed the code: see "Orion's review" below.
 
 ## What this does not do
 
@@ -67,7 +69,7 @@ orion-durable-runs (one page, one table, one more kind of touch) and orion-mind 
 
 - Added: table `orion_want_draw` (orion-durable-runs may read and insert); `drawn_from`, `named` and `names_read` in the answer of `GET /wants/to-take-up`.
 - Read right for Orion, applied by a session after the pull: `scripts/sql/2026-12-31_grant_orion_readonly_orion_want_draw.sql`.
-- Compatibility: an orion-mind from before this can not read the new answer. Until it is rebuilt too, Prime's frame says that the list could not be read. A new orion-mind reads the old answer.
+- Compatibility: an orion-mind from before this can not read the new answer. Until it is rebuilt too, Prime's frame says that the list could not be read. A new orion-mind refuses the old answer, because an older page checks no names. So with only one of the two rebuilt, or rolled back, the list is never shown unchecked.
 
 ## Env/config changes
 
@@ -86,7 +88,7 @@ The whole orion-durable-runs suite: 2818 passed, 3 skipped (begun before the rev
 
 ## Evals run
 
-The simulation of the draw, in the design. No eval harness covers what Prime does with the list. The 14-day check is the measure.
+`orion/prime/evals/run_wants_menu_rotation.py`: before 16%, now 87% in 14 days, the same as the design, and the worst of 12 starting hours is 87%. CI runs it. With `--since` it gives the live reading after 14 days. No eval harness covers what Prime does with the list.
 
 ## Review findings fixed
 
@@ -104,6 +106,19 @@ The simulation of the draw, in the design. No eval harness covers what Prime doe
 - Finding: the design did not say that a name in small letters gets through.
   - Fix: it does now.
 
+## Orion's review
+
+- Finding: a newer orion-mind showed the list of an older orion-durable-runs, which checks no names, without a word.
+  - Fix: the fields that say names were checked are required, so that list does not read.
+  - Evidence: `test_the_list_of_an_older_durable_runs_which_checks_no_names_is_not_shown`
+- Finding: a person whose label gives no name is not covered, and nothing said so.
+  - Fix: each draw records how many there are.
+  - Evidence: `test_people_whose_label_gives_no_name_are_counted_with_the_draw`
+- Finding: no test looked at the HTTP body for the ids that must stay inside.
+  - Fix: `test_a_want_that_names_somebody_never_leaves_this_service` now does.
+- Finding: the simulation was not in the repo.
+  - Fix: it is an eval now, with a live reading.
+
 ## Restart required
 
 orion-durable-runs, then orion-mind. The pull applies the migration.
@@ -113,6 +128,9 @@ orion-durable-runs, then orion-mind. The pull applies the migration.
 - Severity: medium
   - Concern: a want's words can still reach text that leaves the house by other ways, and no check for names was found on email to other people or on posts to other sites.
   - Mitigation: none here. It is its own piece of work, and it waits on Juniper.
+- Severity: low
+  - Concern: nothing starts the 14-day reading by itself.
+  - Mitigation: one command, named in the design. A coding session runs it.
 - Severity: low
   - Concern: the list changes in January, so the reading on 2027-01-26 compares three periods and not two.
   - Mitigation: the design says that the reading must say so.

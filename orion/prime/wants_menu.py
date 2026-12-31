@@ -70,15 +70,16 @@ class WantToTakeUpV1(BaseModel):
 class WantsToTakeUpV1(BaseModel):
     """GET /wants/to-take-up. ``open_wants``: how many there are to show or draw from, so a short list never looks like all of them.
     ``named``: how many open ones are left out because they name somebody; ``named_ids`` says which, for ``orion_want_draw`` only, and never leaves
-    the service. ``names_read``: false leaves the drawn places empty."""
+    the service. ``names_read``: false leaves the drawn places empty. ``drawn_from``, ``named`` and ``names_read`` have no default on purpose: an
+    orion-durable-runs from before 2026-12-31 checks no names and sends none of them, so its list does not read, and the frame says so."""
 
     model_config = ConfigDict(extra="forbid")
     wants: list[WantToTakeUpV1] = Field(default_factory=list)
     open_wants: int = Field(ge=0)
-    drawn_from: Optional[AwareDatetime] = None    # when the block of this draw began. None: an orion-durable-runs from before 2026-12-31
-    named: int = Field(default=0, ge=0)
+    drawn_from: AwareDatetime    # when the block of this draw began
+    named: int = Field(ge=0)
     named_ids: list[str] = Field(default_factory=list, exclude=True)
-    names_read: bool = True
+    names_read: bool
 
 
 def _one_line(text: Any) -> str:
@@ -139,7 +140,7 @@ def draw(events: Iterable[Mapping[str, Any]], *, busy: Collection[str], block: d
         open_.append(WantToTakeUpV1(want_id=want_id, words=words, held=mine is not None, said_at=as_time(w["origin"].get("at"))))
     held_first = sorted((w for w in open_ if w.held), key=lambda w: (held[w.want_id].held_at or _LONG_AGO, w.want_id))
     drawn = sorted((w for w in open_ if not w.held and (kept is None or w.want_id in kept)), key=lambda w: _place(nth[w.want_id], block))[:limit]
-    return WantsToTakeUpV1(wants=[*held_first, *drawn], open_wants=len(open_), drawn_from=block, named=len(left_out), named_ids=sorted(left_out))
+    return WantsToTakeUpV1(wants=[*held_first, *drawn], open_wants=len(open_), drawn_from=block, named=len(left_out), named_ids=sorted(left_out), names_read=True)
 
 
 def offer_ref(want_id: str, thought_id: str) -> str:
@@ -166,7 +167,7 @@ def frame_lines(wants: Sequence[WantToTakeUpV1], listed: WantsToTakeUpV1, now: d
     """``wants``: those of ``listed`` that Prime does not have already. None: there is none to show and nothing to say, and the section is left out."""
     if not wants and listed.names_read:
         return None
-    out, told = [], listed.drawn_from is None
+    out, told = [], False
     for w in wants:
         if not w.held and not told:
             told = True

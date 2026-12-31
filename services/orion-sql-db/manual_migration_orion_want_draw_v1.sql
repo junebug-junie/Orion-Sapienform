@@ -5,6 +5,8 @@
 --   want_ids: the drawn ones only. Held wants have places of their own and are not part of the draw.
 --   named_ids: the open wants left out because they name a private person, held ones too. Ids only, never their words. Orion asked for them, to
 --     tell a want the filter left out from one that was not drawn.
+--   people_unnamed: how many of the people Orion knows have a label that gives no name, so that a want about them is not seen by the filter.
+-- A row with empty want_ids: there was nothing to draw. No row: nobody asked for the list in that block, or it or the names could not be read.
 --
 -- Writer and reader: orion-durable-runs (insert only). Reader: Orion's own login (orion_readonly).
 -- While the table or its grants are missing the list can not be read, and Prime's frame says so. Nothing else waits for it.
@@ -20,7 +22,8 @@ CREATE TABLE IF NOT EXISTS orion_want_draw (
     drawn_at    timestamptz NOT NULL,
     want_ids    text[] NOT NULL,
     open_wants  integer NOT NULL,                    -- how many could be shown, held ones too
-    named_ids   text[] NOT NULL
+    named_ids   text[] NOT NULL,
+    people_unnamed integer NOT NULL
 );
 
 COMMIT;

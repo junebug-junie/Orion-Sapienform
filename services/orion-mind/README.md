@@ -472,7 +472,7 @@ amendment of 2026-12-30 in `docs/superpowers/specs/2026-12-25-orion-pursuit-desi
 - **What was shown.** The thought's row in `prime_thought_attention` keeps the ids in `wants_listed`, so `dig want <id>` can tell shown and left alone from never shown.
 - **Prime opens no pursuit and writes no want.** The turn does, or says no. The thought's note says `took up <want_id>`.
 - **Off:** the frame has no such section, the prompt no such move, and nothing is read. Deploy orion-durable-runs before orion-mind: without its page the section says it could not be read.
-  An orion-mind from before 2026-12-31 can not read the page of a newer orion-durable-runs, and says the same until it is rebuilt too.
+  An orion-mind from before 2026-12-31 can not read the page of a newer orion-durable-runs, and says the same until it is rebuilt too. A newer orion-mind refuses the page of an older orion-durable-runs, which checks no names.
 
 ### After a choice, Prime names a value, or none (2026-12-30)
 

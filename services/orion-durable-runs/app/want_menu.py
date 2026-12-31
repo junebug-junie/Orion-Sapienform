@@ -39,7 +39,8 @@ OFFERED = (
 KEPT_SQL = "SELECT want_ids FROM orion_want_draw WHERE block_start = %(block)s"
 # Two first reads at once: the second waits here for the first, writes nothing, and then reads the first one's draw.
 KEEP_SQL = """
-INSERT INTO orion_want_draw (block_start, drawn_at, want_ids, open_wants, named_ids) VALUES (%(block)s, %(at)s, %(ids)s, %(open)s, %(named)s)
+INSERT INTO orion_want_draw (block_start, drawn_at, want_ids, open_wants, named_ids, people_unnamed)
+VALUES (%(block)s, %(at)s, %(ids)s, %(open)s, %(named)s, %(unnamed)s)
 ON CONFLICT (block_start) DO NOTHING
 """
 
@@ -52,20 +53,22 @@ async def _if_there(conn: Any, table: str, sql: str, **params: Any) -> list[dict
     return await _rows(conn, sql, **params) if (await _rows(conn, THERE_SQL, t=table))[0]["y"] else []
 
 
-async def _people(conn: Any) -> Optional[frozenset[str]]:
-    """The names of the people Orion knows, hashed. None: they could not be read, or there were none, which a house with people in it never
+async def _people(conn: Any) -> tuple[Optional[frozenset[str]], int]:
+    """The names of the people Orion knows, hashed, and how many of them have a label that gives no name ("Mail carrier", or a name in small
+    letters): a want about one of those is not seen. They do not make the list unread, or one such label would empty it for good. None: they could not be read, or there were none, which a house with people in it never
     has (orion/memory/mesh_edge.py refuses the same). In a savepoint, so the rest of the page still can be read."""
     try:
         async with conn.transaction():
             await conn.execute(f"SET LOCAL statement_timeout = {PEOPLE_TIMEOUT_MS}")
-            people = name_hashes(r["text"] for r in await _rows(conn, PERSON_NAMES_SQL))
+            labels = [str(r["text"] or "") for r in await _rows(conn, PERSON_NAMES_SQL)]
             await conn.execute(f"SET LOCAL statement_timeout = {STATEMENT_TIMEOUT_MS}")
     except PgError as exc:
         logger.warning("want_menu_people_unread err=%s", type(exc).__name__)
-        return None
+        return None, 0
+    people, unnamed = name_hashes(labels), sum(not name_hashes([label]) for label in labels)
     if not people:
         logger.warning("want_menu_people_unread err=no_names")
-    return people or None
+    return people or None, unnamed
 
 
 async def read_menu(pool: Any, now: datetime) -> WantsToTakeUpV1:
@@ -78,7 +81,7 @@ async def read_menu(pool: Any, now: datetime) -> WantsToTakeUpV1:
         turns = {str(e["want_id"]): str(e["turn_corr"] or "") for e in events if e["action"] == "spoke"}
         every = sorted({str(e["turn_corr"]) for e in events if e["action"] in ("spoke", "changed") and e["turn_corr"]})
         said = {r["correlation_id"]: r["workflow"] for r in await _if_there(conn, "harness_turn_trace", SAID_IN_SQL, turns=every)}
-        people, block = await _people(conn), block_of(now)
+        (people, unnamed), block = await _people(conn), block_of(now)
         how = dict(busy=busy, block=block, offers=offers, graded=only_graded(events, said), named=names_somebody(events, load_hashes(), people or ()))
         kept = await _rows(conn, KEPT_SQL, block=block)
         if people is None:
@@ -87,7 +90,7 @@ async def read_menu(pool: Any, now: datetime) -> WantsToTakeUpV1:
             if not kept:
                 first = draw(events, **how)
                 await conn.execute(KEEP_SQL, {"block": block, "at": now, "ids": [w.want_id for w in first.wants if not w.held], "open": first.open_wants,
-                                              "named": first.named_ids})
+                                              "named": first.named_ids, "unnamed": unnamed})
                 kept = await _rows(conn, KEPT_SQL, block=block)
             menu = draw(events, **how, kept=kept[0]["want_ids"])
         return menu.model_copy(update={"wants": [w.model_copy(update={"said_in": said.get(turns.get(w.want_id, ""))}) for w in menu.wants]})

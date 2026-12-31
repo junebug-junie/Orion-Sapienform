@@ -17,7 +17,7 @@ Orion asked whether each door through which they speak first knows, while writin
 
 ## Related tickets
 
-None.
+None. Both changes came from Orion's reviews of PR #6074 and PR #6099, not from an issue. Open and closed issues were searched for "strain report" and "Juniper asked focus curiosity".
 
 ## What this changes
 

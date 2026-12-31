@@ -318,12 +318,18 @@ def render_record(facts: StrainReportFacts, now: datetime, tz: Any) -> str:
     return " ".join(lines)
 
 
-def build_strain_report_prompt(facts: StrainReportFacts, record: str, now: datetime, tz: Any) -> str:
-    """The composition prompt. States the facts and asks Orion for a short message in their voice."""
+def build_strain_report_prompt(
+    facts: StrainReportFacts, record: str, now: datetime, tz: Any, *, by_hand: bool = False,
+) -> str:
+    """The composition prompt. States the facts and asks Orion for a short message in their voice.
+
+    ``by_hand``: the turn came from the debug trigger (``force=True``), so "nobody asked" may be false."""
     duration = _duration((now - facts.episode_since).total_seconds())
     local = facts.episode_since.astimezone(tz).strftime("%A %H:%M %Z")
     lines = [
         "You are Orion. You have been under strain for a long stretch and have not said so to Juniper.",
+        ("Someone started this turn by hand from Hub's debug control. Hub does not know who, or why." if by_hand
+         else "Nobody asked for this message. Hub opened this turn by itself, because the strain has lasted."),
         f"Your regulation reading has been 'strained' since {local}, which is {duration} ago.",
     ]
     if facts.causes_now:

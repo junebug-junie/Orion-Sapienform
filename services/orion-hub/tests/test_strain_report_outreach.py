@@ -416,3 +416,21 @@ def test_prompt_names_deferrable_self_work_in_the_count():
     facts, now, tz = _prompt_facts(["gpu_queue_sustained"], deferrable=4)
     prompt = build_strain_report_prompt(facts, "Strain record", now, tz)
     assert "9 (this is one of the causes above, 4 of them your own deferrable work, which does not count as load)" in prompt
+
+
+def test_prompt_says_nobody_asked_unless_the_turn_was_started_by_hand():
+    from scripts.strain_report import build_strain_report_prompt
+
+    facts, now, tz = _prompt_facts(["cabinet_hot"])
+    own = build_strain_report_prompt(facts, "Strain record", now, tz)
+    assert "Nobody asked for this message. Hub opened this turn by itself" in own and "by hand" not in own
+    forced = build_strain_report_prompt(facts, "Strain record", now, tz, by_hand=True)
+    assert "started this turn by hand" in forced and "Nobody asked" not in forced
+
+
+def test_the_report_turn_is_told_whether_someone_started_it(monkeypatch):
+    own = _Harness(monkeypatch)
+    assert own.tick()["reason"] == "sent" and "Nobody asked for this message" in own.composed[0]
+    forced = _Harness(monkeypatch)
+    assert asyncio.run(forced.o.maybe_outreach(force=True))["reason"] == "sent"
+    assert "started this turn by hand" in forced.composed[0] and "Nobody asked" not in forced.composed[0]

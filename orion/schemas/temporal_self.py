@@ -823,6 +823,9 @@ class TemporalNowItemV1(_Forbid):
     # while empty, so a read without ``held`` (reverie, curiosity, the thought service, dream day) is byte-for-byte
     # the old body and an image built before this field still validates it.
     held_refs: list[str] = Field(default_factory=list, max_length=NOW_HELD_REFS_CAP)
+    # The way round, part 6b: what this row is about (``prior:``, ``want:``, ``understanding_claim:``, ``pursuit:`` and an id), when a
+    # stored link gave it its seat. Only in the body of a reader that sent ``about=``; left out while empty, like held_refs.
+    about_refs: list[str] = Field(default_factory=list, max_length=NOW_HELD_REFS_CAP)
 
     @classmethod
     def __get_pydantic_json_schema__(cls, core_schema: Any, handler: GetJsonSchemaHandler) -> Any:
@@ -833,8 +836,10 @@ class TemporalNowItemV1(_Forbid):
     @model_serializer(mode="wrap")
     def _omit_empty_held(self, handler: SerializerFunctionWrapHandler) -> Any:
         out = handler(self)
-        if isinstance(out, dict) and not out.get("held_refs"):
-            out.pop("held_refs", None)
+        if isinstance(out, dict):
+            for name in ("held_refs", "about_refs"):
+                if not out.get(name):
+                    out.pop(name, None)
         return out
 
 

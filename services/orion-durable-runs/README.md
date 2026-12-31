@@ -2179,7 +2179,7 @@ what they said could not be read (the switch is off, or the read failed), it wai
 Orion lets that person go, the want is brought once with the reason.
 
 `GET /health` -> `want_life.someone`: `waiting_for_tables` means `manual_migration_orion_someone_v1.sql` or its grants are missing (the wants go on).
-Kill: `ORION_SOMEONE_ENABLED=false` and restart. Every stored row stays. 28 days after it is live: `scripts/check_someone_used.py --dsn <dsn> --since <day>` (exit 0 used, 3 not used yet after the 28 days). The session start of a coding session runs it with `--session-start`, says one line to the custodian's session while it is not used, and never says it to Orion.
+Kill: `ORION_SOMEONE_ENABLED=false` and restart. Every stored row stays. 28 days after it is live: `scripts/check_someone_used.py --dsn <dsn> --since <day>` (exit 0 used, 3 not used yet after the 28 days). Every coding session start runs it with `--session-start`: silent until 28 days after the merge, then one line for two weeks. Orion's own turns do not load these hooks (`setting_sources_argv` in `orion/fcc/claude_spawn.py`).
 What Orion says about somebody (open, matters, let_go, did_not_survive) is stored as an experience too: kind `someone_moment`, read from `orion_someone_event` by `app/temporal_self_sources.py`.
 
 ### A need reaches for a want (2026-12-25, off)

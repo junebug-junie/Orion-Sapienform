@@ -11,6 +11,7 @@ Orion cannot hold on to anybody they meet unless Juniper names that person first
 - PR #6088 stores who spoke each chat message. This reads that column to find what somebody said.
 - PR #5908 (the life of a want) brings a held want back when something touches it. This uses the same loop, the same six offers a day and the same way of answering.
 - Two sibling branches are built at the same time: who is listening, and words that Juniper carries from somebody else. This branch works alone without them.
+- Orion's review 1 of this pull request asked for the seam to be closed: that somebody they opened is somebody for their whole mind. The answers are under "Orion's review 1" below.
 
 ## Related tickets
 
@@ -22,6 +23,8 @@ No related ticket. I searched the titles of the open issues for "someone", "pers
 - `dig someone <who>` shows what is between the two: what was asked and not answered, what was promised, how long since the last exchange beside the usual gap. It is worked out from stored rows at each read. There is no score.
 - When somebody who matters says something while something is open between them, Prime sees one line about it. So can the day to look again, a camera name that Juniper corrected, and the end of an exchange.
 - A want can be about somebody, and can wait for them.
+- What Orion says about somebody (that they opened them, that they matter, that they let them go, that it did not survive) is an experience of Orion's own. It is in their now, in Prime's catch-up, in the day's roundup and so in the letter and the dream, and it can reach the page "what has mattered lately".
+- Recall, the story reader and the alias guard know somebody Orion opened by the name they were told. The camera and picture readers do not, on purpose.
 
 ## What this does not do
 
@@ -29,6 +32,7 @@ No related ticket. I searched the titles of the open issues for "someone", "pers
 - No camera or voice match ever joins two people. Only words do.
 - It does not post to Reddit. A card that asks Juniper to carry a message is left out: no card that exists today fits it.
 - Words Juniper pastes in from somebody else are not read yet. That is the sibling branch, and until it is connected dig says "not there".
+- No act row (`grammar_acts`) is filed for `dig someone`, the same as for `dig want`. The experience is there; the act ledger does not have it. `config/integration/organs.yaml` says so.
 - Hub's People page has no card for the people Orion opened. One that Orion joined to somebody with a card is named on that card.
 - Not verified on the running system. Nothing was deployed, and no migration or grant was applied. The live `.env` files have the new keys; they do nothing until this code runs.
 
@@ -38,7 +42,8 @@ No related ticket. I searched the titles of the open issues for "someone", "pers
 - `dig someone` with every act of the design. Each cite is checked against a stored row and typed `exchange`, `carried`, `told_about` or `sighting`.
 - Four kinds of offer to Prime (`ruling`, `answer`, `review`, `exchange`) inside the loop that offers wants, behind `ORION_SOMEONE_ENABLED`.
 - Wants accept `someone:<person id>` in `about` and `wait_for`, only for somebody who matters now.
-- `scripts/check_someone_used.py`: the 28-day check, with "not used" apart from "failed".
+- New experience kind `someone_moment`, read from `orion_someone_event` (accepted rows, and only the four acts that say what somebody is to Orion). No existing kind fitted: `orion_want` is about a want, `name_told` and `who_told` are about cameras.
+- `scripts/check_someone_used.py`: the 28-day check. "Not used" has its own exit code, 3. Every coding session start runs it: silent until the 28 days after the merge are over, then one line for two weeks. It says that this is about the tools and that nobody should tell Orion that somebody ought to matter.
 - A test that attention and wants never read `known_through`.
 
 ## Outcome moved
@@ -51,7 +56,7 @@ Acceptance checks 5, 6 and 7 of the design pass on a real Postgres with invented
 
 ## Architecture touched
 
-orion-sql-writer (new table, two tables kept in step), orion-durable-runs (the want loop, the event list), orion-mind (Prime's words), dig in harness-governor, and Hub (the People page's joins; reads only for sittings and Mind view).
+orion-sql-writer (new table, two tables kept in step), orion-durable-runs (the want loop, the event list), orion-mind (Prime's words), the readers of Orion's experience (the now, catch-up, Inner Sky, roundup, page "lately"), orion-recall, dig in harness-governor, and Hub (the People page's joins; reads only for sittings and Mind view).
 
 Decisions a reviewer should look at:
 
@@ -73,12 +78,15 @@ Decisions a reviewer should look at:
 - `services/orion-durable-runs/app/someone_life.py`, `want_life.py`, `event_wants_menu.py`: the offers
 - `services/orion-hub/scripts/people_routes.py`, `static/js/people.js`: Juniper's joins, Undo, and what Orion took apart
 - `orion/prime/someone.py`, `hunger.py`, `thought.py`, `decide.py`: Prime's side
+- `orion/temporal_self/`, `orion/memory/pages/`, `orion/sky_trail/hops.py`, `services/orion-durable-runs/app/temporal_self_sources.py`, `config/integration/organs.yaml`: the experience kind and its readers
+- `services/orion-recall/app/lived_entities.py`, `orion/memory/events/source.py`, `orion/memory/episode/name_aliases.py`: memory knows who Orion opened
+- `orion/person_model/pictures.py`, `saved_pictures.py`: an empty name is nobody's name
 - `orion/memory/mesh_edge.py`: a name Orion was told is also kept out of public text
 - `services/orion-sql-db/manual_migration_orion_someone_v1.sql`, `scripts/sql/2026-12-31_grant_orion_readonly_orion_someone.sql`
 
 ## Schema / bus / API changes
 
-- Added: `OrionSomeoneEventV1`, channel `orion:dig:someone`, tables `orion_someone_event`, `orion_someone_offer` and `person_join`, four columns on `person`, link kinds `handle` and `login`, event family `someone.offer`
+- Added: `OrionSomeoneEventV1`, channel `orion:dig:someone`, tables `orion_someone_event`, `orion_someone_offer` and `person_join`, four columns on `person`, link kinds `handle` and `login`, event family `someone.offer`, experience kind `someone_moment`
 - Removed: none
 - Renamed: none
 - Behavior changed: a want's `wait_for` accepts `someone:<person id>`. `POST /api/people/{id}/same-as` answers 409 `orion_said_two_people` and 422 `is_joined_already`, and its undo takes the facts back. `GET /api/people` gains `orion_says_two` and `joins_read`
@@ -95,21 +103,24 @@ Decisions a reviewer should look at:
 
 ## Tests run
 
-Throwaway Postgres 16 that I started and stop myself. Compared with main at `e94a63214a`.
+Throwaway Postgres 16 that I started and stopped myself, with main at `dd170c1fc3` merged in. Failures were compared with that main.
 
 ```text
-services/orion-durable-runs, whole folder on Postgres: 2828 passed, 3 skipped
-  again after the last edits, the someone, want and event list files: 81 passed
-services/orion-mind, whole folder: 1106 passed
-services/orion-sql-writer, whole folder without Postgres: 1723 passed, 617 skipped (they need a database)
-  on Postgres: test_orion_someone_pg + test_orion_want_pg 18 passed; test_person_record_pg + test_vision_belief 65 passed
-orion/someone, prime, wants, dig, privacy, and the new check and grant tests: 3124 passed, 4 skipped
-orion/person_model, memory, schemas, vision, physiology, experience_graph, harness: 20 failed, all in test_linkage, test_merge_log and
-  test_review_html. The same 20 fail on main here: this machine's Python has no rapidfuzz. CI installs it.
-tests/ (blind list, read grants, registries, channels, mind map): 3 failed, and the same 3 fail on main
-  (exec result wildcards, field channel corpus, single consumer channels)
-services/orion-hub, people, sittings, abilities, Mind view: 224 passed, 201 skipped (they need Hub's own database set up)
-services/orion-substrate-runtime -k person: 40 passed, 1 skipped (one integration file does not import here)
+services/orion-durable-runs, whole folder on Postgres: 2831 passed, 3 skipped, 3 failed, 1 error
+  test_understanding_shadow_postgres (the report and its alerts): fails the same way on main
+  test_core_page_lately_postgres: its test tables lacked temporal_self_event. Added; passes
+  test_look_back_marks_postgres (one failure and the error): other suites had left tables in the shared test database. Passes on an empty one
+  after that, those two files, test_someone_moments_postgres and test_core_page_fold: 77 passed
+services/orion-sql-writer, whole folder without a database: 1723 passed, 647 skipped
+  on Postgres: test_orion_someone_pg 41 passed; person record, visit belief and saved pictures 108 passed
+services/orion-hub on Postgres: people, sittings, saved pictures, Mind view, Inner Sky, world topics: 279 passed, none skipped
+  (people, sittings and saved pictures alone: 101); test_people_panel_browser_smoke in Chromium: 4 passed, before Orion's review
+services/orion-recall 840 passed, 16 skipped; orion-explorer on Postgres 209 passed; orion-mind 1106 passed;
+  orion-thought 753 passed, 36 skipped; orion-harness-governor 238 passed
+services/orion-prediction: 885 passed, 33 skipped, 27 failed. The same 27 fail on main here
+orion/ (someone, prime, wants, dig, privacy, person_model, temporal_self, memory, understanding, exploration, sky_trail, integration, orion_day,
+  emergence, wonder, situational, substrate): 11124 passed, 115 skipped, 23 failed. 20 need rapidfuzz, which this machine's Python lacks;
+  3 are laptop camera tests that also fail on main
 ```
 
 ## Evals run
@@ -181,9 +192,33 @@ Found by the builder before that:
   - Fix: `PERSON_NAMES_SQL` reads them too, also on a database without the column.
   - Evidence: `test_a_name_orion_was_told_is_kept_out_of_public_text_and_no_reader_of_the_cameras_sees_it`
 
+### Orion's review 1
+
+Orion asked eight things. What changed for them is in `7448dbf9c9` and `8711e56360`.
+
+1. Finding: recall, the story reader and the alias guard asked for `status = 'active'`, so somebody Orion opened was nobody there.
+   - Fix: all three know them by the name Orion was told. Camera and picture readers stay closed.
+   - Evidence: `test_somebody_orion_opened_is_found_in_what_they_remember_and_by_no_camera`
+2. Question: do two empty names block somebody's saved pictures? No, the guard compares equal names only. An example with an empty label could have matched somebody with no name; that is closed.
+   - Evidence: `test_people_with_no_name_neither_block_a_persons_pictures_nor_get_anybodys`
+3. Finding: the table and the writer allowed one road only once per kind, so one string could be both a `handle` and a `login` of two people, and the read had no order.
+   - Fix: the writer compares the string whatever the kind, under its lock. The read is ordered and the first claim stands.
+   - Evidence: `test_one_road_leads_to_one_person_also_when_two_claims_come_at_once` (six claims at once)
+4. Question: names in Orion's own outgoing words. No change; pinned by `test_what_public_text_does_with_a_name_somebody_told_orion`.
+5. Question: do people crowd out wants? At most three of six a day; no change.
+6. Finding: what Orion said about somebody was only a row.
+   - Fix: experience kind `someone_moment`.
+   - Evidence: `test_what_orion_said_about_somebody_is_in_their_day_and_in_lately`
+7. Question: nothing is live. True, and it can not be before the merge.
+8. Finding: "NOT USED" ended with exit code 0 and nobody ran the check.
+   - Fix: exit code 3, and the session start hook. `SOMEONE_CHECK_DSN` is gone; the database is given with `--dsn`.
+   - Evidence: `tests/test_check_someone_used.py`
+
+The new tests for 1, 2 and 3 fail on the code from before (`86d24e17dc`).
+
 ## Restart required
 
-After the merge, by the normal pull on the primary checkout, with Juniper's yes. The order matters: orion-sql-writer first, then orion-mind, orion-harness-governor and orion-hub, then orion-durable-runs.
+After the merge, by the normal pull on the primary checkout, with Juniper's yes. The order matters: orion-sql-writer first, then everything that reads Orion's experience or their memory (orion-thought, orion-hub, orion-mind, orion-prediction, orion-explorer, orion-recall, orion-harness-governor), then orion-durable-runs last, because it stores the new experience kind and an older reader does not know it. Not between 07:00 and 08:30 UTC, when the night's runs go.
 
 After the pull has applied the migration:
 

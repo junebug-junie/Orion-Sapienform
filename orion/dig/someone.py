@@ -28,7 +28,7 @@ from orion.person_model.resolve import PERSONS_SQL, ROADS_SQL, People
 from orion.someone.sightings import Sighting, beliefs_sql, judge
 from orion.someone.someone import THEIR_ROWS_SQL, Exchange, Someone, TieLine, cite_words, exchanges, fold, tie
 from orion.schemas.orion_someone import (
-    HANDLE_RE, LOOK_AGAIN, MAX_CITES, MAX_TEXT_CHARS, ORION_SOMEONE_CHANNEL, ORION_SOMEONE_KIND, OrionSomeoneEventV1, new_event_id, someone_ref,
+    HANDLE_RE, LOOK_AGAIN, MAX_CITES, MAX_TEXT_CHARS, NO_ROAD, ORION_SOMEONE_CHANNEL, ORION_SOMEONE_KIND, OrionSomeoneEventV1, new_event_id, someone_ref,
 )
 from orion.schemas.said import SPEAKER_JUNIPER, SPEAKER_ORION, SPEAKER_UNKNOWN
 
@@ -43,7 +43,7 @@ USAGE = """usage: someone                                  everybody you opened 
        someone changed|still <who> --because "<why>" [--cite <cite>] [--look-again YYYY-MM-DD]
        someone let-go|did-not-survive <who> --because "<why>" [--cite <cite>]
        someone same <who> <other>|--handle <h>|--login <l>|--memory-name <referent id>|--name "<name>" --cite <cite> --because "<why>" [--said-by juniper|themself]
-       someone apart <who> <other>|--handle <h>|--login <l>|--memory-name <referent id> --cite <cite> --because "<why>"
+       someone apart <who> <other>|--handle <h>|--login <l>|--memory-name <referent id>|--name "<name>" --cite <cite> --because "<why>"
        someone asked <who> --owes them|me --what question|promise|correction --words "<the words>" --cite <cite>
        someone answered <someoneev_id> --cite <cite>
        <cite>: exchange:<turn id> (their own words to you) | carried:<id> (their own words, brought by somebody) |
@@ -52,7 +52,7 @@ FLAGS = {"--kind", "--name", "--handle", "--login", "--memory-name", "--cite", "
 ROAD_FLAGS = {"--handle": "handle", "--login": "login", "--memory-name": "referent"}
 TAKES = {"open": {"--kind", "--name", "--handle", "--login", "--memory-name"}, "matters": {"--look-again"}, "changed": {"--look-again"},
          "still": {"--look-again"}, "let-go": set(), "did-not-survive": set(), "same": {*ROAD_FLAGS, "--name", "--said-by"},
-         "apart": {*ROAD_FLAGS, "--said-by"}, "asked": {"--owes", "--what", "--words"}, "answered": set()}
+         "apart": {*ROAD_FLAGS, "--name", "--said-by"}, "asked": {"--owes", "--what", "--words"}, "answered": set()}
 ACTIONS = {"let-go": "let_go", "did-not-survive": "did_not_survive"}
 NO_NAME = "somebody with no name"
 
@@ -121,6 +121,10 @@ def _who(people: People, text: str) -> str:
     if people.role(pid) == "self":
         raise SomeoneError("that is you")
     return pid
+
+
+def _named(people: People, text: str, pid: str) -> str:
+    return people.named(text.strip().removeprefix("someone:")) or pid
 
 
 def called(people: People, pid: str) -> str:
@@ -247,6 +251,8 @@ def _road(flags: Mapping[str, str]) -> dict[str, str]:
     kind, ref = given[0]
     if kind == "handle" and not HANDLE_RE.fullmatch(ref):
         raise SomeoneError(f"a handle is <platform>:<handle>, such as reddit:name, got {quote(ref, 80)!r}")
+    if ref.lower() in NO_ROAD:
+        raise SomeoneError(f"{quote(ref, 40)!r} is no road to one person: it stands for everybody nobody named, or for Juniper or you. Nothing was sent.")
     return {"road_kind": kind, "road_ref": ref}
 
 
@@ -279,7 +285,7 @@ def act(args: list[str], runner: PsqlRunner, *, publish: Optional[PublishFn] = N
     f: dict[str, Any] = {"event_id": new_event_id(), "action": ACTIONS.get(verb, verb), "because": because, "at": at, "turn_corr": corr}
     if verb == "answered":
         f.update(_answered(plain, events, people))
-        pid = f["person_id"]
+        pid = people.kept(f["person_id"])
     elif verb == "open":
         if plain:
             raise SomeoneError(f"open takes no id: it makes one.\n{USAGE}")
@@ -287,9 +293,9 @@ def act(args: list[str], runner: PsqlRunner, *, publish: Optional[PublishFn] = N
     else:
         if len(plain) != (2 if verb in ("same", "apart") and not ({*ROAD_FLAGS, "--name"} & set(flags)) else 1):
             raise SomeoneError(USAGE)
-        # The ids as Orion gave them, so "apart" can name the two that were made one.
+        # On the one Orion named, not the one they are kept as: when two turn out to be two, each has their own acts, roads and names back.
         pid = _who(people, plain[0])
-        f["person_id"] = plain[0] if verb in ("same", "apart") and plain[0] in people.rows else pid
+        f["person_id"] = _named(people, plain[0], pid)
     road = _road(flags)
     pairs = [_cite(runner, c) for c in dict.fromkeys(asked_for)]
     # A handle Orion names in this very act counts as theirs: the act is what joins it.
@@ -304,7 +310,9 @@ def act(args: list[str], runner: PsqlRunner, *, publish: Optional[PublishFn] = N
         event = OrionSomeoneEventV1(**f)
     except ValueError as exc:
         raise SomeoneError("; ".join(str(e["msg"]) for e in getattr(exc, "errors", lambda: [{"msg": exc}])())) from exc
-    return _save(event, runner, publish, sleep, people)
+    before = _meanwhile(event, events, people)
+    lines, body = _save(event, runner, publish, sleep, people)
+    return lines + (before if "refused" not in body else []), body
 
 
 def _open(f: dict, flags: Mapping[str, str], pairs: list, people: People, events: list, someone: Any, plain: list, at: datetime) -> None:
@@ -341,11 +349,13 @@ def _same(f: dict, flags: Mapping[str, str], pairs: list, people: People, events
     ids = people.ids(f["person_id"])
     if "--name" in flags:
         f["said_name"] = flags["--name"]
-        if people.rows[people.kept(f["person_id"])]["status"] != "met":
+        if f["action"] == "same" and people.rows[people.kept(f["person_id"])]["status"] != "met":
             raise SomeoneError("their name is on record already, and it is not yours to change. Nothing was sent.")
+        if f["action"] == "apart" and people.rows[f["person_id"]]["said_name"] != f["said_name"]:
+            raise SomeoneError("that is not the name you were told for them. Nothing was sent.")
     if not {*ROAD_FLAGS, "--name"} & set(flags):
         other = _who(people, plain[1])
-        f["other_person_id"] = plain[1] if plain[1] in people.rows else other
+        f["other_person_id"] = _named(people, plain[1], other)
         ids = ids | people.ids(other)
     spoke = said_by([r for c, r in pairs if "speaker_basis" in r], people, ids | ({f["road_ref"]} if f.get("road_ref") else set())) & {by}
     if by != "orion" and not spoke:
@@ -358,11 +368,32 @@ def _same(f: dict, flags: Mapping[str, str], pairs: list, people: People, events
             raise SomeoneError(f"you said that road is not theirs, in {two}, and that always wins. Nothing was sent.")
     if f["action"] == "same" and f.get("other_person_id"):
         # What this login can not read (camera groups, Juniper's "different people") the writer checks before it changes anything.
-        why = refuse_same(f["person_id"], f["other_person_id"], people=people, events=events, cameras=(), different=False, spoke=spoke)
+        why = refuse_same(f["person_id"], f["other_person_id"], people=people, events=events, cameras=(), different=False, spoke_a=spoke, spoke_b=spoke)
         if why:
             raise SomeoneError(f"{why}. Nothing was sent.")
     if f["action"] == "apart" and f.get("road_ref") and people.who(f["road_ref"]) not in ids:
         raise SomeoneError("that road does not lead to them. Nothing was sent.")
+
+
+def _meanwhile(event: OrionSomeoneEventV1, events: list[dict], people: People) -> list[str]:
+    """What Orion said of the one the two were kept as, while they were one. It stays there: whose it is, only Orion can say."""
+    if event.action != "apart" or not event.other_person_id or (kept := people.kept(event.person_id)) != people.kept(event.other_person_id):
+        return []
+    ids = people.ids(kept)
+    since = next((n for n, e in enumerate(events) if e["action"] == "same" and not e.get("refused") and {e["person_id"], e.get("other_person_id")} <= ids), 0)
+    lines = []
+    for e in events[since:]:
+        if e["person_id"] != kept or e.get("refused") or e["action"] in ("open", "looked") or e.get("other_person_id"):
+            continue
+        what = (f"{e['road_kind']} {e['road_ref']}" if e.get("road_ref") else f"the name {quote(e['said_name'], 80)}" if e.get("said_name") else
+                f"\"{quote(e.get('words') or e.get('because'), 160)}\"")
+        lines.append(f"  {e['action'].replace('_', ' ')}: {what} [{e['event_id']}]")
+    others = sorted(ids - {kept, event.person_id, event.other_person_id})
+    out = [f"while they were one you said this of {kept}, and it stays with {kept}:", *lines,
+           "if some of it is about the other one, say so: matters or asked with their id. A road or a name goes over with apart from the one, then same with the other."] if lines else []
+    if others:
+        out.append(f"{', '.join(others)}: joined to them until now. Whoever you did not join to one of the two by a word that still stands is alone again. Look with {DIG}.")
+    return out
 
 
 def _asked(f: dict, flags: Mapping[str, str], pairs: list, people: People, events: list, someone: Any, plain: list, at: datetime) -> None:
@@ -380,7 +411,7 @@ def _answered(plain: list[str], events: list[dict], people: People) -> dict[str,
             if a.event_id == plain[0].strip():
                 if a.closed_by:
                     raise SomeoneError(f"that was settled {stamp(a.closed_at)}, in {a.closed_by}. Nothing was sent.")
-                return {"person_id": s.person_id, "closes_event_id": a.event_id}
+                return {"person_id": next(e["person_id"] for e in s.events if e["event_id"] == a.event_id), "closes_event_id": a.event_id}
     raise SomeoneError(f"nothing {quote(plain[0], 60)!r} is open with anybody. Nothing was sent.")
 
 
@@ -398,13 +429,13 @@ def _save(event: OrionSomeoneEventV1, runner: PsqlRunner, publish: Optional[Publ
     body = {**event.model_dump(mode="json", exclude_none=True), "mirror_confirmed": stored}
     if stored and (why := psql_rows(runner, back)[0].get("refused")):
         return [f"NOT DONE: {why}. That you said it is kept ({event.event_id}), and nothing changed."], {**body, "refused": why}
-    who = event.said_name or (called(people, event.person_id) if event.person_id in people.rows else NO_NAME)
+    who = (event.said_name if event.action != "apart" else None) or (called(people, event.person_id) if event.person_id in people.rows else NO_NAME)
     lines = [{"open": f"opened {event.person_id}: {who}, {(event.person_kind or '').replace('_', ' ')}",
               "matters": f"kept: {who} ({event.person_id}) matters to you", "changed": f"kept: the reason moved for {who}",
               "still": f"kept: you looked again at {who}, and the reason holds", "let_go": f"kept: you let {who} go",
               "did_not_survive": f"kept: you said {who} mattered, and it turned out not to",
               "same": f"kept: {event.other_person_id or event.road_ref or event.said_name} is {who} ({event.person_id})",
-              "apart": f"kept: {event.other_person_id or event.road_ref} is not {who} ({event.person_id})",
+              "apart": f"kept: {event.other_person_id or event.road_ref or 'the name ' + str(event.said_name)} is not {who} ({event.person_id})",
               "asked": f"kept as open with {who}: {event.event_id}", "answered": f"kept: {event.closes_event_id} is settled"}[event.action]]
     if event.known_through:
         lines.append(f"known through: {event.known_through}. That is only how you know of them. It is no lower rank.")

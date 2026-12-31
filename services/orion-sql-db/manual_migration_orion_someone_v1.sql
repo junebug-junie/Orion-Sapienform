@@ -7,6 +7,10 @@
 -- 2. person_link gains the kinds handle and login (referent was there) with no change to the table: source_kind has no CHECK.
 -- 3. orion_someone_event: insert-only, one row per act, written by orion-sql-writer from orion:dig:someone.
 -- 4. orion_someone_offer: written by orion-durable-runs (app/someone_life.py), one row per line that Prime was offered about somebody.
+-- 5. person_join: insert-only, what Juniper said on the People page about two people being one or two, written by Hub (people_routes.py).
+--    With Orion's own "same" and "apart" it is what person.merged_into is worked out from (orion/someone/groups.py). moved_facts: what she
+--    had told about the one joined, which moved to the one kept, so that it can go back. 'on_record' (orion-sql-writer): two that were joined
+--    before this table was there.
 --
 -- Additive only. Rollback: manual_migration_orion_someone_v1_rollback.sql
 ALTER TABLE person ADD COLUMN IF NOT EXISTS kind TEXT;
@@ -51,3 +55,13 @@ CREATE TABLE IF NOT EXISTS orion_someone_offer (
 );
 CREATE INDEX IF NOT EXISTS idx_orion_someone_offer_person ON orion_someone_offer (person_id, offered_at);
 CREATE INDEX IF NOT EXISTS idx_orion_someone_offer_at ON orion_someone_offer (offered_at);
+
+CREATE TABLE IF NOT EXISTS person_join (
+    join_id          TEXT PRIMARY KEY,
+    person_id        TEXT NOT NULL,
+    other_person_id  TEXT NOT NULL,
+    same             BOOLEAN NOT NULL,
+    said_by          TEXT NOT NULL CHECK (said_by IN ('juniper', 'on_record')),
+    moved_facts      TEXT[] NOT NULL DEFAULT '{}',
+    at               TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp()
+);

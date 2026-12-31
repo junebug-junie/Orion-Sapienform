@@ -19,6 +19,8 @@ from uuid import uuid4
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from orion.schemas.said import SPEAKER_JUNIPER, SPEAKER_ORION, SPEAKER_UNKNOWN
+
 ORION_SOMEONE_KIND = "orion.someone.v1"
 ORION_SOMEONE_CHANNEL = "orion:dig:someone"
 
@@ -48,6 +50,8 @@ CITE_TABLES: dict[str, tuple[str, ...]] = {
 HOLDS = frozenset({"matters", "changed", "still"})  # after one of these, the someone matters
 ENDS = frozenset({"let_go", "did_not_survive"})
 ROAD_KINDS = ("handle", "login", "referent")
+# What a chat row's speaker says when it names nobody, or a role. As a road it would give one person all the rows of everybody it stands for.
+NO_ROAD = frozenset({SPEAKER_UNKNOWN, SPEAKER_JUNIPER, SPEAKER_ORION, "several"})
 
 
 def new_event_id() -> str:
@@ -86,7 +90,8 @@ class SomeoneCiteV1(BaseModel):
 
 
 class OrionSomeoneEventV1(BaseModel):
-    """One act on one someone. ``person_id`` is ``person.person_id``."""
+    """One act on one someone. ``person_id`` is the ``person.person_id`` that Orion named, also while that one is joined to another: who is
+    one with whom is looked up at each read, so two that are taken apart have their own acts back."""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -98,7 +103,8 @@ class OrionSomeoneEventV1(BaseModel):
     cites: list[SomeoneCiteV1] = Field(default_factory=list, max_length=MAX_CITES)
     at: datetime
     turn_corr: str = Field(default="", max_length=128)
-    # open: what they are. open, or same with nothing else: what they are called, from the cited words and never from a camera.
+    # open: what they are. open, or same with nothing else: what they are called, from the cited words and never from a camera. apart: a
+    # name that is not theirs after all.
     person_kind: Optional[PersonKind] = None
     said_name: Optional[str] = Field(default=None, max_length=200)
     # open: Orion knows them only from this person's words (a person id, or "juniper").
@@ -163,14 +169,16 @@ class OrionSomeoneEventV1(BaseModel):
             raise ValueError("a road has a kind and a ref")
         if self.road_kind == "handle" and not HANDLE_RE.fullmatch(self.road_ref or ""):
             raise ValueError("a handle is <platform>:<handle>, such as reddit:name")
+        if (self.road_ref or "").strip().lower() in NO_ROAD:
+            raise ValueError(f"{self.road_ref!r} is no road to one person: it stands for everybody nobody named, or for Juniper or Orion")
         if self.road_ref is not None and (a not in ("open", "same", "apart") or not self.road_ref.strip()):
             raise ValueError("only open, same and apart name a road")
-        if self.said_name is not None and (a not in ("open", "same") or not self.said_name.strip()):
-            raise ValueError("only open and same say a name")
+        if self.said_name is not None and (a not in ("open", "same", "apart") or not self.said_name.strip()):
+            raise ValueError("only open, same and apart say a name")
         if a in ("same", "apart"):
             named = sum(x is not None for x in (self.other_person_id, self.road_ref, self.said_name))
             if named != 1:
-                raise ValueError(f"{a} names one thing: another someone, a road" + (", or a name" if a == "same" else ""))
+                raise ValueError(f"{a} names one thing: another someone, a road, or a name")
             if not self.said_by:
                 raise ValueError(f"{a} keeps who said so")
             if self.other_person_id == self.person_id:
@@ -192,6 +200,6 @@ class OrionSomeoneEventV1(BaseModel):
         return self
 
 
-__all__ = ["CITE_TABLES", "ENDS", "EVENT_ID_RE", "HANDLE_RE", "HOLDS", "LOOK_AGAIN", "MAX_CITES", "MAX_TEXT_CHARS", "ORION_SOMEONE_CHANNEL",
+__all__ = ["CITE_TABLES", "ENDS", "NO_ROAD", "EVENT_ID_RE", "HANDLE_RE", "HOLDS", "LOOK_AGAIN", "MAX_CITES", "MAX_TEXT_CHARS", "ORION_SOMEONE_CHANNEL",
            "ORION_SOMEONE_KIND", "OrionSomeoneEventV1", "PERSON_ID_RE", "ROAD_KINDS", "SOMEONE_REF", "SomeoneCiteV1", "new_event_id",
            "person_of_ref", "someone_ref"]

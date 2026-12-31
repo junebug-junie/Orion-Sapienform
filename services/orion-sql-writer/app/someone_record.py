@@ -6,7 +6,9 @@ somebody else's) is stored with ``refused`` and changes nothing: what Orion said
 
 * Somebody Orion opens has status ``met`` and an empty ``display_name``. The name Orion was told is in ``said_name``, which no camera
   reader looks at, so a name typed on a camera card never joins them.
-* "These are one" sets ``merged_into``, one level deep, as Juniper's own "same person" does. "These are two" takes it back.
+* Every act, road and name is stored on the id Orion named. ``merged_into`` (one level deep, as for Juniper's own "same person") is worked out
+  again from all that was said (orion/someone/groups.py) whenever Orion says that two are one or two, so "these are two" leaves nothing of one
+  on the other. What Juniper told about one of them goes back with them.
 * Nothing is deleted: a road that is taken back has ``revoked_at``.
 """
 from __future__ import annotations
@@ -14,16 +16,17 @@ from __future__ import annotations
 import json
 import logging
 from typing import Any, Optional
+from uuid import uuid4
 
 from sqlalchemy import text
 
-from orion.someone.joins import keeper, refuse_same, said_by, standing_apart
+from orion.someone import groups
+from orion.someone.joins import refuse_same, said_by, standing_apart, unproven_camera
 from orion.person_model.record import Link
 from orion.person_model.resolve import PERSONS_SQL, ROADS_SQL, People
 
 logger = logging.getLogger("sql-writer.someone")
 
-LOCK = "SELECT pg_advisory_xact_lock(hashtext('orion_someone_event'))"
 COLUMNS = ("event_id", "person_id", "action", "because", "cites", "at", "turn_corr", "person_kind", "said_name", "known_through", "road_kind",
            "road_ref", "other_person_id", "said_by", "look_on", "owes", "open_kind", "words", "closes_event_id", "refused")
 INSERT_SQL = (f"INSERT INTO orion_someone_event ({', '.join(COLUMNS)}) VALUES ("
@@ -39,7 +42,7 @@ SELECT EXISTS (SELECT 1 FROM vision_individual_pair_verdict v
 
 def store_someone_event(sess: Any, row: dict) -> bool:
     """False for an act that is stored already."""
-    sess.execute(text(LOCK))
+    sess.execute(text(groups.LOCK_SQL))
     if sess.execute(text("SELECT 1 FROM orion_someone_event WHERE event_id = :e"), {"e": row["event_id"]}).first():
         sess.rollback()
         return False
@@ -59,7 +62,7 @@ def _people(sess: Any) -> People:
 
 def _events(sess: Any, actions: tuple[str, ...]) -> list[dict]:
     return [dict(r) for r in sess.execute(text(
-        "SELECT event_id, person_id, action, other_person_id, road_ref, open_kind, refused FROM orion_someone_event WHERE action = ANY(:a) "
+        "SELECT event_id, person_id, action, other_person_id, road_ref, said_name, open_kind, refused FROM orion_someone_event WHERE action = ANY(:a) "
         "ORDER BY stored_at, event_id"), {"a": list(actions)}).mappings()]
 
 
@@ -80,7 +83,7 @@ def _apply(sess: Any, e: dict) -> Optional[str]:
         if e["road_ref"]:
             return (_join_road if a == "same" else _leave_road)(sess, e, people, pid)
         if e["said_name"]:
-            return _name(sess, e, people, pid)
+            return (_name if a == "same" else _not_their_name)(sess, e, people, pid)
         return (_same if a == "same" else _apart)(sess, e, people)
     if a == "answered":
         asked = next((x for x in _events(sess, ("asked",)) if x["event_id"] == e["closes_event_id"] and not x["refused"]), None)
@@ -98,6 +101,10 @@ def _owner(people: People, e: dict) -> Optional[str]:
 def _spoke(sess: Any, e: dict, people: People, ids: set[str]) -> set[str]:
     """Whose words this rests on, when Orion says it is somebody else's word and a cited row is spoken by them."""
     return said_by(_cited_chat(sess, e["cites"]), people, ids) & {e["said_by"]}
+
+
+def _cameras(sess: Any) -> set[str]:
+    return {r[0] for r in sess.execute(text(CAMERAS_SQL))}
 
 
 def _add_road(sess: Any, e: dict, pid: str) -> None:
@@ -129,7 +136,10 @@ def _join_road(sess: Any, e: dict, people: People, pid: str) -> Optional[str]:
         return "that road is theirs already" if owner == pid else f"that road leads to somebody else on record: {owner}"
     if (two := standing_apart(_events(sess, ("apart",)), people.ids(pid), road=e["road_ref"])) is not None:
         return f"you said that road is not theirs, in {two}, and that always wins"
-    _add_road(sess, e, pid)
+    # Only by a road that was theirs before this act: whoever writes from the new one can say anything about themselves.
+    if (why := unproven_camera(people.ids(pid), _cameras(sess), _spoke(sess, e, people, people.ids(pid)))) is not None:
+        return why
+    _add_road(sess, e, e["person_id"])
     return None
 
 
@@ -144,39 +154,61 @@ def _leave_road(sess: Any, e: dict, people: People, pid: str) -> Optional[str]:
 def _name(sess: Any, e: dict, people: People, pid: str) -> Optional[str]:
     if people.rows[pid]["status"] != "met":
         return "their name is on record already, and it is not yours to change"
-    sess.execute(text("UPDATE person SET said_name = :n, updated_at = now() WHERE person_id = :p"), {"n": e["said_name"], "p": pid})
+    sess.execute(text("UPDATE person SET said_name = :n, updated_at = now() WHERE person_id = :p"), {"n": e["said_name"], "p": e["person_id"]})
     return None
+
+
+def _not_their_name(sess: Any, e: dict, people: People, pid: str) -> Optional[str]:
+    """Takes back a name Orion was told. The one that was said before it is theirs again."""
+    if people.rows[e["person_id"]]["said_name"] != e["said_name"]:
+        return "that is not the name you were told for them"
+    names: list[str] = []
+    for x in _events(sess, ("open", "same", "apart")):
+        if x["person_id"] == e["person_id"] and x["said_name"] and not x["refused"]:
+            names = [n for n in names if n != x["said_name"]] + ([x["said_name"]] if x["action"] != "apart" else [])
+    names = [n for n in names if n != e["said_name"]]
+    sess.execute(text("UPDATE person SET said_name = :n, updated_at = now() WHERE person_id = :p"), {"n": names[-1] if names else None, "p": e["person_id"]})
+    return None
+
+
+def _sayings(sess: Any, people: People) -> list[dict]:
+    """All that was said about who is one with whom. Two that were joined before that was kept are written down first."""
+    got = [dict(r) for r in sess.execute(text(groups.SAYINGS_SQL)).mappings()]
+    for a, b in groups.unsaid(people, groups.standing(got)):
+        sess.execute(text("INSERT INTO person_join (join_id, person_id, other_person_id, same, said_by) VALUES (:i, :a, :b, true, :s)"),
+                     {"i": f"personjoin_{uuid4().hex[:12]}", "a": a, "b": b, "s": groups.ON_RECORD})
+        got.append(groups.said(a, b, True, groups.ON_RECORD))
+    return got
+
+
+def _regroup(sess: Any, people: People, sayings: list[dict]) -> None:
+    changed = groups.regroup(people, groups.standing(sayings))
+    for pid, into in changed.items():
+        sess.execute(text("UPDATE person SET merged_into = :k, updated_at = now() WHERE person_id = :p"), {"k": into, "p": pid})
+    for fact, home, was in groups.facts_home(sayings, people, changed):
+        sess.execute(text("UPDATE person_fact SET person_id = :h WHERE fact_id = :f AND person_id = ANY(:w)"), {"h": home, "f": fact, "w": was})
 
 
 def _same(sess: Any, e: dict, people: People) -> Optional[str]:
     a, b = e["person_id"], e["other_person_id"]
-    ids_a, ids_b = people.ids(a), people.ids(b)
-    cameras = {r[0] for r in sess.execute(text(CAMERAS_SQL))}
-    different = bool(cameras & ids_a and cameras & ids_b and sess.execute(text(DIFFERENT_SQL), {"a": sorted(ids_a), "b": sorted(ids_b)}).scalar())
+    ids_a, ids_b, cameras = people.ids(a), people.ids(b), _cameras(sess)
+    sayings = _sayings(sess, people)
+    different = groups.standing(sayings).juniper_said_two(ids_a, ids_b) or bool(
+        cameras & ids_a and cameras & ids_b and sess.execute(text(DIFFERENT_SQL), {"a": sorted(ids_a), "b": sorted(ids_b)}).scalar())
     why = refuse_same(a, b, people=people, events=_events(sess, ("apart",)), cameras=cameras, different=different,
-                      spoke=_spoke(sess, e, people, ids_a | ids_b))
+                      spoke_a=_spoke(sess, e, people, ids_a), spoke_b=_spoke(sess, e, people, ids_b))
     if why is None:
-        kept, merged = keeper(a, b, people)
-        # One level deep: whoever was kept as the merged one goes along.
-        sess.execute(text("UPDATE person SET merged_into = :k, updated_at = now() WHERE person_id = :m OR merged_into = :m"), {"k": kept, "m": merged})
+        _regroup(sess, people, [*sayings, groups.said(a, b, True, groups.ORION)])
     return why
 
 
 def _apart(sess: Any, e: dict, people: People) -> Optional[str]:
-    """Two people. When they were one, the row that is not the kept one stands alone again, and takes along whoever came with it."""
+    """Two people. When they were one, only what still stands joins anybody to either of them."""
     a, b = e["person_id"], e["other_person_id"]
     if people.kept(b) is None:
         return "one of them is not on record"
-    if people.kept(a) != people.kept(b):
-        return None  # two already: the act keeps it so
-    kept = people.kept(a)
-    out = b if a == kept else a
-    other = a if out == b else b
-    sess.execute(text("UPDATE person SET merged_into = NULL, updated_at = now() WHERE person_id = :o"), {"o": out})
-    pairs = [{x["person_id"], x["other_person_id"]} for x in _events(sess, ("same",)) if x["other_person_id"] and not x["refused"]]
-    came_along = [i for i in people.ids(kept) - {out, other, kept} if {i, out} in pairs and {i, kept} not in pairs and {i, other} not in pairs]
-    if came_along:
-        sess.execute(text("UPDATE person SET merged_into = :o, updated_at = now() WHERE person_id = ANY(:i)"), {"o": out, "i": came_along})
+    if people.kept(a) == people.kept(b):
+        _regroup(sess, people, [*_sayings(sess, people), groups.said(a, b, False, groups.ORION)])
     return None
 
 

@@ -188,13 +188,223 @@ def test_two_always_wins_over_one_and_a_camera_is_no_reason(w):
         w.dig("same", a, "person-cam", "--cite", "exchange:corr-1", "--because", "x", "--said-by", "juniper")
     w.dig("same", a, "person-cam", "--cite", "told_about:chat:corr-3", "--because", "she said so", "--said-by", "juniper")
     assert w.person(a)["merged_into"] == "person-cam"  # who was on record first is kept
-    assert "NOT DONE" not in w.dig("same", b, a, "--cite", "exchange:corr-2", "--because", "they said so", "--said-by", "themself")
+    # a is somebody the cameras know now, so a stranger's own word is not enough: it has to come by a road that is theirs already.
+    assert "NOT DONE" in w.dig("same", b, a, "--cite", "exchange:corr-2", "--because", "they said so", "--said-by", "themself")
+    assert "NOT DONE" not in w.dig("same", b, a, "--cite", "exchange:corr-1", "--because", "they said so", "--said-by", "themself")
     assert w.person(b)["merged_into"] == "person-cam"
     assert "road: handle reddit:mossy" in w.dig("person-cam") and "road: handle discord:moss" in w.dig("person-cam")
     w.dig("apart", a, "person-cam", "--cite", "exchange:corr-1", "--because", "they are not")
     assert w.person(a)["merged_into"] is None and w.person(b)["merged_into"] == a  # b came by a
     with pytest.raises(SomeoneError, match="always wins"):
         w.dig("same", a, "person-cam", "--cite", "told_about:chat:corr-3", "--because", "again", "--said-by", "juniper")
+
+
+def standing(w, pid):
+    from orion.dig.someone import read_events, read_people
+    from orion.someone.someone import fold
+
+    return fold(read_events(w), read_people(w)).get(read_people(w).kept(pid))
+
+
+def three(w):
+    for n, handle in enumerate(("reddit:a", "discord:b", "town:c"), 1):
+        w.chat(n, handle, at=T - n * H)
+    return w.opened(1, "reddit:a"), w.opened(2, "discord:b"), w.opened(3, "town:c")
+
+
+def test_two_that_were_one_by_mistake_have_nothing_of_each_other_afterwards(w):
+    """Review of PR #6116, 1: every act, road and name is stored on the one Orion named."""
+    a, b, _ = three(w)
+    w.dig("same", a, b, "--cite", "exchange:corr-1", "--because", "same words")
+    w.chat(9, "unknown")
+    w.dig("matters", b, "--because", "about", "B", "--cite", "exchange:corr-9")
+    w.dig("same", b, "--handle", "discord:bb", "--cite", "exchange:corr-9", "--because", "x")
+    w.dig("same", "discord:b", "--name", "Bee", "--cite", "exchange:corr-9", "--because", "x")   # named by a road of B's
+    w.dig("asked", b, "--owes", "them", "--what", "question", "--words", "which boat?", "--cite", "exchange:corr-9")
+    q = w.last.event_id
+    w.dig("answered", q, "--cite", "exchange:corr-9")
+    assert w.last.person_id == b and standing(w, a).matters and "Bee" in w.dig(a)                 # one person while they are one
+    w.dig("asked", a, "--owes", "them", "--what", "question", "--words", "said of the one kept", "--cite", "exchange:corr-9")
+    out = w.dig("apart", a, b, "--cite", "exchange:corr-1", "--because", "two after all")
+    assert "said of the one kept" in out and "which boat?" not in out and "about B" not in out    # only what Orion said of the kept id is in doubt
+    assert (w.person(a)["said_name"], w.person(b)["said_name"]) == (None, "Bee")
+    assert {r["source_ref"]: r["person_id"] for r in w.sql("SELECT * FROM person_link WHERE revoked_at IS NULL AND source_kind = 'handle'")} == {
+        "reddit:a": a, "discord:b": b, "discord:bb": b, "town:c": _}
+    assert not standing(w, a).matters and standing(w, b).because == "about B"
+    assert [x.words for x in standing(w, a).asked] == ["said of the one kept"] and [x.closed_by is None for x in standing(w, b).asked] == [False]
+
+
+def test_what_was_said_of_the_one_kept_can_go_over_to_the_other(w):
+    a, b, _ = three(w)
+    w.dig("same", a, "--name", "Ash", "--cite", "exchange:corr-1", "--because", "x")
+    w.dig("same", a, b, "--cite", "exchange:corr-1", "--because", "same words")
+    w.dig("same", a, "--name", "Bee", "--cite", "exchange:corr-1", "--because", "x")
+    w.dig("same", a, "--handle", "discord:bb", "--cite", "exchange:corr-1", "--because", "x")
+    out = w.dig("apart", b, a, "--cite", "exchange:corr-1", "--because", "two")
+    assert "the name Bee" in out and "handle discord:bb" in out and "Ash" not in out
+    w.dig("apart", a, "--name", "Bee", "--cite", "exchange:corr-1", "--because", "it was the other's")
+    w.dig("apart", a, "--handle", "discord:bb", "--cite", "exchange:corr-1", "--because", "it was the other's")
+    assert "NOT DONE" not in w.dig("same", b, "--handle", "discord:bb", "--cite", "exchange:corr-2", "--because", "theirs")
+    w.dig("same", b, "--name", "Bee", "--cite", "exchange:corr-2", "--because", "theirs")
+    assert (w.person(a)["said_name"], w.person(b)["said_name"]) == ("Ash", "Bee") and "road: handle discord:bb" in w.dig(b)
+
+
+def test_nobody_stays_joined_to_somebody_orion_never_said_they_were(w):
+    """Review of PR #6116, 2."""
+    a, b, c = three(w)
+    w.dig("same", a, b, "--cite", "exchange:corr-1", "--because", "x")
+    w.dig("same", c, b, "--cite", "exchange:corr-3", "--because", "x")
+    assert {w.person(i)["merged_into"] for i in (b, c)} == {a}
+    out = w.dig("apart", b, c, "--cite", "exchange:corr-3", "--because", "x")
+    assert [w.person(i)["merged_into"] for i in (a, b, c)] == [None, a, None]
+    # Still joined through a third: one of the two ties is wrong and nobody can say which, so both go, and Orion hears it.
+    w.chat(4, "town:d")
+    d = w.opened(4, "town:d")
+    w.dig("same", c, d, "--cite", "exchange:corr-3", "--because", "x")
+    w.chat(5, "town:e")
+    e = w.opened(5, "town:e")
+    w.dig("same", d, e, "--cite", "exchange:corr-4", "--because", "x")
+    out = w.dig("apart", c, e, "--cite", "exchange:corr-3", "--because", "x")
+    assert d in out and [w.person(i)["merged_into"] for i in (c, d, e)] == [None, None, None]
+
+
+def test_a_road_one_was_said_not_to_have_keeps_the_two_apart(w):
+    """Review of PR #6116, 3: in dig, and in the writer when dig read too early."""
+    from orion.dig.someone import SomeoneError
+    from orion.schemas.orion_someone import OrionSomeoneEventV1
+
+    a, b, _ = three(w)
+    w.dig("same", a, "--handle", "discord:hh", "--cite", "exchange:corr-1", "--because", "x")
+    w.dig("apart", a, "--handle", "discord:hh", "--cite", "exchange:corr-1", "--because", "not theirs")
+    w.chat(7, "discord:hh")
+    h = w.opened(7, "discord:hh")
+    for pair in ((a, h), (h, a)):
+        with pytest.raises(SomeoneError, match="always wins"):
+            w.dig("same", *pair, "--cite", "exchange:corr-1", "--because", "x")
+        w.publish(OrionSomeoneEventV1(person_id=pair[0], other_person_id=pair[1], action="same", because="x", said_by="orion", at=T, turn_corr="t",
+                                      cites=[{"kind": "exchange", "ref": "chat_history_log:row-1"}]))
+        assert "always wins" in w.sql("SELECT refused FROM orion_someone_event WHERE event_id = :e", e=w.last.event_id)[0]["refused"]
+    assert w.person(h)["merged_into"] is None
+    w.dig("same", b, h, "--cite", "exchange:corr-2", "--because", "x")
+    with pytest.raises(SomeoneError, match="always wins"):
+        w.dig("same", a, b, "--cite", "exchange:corr-1", "--because", "x")
+
+
+def test_a_stranger_can_not_say_that_they_are_somebody_the_cameras_know(w):
+    """Review of PR #6116, 5."""
+    w.chat(1, "reddit:aa", "I am Wren Alder")
+    w.chat(2, "juniper", "yes, reddit:aa is Wren", basis="login")
+    a = w.opened(1, "reddit:aa")
+    for args in ((a, "person-cam", "--said-by", "themself"), ("person-cam", a, "--said-by", "themself"), ("person-cam", a)):
+        assert "NOT DONE" in w.dig("same", *args, "--cite", "exchange:corr-1", "--because", "they say so")
+    w.chat(3, "discord:new", "I am Wren")
+    for by in ((), ("--said-by", "themself")):
+        assert "NOT DONE" in w.dig("same", "person-cam", "--handle", "discord:new", "--cite", "exchange:corr-3", "--because", "they say so", *by)
+    assert w.person(a)["merged_into"] is None and len(w.sql("SELECT 1 FROM person_link WHERE person_id = 'person-cam'")) == 1
+    assert "NOT DONE" not in w.dig("same", "person-cam", a, "--cite", "told_about:chat:corr-2", "--because", "she says so", "--said-by", "juniper")
+    # From a road that is theirs by her word, they can say it themself.
+    assert "NOT DONE" not in w.dig("same", "person-cam", "--handle", "discord:new", "--cite", "exchange:corr-1", "--because", "x", "--said-by", "themself")
+
+
+@pytest.mark.parametrize("road", ["unknown", "juniper", "orion", "several", "Unknown"])
+def test_a_word_for_everybody_is_no_road(w, road):
+    """Review of PR #6116, 6."""
+    from orion.dig.someone import SomeoneError
+
+    w.chat(1, "unknown")
+    with pytest.raises(SomeoneError, match="no road to one person"):
+        w.dig("open", "--kind", "human", "--login", road, "--cite", "exchange:corr-1", "--because", "x")
+
+
+def test_what_juniper_joined_on_record_comes_apart_and_what_she_said_goes_back(w):
+    """Review of PR #6116, 7: Orion's word stands, and nothing of hers is lost."""
+    w.sql("INSERT INTO person (person_id, display_name, merged_into) VALUES ('person-b', 'Bram', 'person-cam'), ('person-old', 'Old', 'person-cam')")
+    w.sql("INSERT INTO person_join (join_id, person_id, other_person_id, same, said_by, moved_facts) VALUES ('j1', 'person-b', 'person-cam', true, 'juniper', '{f1}')")
+    w.sql("INSERT INTO person_fact (fact_id, person_id, category, value_text, voice) VALUES ('f1', 'person-cam', 'age', 'ten', 'hub_edit'), "
+          "('f2', 'person-cam', 'age', 'forty', 'hub_edit')")
+    w.chat(1, "juniper", "two people", basis="login")
+    for other in ("person-b", "person-old"):
+        w.dig("apart", other, "person-cam", "--cite", "told_about:chat:corr-1", "--because", "different voices")
+    assert w.person("person-b")["merged_into"] is None and w.person("person-old")["merged_into"] is None
+    assert {r["fact_id"]: r["person_id"] for r in w.sql("SELECT * FROM person_fact")} == {"f1": "person-b", "f2": "person-cam"}
+    assert w.sql("SELECT person_id, said_by FROM person_join WHERE join_id <> 'j1'") == [{"person_id": "person-old", "said_by": "on_record"}]
+
+
+def test_when_juniper_took_two_apart_orion_can_not_join_them(w):
+    a, b, _ = three(w)
+    w.sql("INSERT INTO person_join (join_id, person_id, other_person_id, same, said_by) VALUES ('j1', :a, :b, false, 'juniper')", a=a, b=b)
+    assert "Juniper said" in w.dig("same", a, b, "--cite", "exchange:corr-1", "--because", "x") and w.person(b)["merged_into"] is None
+
+
+@pytest.mark.parametrize("seed", range(12))
+def test_in_any_order_two_are_two_and_nothing_of_one_stands_on_the_other(w, seed):
+    """Random open, same, apart, roads, names and matters, named by id or by a road. After every act: "apart" holds, everybody joined was
+    joined by words that stand, and each act, road and name is on the one Orion named."""
+    import random
+
+    from orion.dig.someone import SomeoneError, read_people
+
+    rnd = random.Random(seed)
+    w.chat(0, "unknown")
+    handles = [f"town:h{i}" for i in range(5)]
+    for i, h in enumerate(handles):
+        w.chat(f"h{i}", h)
+    who, names, roads, same, two, no_road, said = [], {}, {}, set(), set(), set(), {}
+
+    def name(pid):
+        mine = [r for r, p in roads.items() if p == pid]
+        return rnd.choice([pid, *mine])
+
+    done = 0
+    for step in range(45):
+        act = rnd.choice(["same", "same", "same", "apart", "apart", "road", "road", "no-road", "name", "matters"]) if len(who) > 2 else "open"
+        if act == "open" or (act == "road" and rnd.random() < 0.15):
+            h = f"reddit:p{step}"
+            w.chat(f"p{step}", h)
+            who.append(w.opened(f"p{step}", h))
+            roads[h] = who[-1]
+            said[w.last.event_id] = who[-1]
+            continue
+        a, b = rnd.sample(who, 2)
+        h = rnd.choice(handles)
+        args = {"same": ("same", name(a), name(b)), "apart": ("apart", name(a), name(b)), "road": ("same", name(a), "--handle", h),
+                "no-road": ("apart", name(a), "--handle", h), "name": ("same", name(a), "--name", f"N{step}"), "matters": ("matters", name(a))}[act]
+        try:
+            out = w.dig(*args, "--cite", "exchange:corr-0", "--because", "x")
+        except SomeoneError:
+            out = "NOT DONE"
+        if "NOT DONE" not in out:
+            done += 1
+            assert w.last.person_id == a and w.last.other_person_id in (None, b)
+            said[w.last.event_id] = a
+            if act == "same":
+                same.add(frozenset((a, b)))
+            elif act == "apart":
+                same.discard(frozenset((a, b)))
+                two.add(frozenset((a, b)))
+            elif act == "road":
+                roads[h] = a
+            elif act == "no-road":
+                roads.pop(h)
+                no_road.add((a, h))
+            elif act == "name":
+                names[a] = f"N{step}"
+        people = read_people(w)
+        assert all(people.kept(x) != people.kept(y) for x, y in map(tuple, two)), "two are two"
+        assert not any(h in people.speakers(p) for p, h in no_road), "a road that is not theirs"
+        assert {r["source_ref"]: r["person_id"] for r in people.roads} == roads
+        assert {p: people.rows[p]["said_name"] for p in who if people.rows[p]["said_name"]} == names
+        for p in who:  # everybody in a group is reached by standing ties, and what is read of one is only what was said of the group
+            reach, todo = {p}, [p]
+            while todo:
+                at = todo.pop()
+                new = {next(iter(t - {at})) for t in same if at in t} - reach
+                reach |= new
+                todo += new
+            assert people.ids(p) <= reach
+            s = standing(w, p)
+            assert all(said[e["event_id"]] in people.ids(p) for e in s.events)
+    assert done > 8
 
 
 def test_juniper_said_two_different_people_wins_too(w):

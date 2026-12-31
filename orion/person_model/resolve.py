@@ -55,6 +55,11 @@ class People:
             return self.with_role(ROLE_OF_SPEAKER[s])
         return self.kept(s) if s in self.rows else self.kept(self._by_road.get(s))
 
+    def named(self, speaker: Optional[str]) -> Optional[str]:
+        """The row those words name, also when it is joined to another: a person id, or the one whose road it is. None: only a role, or nobody."""
+        s = str(speaker or "").strip()
+        return s if s in self.rows else self._by_road.get(s)
+
     def ids(self, person_id: str) -> set[str]:
         """This person's id and every id that is kept as it."""
         keep = self.kept(person_id)

@@ -38,10 +38,28 @@ def standing_apart(events: Iterable[Mapping[str, Any]], a: Collection[str], *, b
     return None
 
 
+def two_people(events: Iterable[Mapping[str, Any]], people: People, a: Collection[str], b: Collection[str]) -> Optional[str]:
+    """The event that says these are two: by name, or because one of them has a road that the other was said not to have."""
+    events = list(events)
+    if (two := standing_apart(events, a, b=b)) is not None:
+        return two
+    return next((two for r in people.roads for mine, other in ((a, b), (b, a))
+                 if r["person_id"] in mine and (two := standing_apart(events, other, road=str(r["source_ref"]))) is not None), None)
+
+
+def unproven_camera(ids: Collection[str], cameras: Collection[str], spoke: Collection[str]) -> Optional[str]:
+    """Why somebody the cameras know can not be joined to anything on these words. ``spoke``: whose words were cited, as seen from them
+    (``said_by`` with only their own ids): a stranger who says "I am X" is not X's word."""
+    if set(ids) & set(cameras) and not spoke:
+        return ("one of them is known from a camera, so only Juniper's words can say it, or that person's own by a road that is theirs already: "
+                "cite the row where one of them says so, with --said-by")
+    return None
+
+
 def refuse_same(a: str, b: str, *, people: People, events: Iterable[Mapping[str, Any]], cameras: Collection[str], different: bool,
-                spoke: Collection[str]) -> Optional[str]:
-    """Why these two can not be made one, or None. ``cameras``: the person ids a camera group is linked to. ``different``: Juniper said
-    "different people" about their camera groups. ``spoke``: whose words were cited (``said_by``)."""
+                spoke_a: Collection[str], spoke_b: Collection[str]) -> Optional[str]:
+    """Why these two can not be made one, or None. ``cameras``: the person ids a camera group is linked to. ``different``: Juniper said that
+    they are two. ``spoke_a``, ``spoke_b``: whose words were cited, as seen from each of the two."""
     ka, kb = people.kept(a), people.kept(b)
     if ka is None or kb is None:
         return "one of them is not on record"
@@ -50,20 +68,11 @@ def refuse_same(a: str, b: str, *, people: People, events: Iterable[Mapping[str,
     if {people.role(ka), people.role(kb)} & {"self", "animal"} or "not_a_person" in (people.rows[ka]["status"], people.rows[kb]["status"]):
         return "one of them is not a person who can be somebody else"
     ids_a, ids_b = people.ids(ka), people.ids(kb)
-    if (two := standing_apart(events, ids_a, b=ids_b)) is not None:
+    if (two := two_people(events, people, ids_a, ids_b)) is not None:
         return f"these are two people, by {two}, and that always wins"
     if different:
         return "Juniper said these are different people, and that always wins"
-    if (ids_a | ids_b) & set(cameras) and not spoke:
-        return "one of them is known from a camera, so only that person's words or Juniper's can say it: cite the row where one of them says so"
-    return None
+    return unproven_camera(ids_a, cameras, spoke_a) or unproven_camera(ids_b, cameras, spoke_b)
 
 
-def keeper(a: str, b: str, people: People) -> tuple[str, str]:
-    """(kept, merged): somebody on record before Orion opened anyone is kept, else the one opened first."""
-    ka, kb = people.kept(a), people.kept(b)
-    order = sorted((ka, kb), key=lambda i: (people.rows[i]["status"] == "met", str(people.rows[i].get("created_at") or ""), i))
-    return order[0], order[1]
-
-
-__all__ = ["JUNIPER", "THEMSELF", "keeper", "refuse_same", "said_by", "standing_apart"]
+__all__ = ["JUNIPER", "THEMSELF", "refuse_same", "said_by", "standing_apart", "two_people", "unproven_camera"]

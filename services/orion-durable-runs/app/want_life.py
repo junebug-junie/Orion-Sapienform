@@ -43,6 +43,7 @@ from orion.schemas.orion_someone import person_of_ref
 from orion.schemas.orion_want import UNKNOWN_PERSON_REF, WAIT_JUNIPER_CHAT
 from orion.schemas.physiology_want import WantV1
 from orion.schemas.said import speaker_is_juniper_sql
+from orion.someone.someone import EXCHANGE_GAP
 from orion.temporal_self.now import HELD_FROM_READERS, SHADOW_NOW_EXCLUDED_KINDS, now_label
 from orion.wants import needs as wn
 from orion.wants import offers as wo
@@ -515,15 +516,18 @@ class WantLifeLoop:
             conn, [self._bid_want(want_id, o["offer_id"], o["offered_at"]) for o in rows["offers"] if now < o["offered_at"] + wo.OFFER_LIFE], now)
         [want] = held_wants(events, rows["offers"])
         chat_at = someone_at = someone_ended = None
+        silence_read = False  # nobody looked: then nobody can say that they said nothing
         if person_of_ref(want.wait_for) and self.seen is not None:
             own = [str(e["turn_corr"]) for e in events if e["event_id"] == want.plan_event_id]
-            someone_at = next((x.began for x in await self.someone.said_since(conn, self.seen, want.wait_for, want.plan_at, not_in=own)), None)
+            spoke = await self.someone.said_since(conn, self.seen, want.wait_for, want.plan_at, not_in=own)
+            someone_at = next((x.began for x in spoke if now - x.ended >= EXCHANGE_GAP), None)  # when it has ended: a greeting is not all of it
+            silence_read = someone_at is not None or not spoke
             someone_ended = self.someone.ended(self.seen, want.wait_for)
         if want.wait_for == WAIT_JUNIPER_CHAT:
             own_turn = next((e["turn_corr"] for e in events if e["event_id"] == want.plan_event_id), None)
             chat_at = (await _rows(conn, JUNIPER_CHAT_SQL, plan_at=want.plan_at, own_turn=own_turn))[0]["at"]
         offer = wo.due_offer(want, **{**rows, "offers": [*rows["offers"], *wn.as_offers(reaches)]}, juniper_chat_at=chat_at, now=now,
-                             someone_at=someone_at, someone_ended=someone_ended)
+                             someone_at=someone_at, someone_ended=someone_ended, someone_read=silence_read)
         if offer is None:
             return None
         if not await self._room(conn, reaches, known, now):

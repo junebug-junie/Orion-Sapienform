@@ -7,7 +7,8 @@ and holds nothing up.
 from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from datetime import datetime
 from typing import Any, Optional
 
 NOT_CONFIRMED, CONFIRMED, WRONG = "not_confirmed", "confirmed", "wrong"
@@ -21,6 +22,7 @@ class Sighting:
     camera_said: Optional[str] = None
     true_name: Optional[str] = None       # only when Juniper gave one
     ruling: Optional[str] = None          # vision_name_correction:<id>, for a wrong one
+    ruled_at: Any = field(default=None, compare=False)
 
     def words(self) -> str:
         if self.state == WRONG:
@@ -28,6 +30,10 @@ class Sighting:
             return f"wrong: Juniper said it was not {self.camera_said or 'who the camera said'}, {right} [{self.ruling}]"
         said = f"the camera said {self.camera_said}" if self.camera_said else "the camera gave no name"
         return f"{said}, {self.state}"
+
+
+def as_when(value: Any) -> Any:
+    return datetime.fromisoformat(value.replace("Z", "+00:00")) if isinstance(value, str) else value
 
 
 def beliefs_sql(ids: str, *, views: bool) -> str:
@@ -40,7 +46,7 @@ def beliefs_sql(ids: str, *, views: bool) -> str:
     else:
         table, name, told, confirmed = "vision_visit_belief", "b.person_label", "NOT b.shadow", "false"
     return f"""SELECT b.belief_id, b.visit_id, b.visit_kind, CASE WHEN {told} THEN {name} END AS person_label, {confirmed} AS confirmed,
-  n.correction_id, n.said_label, n.true_label
+  n.correction_id, n.said_label, n.true_label, n.corrected_at
 FROM {table} b LEFT JOIN vision_name_correction n ON {told} AND n.withdrawn_at IS NULL AND n.stream_id = b.stream_id
   AND n.seen_at = b.started_at AND ({name} IS NULL OR n.said_label = {name})
 WHERE b.belief_id = ANY ({ids}) OR (b.visit_kind = 'room' AND b.visit_id = ANY ({ids}))
@@ -63,7 +69,7 @@ def judge(cites: Iterable[Mapping[str, Any]], beliefs: Iterable[Mapping[str, Any
         ruled = [b for b in ruled if b["said_label"] == said] or (ruled if len({b["correction_id"] for b in ruled}) == 1 else [])
         if ruled:
             r = ruled[0]
-            out[ref] = Sighting(ref, WRONG, r["said_label"], r["true_label"] or None, f"vision_name_correction:{r['correction_id']}")
+            out[ref] = Sighting(ref, WRONG, r["said_label"], r["true_label"] or None, f"vision_name_correction:{r['correction_id']}", as_when(r.get("corrected_at")))
         else:
             name = said or next((b["person_label"] for b in mine if b["person_label"]), None)
             out[ref] = Sighting(ref, CONFIRMED if any(b["confirmed"] for b in mine) else NOT_CONFIRMED, name)

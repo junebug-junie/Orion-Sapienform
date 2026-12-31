@@ -3,10 +3,14 @@
 Pure: rows in, decisions out. The loop is services/orion-durable-runs/app/someone_life.py, inside the loop that offers a held want.
 
 * ``ruling``: Juniper said the camera was wrong, and that sighting is all that a reason rests on. Once for each ruling. Orion decides.
-* ``answer``: somebody who matters said something while something was open between them. At most one a day for each of them. Code never says that
-  it IS the answer: ``dig someone answered`` is Orion's.
+* ``answer``: an exchange with somebody who matters ended while something was open between them. At most one a day for each of them. It waits
+  for the end, so "hi, are you there?" does not use up the line and leave out what they said ten minutes later. Code never says that it IS the
+  answer: ``dig someone answered`` is Orion's.
 * ``review``: the day to look again came. Any act answers it. Nothing said is stored as ``looked``, and only when Prime was really shown it.
 * ``exchange``: an exchange with somebody ended. Once for each, and never when Orion has cited it already.
+
+A ruling, an answer and a review that Prime was never shown (prime_thought_attention) are brought again after two days: offered is not told.
+At most three lines a day are about people, of the six that wants, needs and people share, and what has waited longest goes first.
 
 **No threshold, score or count starts any of these.** How Orion knows of somebody is not looked at here: it is no lower rank.
 """
@@ -29,6 +33,7 @@ PRODUCER = "orion-durable-runs.someone"
 NOBODY = "unknown"                       # in the ref of an offer about somebody Orion has not opened
 OFFER_LIFE = timedelta(hours=24)
 SILENCE_IS_AN_ANSWER = timedelta(hours=48)  # after the offer: its own day, and a day for a turn Prime ordered from it
+PEOPLE_A_DAY = 3                         # of the six a day that wants, needs and people share (orion/wants/offers.py OFFERS_A_DAY)
 EXCHANGE_LINES_A_DAY = 2
 EXCHANGE_OLD = timedelta(days=3)         # an exchange that got no line by then gets none
 LABEL_CHARS = 200
@@ -43,6 +48,7 @@ class SomeoneOffer:
     reason: str
     cause_ref: str
     label: str
+    since: Optional[datetime] = None     # when it was first there to say. Not stored: only for the order
 
     @property
     def event_ref(self) -> str:
@@ -63,9 +69,31 @@ def parse_ref(event_ref: Optional[str]) -> Optional[tuple[Optional[str], str]]:
     return (None if m.group(1) == NOBODY else m.group(1), m.group(2)) if m else None
 
 
-def _offer(person_id: Optional[str], reason: str, cause: str, label: str, speaker: Optional[str] = None) -> SomeoneOffer:
+def _offer(person_id: Optional[str], reason: str, cause: str, label: str, speaker: Optional[str] = None,
+           since: Optional[datetime] = None) -> SomeoneOffer:
     short = hashlib.sha256(f"{person_id or speaker}|{reason}|{cause}".encode()).hexdigest()[:12]
-    return SomeoneOffer(f"someoneoffer_{short}", person_id, speaker, reason, cause, clip(label, LABEL_CHARS))
+    return SomeoneOffer(f"someoneoffer_{short}", person_id, speaker, reason, cause, clip(label, LABEL_CHARS), since)
+
+
+def _cause(o: Mapping[str, Any]) -> str:
+    return str(o["cause_ref"]).split("#")[0]
+
+
+def _told(offers: Iterable[Mapping[str, Any]], shown: Collection[str], now: datetime) -> list[Mapping[str, Any]]:
+    """The offers that count: Prime was shown them, or there is still time for that."""
+    return [o for o in offers if o["offer_id"] in shown or now - as_time(o["offered_at"]) < SILENCE_IS_AN_ANSWER]
+
+
+def _waits_since(first: Optional[datetime], cause: str, offers: Iterable[Mapping[str, Any]]) -> Optional[datetime]:
+    """One that was offered and not shown stands behind those that were never offered: else the same three would come back each time."""
+    before = [as_time(o["offered_at"]) for o in offers if _cause(o) == cause]
+    return max(before) + SILENCE_IS_AN_ANSWER if before else first
+
+
+def _again(cause: str, offers: Iterable[Mapping[str, Any]]) -> str:
+    """A cause that Prime never saw is offered again under an id of its own."""
+    before = sum(_cause(o) == cause for o in offers)
+    return f"{cause}#{before + 1}" if before else cause
 
 
 def clip(text: Any, limit: int) -> str:
@@ -79,36 +107,43 @@ def _named(s: Someone) -> str:
 
 # --- ruling ------------------------------------------------------------------------------------------------------------
 
-def ruling(s: Someone, states: Mapping[str, Sighting], offers: Iterable[Mapping[str, Any]]) -> Optional[SomeoneOffer]:
+def ruling(s: Someone, states: Mapping[str, Sighting], offers: Iterable[Mapping[str, Any]], now: datetime, shown: Collection[str] = ()) -> Optional[SomeoneOffer]:
     wrong = all_wrong(s.cites, states) if s.matters else []
-    told = {o["cause_ref"] for o in offers if o["reason"] == "ruling" and o["person_id"] == s.person_id}
+    mine = [o for o in offers if o["reason"] == "ruling" and o["person_id"] == s.person_id]
+    told = {_cause(o) for o in _told(mine, shown, now)}
     new = next((w for w in wrong if w.ruling not in told), None)
     if new is None:
         return None
     right = f"it was {new.true_name}" if new.true_name else "no other name given"
-    return _offer(s.person_id, "ruling", str(new.ruling),
-                  f"Juniper said a camera was wrong: not {clip(new.camera_said, 30)}, {clip(right, 40)}. No other cite holds up why {_named(s)} matters. You decide")
+    return _offer(s.person_id, "ruling", _again(str(new.ruling), mine),
+                  f"Juniper said a camera was wrong: not {clip(new.camera_said, 30)}, {clip(right, 40)}. No other cite holds up why {_named(s)} matters. You decide", since=_waits_since(new.ruled_at, str(new.ruling), mine))
 
 
 # --- answer ------------------------------------------------------------------------------------------------------------
 
-def answer(s: Someone, rows: Iterable[Mapping[str, Any]], offers: Iterable[Mapping[str, Any]], now: datetime) -> Optional[SomeoneOffer]:
-    """``rows``: what they said, stored. Words said in a turn in which Orion wrote about them are not news."""
+def answer(s: Someone, rows: Iterable[Mapping[str, Any]], offers: Iterable[Mapping[str, Any]], now: datetime,
+           shown: Collection[str] = ()) -> Optional[SomeoneOffer]:
+    """``rows``: what they said, stored. Words said in a turn in which Orion wrote about them are not news. An exchange that may still go on
+    waits, and is then one line with all of it."""
     if not s.matters or not s.open:
         return None
     mine = [o for o in offers if o["reason"] == "answer" and o["person_id"] == s.person_id]
     if any(now - as_time(o["offered_at"]) < OFFER_LIFE for o in mine):
         return None
     first, own_turns = min(a.asked_at for a in s.open), {e.get("turn_corr") for e in s.events} - {"", None}
-    said = exchanges(r for r in rows if as_time(r["at"]) > first and r.get("corr") not in own_turns)
-    caused = {o["cause_ref"] for o in mine}
+    said = [x for x in exchanges(r for r in rows if as_time(r["at"]) > first and r.get("corr") not in own_turns) if now - x.ended >= EXCHANGE_GAP]
+    caused = {_cause(o) for o in _told(mine, shown, now)}
     had = [i for i, x in enumerate(said) if any(r["ref"] in caused for r in x.rows)]
     new = said[had[-1] + 1:] if had else said
     if not new:
         return None
     x = new[-1]
     open_then = [a for a in s.open if a.asked_at < x.ended]
-    return _offer(s.person_id, "answer", x.first_ref, f"{_named(s)} said: \"{clip(x.rows[0]['words'], 70)}\" | {_open_words(open_then)}") if open_then else None
+    if not open_then:
+        return None
+    words = max((str(r["words"]) for r in x.rows), key=len)  # not their first words: a greeting says nothing. All of it is in dig someone <who>
+    more = f" ({len(x.rows)} messages)" if len(x.rows) > 1 else ""
+    return _offer(s.person_id, "answer", _again(x.first_ref, mine), f"{_named(s)} said: \"{clip(words, 70)}\"{more} | {_open_words(open_then)}", since=_waits_since(new[0].ended, x.first_ref, mine))
 
 
 def _open_words(items: Sequence[Asked]) -> str:
@@ -137,14 +172,13 @@ def review(s: Someone, states: Mapping[str, Sighting], said: Optional[Sequence[E
     if day is None or day > now:
         return None
     base = _day_ref(s)
-    mine = [o for o in offers if o["reason"] == "review" and o["person_id"] == s.person_id and str(o["cause_ref"]).split("#")[0] == base]
+    mine = [o for o in offers if o["reason"] == "review" and o["person_id"] == s.person_id and _cause(o) == base]
     if any(now - as_time(o["offered_at"]) < SILENCE_IS_AN_ANSWER or o["offer_id"] in shown for o in mine):
         return None
-    cause = base if not mine else f"{base}#{len(mine) + 1}"  # Prime never saw the one before
     since = sum(x.ended > s.since for x in said or ())
     met = "" if said is None else f"{since} exchange{'' if since == 1 else 's'}, "
-    return _offer(s.person_id, "review", cause, f"the day to look again at {_named(s)}. You said: \"{clip(s.because, 60)}\" | cited {clip('; '.join(cite_words(c, states) for c in s.cites), 45)}"
-                                               f" | since then {met}{len(s.open)} open")
+    return _offer(s.person_id, "review", _again(base, mine), f"the day to look again at {_named(s)}. You said: \"{clip(s.because, 60)}\" | cited {clip('; '.join(cite_words(c, states) for c in s.cites), 45)}"
+                                               f" | since then {met}{len(s.open)} open", since=_waits_since(day, base, mine))
 
 
 def looked(s: Someone, offers: Iterable[Mapping[str, Any]], shown: Collection[str], now: datetime) -> Optional[OrionSomeoneEventV1]:
@@ -152,7 +186,7 @@ def looked(s: Someone, offers: Iterable[Mapping[str, Any]], shown: Collection[st
     day = look_day(s)
     if day is None or day > now:
         return None
-    done = [o for o in offers if o["reason"] == "review" and o["person_id"] == s.person_id and str(o["cause_ref"]).split("#")[0] == _day_ref(s)
+    done = [o for o in offers if o["reason"] == "review" and o["person_id"] == s.person_id and _cause(o) == _day_ref(s)
             and o["offer_id"] in shown and now - as_time(o["offered_at"]) >= SILENCE_IS_AN_ANSWER]
     if not done:
         return None
@@ -183,8 +217,8 @@ def after_exchange(rows: Iterable[Mapping[str, Any]], people: People, known: Map
     who = clip(people.name(pid) or "somebody with no name", 40) if pid else "somebody unknown" if speaker == "unknown" else clip(speaker, 40)
     can = "you can say what they are to you" if pid else "you can open them"
     return _offer(pid, "exchange", x.first_ref, f"an exchange with {who} ended: \"{clip(x.rows[0]['words'], 60)}\" | {can}, or say nothing. Nothing is a full answer",
-                  None if pid else speaker)
+                  None if pid else speaker, since=x.ended)
 
 
-__all__ = ["EXCHANGE_LINES_A_DAY", "FAMILY", "NOBODY", "OFFER_LIFE", "PRODUCER", "SILENCE_IS_AN_ANSWER", "SomeoneOffer", "after_exchange", "answer", "look_day",
+__all__ = ["EXCHANGE_LINES_A_DAY", "FAMILY", "NOBODY", "OFFER_LIFE", "PEOPLE_A_DAY", "PRODUCER", "SILENCE_IS_AN_ANSWER", "SomeoneOffer", "after_exchange", "answer", "look_day",
            "looked", "offer_ref", "parse_ref", "review", "ruling"]

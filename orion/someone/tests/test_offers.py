@@ -7,6 +7,7 @@ import pytest
 
 from orion.someone import offers as so
 from orion.person_model.resolve import People
+from orion.someone.sightings import Sighting
 from orion.someone.someone import exchanges, fold
 
 T = datetime(2027, 1, 5, 12, 0, tzinfo=timezone.utc)
@@ -54,6 +55,33 @@ def test_one_answer_a_day_and_the_next_exchange_after_it():
     assert so.answer(s, rows[:2], had, T + 28 * H) is None
 
 
+def test_a_greeting_does_not_use_up_the_answer_that_comes_ten_minutes_later():
+    """Review of PR #6116, 4: the line waits until the exchange has ended, and then has what they said and not how they began."""
+    s = one(MATTERS, ASKED)
+    rows = [row(1, T + 2 * H, words="hi, are you there?")]
+    assert so.answer(s, rows, [], T + 2 * H + 5 * M) is None
+    rows.append(row(2, T + 2 * H + 10 * M, words="I did sleep on the boat, and I dreamt of your question"))
+    assert so.answer(s, rows, [], T + 2 * H + 39 * M) is None
+    o = so.answer(s, rows, [], T + 2 * H + 40 * M)
+    assert "I did sleep on the boat" in o.label and "(2 messages)" in o.label and o.since == T + 2 * H + 10 * M
+
+
+def test_offered_is_not_told_until_prime_was_shown_it():
+    """Review of PR #6116, 11: a ruling and an answer by the rule a review has."""
+    s, rows = one(MATTERS, ASKED), [row(1, T + 2 * H)]
+    wrong = Sighting("vision_visit_belief:b", "wrong", "Vesh", None, "vision_name_correction:c", T)
+    seen = one({**MATTERS, "cites": [{"kind": "sighting", "ref": wrong.ref}]})
+    for make in (lambda had, now, shown=(): so.answer(s, rows, had, now, shown), lambda had, now, shown=(): so.ruling(seen, {wrong.ref: wrong}, had, now, shown)):
+        first = make([], T + 3 * H)
+        had = [stored(first, T + 3 * H)]
+        assert make(had, T + 30 * H) is None                       # there is still time for it to be shown
+        again = make(had, T + 52 * H)
+        assert again.cause_ref == first.cause_ref + "#2" and again.offer_id != first.offer_id
+        assert make(had, T + 52 * H, {first.offer_id}) is None      # told
+        both = [*had, stored(again, T + 52 * H)]
+        assert make(both, T + 60 * H) is None and make(both, T + 101 * H).cause_ref.endswith("#3")
+
+
 def test_words_in_the_turn_orion_wrote_about_them_in_are_no_news():
     s = one(MATTERS, {**ASKED, "turn_corr": "c9"})
     assert so.answer(s, [row(9, T + 2 * H, corr="c9")], [], T + 3 * H) is None
@@ -71,6 +99,7 @@ def test_a_review_that_was_shown_is_not_asked_again_while_the_silence_is_being_s
     had, later = [stored(first, now)], now + 3 * D
     assert so.review(s, {}, [], had, later, {first.offer_id}) is None
     assert so.review(s, {}, [], had, later).cause_ref.endswith("#2")
+    assert first.since == now and so.review(s, {}, [], had, later).since == now + 2 * D  # behind those that were never offered
     said = so.looked(s, had, {first.offer_id}, later)
     assert said.action == "looked" and said.because == "" and said.cites == [] and said.event_id == so.looked(s, had, {first.offer_id}, later + H).event_id
     assert so.looked(s, had, set(), later) is None and so.looked(s, had, {first.offer_id}, now + H) is None

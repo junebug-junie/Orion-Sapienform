@@ -201,9 +201,12 @@ def test_a_wrong_camera_name_is_told_once_and_nobody_is_let_go_by_code():
         assert "not Vesh" in o["label"] and "Rook" in o["label"] and o["label"].endswith("You decide")
         await w.tick(T + 30 * H)
         assert len(await w.offers("ruling")) == 1
+        await w.thought(T + 31 * H, f"someone:{VESH}:{o['offer_id']}")
+        await w.tick(T + 60 * H)
+        assert len(await w.offers("ruling")) == 1                    # Prime was shown it: told once
         assert {e["action"] for e in await w.sql("SELECT action FROM orion_someone_event")} == {"matters"}
-        await w.act(SAM, "matters", T + 30 * H, because="two things", cites=[cite, {"kind": "exchange", "ref": "chat_history_log:x"}], look_on=T + 60 * D)
-        await w.tick(T + 31 * H)
+        await w.act(SAM, "matters", T + 60 * H, because="two things", cites=[cite, {"kind": "exchange", "ref": "chat_history_log:x"}], look_on=T + 60 * D)
+        await w.tick(T + 61 * H)
         assert len(await w.offers("ruling")) == 1                    # an exchange still holds that one up
     run(go)
 
@@ -296,6 +299,68 @@ def test_a_want_that_waited_for_somebody_who_was_let_go_is_brought_once_with_tha
             await w.tick(T + 2 * D + h * H)
         (o,) = await w.sql("SELECT * FROM orion_want_offer")
         assert word in o["label"]
+    run(go)
+
+
+def test_people_take_three_of_the_six_at_most_and_who_waited_longest_goes_first():
+    """Review of PR #6116, 8."""
+    async def go(w):
+        everybody = [f"person-{i}" for i in range(6)]
+        for i, pid in enumerate(everybody):                          # the first one opened is the last one whose day came
+            await w.sql("INSERT INTO person (person_id, display_name, role, status, opened_by, said_name) VALUES (%s, '', 'other', 'met', 'orion', %s)", pid, f"N{i}")
+            await w.matters(pid, look_on=T + 10 * D - i * H)
+        for i in range(1, 9):
+            await w.held(want_id=f"want_{i:012x}")
+        await w.talk("new", T + 9 * D)
+        await w.tick(T + 10 * D + H)
+        assert [o["person_id"] for o in await w.offers()] and {o["person_id"] for o in await w.offers()} == {"person-5", "person-4", "person-3"}
+        assert len(await w.sql("SELECT * FROM orion_want_offer")) == 3
+        await w.said("late", T + 10 * D + H, speaker=VESH)
+        await w.tick(T + 10 * D + 3 * H)
+        assert len(await w.offers()) == 3                            # the line after an exchange is one of the three too
+        await w.tick(T + 11 * D + 2 * H)
+        assert {o["person_id"] for o in (await w.offers())[3:]} == {"person-2", "person-1", "person-0"}
+    run(go)
+
+
+def test_nobody_says_that_28_days_passed_in_silence_when_nobody_looked():
+    """Review of PR #6116, 9: the switch is off, or the people could not be read."""
+    async def go(w):
+        await w.matters()
+        await w.held()
+        await w.want("waiting", T + M, wait_for=f"someone:{SAM}", about=("place:garden",), turn="corr-plan")
+        async def unread(conn):
+            return None
+        there, w.loop.someone.load = w.loop.someone.load, unread
+        await w.tick(T + 29 * D)
+        assert await w.sql("SELECT * FROM orion_want_offer") == []   # it goes on waiting
+        w.loop.someone.load = there
+        await w.tick(T + 29 * D + H)
+        (o,) = await w.sql("SELECT * FROM orion_want_offer")
+        assert "28 days passed without" in o["label"]                # now somebody looked
+    run(go)
+
+    async def off(w):
+        await w.matters()
+        await w.held()
+        await w.want("waiting", T + M, wait_for=f"someone:{SAM}", about=("place:garden",), turn="corr-plan")
+        w.loop.someone = None
+        await w.tick(T + 34 * D)
+        assert await w.sql("SELECT * FROM orion_want_offer") == []
+        await w.tick(T + 36 * D)
+        (o,) = await w.sql("SELECT * FROM orion_want_offer")
+        assert "could not be read" in o["label"] and "28 days" not in o["label"]
+    run(off)
+
+
+def test_an_act_on_a_name_that_is_joined_ends_the_line_too():
+    async def go(w):
+        await w.matters(look_on=T + 10 * D)
+        await w.sql("UPDATE person SET merged_into = %s WHERE person_id = %s", SAM, VESH)
+        await w.tick(T + 10 * D + H)
+        assert len(await w.menu()) == 1
+        await w.act(VESH, "still", T + 10 * D + 2 * H, look_on=T + 39 * D)
+        assert await w.menu() == []
     run(go)
 
 

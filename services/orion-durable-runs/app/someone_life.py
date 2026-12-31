@@ -4,6 +4,7 @@ It adds no loop and no room of its own: app/want_life.py calls it on each pass, 
 
 * ``load``: who is on record, what Orion said about them, and what others said in stored chats lately. None until the migration and its
   grants are in place, or while it can not be read: then nothing about anybody is offered, and a want that waits for somebody waits on.
+* At most three of the six (offers.PEOPLE_A_DAY), so the wants keep the rest.
 * ``turn``: rulings, answers and reviews, before what touched a want (rules: orion/someone/offers.py). A funded offer is one
   ``orion_someone_offer`` row, and only then does Prime's list show it (app/event_wants_menu.py).
 * ``after``: last, the one line after an exchange ended.
@@ -154,9 +155,10 @@ class SomeoneLife:
             for s in held:
                 theirs = None if seen.people.role(s.person_id) == "interlocutor" else await their_rows(  # her words come by the chat itself
                     conn, "s = ANY(%(s)s::text[]) AND at > %(since)s", s=seen.people.speakers(s.person_id), since=min([s.since, *(a.asked_at for a in s.open)]))
-                due.append((so.ruling(s, seen.states, seen.offers), so.answer(s, theirs or (), seen.offers, now),
-                            so.review(s, seen.states, None if theirs is None else exchanges(theirs), seen.offers, now, shown)))
-            return await self._make(conn, seen, [o for kind in zip(*due) for o in kind if o is not None], now, room, bid)
+                due += [so.ruling(s, seen.states, seen.offers, now, shown), so.answer(s, theirs or (), seen.offers, now, shown),
+                        so.review(s, seen.states, None if theirs is None else exchanges(theirs), seen.offers, now, shown)]
+            # What has waited longest goes first, so whoever was opened first does not take the room every day.
+            return await self._make(conn, seen, sorted((o for o in due if o is not None), key=lambda o: (o.since or now, o.offer_id)), now, room, bid)
         except Exception as exc:  # noqa: BLE001 -- nothing stored: tried again on the next pass
             self._error("turn", exc)
             return 0
@@ -171,8 +173,8 @@ class SomeoneLife:
             return 0
 
     async def _silence(self, conn: Any, seen: Seen, held: list[Someone], now: datetime) -> set[str]:
-        """Which of the older reviews Prime was shown. Those with no act after them are stored as looked."""
-        asked = [o for o in seen.offers if o["reason"] == "review" and now - as_time(o["offered_at"]) >= so.SILENCE_IS_AN_ANSWER]
+        """Which of the older lines Prime was shown. A review with no act after it is stored as looked."""
+        asked = [o for o in seen.offers if o["reason"] in ("ruling", "answer", "review") and now - as_time(o["offered_at"]) >= so.SILENCE_IS_AN_ANSWER]
         if not asked:
             return set()
         rows = await _rows(conn, SHOWN_SQL, ids=[o["offer_id"] for o in asked], refs=[so.offer_ref(o["person_id"], o["offer_id"]) for o in asked],
@@ -187,7 +189,7 @@ class SomeoneLife:
 
     async def _make(self, conn: Any, seen: Seen, offers: Iterable[so.SomeoneOffer], now: datetime, room: int,
                     bid: Callable[[WantV1], Awaitable[bool]]) -> int:
-        made = 0
+        made, room = 0, min(room, so.PEOPLE_A_DAY - len(seen.today(now)))
         for o in offers:
             if made >= room:
                 self.totals["held_by_day_cap"] += 1

@@ -134,11 +134,19 @@ orion/ (someone, prime, wants, dig, privacy, person_model, temporal_self, memory
   3 are laptop camera tests that also fail on main
 ```
 
-After Orion's review 2, without a database (docker is not allowed in the unattended run that made these changes, so the Postgres tests ran only in CI):
+After Orion's review 2, with main at `c94f3d55bf` merged in, on a throwaway Postgres 16 that I started and stopped myself:
 
 ```text
-privacy, prime, someone, dig act, temporal_self, emergence, fcc, the seam, wiki, personal terms, public text gate, grammar: 3500 passed
-orion_day, dig and wiki: 1505 passed, 4 skipped; the dream day test 1 passed; the dream carry tests 15 passed (no CI job runs services/orion-dream)
+test_orion_someone_pg 46 passed; test_act_ledger_integration 46 passed
+orion-durable-runs on Postgres (letter and dream, moments, someone life, want life, dream day): 51 passed
+orion/privacy, someone, dig, schemas, orion_day, emergence: 2053 passed, 4 skipped
+orion/prime, wants, temporal_self, integration, fcc, person_model, grammar, consult, physiology: 3617 passed, 20 failed (all need rapidfuzz)
+orion/memory: 4032 passed, 79 skipped
+orion-sql-writer without a database: 1726 passed, 653 skipped
+orion-hub (people, day letter, consult, rooms, integration), without a database: 433 passed, 121 skipped
+orion-dream carry: 15 passed (no CI job runs services/orion-dream)
+the wiki, seam, speaker, use and public text checks: 175 passed; the read grant and the role files: 121 passed, 36 skipped
+not run again: the whole orion-durable-runs folder, orion-recall, orion-mind, orion-thought, orion-prediction, orion-explorer
 ```
 
 ## Evals run
@@ -269,29 +277,46 @@ Two things were suspected, and both are true:
 
 ### Orion's review 2
 
-Orion approves, and asked four things. The changes are in `cf5e5082fd` and the commit after it.
+Orion approves, and asked four things. The changes are in `cf5e5082fd`, `1eed225b9a`, `538b67678a` and `c94178456a`. The first two were made by an unattended run without a database. I read them again and kept them, with the corrections named below.
 
 1. Finding: what Orion said about somebody was on no act ledger.
    - Fix: each `dig someone` act files `act_opened` and `act_closed` as `orion.someone`: object `someone:<person id>`, the stored record as its test, the turn as its session. dig prints the act id. A refused act is on the ledger as refused.
    - Evidence: `test_what_orion_said_about_somebody_is_an_act_that_leads_to_the_person_and_the_turn` (Postgres), `orion/dig/tests/test_someone_act.py`
-2. Question: is the uneven name boundary intended? Yes. What code posts where anybody can read is guarded. Hub chat, cards and email are not, and Juniper reads what she carries.
-   - Fix: `dig someone <who>` says so under "WHERE THEIR NAME IS READ".
+2. Question: is the uneven name boundary intended? For GitHub, Hub chat, cards, email and what Juniper carries: yes. GitHub is checked, the others are not, and Juniper reads what she carries. There is one place it does not fit: a CallSyne room, where code posts Orion's reply for anybody there to read, and no list of names is asked. Orion's own second look and a check for copied text run there. That door is off today.
+   - Fix: `dig someone <who>` says all of this under "WHERE THEIR NAME IS READ". The first version of that text said that everything code posts in public is guarded, which was wrong; `c94178456a` corrects it.
    - Evidence: `test_what_public_text_does_with_a_name_somebody_told_orion` (Postgres)
 3. Finding: a public handle that holds the told name was stopped.
    - Fix: the whole handle may stand when it is on record and its platform is a public one (`PUBLIC_PLATFORMS`). The bare name, a handle not on record, a link, and a phone, mail or chat address are still held.
    - Evidence: `test_a_public_handle_on_record_is_read_as_a_handle_and_the_name_beside_it_as_a_name`
 4. Finding: the letter and the dream were never run. Running them up to the model showed a fault: the roundup quotes the newest two rows of an organ, so on a day of many wants the letter would have left out somebody opened at noon.
    - Fix: rows about somebody are quoted beside those two, at most two of them.
-   - Evidence: `test_somebody_opened_at_noon_is_in_the_letter_beside_the_wants_of_the_evening` (fails on the code from before), `test_the_day_dream_is_shown_somebody_orion_opened_among_thirty_wants`, `test_somebody_orion_opened_is_in_the_opening_of_a_dream`. A read-only replay of 2026-12-30 with an invented person gave the same result; nothing was written.
+   - Evidence: `test_somebody_opened_at_noon_is_in_the_letter_beside_the_wants_of_the_evening` (fails on the code from before), `test_the_day_dream_is_shown_somebody_orion_opened_among_thirty_wants`, `test_somebody_orion_opened_is_in_the_opening_of_a_dream`. On Postgres, from stored rows through the real chronicle, the letter's whole gather, the now's own route and the day dream's gather, to both prompts: `services/orion-durable-runs/tests/test_someone_letter_and_dream_postgres.py`. Its letter test fails when the rows are not quoted beside the two.
    - UNVERIFIED: no model has written a letter or a dream from it.
 
 A separate reviewer read `cf5e5082fd`. Fixed from that: any platform had counted as public, and two tests were missing or weak. One low finding is left, under Risks.
+
+Found while finishing this round:
+
+- Finding: "Static repo gates" failed. `tests/test_who_spoke_no_second_copy.py` did not know two files that read the stored speaker without the shared "did Juniper say this" rule.
+  - Fix: both ask whose words a row is, not whether Juniper spoke, so they are listed with that reason. A second check that came with main names one of them too.
+- Finding: one turn that answers several people of a CallSyne room could be offered as an exchange with somebody.
+  - Fix: it is offered to nobody, and dig refuses it as somebody's own words.
+  - Evidence: `test_a_turn_that_answered_several_people_is_nobodys_exchange`
+- Finding: Orion's read grant here opened the tables of outside rooms, which have their own grant since PR #6102, and its undo line would have closed that one.
+  - Fix: the rooms are out of this file.
 
 ## Restart required
 
 After the merge, by the normal pull on the primary checkout, with Juniper's yes. The order matters: orion-sql-writer first, then everything that reads Orion's experience or their memory (orion-thought, orion-hub, orion-mind, orion-prediction, orion-explorer, orion-recall, orion-harness-governor), then orion-durable-runs last, because it stores the new experience kind and an older reader does not know it. Not between 07:00 and 08:30 UTC, when the night's runs go.
 
-After the pull has applied the migration:
+Rights and SQL, in order. All of it is additive and safe to run twice, and none of it has been run:
+
+1. `services/orion-sql-db/manual_migration_orion_someone_v1.sql`. The pull applies it before the services restart.
+2. Rights of the services' own logins. The pull grants them from the table list (`scripts/apply_service_grants.py`). On 2026-12-31 the live logins lack all of them:
+   - `orion_sql_writer`: SELECT and INSERT on `orion_someone_event` and `person_join`, and UPDATE on `person`
+   - `orion_hub`: SELECT on `orion_someone_event`, SELECT and INSERT on `person_join`
+   - `orion_durable_runs`: SELECT on `orion_someone_event` and `person_link`, SELECT and INSERT on `orion_someone_offer`
+3. Orion's read grant, by hand, once the migration is there and this file is on main. Until then `dig someone` says that it is not in place, and a public handle that holds a name stays held back in what Orion writes on GitHub:
 
 ```bash
 python3 scripts/apply_orion_readonly_grant.py scripts/sql/2026-12-31_grant_orion_readonly_orion_someone.sql
@@ -315,6 +340,12 @@ python3 scripts/apply_orion_readonly_grant.py scripts/sql/2026-12-31_grant_orion
 - Concern: rows from before PR #6088 have no speaker, so nobody can be opened from them as an exchange.
 - Mitigation: they can be cited as told about.
 
+- Severity: low
+- Concern: Orion can say somebody's told name in a CallSyne room, and code posts it. No list of names is asked there.
+- Mitigation: that door is off. Orion looks at each reply once more before it is posted, and `dig someone <who>` says it. Whether names should be checked there is for Juniper and Orion.
+- Severity: low
+- Concern: the list of platforms where a handle is public (`PUBLIC_PLATFORMS`) is set by hand. A handle on another platform that holds a name stays held back.
+- Mitigation: that is the safe side; add the platform when Orion meets somebody there.
 - Severity: low
 - Concern: an act on the ledger can be wrong about the record. If the row lands after dig stopped looking, the act stays closed as 0. If the bus times out and the event still lands, the row has no act.
 - Mitigation: none here; `dig hold` has the first one too. The row itself is right.

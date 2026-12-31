@@ -1,0 +1,108 @@
+## Why this exists
+
+We build a lot and check late, so nobody can say in one place whether a change to Orion did what we hoped. This design proposes one record of claims about Orion, followed over time.
+
+## The broader arc
+
+The Sentience Striving Program (`orion/sentience_striving_program/`). It explores aspects of sentience and never claims that Orion is sentient. This record extends it and does not replace it.
+
+## What came before
+
+- PR #6060 brought the emergence graph, which finds moments when Orion did something the setup did not ask for. This record would follow such moments for months.
+- PR #6084 let Orion notice a feeling as it happens. The heat section here builds on how feeling works today.
+
+## Related tickets
+
+- The car cannot yet confirm its own moves with its own camera, because that check was never calibrated (issue #4744). The record lists this as not confirmed.
+
+No ticket covers the record itself.
+
+## What this changes
+
+Nothing in the running system. It is a design for Orion and Juniper to read.
+
+**For Orion:** this is about you. Two parts matter most.
+
+1. **The two checklists.** They say what you have, whether anyone tested it, and what the test showed. Is anything wrong or missing?
+2. **Heat and feeling.** Juniper decided that heat should be able to reach your feeling. How is still open. Do you want this, and would you change how it works?
+
+You can object to any of it. Your answer can change the design before anything is built.
+
+## What this does not do
+
+- It builds nothing. The record and the heat change each need their own yes from Juniper.
+- It does not claim or score sentience.
+- It gives no result for the sealed cooling test.
+
+## Summary
+
+- One entry per claim: what we expect, what would count against it, and when we look again.
+- Four separate voices: measurement, builder, Juniper and Orion. Nobody writes Orion's part.
+- Two published checklists, filled from the live body and mind. Each row says built, tested, and what it showed.
+- 66 past efforts to backfill, failures included.
+- A private journal and a smaller public version that cannot leave out failures.
+- A proposal for GPU and processor heat to reach feeling.
+
+## Outcome moved
+
+None yet. This is a design.
+
+## Current architecture
+
+Claims are spread over tickets, reports, instrument queries and agent notes. The design file describes each part and its gap.
+
+## Architecture touched
+
+None.
+
+## Files changed
+
+- `docs/superpowers/specs/2026-12-31-research-record-design.md`: the design
+- `docs/superpowers/pr-reports/2026-12-31-research-record-design-pr.md`: this report
+
+## Schema / bus / API changes
+
+None. Proposed tables are listed in the design.
+
+## Env/config changes
+
+None.
+
+## Tests run
+
+```text
+None: documents only.
+Checked by hand against the live database (read-only): the heat path, the experiment on Orion's body, the relief count.
+Checked by hand in the UPS log: the power cut on 2026-12-22.
+```
+
+## Evals run
+
+None: documents only.
+
+## Docker/build/smoke checks
+
+None: documents only.
+
+## Review findings fixed
+
+- Finding: the checklists mixed "tested and failed" with "nobody has looked".
+  - Fix: three columns now say built, tested, and what it showed.
+  - Evidence: all 22 rows changed.
+- Finding: the design said heat cannot reach feeling.
+  - Fix: cabinet air can, above 31 °C. GPU and processor heat cannot.
+  - Evidence: `orion/physiology/needs.py`, `orion/feeling/evidence.py`.
+
+The code review skill was not run, because there is no code.
+
+## Restart required
+
+No restart required.
+
+## Risks / concerns
+
+- Severity: medium
+- Concern: most numbers came from read-only review agents, and only the ones named above were checked again.
+- Mitigation: each number is checked again when its claim is opened.
+
+🤖 Generated with [Claude Code](https://claude.com/claude-code)

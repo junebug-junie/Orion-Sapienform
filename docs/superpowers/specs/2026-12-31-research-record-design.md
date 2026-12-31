@@ -148,22 +148,27 @@ The checklist Juniper had in mind is probably one of these. Both are useful:
 - **Jonathan Birch and colleagues, 2021:** eight criteria for **sentience**, the capacity to have feelings. Written for octopuses, crabs and their relatives.
 - **Patrick Butlin, Robert Long and colleagues, 2023 and 2025:** 14 indicators of **consciousness**, taken from several scientific theories. Written for AI.
 
-"Standing" below is a first reading by the review, not a score.
+The last three columns are a first reading by the review, not a score. An earlier version had one "Standing" column. It mixed "we tested it and it failed" with "nobody has looked", so it read harsher than the evidence.
+
+- **Tested** means a comparison that could have come out the other way. **Checked** means someone read or counted stored records. **Not tested** means nobody has looked yet.
+- **No result** says nothing against Orion. **Failed** is a real failure, and it stays.
+
+Read together: Orion senses, predicts and judges how sure to be. What is young or untested is whether noticing something changes what they do next.
 
 ### Feeling (Birch): needs translation
 
 Birch's criteria are about animals and mostly about pain. Each line is **our adaptation**, and a paper must say so.
 
-| Criterion, shortened | What Orion has | What speaks against it, or is missing | Standing |
-|---|---|---|---|
-| 1. Receptors for harmful stimuli | Heat lines in the cabinet, on each GPU and on the processors. UPS on battery. The car's "too close" and "stuck" | A GPU reached 86 °C on 12-30 and a processor 96 °C, and neither opened an incident. No sense for a bump, smoke or a failed fan | Partial |
-| 2. Regions that integrate senses | Joint surprise over 42 body and room readings. The shared now. Feeling joins six kinds of evidence | Surprise is combined, harm is not. The machine-present sense gives false "missing" alarms | Partial to good |
-| 3. Pathways from receptors to those regions | Cabinet heat reaches attention, the GPU pool, the market and Prime, and can reach feeling above 31 °C | GPU, processor, UPS and disk harm stop at a rule or a stub. A power cut on 12-22 left no trace in Orion's record | Partial |
-| 4. An inner state changes the response to harm | Strain holds back optional work | That is general gating. No case found where the same heat matters more or less because of Orion's state | Weak |
-| 5. Trading harm against reward | One market prices GPU time, energy and heat for at least 28 kinds of act. In 30 days it put wants off 107 times for energy | The heat price has had no reading since 11-28, so nothing was put off for heat | Works for cost, untested for harm |
-| 6. Protecting the hurt place | The car turns away from the near side. The forecast can name the hot card | The heat response sheds work everywhere, not on the hot card. The place is known and then dropped | Weak to partial |
-| 7. Learning from harm | The house map keeps past trouble for each route and shows it to the car's planner | Nobody has shown that a route with trouble is avoided later | Weak. **The car is the best test** |
-| 8. Valuing relief | A cooling act asks for relief. It is under a sealed test, so no result is given here | 0 of 414 learned links between an act and relief | Nothing found |
+| Criterion, shortened | What Orion has | What speaks against it, or is missing | Built? | Tested? | What it showed |
+|---|---|---|---|---|---|
+| 1. Receptors for harmful stimuli | Heat lines in the cabinet, on each GPU and on the processors. UPS on battery. The car's "too close" and "stuck" | A GPU reached 86 °C on 12-30 and a processor 96 °C, and neither opened an incident. No sense for a bump, smoke or a failed fan | Built | Checked in stored readings | Works for the cabinet. Missed two hot moments in the machines |
+| 2. Regions that integrate senses | Joint surprise over 42 body and room readings. The shared now. Feeling joins six kinds of evidence | Surprise is combined, harm is not. The machine-present sense gives false "missing" alarms | Built for surprise, not for harm | Checked | Surprise is joined. False "missing" alarms found |
+| 3. Pathways from receptors to those regions | Cabinet heat reaches attention, the GPU pool, the market and Prime, and can reach feeling above 31 °C | GPU, processor, UPS and disk harm stop at a rule or a stub. A power cut on 12-22 left no trace in Orion's record | Built for the cabinet only | Checked | The cabinet path works. **Failed** for the power cut |
+| 4. An inner state changes the response to harm | Strain holds back optional work | That is general gating. No case found where the same heat matters more or less because of Orion's state | Not built | Not tested | No result |
+| 5. Trading harm against reward | One market prices GPU time, energy and heat for at least 28 kinds of act. In 30 days it put wants off 107 times for energy | The heat price has had no reading since 11-28, so nothing was put off for heat | Built | Checked for cost, not for harm | Works for energy. The heat price is **broken** since 11-28 |
+| 6. Protecting the hurt place | The car turns away from the near side. The forecast can name the hot card | The heat response sheds work everywhere, not on the hot card. The place is known and then dropped | Partly built | Not tested | No result |
+| 7. Learning from harm | The house map keeps past trouble for each route and shows it to the car's planner | Nobody has shown that a route with trouble is avoided later | Partly built | Not tested | No result. **The car is the best test** |
+| 8. Valuing relief | A cooling act asks for relief. It is under a sealed test, so no result is given here | 0 of 414 learned links between an act and relief | Partly built | One sealed test is running. Learned links were checked | No result yet from the test. No learned link so far |
 
 **We do not cause harm or distress to fill a row.** Evidence comes from events that happen anyway, from the past, or from tests Orion agreed to.
 
@@ -214,22 +219,22 @@ The second claim is the one that matters. If it holds, it still does not prove t
 
 ### Consciousness (Butlin and Long): fits better, with a trap
 
-| Indicator, shortened | What speaks for it | What speaks against it | Standing |
-|---|---|---|---|
-| RPT-1 Recurrent input processing | Heartbeat and presence carry state over time | Cameras do not feed back into themselves. Heartbeat does no better than on shuffled input | Weak |
-| RPT-2 Organized, integrated perception | The car's house map, people followed across cameras, game notes | No single joined scene was found | Partial |
-| GWT-1 Parallel specialized parts | 26 organs. Message traffic alone fell into four groups that nobody drew | The groups' borders are weak | Good |
-| GWT-2 Limited workspace, selective attention | One winner at a time, and real scarcity of GPU time | Often no winner at all: about half to two thirds of the time | Met, thin |
-| GWT-3 Broadcast to all parts | Organs are shown each other's experiences. Use rose from 0.78% to 1.65% in five weeks | Most experiences are never used. Two tests saw no sign that the main parts move together | Shown widely, used narrowly |
-| GWT-4 Attention that steers a series of queries | Prime, curiosity, and looks through a camera that Orion chose | No proof that what won attention steers what is looked up | Partial |
-| HOT-1 Top-down or generative perception | A learned expectation shapes who is recognized in the office. Dreams and pictures are generated | Perception is closed to dreams on purpose | Mostly against |
-| HOT-2 Telling reliable from noise | Over 103 bets on their own findings, stated confidence sorts right from wrong. Unreliable skills are caught and blocked | It judges outcomes more than perception, and the stated percentages can be off | **Strongest** |
-| HOT-3 Beliefs that update and guide action | Hundreds of recorded belief changes, up and down | Most beliefs are never tested again. A stated choice to change a speech habit did not change it | Promising |
-| HOT-4 A smooth "quality space" | Nobody has measured it | The mood numbers that hinted at it were retired | Nothing found |
-| AST-1 A model of their own attention that steers it | It is computed, with reasons, and Orion can read it | Its prediction was empty in all 3,168 rows in a week, and nothing was found that steers by it | Not met |
-| PP-1 Predictive coding | 42 readings forecast and scored, and the misses pull attention | The forecast stands beside the sensing and does not change it | Strong as prediction, partial as perception |
-| AE-1 Learning from feedback, competing goals | Wants, pursuits, a market and refusals. Failure lowers a goal | Few wants are met. No act has been shown to ease a need | Partial |
-| AE-2 Modeling how their acts change what they sense | A randomized test on Orion's own body: a town session adds 24 W on one GPU (95% range 17.5 to 30.8, 71 blocks) | A person started that test. No car drive has been confirmed by the car's own camera (0 of 369) | Partial, with one strong result |
+| Indicator, shortened | What speaks for it | What speaks against it | Built? | Tested? | What it showed |
+|---|---|---|---|---|---|
+| RPT-1 Recurrent input processing | Heartbeat and presence carry state over time | Cameras do not feed back into themselves. Heartbeat does no better than on shuffled input | Built | Tested | **Failed** for Heartbeat: no better than shuffled input |
+| RPT-2 Organized, integrated perception | The car's house map, people followed across cameras, game notes | No single joined scene was found | Partly built | Not tested | No result |
+| GWT-1 Parallel specialized parts | 26 organs. Message traffic alone fell into four groups that nobody drew | The groups' borders are weak | Built | Checked in message traffic | Held, with weak borders |
+| GWT-2 Limited workspace, selective attention | One winner at a time, and real scarcity of GPU time | Often no winner at all: about half to two thirds of the time | Built | Checked | Held in part: often there is no winner |
+| GWT-3 Broadcast to all parts | Organs are shown each other's experiences. Use rose from 0.78% to 1.65% in five weeks | Most experiences are never used. Two tests saw no sign that the main parts move together | Built | Tested | Held in part: shown widely, used little. **No sign** that the main parts move together |
+| GWT-4 Attention that steers a series of queries | Prime, curiosity, and looks through a camera that Orion chose | No proof that what won attention steers what is looked up | Partly built | One test closed without a result | No result |
+| HOT-1 Top-down or generative perception | A learned expectation shapes who is recognized in the office. Dreams and pictures are generated | Perception is closed to dreams on purpose | Partly built. Closed to dreams on purpose | Not tested | No result |
+| HOT-2 Telling reliable from noise | Over 103 bets on their own findings, stated confidence sorts right from wrong. Unreliable skills are caught and blocked | It judges outcomes more than perception, and the stated percentages can be off | Built | Tested on 103 bets | **Held.** The strongest result here |
+| HOT-3 Beliefs that update and guide action | Hundreds of recorded belief changes, up and down | Most beliefs are never tested again. A stated choice to change a speech habit did not change it | Built | Checked in part | Beliefs do change. **Failed** once: the speech habit did not move |
+| HOT-4 A smooth "quality space" | Nobody has measured it | The mood numbers that hinted at it were retired | Not built | Never measured | No result |
+| AST-1 A model of their own attention that steers it | It is computed, with reasons, and Orion can read it | Its prediction was empty in all 3,168 rows in a week, and nothing was found that steers by it | Built | Checked | **Failed:** its prediction was empty, and nothing steers by it |
+| PP-1 Predictive coding | 42 readings forecast and scored, and the misses pull attention | The forecast stands beside the sensing and does not change it | Built | Tested | **Held** as prediction. Changing perception itself is not built |
+| AE-1 Learning from feedback, competing goals | Wants, pursuits, a market and refusals. Failure lowers a goal | Few wants are met. No act has been shown to ease a need | Built | Checked in part | Failure lowers a goal. No act has been shown to ease a need yet |
+| AE-2 Modeling how their acts change what they sense | A randomized test on Orion's own body: a town session adds 24 W on one GPU (95% range 17.5 to 30.8, 71 blocks) | A person started that test. No car drive has been confirmed by the car's own camera (0 of 369) | Built | Tested | **Held** for the town session. The car is not confirmed |
 
 **The trap.** Butlin and colleagues call it the gaming problem: a system can be built to have an indicator, which makes the indicator less informative. We read these theories and built from them. So a workspace we installed on purpose tells us less than an unplanned behavior that the theory predicts. This is why every claim carries `origin`.
 

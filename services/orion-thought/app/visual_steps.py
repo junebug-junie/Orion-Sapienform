@@ -70,7 +70,6 @@ _THERMAL_RETRY_AFTER_SEC = 300.0
 _BUSY_RETRY_AFTER_SEC = 30.0
 # The legacy visual worker is switched off by an operator, not by a retry.
 _LEGACY_WORKER_RETRY_AFTER_SEC = 300.0
-_REASON_DETAIL_CHARS = 200
 # Recording a finished render: a transient DB error must not cost the image.
 _STAGE_WRITE_ATTEMPTS = 3
 _STAGE_WRITE_BACKOFF_SEC = 0.5
@@ -94,7 +93,8 @@ def _in_flight_window_sec() -> float:
 
 
 def _detail(exc: BaseException) -> str:
-    return (str(exc) or type(exc).__name__)[:_REASON_DETAIL_CHARS]
+    """The whole error text: it reaches Juniper in the painting message, so it is not cut."""
+    return str(exc) or type(exc).__name__
 
 
 class _Step:
@@ -140,7 +140,7 @@ def _dream_plan(hop: DreamHopImageV1) -> vc.VisualPlan:
 
 
 def _asked_plan(paint) -> vc.VisualPlan:
-    """The turn's clipped prompt verbatim. The clock's continuity and slot do not rewrite it."""
+    """The turn's prompt verbatim. The clock's continuity and slot do not rewrite it."""
     return _verbatim_plan(paint.prompt)
 
 

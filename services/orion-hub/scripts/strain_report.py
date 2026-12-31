@@ -319,7 +319,7 @@ def render_record(facts: StrainReportFacts, now: datetime, tz: Any) -> str:
 
 
 def build_strain_report_prompt(
-    facts: StrainReportFacts, record: str, now: datetime, tz: Any, *, by_hand: bool = False,
+    facts: StrainReportFacts, record: str, now: datetime, tz: Any, *, by_hand: bool,
 ) -> str:
     """The composition prompt. States the facts and asks Orion for a short message in their voice.
 

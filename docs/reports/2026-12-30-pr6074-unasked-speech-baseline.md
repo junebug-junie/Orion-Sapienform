@@ -46,7 +46,7 @@ The sitting of 2026-12-29 (33 minutes) had 2 looks, no bid and no line. The caus
 | Reading finding | yes | `orion/world_pulse_read/finding_prompt.py` |
 | Carry: promise, own choice, attention win, project step, project choice | yes | `orion/prime/intention_sources/` |
 | Game line | yes, since PR #6074 | `orion/retro/commentary.py` |
-| Strain report | yes, since the pull request after PR #6099; "no" on 2026-12-30 | `strain_report.py` build_strain_report_prompt |
+| Strain report | yes, with PR #6106, once Hub is rebuilt with it; "no" on 2026-12-30 | `strain_report.py` build_strain_report_prompt |
 | Carry: check of a merged letter fix | no; says "You took this on" and that the reply goes to Juniper's chat | `orion/chores/letter_verify.py` |
 | Carry: chore, letter fix | no; the prompts ask for a pull request, not a chat message | `orion/chores/turn.py`, `letter_chore.py` |
 | Office visit | says Juniper asked for these messages (a standing request); the row is still marked unasked | `office_reach_out.py` build_prompt |

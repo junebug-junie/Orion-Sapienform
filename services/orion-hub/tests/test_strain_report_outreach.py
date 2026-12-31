@@ -383,7 +383,7 @@ def test_prompt_says_a_waiting_queue_is_not_a_cause_when_only_heat_is_active():
     from scripts.strain_report import build_strain_report_prompt
 
     facts, now, tz = _prompt_facts(["cabinet_hot"])
-    prompt = build_strain_report_prompt(facts, "Strain record", now, tz)
+    prompt = build_strain_report_prompt(facts, "Strain record", now, tz, by_hand=False)
     assert "GPU jobs waiting now: 9. This is NOT a cause of the strain right now." in prompt
     assert "never say one caused another" in prompt
 
@@ -392,7 +392,7 @@ def test_prompt_marks_the_queue_as_a_cause_when_it_is_one():
     from scripts.strain_report import build_strain_report_prompt
 
     facts, now, tz = _prompt_facts(["gpu_queue_sustained"])
-    prompt = build_strain_report_prompt(facts, "Strain record", now, tz)
+    prompt = build_strain_report_prompt(facts, "Strain record", now, tz, by_hand=False)
     assert "GPU jobs waiting now: 9 (this is one of the causes above)." in prompt
     assert "NOT a cause" not in prompt
 
@@ -403,18 +403,18 @@ def test_prompt_says_the_queue_keeps_a_holding_strain_from_clearing():
     from scripts.strain_report import build_strain_report_prompt
 
     facts, now, tz = _prompt_facts([], holding=True, queue_holding=True)
-    prompt = build_strain_report_prompt(facts, "Strain record", now, tz)
+    prompt = build_strain_report_prompt(facts, "Strain record", now, tz, by_hand=False)
     assert "it is what keeps the strain from clearing" in prompt and "NOT a cause" not in prompt
     # strain_clearing (load below the floor): the queue is not what holds it.
     facts, now, tz = _prompt_facts([], holding=True, queue_holding=False)
-    assert "NOT a cause of the strain right now" in build_strain_report_prompt(facts, "Strain record", now, tz)
+    assert "NOT a cause of the strain right now" in build_strain_report_prompt(facts, "Strain record", now, tz, by_hand=False)
 
 
 def test_prompt_names_deferrable_self_work_in_the_count():
     from scripts.strain_report import build_strain_report_prompt
 
     facts, now, tz = _prompt_facts(["gpu_queue_sustained"], deferrable=4)
-    prompt = build_strain_report_prompt(facts, "Strain record", now, tz)
+    prompt = build_strain_report_prompt(facts, "Strain record", now, tz, by_hand=False)
     assert "9 (this is one of the causes above, 4 of them your own deferrable work, which does not count as load)" in prompt
 
 
@@ -422,7 +422,7 @@ def test_prompt_says_nobody_asked_unless_the_turn_was_started_by_hand():
     from scripts.strain_report import build_strain_report_prompt
 
     facts, now, tz = _prompt_facts(["cabinet_hot"])
-    own = build_strain_report_prompt(facts, "Strain record", now, tz)
+    own = build_strain_report_prompt(facts, "Strain record", now, tz, by_hand=False)
     assert "Nobody asked for this message. Hub opened this turn by itself" in own and "by hand" not in own
     forced = build_strain_report_prompt(facts, "Strain record", now, tz, by_hand=True)
     assert "started this turn by hand" in forced and "Nobody asked" not in forced

@@ -337,10 +337,10 @@ def test_the_kickoff_section_shows_the_question_and_asks_for_a_disposition():
     assert "recorded as unknown, not as explored" in text and "offer, not an order" in text
     jun = "\n".join(cf.format_focus_section(cf.FocusRow(**{**row.__dict__, "origin": "juniper"})))
     assert "you queued this and marked it as coming from Juniper" in jun
-    assert "does not prove that she raised it or asked for it" in jun
+    assert "does not prove that she raised it or asked for it" in jun and "in your words:" not in jun
     assert "Juniper asked" not in jun
     story = cf.focus_story(cf.FocusRow(**{**row.__dict__, "origin": "juniper"}))
-    assert "marked as coming from Juniper" in story and "Juniper asked" not in story
+    assert "you marked it as coming from Juniper" in story and "Juniper asked" not in story
     assert cf.format_focus_section(None) == []
 
 

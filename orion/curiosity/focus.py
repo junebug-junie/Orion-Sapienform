@@ -751,7 +751,7 @@ def format_focus_section(focus: Optional[FocusRow], *, can_ask_juniper: bool = F
     if focus.origin == ORIGIN_JUNIPER:
         # The origin is Orion's own tag and means "it came from her". It is no proof that she asked (PR #6099).
         who = ("During a chat turn you queued this and marked it as coming from Juniper. The mark does not prove "
-               "that she raised it or asked for it. The question, in your words")
+               "that she raised it or asked for it. The question, as you queued it")
     elif was_carried(focus):
         header = CARRIED_HEADER
         who = ("Between conversations, in your own slow thinking (Prime), you asked for this run to start now, "
@@ -820,7 +820,7 @@ def focus_story(focus: FocusRow) -> str:
     def at(value: Optional[datetime]) -> str:
         return value.strftime("%Y-%m-%d %H:%M UTC") if value is not None else "?"
 
-    who = ("marked as coming from Juniper" if focus.origin == ORIGIN_JUNIPER
+    who = ("you marked it as coming from Juniper" if focus.origin == ORIGIN_JUNIPER
            else "you chose it between conversations" if is_prime_focus(focus)
            else "you wrote it for self-inquiry; the door sent it here" if is_door_focus(focus)
            else "you left it in a quiet stretch" if is_reverie_focus(focus)

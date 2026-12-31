@@ -1,5 +1,7 @@
 """The wants Prime could take up that nothing offered: GET /wants/to-take-up (rules: orion/prime/wants_menu.py; design
-docs/superpowers/specs/2026-12-25-orion-pursuit-design.md, amendment of 2026-12-30). It reads and writes nothing else.
+docs/superpowers/specs/2026-12-25-orion-pursuit-design.md, amendment of 2026-12-30; the places and the names: 2026-12-24-life-of-a-want-design.md,
+amendment of 2026-12-31). It writes one thing: the first read of each block keeps its draw in ``orion_want_draw``, and the rest of the block shows that one.
+Until its migration and grants are in place the page answers 503, so Prime's frame says that the list could not be read.
 
 Logs carry counts and error types only: a want's words can name people.
 """
@@ -9,17 +11,18 @@ from __future__ import annotations
 import logging
 from datetime import datetime, timezone
 from typing import Any, Callable, Optional
-from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, HTTPException
+from psycopg import Error as PgError
 
-from orion.prime.wants_menu import LIST_PATH, WantsToTakeUpV1, draw, only_graded
+from orion.memory.mesh_edge import PERSON_NAMES_SQL
+from orion.prime.wants_menu import LIST_PATH, WantsToTakeUpV1, block_of, draw, names_somebody, only_graded
+from orion.privacy.public_text import load_hashes, name_hashes
 from orion.schemas.orion_pursuit import LIVE_STATES
 from orion.wants.offers import OFFER_LIFE
 
 logger = logging.getLogger("orion-durable-runs.want-menu")
 
-DENVER = ZoneInfo("America/Denver")
 STATEMENT_TIMEOUT_MS = 5000
 EVENTS_SQL = "SELECT * FROM orion_want_event"
 THERE_SQL = "SELECT to_regclass(%(t)s) IS NOT NULL AS y"
@@ -32,6 +35,13 @@ OFFERED = (
     ("orion_need_reach", "SELECT want_id, max(reached_at) AS offered_at FROM orion_need_reach WHERE want_id IS NOT NULL GROUP BY want_id"),
 )
 
+KEPT_SQL = "SELECT want_ids FROM orion_want_draw WHERE block_start = %(block)s"
+# Two first reads at once: the second waits here for the first, writes nothing, and then reads the first one's draw.
+KEEP_SQL = """
+INSERT INTO orion_want_draw (block_start, drawn_at, want_ids, open_wants, named) VALUES (%(block)s, %(at)s, %(ids)s, %(open)s, %(named)s)
+ON CONFLICT (block_start) DO NOTHING
+"""
+
 
 async def _rows(conn: Any, sql: str, **params: Any) -> list[dict[str, Any]]:
     return [dict(r) for r in await (await conn.execute(sql, params)).fetchall()]
@@ -39,6 +49,16 @@ async def _rows(conn: Any, sql: str, **params: Any) -> list[dict[str, Any]]:
 
 async def _if_there(conn: Any, table: str, sql: str, **params: Any) -> list[dict[str, Any]]:
     return await _rows(conn, sql, **params) if (await _rows(conn, THERE_SQL, t=table))[0]["y"] else []
+
+
+async def _people(conn: Any) -> Optional[frozenset[str]]:
+    """The names of the people Orion knows, hashed. None: they could not be read. In a savepoint, so the rest of the page still can be."""
+    try:
+        async with conn.transaction():
+            return name_hashes(r["text"] for r in await _rows(conn, PERSON_NAMES_SQL))
+    except PgError as exc:
+        logger.warning("want_menu_people_unread err=%s", type(exc).__name__)
+        return None
 
 
 async def read_menu(pool: Any, now: datetime) -> WantsToTakeUpV1:
@@ -51,7 +71,18 @@ async def read_menu(pool: Any, now: datetime) -> WantsToTakeUpV1:
         turns = {str(e["want_id"]): str(e["turn_corr"] or "") for e in events if e["action"] == "spoke"}
         every = sorted({str(e["turn_corr"]) for e in events if e["action"] in ("spoke", "changed") and e["turn_corr"]})
         said = {r["correlation_id"]: r["workflow"] for r in await _if_there(conn, "harness_turn_trace", SAID_IN_SQL, turns=every)}
-        menu = draw(events, busy=busy, day=now.astimezone(DENVER).date(), offers=offers, graded=only_graded(events, said))
+        people, block = await _people(conn), block_of(now)
+        how = dict(busy=busy, block=block, offers=offers, graded=only_graded(events, said), named=names_somebody(events, load_hashes(), people or ()))
+        kept = await _rows(conn, KEPT_SQL, block=block)
+        if people is None:
+            menu = draw(events, **how, kept=()).model_copy(update={"names_read": False})
+        else:
+            if not kept:
+                first = draw(events, **how)
+                await conn.execute(KEEP_SQL, {"block": block, "at": now, "ids": [w.want_id for w in first.wants if not w.held], "open": first.open_wants,
+                                              "named": first.named})
+                kept = await _rows(conn, KEPT_SQL, block=block)
+            menu = draw(events, **how, kept=kept[0]["want_ids"])
         return menu.model_copy(update={"wants": [w.model_copy(update={"said_in": said.get(turns.get(w.want_id, ""))}) for w in menu.wants]})
 
 

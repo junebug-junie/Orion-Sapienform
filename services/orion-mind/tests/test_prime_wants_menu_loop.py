@@ -22,7 +22,8 @@ from test_prime_own_choice_loop import A, LETTER, concern, rt_with
 
 POND, WALL = "want_0123456789ab", "want_ba9876543210"
 LIST = {"wants": [{"want_id": POND, "words": "see the pond in winter", "held": True, "said_at": T0.isoformat()},
-                  {"want_id": WALL, "words": "learn how the wall was built", "held": False, "said_at": T0.isoformat()}], "open_wants": 30}
+                  {"want_id": WALL, "words": "learn how the wall was built", "held": False, "said_at": T0.isoformat()}], "open_wants": 30,
+        "drawn_from": (T0 - timedelta(hours=2)).isoformat(), "named": 4}
 EVENTS = {"schema_version": "physiology.funded_event_wants.v1", "as_of": T0.isoformat(), "considered": 0, "funded_open": 0, "wants": []}
 
 
@@ -53,6 +54,7 @@ def test_a_want_nothing_offered_becomes_one_concern_one_act_and_one_order():
     rt = think()
     call = rt.llm.calls[0]
     assert f"{wm.HEADER} (" in call["user_prompt"] and "> learn how the wall was built" in call["user_prompt"] and wm.PROMPT in call["system_prompt"]
+    assert "These changed 2 hours ago" in call["user_prompt"] and "4 more are never shown here" in call["user_prompt"]
     [held] = rt.state.concerns
     assert want_id_of(held.event_ref) == WALL and held.text == "learn how the wall was built"
     [order] = rt.orders
@@ -75,6 +77,12 @@ def test_switched_off_nothing_is_read_said_or_done(on):
 def test_an_unread_list_says_so_and_offers_no_move(listed):
     rt = think(listed=listed)
     assert "could not be read" in rt.llm.calls[0]["user_prompt"].split(wm.HEADER)[1][:200] and "is not a move you have" in closed_note(rt)
+
+
+def test_names_that_could_not_be_read_leave_the_held_want_and_say_so():
+    rt = think(listed={"wants": LIST["wants"][:1], "open_wants": 30, "names_read": False}, answer=taking(POND))
+    assert "see the pond in winter" in rt.llm.calls[0]["user_prompt"] and "names of the people you know could not be read" in rt.llm.calls[0]["user_prompt"]
+    assert [want_id_of(c.event_ref) for c in rt.state.concerns] == [POND]
 
 
 @pytest.mark.parametrize("answer,says", [(taking("want_ffffffffffff"), "there is no want"), (taking(why=" "), "does not say why")])

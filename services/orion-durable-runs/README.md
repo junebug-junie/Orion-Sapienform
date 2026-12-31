@@ -2138,7 +2138,7 @@ Design: docs/superpowers/specs/2026-12-24-life-of-a-want-design.md. Loop: `app/w
 
 1. **A touch** is one stored record that points at an anchor of a held want by an exact id, and began after the want was held. It is
    one `orion_want_touch` row. Read: conversations and dreams with a memory of the anchor (one per episode, by when it was lived;
-   never the one the want was said in), diary rows by `subject_ref` (a status repeated unchanged is one), camera visits where somebody
+   never the one the want was said in), a forecast of a held `faculty:forecast.<series>` that was wrong (its limit crossed, or 2 nats; the first of a spell of 24 hours only), diary rows by `subject_ref` (a status repeated unchanged is one), camera visits where somebody
    unknown stayed, for `person:unknown` (kind `camera`; the extra head must be in three windows in a row of `vision_scene_inventory`;
    sessions starting within an hour are one visit), a link Orion drew by hand (kind `link`, from a mark that names a want and a record), cites of the want, and closed acts whose
    `goal_ref` is `want:<id>`. Kinds Prime is not shown (`SHADOW_NOW_EXCLUDED_KINDS`, `HELD_FROM_READERS`) are left out.
@@ -2186,8 +2186,10 @@ offer made before is on nobody's list.
    that only stands behind the one offer of a pass is listed as `behind_another`. `refused_rises` in the story lists the
    newest five for the needs the want is named for.
 
-`GET /wants/to-take-up` (`app/want_menu.py`, rules in `orion/prime/wants_menu.py`): up to 8 open wants that nothing offered, for Prime's frame, each with the workflow of the turn it was said in (`harness_turn_trace`). It only reads.
-A failed read is a 503, never an empty list. orion-mind asks for it with `PRIME_WANTS_MENU_ENABLED`; there is no switch here.
+`GET /wants/to-take-up` (`app/want_menu.py`, rules in `orion/prime/wants_menu.py`): the held wants, and up to 8 other open wants that nothing offered, for Prime's frame, each with the workflow of the turn it was said in (`harness_turn_trace`).
+The 8 are a draw that stands for six hours. The first read of a block writes it to `orion_want_draw` (`manual_migration_orion_want_draw_v1.sql`), and the page shows that one until the block ends.
+A want whose words name a private person is left out and only counted (`named`). While the `person` table can not be read the 8 places are empty (`names_read: false`) and the held wants stay, checked against the hashed list only.
+A failed read is a 503, never an empty list, and so is a missing `orion_want_draw`. orion-mind asks for it with `PRIME_WANTS_MENU_ENABLED`; there is no switch here.
 
 With the switch on or off, each offer in the story says in how many of Prime's thoughts it was shown (`orion/wants/shown.py`, from
 `prime_thought_attention.event_refs`). It says "in no thought on record" only when every list of that day is there to read. An offer from before the first row

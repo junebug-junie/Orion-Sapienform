@@ -3,6 +3,7 @@
 Set ORION_ADMISSION_TEST_DSN to a disposable database (CI provides one)."""
 from __future__ import annotations
 
+import asyncio
 import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -18,13 +19,22 @@ from test_experience_now_postgres import pytestmark  # noqa: E402, F401
 from test_want_life_postgres import POND, T, WALL, run  # noqa: E402
 
 from app.want_menu import build_want_menu_router, read_menu  # noqa: E402
-from orion.prime.wants_menu import LIST_PATH, WantsToTakeUpV1  # noqa: E402
+from orion.prime.wants_menu import BLOCK, LIST_PATH, WantsToTakeUpV1, block_of  # noqa: E402
 
-TOWN, MET = "want_cccccccccccc", "want_dddddddddddd"
+TOWN, MET, LATE = "want_cccccccccccc", "want_dddddddddddd", "want_eeeeeeeeeeee"
 SQL_DB = "manual_migration_orion_pursuit_v1.sql"
+DRAW = "manual_migration_orion_want_draw_v1.sql"
+
+
+async def ready(w):
+    await w.files(DRAW)
+    await w.sql("DROP TABLE IF EXISTS person")
+    await w.sql("CREATE TABLE person (display_name text, role text, status text)")
+    await w.sql("INSERT INTO person VALUES ('Quillon (neighbor)', 'neighbor', 'active')")
 
 
 async def three(w):
+    await ready(w)
     await w.held(POND)
     for want_id in (WALL, TOWN, MET):
         await w.want("spoke", T, want_id=want_id, words=f"words of {want_id}")
@@ -35,7 +45,7 @@ def ids(listed):
     return [x.want_id for x in listed.wants]
 
 
-def test_open_wants_are_listed_held_first_and_nothing_is_written():
+def test_open_wants_are_listed_held_first_and_no_want_is_written():
     async def go(w):
         await three(w)
         before = await w.sql("SELECT count(*) AS n FROM orion_want_event")
@@ -47,6 +57,7 @@ def test_open_wants_are_listed_held_first_and_nothing_is_written():
 
 def test_each_line_knows_the_turn_the_want_was_said_in():
     async def go(w):
+        await ready(w)
         await w.want("spoke", T, want_id=WALL, words="learn how the wall was built", turn="corr-graded")
         await w.want("spoke", T, want_id=TOWN, words="a town", turn="corr-lost")
         assert [x.said_in for x in (await read_menu(w.pool, w.now)).wants] == [None, None]         # no such table yet
@@ -97,4 +108,52 @@ def test_the_page_answers_and_a_failed_read_is_never_an_empty_list():
             assert (await client.get(LIST_PATH)).status_code == 503
             pools[0] = None
             assert (await client.get(LIST_PATH)).status_code == 503
+    run(go)
+
+
+def drawn(w):
+    return w.sql("SELECT block_start, want_ids, open_wants, named FROM orion_want_draw ORDER BY block_start")
+
+
+def test_each_block_keeps_one_draw_and_shows_that_one():
+    async def go(w):
+        await three(w)
+        await asyncio.gather(*(read_menu(w.pool, w.now) for _ in range(4)))
+        [row] = await drawn(w)
+        assert set(row["want_ids"]) == {WALL, TOWN} and (row["open_wants"], row["named"]) == (3, 0)       # the held one has its own place
+        assert row["block_start"] == (await read_menu(w.pool, w.now)).drawn_from == block_of(w.now)
+        await w.want("spoke", w.now, want_id=LATE, words="a late one")
+        await w.want("met", w.now, want_id=WALL)
+        assert set(ids(await read_menu(w.pool, w.now + timedelta(minutes=5)))) == {POND, TOWN}            # nothing is drawn in its place
+        assert set(ids(await read_menu(w.pool, w.now + BLOCK))) == {POND, TOWN, LATE}
+        assert len(await drawn(w)) == 2
+    run(go)
+
+
+def test_a_want_that_names_somebody_never_leaves_this_service():
+    async def go(w):
+        await three(w)
+        await w.want("held", T, want_id=TOWN, words="show Quillon the town")
+        await w.want("spoke", T, want_id=LATE, words="ask Quillon about the pond")
+        got = await read_menu(w.pool, w.now)
+        assert set(ids(got)) == {POND, WALL} and got.named == 2 and "Quillon" not in got.model_dump_json()
+        [row] = await drawn(w)
+        assert row["want_ids"] == [WALL] and row["named"] == 2
+        # A name learned in the middle of a block counts at once.
+        await w.sql("INSERT INTO person VALUES ('Words', 'visitor', 'active')")
+        await w.want("changed", w.now, want_id=WALL, words="learn from Words how the wall was built")
+        assert ids(await read_menu(w.pool, w.now)) == [POND]
+    run(go)
+
+
+def test_while_the_people_can_not_be_read_the_held_wants_stay_and_nothing_is_drawn():
+    async def go(w):
+        await three(w)
+        await w.sql("ALTER TABLE person RENAME TO gone")
+        got = await read_menu(w.pool, w.now)
+        assert ids(got) == [POND] and got.names_read is False and await drawn(w) == []
+        await w.sql("ALTER TABLE gone RENAME TO person")
+        assert set(ids(await read_menu(w.pool, w.now))) == {POND, WALL, TOWN} and len(await drawn(w)) == 1
+        await w.sql("ALTER TABLE person RENAME TO gone")                    # a draw that is kept is not shown unchecked either
+        assert ids(await read_menu(w.pool, w.now)) == [POND]
     run(go)

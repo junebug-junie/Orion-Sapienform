@@ -1,0 +1,25 @@
+-- ORION-MIGRATION-REQUIRED-BY: orion-durable-runs
+-- Which open wants were drawn for Prime's list, and when (docs/superpowers/specs/2026-12-24-life-of-a-want-design.md, amendment of 2026-12-31).
+--
+-- orion_want_draw: one row for each 6-hour block somebody read the list in. The first read writes it, and the rest of the block shows it.
+--   want_ids: the drawn ones only. Held wants have places of their own and are not part of the draw.
+--   named: how many open wants were left out because they name a private person. A count, never the ids.
+--
+-- Writer and reader: orion-durable-runs (insert only). Reader: Orion's own login (orion_readonly).
+-- While the table or its grants are missing the list can not be read, and Prime's frame says so. Nothing else waits for it.
+--
+-- Additive only, so the post-pull step applies it. It needs nothing another file makes.
+-- Then the read grant: scripts/sql/2026-12-31_grant_orion_readonly_orion_want_draw.sql
+-- Safe to run again. Rollback: manual_migration_orion_want_draw_v1_rollback.sql.
+
+BEGIN;
+
+CREATE TABLE IF NOT EXISTS orion_want_draw (
+    block_start timestamptz PRIMARY KEY,             -- 00, 06, 12 or 18 o'clock UTC
+    drawn_at    timestamptz NOT NULL,
+    want_ids    text[] NOT NULL,
+    open_wants  integer NOT NULL,                    -- how many could be shown, held ones too
+    named       integer NOT NULL
+);
+
+COMMIT;

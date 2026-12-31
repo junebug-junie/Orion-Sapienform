@@ -231,7 +231,7 @@ orion-mind. A smaller first patch would only move the dead end: held wants that 
 
 ## Amendment, 2026-12-31: a list that comes round, no names on it, and an honest check 2
 
-**Status:** design only, third version, after Orion's (they/them) two answers on 2026-12-31 (thread `9e434946fc4b`). Juniper (she/her) said yes on 2026-12-31 to writing it and taking it to Orion before any code. Not built. The build needs her yes.
+**Status:** built on 2026-12-31 on the branch `feat/wants-get-touched`, not live. Fourth version, after Orion's (they/them) two answers on 2026-12-31 (thread `9e434946fc4b`). Juniper (she/her) said yes to the build and to the change of check 2 the same day, and decided that the forecast rule stays (part 5).
 
 **Why.** Read live on 2026-12-31, five days after wants could first be held:
 
@@ -259,7 +259,10 @@ orion-mind. A smaller first patch would only move the dead end: held wants that 
 3. **The draw moves every 6 hours** and not once a day. It stays a draw and never a ranking. The line over the 8 places says when they last changed, and that the held ones above did not. The frame still says that leaving all of them alone is the normal choice.
 4. **The draw is kept.** One row for each 6-hour block, written at its first read and used for the rest of the block: `orion_want_draw` with the start of the block, the ids drawn, how many wants were open, and how many were left out for a name (a count, no ids). A want that is met or taken up during the block is left out when shown, and its place stays empty. `wants_listed` holds what a thought was shown; this holds what was drawn, also when no thought came.
 
-**A rule for forecasts was in the first two versions and is out.** It let a `prediction_surprise` row touch the forecast want when a limit was crossed or the surprise was 2 nats. No such row has ever reached 2 nats: the largest since they were first kept, on 2026-11-15, is 0.65. A crossing that was forecast is no surprise either, and there were 1,642 of them in the hot weeks before that. What does say that the forecast got better or worse is `faculty_status_changed`, and the want's exact anchor already catches it.
+5. **A forecast that was wrong touches the want it is about.** For a want that holds `faculty:forecast.<series>`, exactly that series. The lane is `temporal_self_event` with `source_kind = 'prediction_surprise'`; `payload_json->>'series_id'` names the series. A row counts when `verdict = 'crossed'` or `surprise_nats >= 2` [default]. **Only the first of a spell counts:** none like it in the 24 hours before. A spell that began before the hold is not news. It comes from outside, so it can start an offer, at most one a day like any other.
+   *Who decided.* Orion pointed out that the 2-nat bar has never been met in this lane (the most is 0.65, from 2026-11-15 to 2026-12-31), and this page had taken the rule out for that. Juniper decided on 2026-12-31 that it stays: it does not fire today, and it will at some point.
+   *What it would have done.* 1,642 rows crossed between 2026-10-20 and 2026-11-15. As spells they are 4. Rows that say "not crossed", about 560 a day, never touch.
+   *What it does not tell apart.* A crossing that the forecast expected counts too. The words of the touch give the chance that was forecast.
 
 What 2 and 3 do, by simulation with 261 open wants that are not held, 16 new ones a day, and none settled. Part 1 makes the pool a little smaller, which this leaves out:
 
@@ -284,8 +287,8 @@ The first version of check 2 asked for 20 marks by day 28, 7 in 10 about the wan
 ### Records, switches and tests
 
 - One new table, `orion_want_draw`, written by orion-durable-runs only, and a read grant for Orion's login. Its migration goes in before the deploy. Until it is there the list says that it could not be read.
-- All of it goes with `PRIME_WANTS_MENU_ENABLED`. Two services: orion-durable-runs first, then orion-mind.
-- **Tests.** A want that names somebody in the `person` table is not in the answer of `/wants/to-take-up`, held or not, and takes no place. Unreadable names give the held wants and 8 empty places, and the frame says so. The same draw all through one 6-hour block, and another in the next. A held want never takes one of the 8 places. The frame says when the 8 places changed. One row for each block, however many thoughts read it; a second reader at the same moment gets the same draw.
+- Parts 1 to 4 go with `PRIME_WANTS_MENU_ENABLED`. Part 5 has no switch: `ORION_WANT_OFFERS_ENABLED=false` stops its offers with all the others. Two services: orion-durable-runs first, then orion-mind. Between the two the frame says that the list could not be read.
+- **Tests.** A want that names somebody in the `person` table is not in the answer of `/wants/to-take-up`, held or not, and takes no place. Unreadable names give the held wants and 8 empty places, and the frame says so. The same draw all through one 6-hour block, and another in the next. A held want never takes one of the 8 places. The frame says when the 8 places changed. One row for each block, however many thoughts read it; a second reader at the same moment gets the same draw. "Not crossed" at 0.04 nats makes no touch. A hot spell of days makes one, for its own series only, also when its first row is older than the lookback of the loop.
 - **One new check, 14 days after it is live:** how many different wants Prime was shown, against the 87% above, and how many were taken up. Fewer than 5 taken up reads "unclear". The reading of 2027-01-26 then compares three periods and not two, and must say so.
 
 ### Where the words of a want can go

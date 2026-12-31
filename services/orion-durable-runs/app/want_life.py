@@ -56,6 +56,9 @@ VISIT_CHAIN = timedelta(days=1)  # how far before the hold a visit is followed, 
 # with somebody unknown, all by head count alone, 5 pass and 4 do not.
 STEADY_WINDOWS = 3
 WINDOW_GAP_SEC = 60
+FORECAST_REF = "faculty:forecast."
+FORECAST_NATS = 2.0  # a forecast this wrong counts without a crossing. None ever was: the most is 0.65 (2026-11-15 to 2026-12-31). Juniper keeps the rule
+FORECAST_SPELL = timedelta(hours=24)
 BID_TIMEOUT_SEC = 10.0
 STATEMENT_TIMEOUT_MS = 20_000
 STORY_CHARS = 6000
@@ -100,6 +103,17 @@ DIARY_SQL = """
 SELECT e.event_id, e.occurred_at, e.source_kind, e.subject_ref, e.label, e.verdict, e.payload_json, b.occurred_at AS base_at
 FROM temporal_self_event e LEFT JOIN temporal_self_event b ON b.event_id = split_part(e.event_id, ':at:', 1)
 WHERE e.ingested_at > %(since)s AND e.subject_ref = ANY(%(anchors)s::text[]) AND NOT (e.source_kind = ANY(%(hidden)s::text[]))
+"""
+# A forecast that was wrong touches a want that holds faculty:forecast.<series>, exactly that series. The row names its series only in its
+# payload. A hot spell scores a crossing every few minutes, so only the first of a spell counts: none like it in the FORECAST_SPELL before.
+# Live 2026-12-31: 1642 crossings since 2026-10-20 are 4 spells; rows that say "not crossed" (about 560 a day) are none.
+FORECASTS_SQL = """
+WITH wrong AS (
+  SELECT event_id, occurred_at, source_kind, label, verdict, payload_json, payload_json->>'series_id' AS series
+  FROM temporal_self_event WHERE source_kind = 'prediction_surprise' AND occurred_at > %(since)s::timestamptz - %(spell)s::interval
+    AND payload_json->>'series_id' = ANY(%(series)s::text[]) AND (verdict = 'crossed' OR surprise_nats >= %(nats)s))
+SELECT * FROM wrong w WHERE w.occurred_at > %(since)s AND NOT EXISTS (SELECT 1 FROM wrong b WHERE b.series = w.series
+  AND b.occurred_at >= w.occurred_at - %(spell)s::interval AND (b.occurred_at, b.event_id) < (w.occurred_at, w.event_id))
 """
 VISITS_SQL = """
 SELECT event_id, occurred_at, source_kind, label, verdict, payload_json FROM temporal_self_event
@@ -253,6 +267,9 @@ async def find_touches(conn: Any, want: HeldWant, events: list[dict], known: set
         diary = await _rows(conn, DIARY_SQL, anchors=anchors, since=now - LOOKBACK, hidden=NOT_FOR_PRIME)
         for r in wo.fresh_facts(diary, want.held_at):
             add(wo.same_fact(r["event_id"]), r["subject_ref"], "diary", _event_label(r, ""), r["occurred_at"])
+        if series := [a.removeprefix(FORECAST_REF) for a in anchors if a.startswith(FORECAST_REF)]:
+            for r in await _rows(conn, FORECASTS_SQL, series=series, since=max(want.held_at, now - LOOKBACK), nats=FORECAST_NATS, spell=FORECAST_SPELL):
+                add(r["event_id"], FORECAST_REF + r["series"], "diary", _event_label(r, ""), r["occurred_at"])
     if UNKNOWN_PERSON_REF in anchors:
         seen = await _steady(conn, await _rows(conn, VISITS_SQL, since=want.held_at - VISIT_CHAIN), {} if judged is None else judged)
         for r in wo.fresh_visits(seen, want.held_at, known):

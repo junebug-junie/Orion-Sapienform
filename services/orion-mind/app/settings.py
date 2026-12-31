@@ -312,6 +312,10 @@ class Settings(BaseSettings):
     # Turning one on changes what Prime can do. While an attention winner test is open (config/attention_win_test.json) that ends the test.
     PRIME_INVESTIGATIONS_ENABLED: bool = Field(default=False, alias="PRIME_INVESTIGATIONS_ENABLED")
     PRIME_REVIEW_REQUESTS_ENABLED: bool = Field(default=False, alias="PRIME_REVIEW_REQUESTS_ENABLED")
+    # The way round, part 6b (docs/superpowers/plans/2026-12-31-way-round-build.md): Prime asks its now for rows linked to what it is about
+    # (its concerns; orion-durable-runs adds held wants and live pursuits). orion-durable-runs has the same setting, and both must be true.
+    # false = the request and the prompt are the ones without it.
+    WAY_ROUND_SEATS_ENABLED: bool = Field(default=False, alias="WAY_ROUND_SEATS_ENABLED")
     # Do a sentinel's changes also feed the surprise need (orion/prime/hunger.py surprise_needs)? orion-durable-runs has the same
     # setting, and both must be true. Ships false: a decision for Juniper.
     SENTINEL_HUNGER_ROAD: bool = Field(default=False, alias="SENTINEL_HUNGER_ROAD")

@@ -34,11 +34,65 @@ TALKING = f"RuntimeError: {WONDER_NOT_IDLE}"
 CHOICE = "INSERT INTO personality_choice VALUES ($1, 'chat', now(), $2, '[{\"key\": \"z\", \"text\": \"hill\"}]', false)"
 
 
+# What the moments of a life are read from. Left out of TABLES, because other tests need sources that can not be read.
+LIFE_TABLES = """
+CREATE TABLE orion_day_letter (letter_date date PRIMARY KEY, note_md text, material jsonb, created_at timestamptz DEFAULT now());
+CREATE TABLE dreams (id serial PRIMARY KEY, dream_date date, narrative text);
+CREATE TABLE orion_want_event (want_id text, action text, status text, words text, because text, at timestamptz DEFAULT now());
+CREATE TABLE prediction_turn_self_bet (bet_id text, faculty text, stated_p float8, status text, settled_at timestamptz);
+"""
+
+
+def test_the_moments_of_a_life_are_read_from_their_own_tables(monkeypatch):
+    asyncpg = pytest.importorskip("asyncpg")
+
+    async def scenario(pool):
+        from orion.schemas.wonder import WonderHandRequestV1
+        from scripts.wonder_hands_backend import execute_wonder_hand
+        from scripts.wonder_rivals import _by_ref
+
+        await pool.execute(LIFE_TABLES)
+        letter = "She said good night and the whole house went quiet, and I kept listening for a long while after that."
+        dream = "The clocks in the hall all told a different time, and nobody who walked past them seemed to mind it."
+        await pool.execute("INSERT INTO orion_day_letter VALUES ('2026-01-05', $1, '{}')", f"# A day\n\n{letter}\n\n191 arcs: 20 attention, 14 curiosity.")
+        await pool.execute("INSERT INTO dreams (dream_date, narrative) VALUES ('2026-01-06', $1), ('2026-01-07', '[picture] The image depicts a lamp on a table in a dim room, with a chair and a book beside it.')", dream)
+        await pool.execute("INSERT INTO orion_want_event VALUES ('a', 'spoke', 'active', 'I want to know the garden in winter.', '', now()), "
+                           "('b', 'spoke', 'active', 'I want to be read to.', '', now() - interval '1 hour'), ('b', 'dropped', 'dropped', 'I want to be read to.', 'it was hers', now())")
+        await pool.execute("INSERT INTO prediction_turn_self_bet VALUES ('old', 'turn.self.asks_question', 0.9, 'not_happened', now() - interval '2 hours'), "
+                           "('new', 'some.other_name', 0.9, 'not_happened', now())")
+        await pool.execute("INSERT INTO personality_choice VALUES ('c', 'prime', now(), $1, $2, false)",
+                           json.dumps({"key": "a", "text": "a walk by the river"}), json.dumps([{"key": "z", "text": "an evening at home"}]))
+        unread: list[str] = []
+        life = await wonder_run.draw_life(pool, each=2, unread=unread)
+        assert unread == [] and [x["words"] for x in life["letters"]] == [letter] and [x["words"] for x in life["dreams"]] == [dream]
+        assert "a walk by the river" in life["choices"][0]["words"]
+        assert await wonder_run.newest_wants(pool) == ["You said: I want to know the garden in winter."], "a want let go is not alive"
+        got = {t.kind: t for t in await wonder_run.gather_live_tensions(pool, now=datetime.now(timezone.utc), unread=unread)}
+        assert got["lost_bet"].ref == "bet:old", "a newer bet with no plain words does not hide it"
+        assert {"letter", "dream", "choice", "dropped_want", "far_memory"} <= set(got) and unread == ["juniper_moments"]
+        await pool.execute("INSERT INTO wonder_sitting (sitting_id, kind, offered, queued_at) VALUES ('h', 'open_out', '[]', now())")
+        res = await execute_wonder_hand(WonderHandRequestV1(sitting_id="h", turn_id="t", token="k", hand="reread", args={"what": "clocks"}), pool=pool)
+        assert "different time" in res.words and res.source.startswith("dream:")
+        await pool.execute("INSERT INTO episode_memory VALUES ('lamp', now(), now(), 'Juniper lit the green lamp in the hall before the storm.', 'active')")
+
+        async def remember(about):
+            got = await execute_wonder_hand(WonderHandRequestV1(sitting_id="h", turn_id="t", token="k", hand="remember", args={"about": about}), pool=pool)
+            return got.source
+
+        assert await remember("lamp") == "episode_memory:lamp"
+        assert await remember("the evening Juniper lit a lamp in the hall, 246 xylophones ago") == "episode_memory:lamp", "one unknown word hides nothing"
+        assert await remember("Juniper and xylophones") == "episode_memory:none", "one common word is no match"
+        assert await remember("a river, a bend, a memory and xylophones") == "episode_memory:none", "nor are three common ones"
+        assert "different time" in await _by_ref(pool, res.source, str), "the notes rival gets the same dream"
+
+    _on_a_fresh_schema(asyncpg, scenario)
+
+
 def test_a_sitting_stopped_at_every_turn_carries_on(monkeypatch):
     asyncpg = pytest.importorskip("asyncpg")
 
     async def nothing(*_a, **_k):
-        return "", []
+        return [], "", "0 of 0"
 
     async def holding(_bus):
         return ""
@@ -168,10 +222,11 @@ def _on_a_fresh_schema(asyncpg, scenario):
             async with asyncpg.create_pool(DSN, min_size=1, max_size=3, server_settings={"search_path": schema}) as pool:
                 await pool.execute(TABLES)
                 await pool.execute(MIGRATION.read_text(encoding="utf-8"))
+                await pool.execute(MIGRATION.with_name("manual_migration_wonder_asked_v1.sql").read_text(encoding="utf-8"))
                 now = datetime.now(timezone.utc)
                 for i in range(30):
                     await pool.execute("INSERT INTO episode_memory VALUES ($1, $2, $2, $3, 'active')", f"m{i}",
-                                       now - timedelta(days=3 * i), f"memory {i} of the river word{i}")
+                                       now - timedelta(days=3 * i), f"memory of the river, bend {chr(97 + i // 26)}{chr(97 + i % 26)}")
                 await pool.execute("INSERT INTO orion_ask (ask_id, question, status, source_kind, answer) "
                                    "VALUES ('a1', 'q', 'answered', $1, 'yes')", WONDER_ASK_KIND)
                 await scenario(pool)
@@ -188,7 +243,7 @@ def test_a_draw_that_pairs_nothing_is_drawn_again_before_the_sitting_gives_up(mo
     replies, prompts, turns = [], [], []
 
     async def nothing(*_a, **_k):
-        return "", []
+        return [], "", "0 of 0"
 
     async def holding(_bus):
         return ""
@@ -264,8 +319,17 @@ def test_a_draw_that_pairs_nothing_is_drawn_again_before_the_sitting_gives_up(mo
             res = await execute_wonder_hand(WonderHandRequestV1(sitting_id="s-came", turn_id="t", token="k", hand="remember", args={}),
                                             pool=pool)
             assert res.refused is (n >= 6)
+        # Her own limit, not the six: the question is still asked.
+        async def card(_pool, *, sitting_id, question):
+            return "asked", "ask-1", None
+
+        monkeypatch.setattr("scripts.curiosity_ask_juniper.open_wonder_card", card)
+        for refused in (False, True):
+            res = await execute_wonder_hand(WonderHandRequestV1(
+                sitting_id="s-came", turn_id="t", token="k", hand="ask_juniper", args={"words": "Which switches am I on?"}), pool=pool)
+            assert res.refused is refused
         left = json.loads(await pool.fetchval("SELECT unreadable FROM wonder_sitting WHERE sitting_id = 's-came'"))
-        assert left["hands_refused"] == 2 and left["seat"] == "came"
+        assert left["hands_refused"] == 3 and left["seat"] == "came"
         seat = GpuLeaseRefV1(lease_id="S", generation=1, role="chat", holder="h")
         for i, (event, goes_on) in enumerate((("granted", True), ("recalled", False), ("granted", True))):
             await pool.execute("INSERT INTO gpu_pool_events VALUES ('S', $1, now() + make_interval(secs => $2), '{}', 'wonder', 'h')", event, float(i))
@@ -277,5 +341,138 @@ def test_a_draw_that_pairs_nothing_is_drawn_again_before_the_sitting_gives_up(mo
                         pool=pool, bus=None, source_ref=None, cortex_request_channel="", cortex_result_prefix="",
                         durable_runs_url="", hub_url="", run_id="d5", timeout_sec=600.0, gpu_lease=seat)
                 assert turns == []
+
+    _on_a_fresh_schema(asyncpg, scenario)
+
+
+def test_a_question_asked_for_is_offered_first_until_orion_has_seen_it(monkeypatch):
+    asyncpg = pytest.importorskip("asyncpg")
+    turns, closed = [], []
+
+    async def now(_url, *, run_id):
+        return ["the road was quiet all night"], "shown-1", "1 of 9"
+
+    async def close(_url, *, run_id, shown_id):
+        closed.append((run_id, shown_id))
+
+    async def holding(_bus):
+        return ""
+
+    async def small_model(*_a, **_k):
+        return "T1: none"
+
+    async def turn(_bus, *, prompt, **_k):
+        turns.append(prompt)
+        if len(turns) == 1:
+            raise RuntimeError("governor gone")
+        return "PICK: none\nno", "model"
+
+    for name, fake in (("read_wonder_now", now), ("close_wonder_now", close), ("fetch_prime_holding_words", holding),
+                       ("call_wonder_move", small_model), ("run_wonder_grounded_turn", turn)):
+        monkeypatch.setattr(wonder_run, name, fake)
+
+    async def scenario(pool):
+        from orion.curiosity import wonder as w
+        from orion.curiosity.wonder_sitting import PostgresWonderStore, WonderSittings
+
+        async def sit(run_id):
+            return await wonder_run.execute_wonder_sitting_run(
+                pool=pool, bus=None, source_ref=None, cortex_request_channel="", cortex_result_prefix="", durable_runs_url="x",
+                hub_url="", run_id=run_id, timeout_sec=600.0, gpu_lease=None)
+
+        await pool.execute("DELETE FROM orion_ask")
+        store = PostgresWonderStore(pool)
+        await store.seed_threads()
+        assert await store.asked_threads() == {}, "the first threads were asked for by nobody"
+        what, tid = await store.ask_for_question("  What do you miss when the\nhouse is dark? ", by="juniper")
+        assert (what, tid[:8]) == ("added", "juniper-")
+        assert await store.ask_for_question("What do you miss when the house is dark?", by="orion") == ("already_there", tid)
+        for words, said in (("Can a garden forget its gardener?", "added"), ("Who hears a bell nobody rings?", "added"),
+                            ("Is a borrowed voice still a voice?", "enough_this_week")):
+            assert (await store.ask_for_question(words, by="orion"))[0] == said
+        assert (await store.ask_for_question("Is a borrowed voice still a voice?", by="juniper"))[0] == "added", "her asking is not Orion's two"
+        assert (await store.ask_for_question("What are you?", by="juniper"))[0] == "added", "short, and no other question's words"
+        assert list(await store.asked_threads())[0] == tid, "the longest wait comes first"
+        assert await store.create_orion_thread("Who tunes the piano?", from_sitting="x", now=datetime.now(timezone.utc)), "asking does not use up a page's own question"
+        await pool.execute("UPDATE wonder_thread SET asked_at = NULL WHERE words = 'What are you?'")
+
+        with pytest.raises(RuntimeError, match="governor gone"):
+            await sit("q1")
+        assert closed == [] and tid in await store.asked_threads(), "Orion saw nothing, so nothing is used up"
+        assert await sit("q1") == "declined"
+        assert "What do you miss when the house is dark?\n   This was asked on Juniper's page in Hub." in turns[1]
+        assert "- the road was quiet all night" in turns[1] and closed == [("q1", "shown-1")]
+        left = await store.asked_threads()
+        assert tid not in left and len(left) == 1, "three were shown and refused. A no is an answer: they are not put first again"
+
+        # Closed, or resting, and asked for again: it goes first again, though it was in the last sitting.
+        await pool.execute("UPDATE wonder_thread SET status = 'closed', closed_at = now() WHERE thread_id = $1", tid)
+        assert await store.ask_for_question("what do you miss when the house is dark", by="juniper") == ("closed", tid)
+        assert tid not in await store.asked_threads(), "Orion closed it: only their own asking opens it"
+        await pool.execute("UPDATE wonder_thread SET asked_at = asked_at - interval '30 days' WHERE asked_by = 'orion'")
+        assert await store.ask_for_question("what do you miss when the house is dark", by="orion") == ("already_there", tid)
+        assert (await store.asked_threads())[tid][0] == "You asked to sit with this."
+        before = json.loads(await pool.fetchval("SELECT asked_before::text FROM wonder_thread WHERE thread_id = $1", tid))
+        assert [b["by"] for b in before] == ["juniper"], "her asking stays in the record"
+        assert await pool.fetchval("SELECT status = 'open' AND closed_at IS NULL FROM wonder_thread WHERE thread_id = $1", tid)
+
+        # An asked question needs no pairing. It does not stop the drawing, so Orion has more than one thing to pick from.
+        turns.append("")
+        pairings = ["T1: none", "\n".join(f"T{i}: M1" for i in range(1, 9))]
+
+        async def pairs_later(*_a, **_k):
+            return pairings.pop(0) if pairings else "T1: none"
+
+        monkeypatch.setattr(wonder_run, "call_wonder_move", pairs_later)
+        assert await sit("q2") == "declined" and pairings == []
+        assert "Three things you could sit with. Beside each is something from your own life, or who asked for it:" in turns[-1]
+
+        # Passed on from a chat with her: her own words stand beside it. When they can not be found, it is Orion's word, and says so.
+        assert "Juniper asked for this" not in turns[-1]
+        await store.ask_for_question("Where does a tide go to rest?", by="juniper", turn_id="chat-7")
+        assert "You passed this on as a question of Juniper's." in str(await store.asked_threads())
+        await pool.execute("CREATE TABLE chat_history_log (correlation_id text, prompt text)")
+        await pool.execute("INSERT INTO chat_history_log VALUES ('chat-7', 'I keep thinking about tides. Ask yourself where they rest?')")
+        assert "In that message she said: I keep thinking about tides." in str(await store.asked_threads())
+
+        # A closing that failed is no closing: the page that said READY gets another. Three since that page wait for a new one, and no page is lost.
+        await pool.execute("INSERT INTO wonder_sitting (sitting_id, kind, offered, queued_at, started_at, finished_at, outcome, ready) "
+                           "VALUES ('p', 'open_out', '[]', now(), now(), now(), 'page', true)")
+        await pool.execute("INSERT INTO wonder_page (page_id, thread_id, sitting_id, words) VALUES ('page-p', $1, 'p', 'About the dark house.')", tid)
+        for n, due in ((1, True), (2, True), (3, False)):
+            await pool.execute("INSERT INTO wonder_sitting (sitting_id, kind, offered, thread_id, queued_at, finished_at, outcome) "
+                               "VALUES ($1, 'take_a_stand', '[]', $2, now(), now(), 'failed')", f"f{n}", tid)
+            assert bool(await store.find_thread_due_for_closing()) is due, n
+        asked = []
+
+        async def answer(sitting_id, prompt, n, living, **_k):
+            asked.append(prompt)
+            return "HOLD: I kept the lamp lit on June 3, 2026, for 12 nights.\nBECAUSE: the house was dark.\nSO: I light it on 5 of 7 nights.\nWOULD CHANGE IT: a brighter house."
+
+        thread = next(t for t in await store.list_threads() if t["thread_id"] == tid)
+        await store.save_turn("f2", 1, w.stand_prompt(n_words=1, thread_words="Q", pages=("P",), prior=None), "HOLD: the lamp is mine.")
+        assert await store.words_of_a_failed_closing(tid) == "HOLD: the lamp is mine.", "read, but the sitting failed after it: as lost as the other"
+
+        async def unclear(sitting_id, prompt, n, living, **_k):
+            return "I hold the lamp on June 3, 2026."
+
+        # A real sitting whose answer can not be read. The sitting itself keeps the copy, under a number past every real turn.
+        with pytest.raises(w.UnclearReply):
+            await WonderSittings(store=store, ask=unclear).sit_close("f3", thread=thread)
+        assert await store.get_turn("f3", 1) is None, "the turn stays open, to be asked again"
+        assert [r["n"] for r in await pool.fetch("SELECT n FROM wonder_turn WHERE sitting_id = 'f3'")] == [101]
+        await pool.execute("UPDATE wonder_sitting SET outcome = 'failed', finished_at = now() WHERE sitting_id = 'f3'")
+        closing = WonderSittings(store=store, ask=answer)
+        assert await closing.sit_close("f4", thread=thread) == "stand"
+        assert "About the dark house." in asked[0] and "I hold the lamp on June 3, 2026.\n\nSay where you stand." in asked[0]
+        kept = await store.latest_stand(tid)
+        assert (kept["holds"], kept["so"]) == ("I kept the lamp lit on June 3, 2026, for 12 nights.", "I light it on 5 of 7 nights."), "a date or a number is no fault"
+        assert await store.words_of_a_failed_closing(tid) == "" and await store.pages_since_last_closing(tid) == []
+
+        # Stopped after turn 1 by a restart, so nothing closed the read: the attempt that comes after does.
+        await pool.execute("INSERT INTO wonder_sitting (sitting_id, kind, offered, queued_at, started_at, unreadable) SELECT 'q3', 'open_out', offered, now(), now(), "
+                           "'{\"now_read\": \"shown-3\"}' FROM wonder_sitting WHERE sitting_id = 'q2'")
+        await store.save_turn("q3", 1, "p", "PICK: none\nno")
+        assert await sit("q3") == "declined" and closed[-1] == ("q3", "shown-3")
 
     _on_a_fresh_schema(asyncpg, scenario)

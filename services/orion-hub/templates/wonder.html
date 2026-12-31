@@ -26,6 +26,8 @@ h3 { font-size: 16px; margin: 12px 0 6px; }
 .badge.disputed { border-color: var(--warn); color: var(--warn); }
 .prose { white-space: pre-wrap; margin: 8px 0; }
 button { font: inherit; color: var(--ink); background: var(--surface); border: 1px solid var(--line); border-radius: 8px; padding: 6px 12px; cursor: pointer; }
+textarea { display: block; width: 100%; margin: 6px 0; padding: 8px; font: inherit; color: var(--ink); background: var(--plane); border: 1px solid var(--line); border-radius: 8px; }
+label.check { display: block; margin: 6px 0 10px; }
 details { margin-top: 8px; }
 summary { cursor: pointer; color: var(--accent); }
 .error { color: var(--warn); font-weight: 600; }
@@ -36,6 +38,15 @@ summary { cursor: pointer; color: var(--accent); }
   <h1>Wondering</h1>
   <p id="wonderLineState" class="meta">Loading…</p>
   <p id="wonderError" class="error"></p>
+  <section id="wonderAskSection"><h2>Ask Orion to wonder about something</h2>
+    <form id="wonderAskForm" class="card">
+      <label for="wonderAskWords">Your question, or a thought experiment</label>
+      <textarea id="wonderAskWords" rows="3" minlength="8" maxlength="400" required></textarea>
+      <label class="check"><input type="checkbox" id="wonderAskExperiment" /> It is a thought experiment</label>
+      <button type="submit" id="wonderAskSend">Ask</button>
+      <p id="wonderAskSaid" class="meta" role="status">The next sitting that starts something new offers it first. Orion can pick it, pick another, or pick none.</p>
+    </form>
+  </section>
   <section id="wonderStandsSection"><h2>Positions</h2><div id="wonderStands"></div></section>
   <section id="wonderPagesSection"><h2>Pages</h2><div id="wonderPages"></div></section>
   <section id="wonderSittingsSection"><h2>Sittings</h2><div id="wonderSittings"></div></section>

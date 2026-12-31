@@ -672,7 +672,7 @@ def test_every_end_reason_in_the_contract_is_one_the_driver_can_give():
     from orion.schemas.physical_body_roam import RoamEndReason
 
     tested = {"rc_takeover", "stopped_by_orion", "stopped_by_juniper", "window_closed", "window_expired",
-              "time_up", "stuck", "camera_blind", "bus_lost", "link_lost", "uno_session_changed", "estop",
+              "time_up", "stuck", "camera_blind", "eyes_lost", "bus_lost", "link_lost", "uno_session_changed", "estop",
               "fault", "runtime_restart"}
     assert tested == set(get_args(RoamEndReason)), "a new end reason needs a test above"
     assert set(roam_mod._LEASE_END_TO_ROAM_END.values()) <= tested

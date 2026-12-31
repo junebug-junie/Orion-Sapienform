@@ -44,6 +44,7 @@ from scripts.self_test_desk import SelfTestDesk
 from scripts.self_test_routes import router as self_test_router
 from scripts.wonder_routes import router as wonder_router
 from scripts.mind_change_routes import router as mind_change_router
+from scripts.way_round_routes import router as way_round_router
 from scripts.chore_routes import router as chore_router
 from scripts.projects_routes import router as projects_router
 from scripts.arcs_routes import router as arcs_router
@@ -2677,6 +2678,7 @@ app.include_router(shown_router)
 app.include_router(self_test_router)
 app.include_router(wonder_router)
 app.include_router(mind_change_router)
+app.include_router(way_round_router)
 app.include_router(chore_router)
 app.include_router(projects_router)
 app.include_router(arcs_router)

@@ -153,7 +153,7 @@ The home tab shows things in this order:
 1. **Top bar.** Three buttons with counts: attention, notifications, schedules. Each opens a pop-up that holds the full old panel.
 2. **World Pulse ticker.** One line of headlines, with the day the digest was made, and its age once it is over a day and a half old. "Read all" opens a reader with one card per story and a filter per section.
 3. **Inner Sky beside the chat.** In the chat card, action-only buttons sit in the three-dot menu, and Recall, No-write, TTS and Social room fold into one "Turn settings" line. A dot on the three-dot menu means a turn is running and its Cockpit button is inside.
-4. **Tiles over one row of cards:** Orion's questions, chores, people, who was it (the sitting), memory pages, scratch wiki, projects, work in play, wants, what Orion is shown and tests on Orion's mind (each only while its switch is on), pursuits. "Open larger" gives the row the whole screen.
+4. **Tiles over one row of cards:** Orion's questions, chores, people, who was it (the sitting), memory pages, scratch wiki, projects, work in play, wants, what Orion is shown, what came back and tests on Orion's mind (each only while its switch is on), pursuits. "Open larger" gives the row the whole screen.
 5. **Orion's Vision,** with walkway stories and walkway history as two tabs of one card.
 
 `hub-home.js` fetches nothing. World Pulse comes from `app.js` (event `orion:world-pulse`), which looks for a newer run every 30 minutes while the page is in view and the reader is closed. Every count is read from what the older modules (`app.js`, `vision-asks.js`, `chores.js`, `people.js`, `memory-pages.js`, `projects.js`, `arcs.js`, `wants.js`, `pursuits.js`) wrote into the page, so those modules still own their lists. A count it cannot read shows as `–`, never as `0`.
@@ -6182,6 +6182,19 @@ Orion chooses what they are shown at the start of their own curiosity and self-i
 - Never changed: the sittings of the issue #5679 trial, and the naming, voice, showing and urgent ones.
 
 Route: `GET /api/shown` (`scripts/shown_routes.py`; page: `static/js/shown.js`). The settings are data: `config/curiosity/shown_settings.yaml`. Design: `docs/superpowers/specs/2026-12-30-orion-sets-what-they-are-shown-design.md`. Browser test: `tests/test_shown_panel_browser_smoke.py` (Firefox, and WebKit at phone width).
+
+## What came back (card)
+
+What came back to Orion, and how far each one went: a guess of the standing picture that went wrong, a bet that lost, an article that went against a belief, and that a past act was asked about. Each trip tells in order what happened, where it went, the answer, the pursuit, what changed, and where it stopped. Newest first, at most 20, from the last 30 days. Read-only, with nothing to press.
+
+- Switch: none of its own. It is on while any `WAY_ROUND_*_ENABLED` of Hub is on (all ship `false`). Off: the route reads nothing and the tile is hidden.
+- `dig round` tells Orion the same page: both call `orion/way_round/trips.py`.
+- A change belongs to an answer only when the run and the belief are the same (`mind_change.run_id` and `node_key`, `mind_answer.run_id` and `about_ref`).
+- Never on it: a score, which half of a comparison anything was in, and the answer to "was it worth doing". That query selects only that it was asked, and when. An article shows no words of its own, because Orion's login does not open them.
+- A read that fails is named on the status line, and nothing that rests on it is claimed. Log: `way_round_card_unread`. When nothing that came back can be read, the route answers 503.
+- A belief whose words are not in `worldview_last_words` yet is named by its key. That table fills only while `WAY_ROUND_CHANGES_ENABLED` is on.
+
+Route: `GET /api/way-round` (`scripts/way_round_routes.py`; page: `static/js/way-round.js`). Contract: `docs/superpowers/plans/2026-12-31-way-round-build.md`. Tests: `tests/test_way_round_card.py`, `tests/test_way_round_card_pg.py` (real Postgres), `tests/test_way_round_card_browser_smoke.py` (Firefox, and WebKit at phone width).
 
 ## Tests on Orion's mind (card)
 

@@ -29,7 +29,7 @@ QUIET = timedelta(days=7)
 ROWS_MAX = 2000      # the links query's cut: reached, nobody can say what is busy, so nothing gets a seat
 
 RESULT_KINDS = frozenset({"action_outcome", "experiment_result", "expectation_result", "expectation_verdict", "exploration_finding",
-                          "finding_bet", "goal_episode", "integration_measure", "rhythm_measure"})
+                          "finding_bet", "goal_episode", "rhythm_measure"})
 NEWS_KINDS = RESULT_KINDS | OUTSIDE_KINDS | {"reading_turn"}
 NOT_LINKED_KINDS = frozenset({"orion_want"})  # a want's own row is not something that happened to it
 RUN_KIND = "curiosity_run"  # its related_refs are the beliefs it was offered, so only its own id links it

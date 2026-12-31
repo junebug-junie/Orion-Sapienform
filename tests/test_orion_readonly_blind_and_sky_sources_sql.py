@@ -101,6 +101,9 @@ def test_the_sweep_finds_a_nested_or_renamed_arm_key_and_keeps_the_allowed_ones(
     # A table over 1 GB gets 300 sampled rows and no time filter (a time filter there is a full scan).
     heavy = g.section_sql(("public.cockpit_turn_sighting", "raw", "ts", "table", "heavy"))
     assert "ORDER BY random() LIMIT 300" in heavy and "ORDER BY ts DESC LIMIT 300" in heavy and "interval" not in heavy and f"'{g.HEAVY_TIMEOUT_S - 5}s'" in heavy
+    # Light rows: the column query says how many of the newest fit (NEWEST_BYTES).
+    light = g.section_sql(("public.orion_turn_step", "step", "recorded_at", "table", "heavy", "5000"))
+    assert "ORDER BY recorded_at DESC LIMIT 5000" in light and "ORDER BY random() LIMIT 300" in light
     structural = re.compile(g.KEY_RE_STRUCTURAL)
     assert [m.group(1) for m in structural.finditer(doc)] == ["curiosity_arm", "arms"]
 
@@ -173,7 +176,7 @@ def test_the_second_try_gets_a_longer_limit_while_it_fits_and_the_run_ends_in_ti
         return False, []
 
     cols = [("public.leak", "j", "", "table")] + [(f"public.t{i}", "j", "", "table") for i in range(8)]
-    cols.append(("public.big", "j", "", "table", "heavy"))
+    cols.append(("public.big", "j", "", "table", "heavy", "300"))
     found, unswept, _rows, retried = g.sweep(cols, slow, workers=1)
     assert found == ["public.leak.j key arm (1 matches)"] and len(unswept) == retried == 9
     assert limits["t0"] == [short, long] and [short, short] in limits.values()

@@ -625,6 +625,11 @@ def blind_window_sql(view: str, window: str) -> str:
             f"|| '|' || (SELECT count(*) FROM {base})")
 
 
+# A larger table ("heavy") is read by its newest rows and a few sampled ones, without a time filter.
+HEAVY_BYTES = 1 << 30
+# How much of a heavy table's newest rows one run reads, as bytes: 300 rows of 46 KB, or 5000 rows of 2 KB. A fixed 300 rows
+# would leave out most of what orion_turn_step gets between two runs, only because the table is long.
+NEWEST_BYTES = 12 << 20
 TIME_COLS = ("created_at", "occurred_at", "generated_at", "updated_at", "ingested_at", "completed_at", "started_at",
              "decided_at")
 JSON_COLS_SQL = f"""
@@ -644,18 +649,19 @@ SELECT format('%I.%I', n.nspname, k.relname), quote_ident(a.attname),
                                    AND m.amname = 'btree')
                   ORDER BY t.attnum LIMIT 1), ''),
        CASE WHEN k.relkind IN ('r', 'm', 'p') THEN 'table' ELSE 'view' END,
-       CASE WHEN pg_total_relation_size(k.oid) > 1073741824
-              OR coalesce((SELECT max(pg_total_relation_size(base.oid))
-                             FROM pg_rewrite rw
-                             JOIN pg_depend dep ON dep.objid = rw.oid
-                              AND dep.refclassid = 'pg_class'::regclass
-                             JOIN pg_class base ON base.oid = dep.refobjid
-                              AND base.relkind = 'r' AND base.oid <> k.oid
-                            WHERE rw.ev_class = k.oid), 0) > 1073741824
-            THEN 'heavy' ELSE '' END
+       CASE WHEN big.bytes > {HEAVY_BYTES} THEN 'heavy' ELSE '' END,
+       CASE WHEN big.bytes > {HEAVY_BYTES}
+            THEN greatest(300, least(5000, {NEWEST_BYTES} / greatest(big.bytes / greatest(big.row_count, 1), 1)))::int::text
+            ELSE '' END
   FROM pg_attribute a
   JOIN pg_class k ON k.oid = a.attrelid
   JOIN pg_namespace n ON n.oid = k.relnamespace
+  -- The table itself, or the largest table a view reads. row_count is the planner's estimate (-1: never counted, so 300 rows).
+  CROSS JOIN LATERAL (SELECT pg_total_relation_size(base.oid) AS bytes, base.reltuples AS row_count FROM pg_class base
+                       WHERE base.oid = k.oid OR (base.relkind = 'r' AND base.oid IN (
+                             SELECT dep.refobjid FROM pg_rewrite rw JOIN pg_depend dep ON dep.objid = rw.oid
+                                AND dep.refclassid = 'pg_class'::regclass WHERE rw.ev_class = k.oid))
+                       ORDER BY 1 DESC LIMIT 1) big
  WHERE n.nspname IN ('public', 'orion_scope') AND k.relkind IN ('r', 'v', 'm', 'p')
    AND a.attnum > 0 AND NOT a.attisdropped AND a.atttypid IN ('json'::regtype, 'jsonb'::regtype)
    AND has_column_privilege('orion_readonly', k.oid, a.attnum, 'SELECT')
@@ -866,8 +872,8 @@ def section_sql(col: tuple[str, ...], *, full: bool = False, patient: bool = Fal
     """One column's sweep: a "#rows|N" line (how many rows were read), then "key|count" per arm-shaped key.
     Rows read: the last day (its newest 5000) plus 2000 random rows from a 1% page sample of the whole table (a view: 2000 arbitrary
     rows), or every row with full=True. A table over 1 GB ("heavy": Orion's turn records, several GB of large JSON)
-    gets its newest 300 rows by the time column plus 300 sampled rows, and a longer timeout: a time filter there is a
-    full scan. "#rows" counts row reads: a row in both the recent and the sampled set counts twice.
+    gets its newest rows by the time column (col[5]: 300 to 5000, by NEWEST_BYTES) plus 300 sampled rows, and a longer
+    timeout: a time filter there is a full scan. "#rows" counts row reads: a row in both the recent and the sampled set counts twice.
     The sample picks its rows first and reads the column after: a large value lies outside its row, and reading it for
     rows that are then dropped was half of the disk reads. patient=True (a second try) gives the longer timeout."""
     rel, name, tcol, kind = col[:4]
@@ -876,9 +882,10 @@ def section_sql(col: tuple[str, ...], *, full: bool = False, patient: bool = Fal
     if full:
         src = f"SELECT {text} AS t FROM {rel}"
     elif heavy:
-        # The newest 300 rows by the time column (its index, no scan) plus 300 more.
+        # The newest rows by the time column (its index, no scan) plus 300 more.
         # TABLESAMPLE works on a table only. A view (the arm-stripped turn records) uses LIMIT instead.
-        recent = (f"(SELECT {text} AS t FROM (SELECT {name} FROM {rel} ORDER BY {tcol} DESC LIMIT 300) r)"
+        newest = int(col[5]) if len(col) > 5 and col[5] else 300
+        recent = (f"(SELECT {text} AS t FROM (SELECT {name} FROM {rel} ORDER BY {tcol} DESC LIMIT {newest}) r)"
                   if tcol else "(SELECT NULL::text AS t WHERE false)")
         if kind == "table":
             sample = (f"(SELECT {text} AS t FROM (SELECT {name} FROM {rel} TABLESAMPLE SYSTEM (1) "
@@ -1049,7 +1056,7 @@ def sweep(cols: list[tuple[str, ...]], run_section: Callable[..., tuple[bool, li
         def one(col):
             left = SWEEP_BUDGET_S - (time.monotonic() - began)
             patient = again and left >= HEAVY_TIMEOUT_S
-            if again and left < (HEAVY_TIMEOUT_S if col[4:] == ("heavy",) else SECTION_TIMEOUT_S):
+            if again and left < (HEAVY_TIMEOUT_S if col[4:5] == ("heavy",) else SECTION_TIMEOUT_S):
                 no_time.append(f"{col[0]}.{col[1]}")
                 return col, (False, [])
             return col, run_section(section_sql(col, full=full, patient=patient), full=full)
@@ -1098,7 +1105,7 @@ def problems(read: Callable[[str], list[str]] = _psql, run_section: Callable[...
     attempt = attempt or (_attempt if read is _psql else lambda _column: "permission denied")
     blind = read(ARM_COLUMNS_SQL)
     out: list[tuple[str, str]] = [("arm_column", f"orion_readonly can read {c}") for c in blind if c not in KNOWN_OPEN]
-    cols = [tuple((r.split("|") + ["", "", "", "", ""])[:5]) for r in read(JSON_COLS_SQL)]
+    cols = [tuple((r.split("|") + [""] * 6)[:6]) for r in read(JSON_COLS_SQL)]
     detail: list[str] = []
     found, unswept, rows_read, retried = (
         sweep(cols, run_section, full=full, detail=detail) if cols else ([], [], 0, 0))

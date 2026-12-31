@@ -34,10 +34,13 @@ No broader arc found. I searched the issue list for the check's name and for "un
 - A second try gets 70 s instead of 20 while that fits in 480 s for the whole sweep. After that it gets the normal limit, and then none, so the run ends with what it found.
 - When a table has no time column with a known name, the first one that leads a plain index is used.
 - The last-day read takes the newest 5,000 rows. It took the oldest 5,000 of that day before.
+- A table over 1 GB gets about 12 MB of its newest rows, between 300 and 5,000. It got 300 before, however light its rows were.
 
 ## Outcome moved
 
 `public.orion_turn_step.step`, on the live database, read only: 2,000 rows in 13 to 17 s before; 7,000 rows in 15 s after. The limit of a second try goes from 20 s to 70 s.
+
+The 22 columns of tables over 1 GB, one after the other on the live database (2026-12-31 12:24 to 12:37 UTC, load average 34 to 48), 300 newest rows against the new number: 390 s before, 336 s after, all finished, slowest 46 s against a limit of 70. The time went to the disk, so the difference is noise. The larger reads did not cost more. `orion_turn_step` read the way it will be past 1 GB: 5,300 rows in 23.5 s.
 
 ## Current architecture
 
@@ -51,9 +54,9 @@ The check script, and one copied log line in the deploy script. No service, cont
 
 ## Files changed
 
-- `scripts/check_orion_readonly_blind_live.py`: the four changes above
+- `scripts/check_orion_readonly_blind_live.py`: the five changes above
 - `tests/test_orion_readonly_blind_and_sky_sources_sql.py`: the second try's limit, the end of the run in time, the sample's order
-- `tests/test_blind_open_path_pg.py`: a real Postgres finds a label in the newest of 20,001 rows
+- `tests/test_blind_open_path_pg.py`: a real Postgres finds a label in the newest of 20,001 rows, and one 2,000 rows deep in a large table with light rows
 - `.agents/wiki/access.md`: what `retried` means now, what `ok` covers past 1 GB, who may write the line, where Orion's copy is
 - `scripts/rebuild_services_from_git_diff.sh`: the check's line from a deploy is copied to `logs/orion-readonly-blind-gate.log`
 - `tests/scripts/test_rebuild_services_from_git_diff.py`: that copy
@@ -109,6 +112,9 @@ None needed: no image holds this script.
 - Finding (Orion, review 2): the wiki did not say how little an `ok` covers past 1 GB, nor who may write the line.
   - Fix: both are in `access.md`.
   - Evidence: the file.
+- Finding (Orion, review 2): `orion_turn_step` passes 1 GB in about a week, and then 300 of about 2,000 new rows would be read per run.
+  - Fix: the number of newest rows goes by row weight, so this table keeps its 5,000.
+  - Evidence: the Postgres test, and the timing above.
 - Finding: two of the new tests could not catch these.
   - Fix: both rewritten.
   - Evidence: as above.
@@ -122,8 +128,11 @@ No restart required.
 ## Risks / concerns
 
 - Severity: low
-- Concern: `orion_turn_step` is at 747 MB (2026-12-31 11:41 UTC) and reaches 1 GB in about a week, at the last 7 days' rate. Then it gets only its newest 300 rows and 300 sampled ones per run, and it receives about 2,000 rows in that time.
-- Mitigation: `access.md` now says what `ok` means then. The larger read for this table is not built.
+- Concern: `orion_turn_step` is at 747 MB (2026-12-31 11:41 UTC) and reaches 1 GB in about a week, at the last 7 days' rate. Then it gets its newest 5,000 rows and 300 sampled ones per run, and it receives about 2,000 rows in that time. A missed run or a very busy one could leave a gap.
+- Mitigation: none needed today. Tables over 1 GB with heavy rows, such as the turn records (46 KB a row), still get 300. `access.md` says so.
+- Severity: low
+- Concern: `cognition_traces` and `orion_biometrics_summary` are over 1 GB and have no time column the check can use, so only 300 sampled rows of each are read. Not new.
+- Mitigation: none here.
 - Severity: low
 - Concern: nothing signs the `BLIND_GATE` line. Any process of the host user can write a false `ok` to the log.
 - Mitigation: not new, and not changed here. The log's folder is mounted in no container that Orion's turns run in, and the grant script still looks for blind columns itself. `access.md` says so now.

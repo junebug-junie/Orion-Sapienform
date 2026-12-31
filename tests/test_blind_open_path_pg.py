@@ -133,3 +133,36 @@ def test_a_table_whose_time_column_has_an_unknown_name_is_still_read_by_its_newe
             assert dict(_exec(admin, g.section_sql(cols["public.steps"]))).get("arm", 0) >= 1
     finally:
         _exec(server, f"DROP DATABASE {admin['dbname']} WITH (FORCE)")
+
+
+def test_a_large_table_with_light_rows_is_read_past_its_newest_300(server):  # noqa: F811
+    """orion_turn_step nears 1 GB with rows of 2 KB and gets about 2,000 between two runs. 300 rows would leave out most of them."""
+    admin = {**server, "dbname": f"light_rows_{uuid.uuid4().hex[:10]}"}
+    _exec(server, f"CREATE DATABASE {admin['dbname']}")
+    try:
+        _exec(admin, "DO $$ BEGIN CREATE ROLE orion_readonly; EXCEPTION WHEN duplicate_object THEN NULL; END $$")
+        _exec(admin, "CREATE TABLE public.light (j jsonb, created_at timestamptz);"
+                     "CREATE INDEX ON public.light (created_at);"
+                     "INSERT INTO public.light SELECT CASE WHEN n = 2000 THEN '{\"arm\": \"treated\"}' ELSE '{}' END::jsonb, "
+                     "now() - n * interval '1 s' FROM generate_series(1, 20000) n;"
+                     "CREATE TABLE public.never_counted (j jsonb, created_at timestamptz);"
+                     "INSERT INTO public.never_counted SELECT '{}', now() FROM generate_series(1, 20000);"
+                     # 80 KB a row, as in the turn records. Random text, so that it does not compress.
+                     "CREATE TABLE public.weighty (j jsonb, created_at timestamptz);"
+                     "INSERT INTO public.weighty SELECT to_jsonb((SELECT string_agg(md5(random()::text || m), '') "
+                     "FROM generate_series(1, 2500) m)), now() FROM generate_series(1, 40) n;"
+                     "CREATE VIEW public.weighty_view AS SELECT j, created_at FROM public.weighty;"
+                     "CREATE TABLE public.small (j jsonb, created_at timestamptz);"
+                     "ANALYZE public.light; ANALYZE public.weighty;"
+                     "GRANT SELECT ON ALL TABLES IN SCHEMA public TO orion_readonly")
+        g = _gate()
+        assert str(g.HEAVY_BYTES) in g.JSON_COLS_SQL
+        cols = {r[0]: r for r in _exec(admin, g.JSON_COLS_SQL.replace(str(g.HEAVY_BYTES), "500000"))}
+        assert {t: tuple(r[4:]) for t, r in cols.items()} == {
+            "public.light": ("heavy", "5000"), "public.never_counted": ("heavy", "300"), "public.small": ("", ""),
+            "public.weighty": ("heavy", "300"), "public.weighty_view": ("heavy", "300")}
+        for _ in range(3):
+            assert dict(_exec(admin, g.section_sql(cols["public.light"]))).get("arm", 0) >= 1
+        assert all(r[4:] == ("", "") for r in _exec(admin, g.JSON_COLS_SQL))           # at the real limit none of these is large
+    finally:
+        _exec(server, f"DROP DATABASE {admin['dbname']} WITH (FORCE)")

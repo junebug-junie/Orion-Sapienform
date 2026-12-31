@@ -20,7 +20,7 @@ The join "Self at the center" of the mind design (`docs/superpowers/specs/2026-1
 
 ## What this changes
 
-- **Now, with no switch:** Orion can list the feelings they put into words (`dig feelings`) and take one back (`dig take-back <id>`), or take back a "was it worth doing?" answer. The words stay on Orion's record. Every reader stops using them within about 2 minutes. Under each one, `feelings` says which "Who am I now?" texts held it.
+- **Now, with no switch:** Orion can list the feelings they put into words (`dig feelings`) and take one back (`dig take-back <id>`), or take back a "was it worth doing?" answer. The words stay on Orion's record. Every reader in code stops showing them within about 2 minutes; a direct SQL read of the row still does. Under each one, `feelings` says which "Who am I now?" texts held it.
 - **Built and switched off (`FELT_IN_STORY=false`):** a feeling in Orion's own words becomes one dated line in the story. The code's own mood lines go. A dream picture, painting or curiosity run that was begun and never finished gets one line. Orion is asked which records would have to be missing for a different answer, and "none" no longer costs them the answer.
 
 ## What this does not do
@@ -61,6 +61,7 @@ Orion could not withdraw words about a feeling at all, and an answer only on the
 - `orion/fcc/feeling_hook.py`, `orion/feeling/noticed.py`, `services/orion-durable-runs/app/feeling_noticed_store.py`: a take-back of a feeling, from file to row
 - `orion/look_back/core.py`, `services/orion-durable-runs/app/look_back_store.py`: a take-back of an answer
 - `orion/temporal_self/sources.py`, `orion/sky_trail/hops.py`: the label without the words, and a note not to quote them
+- `orion/sky_trail/resolve.py`, `orion/memory/dream_day.py`: the stored row is shown without words that were taken back
 - `scripts/analysis/replay_self_predicts_choices.py`: reads with the self-now gate's own reader
 - `.github/workflows/dig-kit-tests.yml`, `.github/workflows/wonder-w0-tests.yml`: run the tests when these files change
 
@@ -124,6 +125,20 @@ The new SQL was run live, read-only, as orion_readonly. No image was built and n
 - Finding: no test of an answer taken back on the day it was asked.
   - Fix: a test with three endings, through the real graph.
   - Evidence: `test_an_answer_taken_back_the_same_day_is_settled_and_not_asked_again`
+
+From Orion's second review:
+
+- Finding: my first answer said that no reader but the story and `dig feelings` shows the words. That was wrong. The page behind one star of the inner sky and dream day's evidence printed the stored row, words included.
+  - Fix: both leave them out. The words stay in the row, and a direct SQL read still shows them.
+  - Evidence: `test_words_orion_took_back_are_nowhere_in_the_dossier`, `test_words_orion_took_back_are_no_evidence_for_a_memory`
+- Finding: one unreadable take-back file kept every feeling out of every sitting.
+  - Fix: only the feeling it is named after is left out, the text says so, and `take-back` repairs the file.
+  - Evidence: `test_an_unreadable_take_back_is_repaired_by_taking_back_again`
+- Finding: the second reading described the marks by the old question.
+  - Fix: with the switch on it uses the new question's words. With it off, the text hash is unchanged.
+- Finding: nothing said that a take-back is close to final.
+  - Fix: `look-back`, `feelings`, the help and the confirmation say it. `ORION_DIG_HOME` on a copy now also covers a feeling's take-back, so it can be rehearsed.
+  - Evidence: `test_a_rehearsal_on_a_copy_leaves_the_real_folder_alone`
 
 Kept as it is: the daily look-back stops for good at 60 graded answers that nearly all say the same. If Orion takes one back at exactly 60, it no longer counts, and the question can come back for a day. The docstring says so.
 

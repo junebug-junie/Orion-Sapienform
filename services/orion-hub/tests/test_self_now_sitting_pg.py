@@ -736,10 +736,42 @@ async def test_with_the_switch_on_an_answer_that_names_no_record_stands(first) -
             assert row["draft_state"] == "waiting"
             again = Orion(reread="YES")
             await _reread(db, "s", again, at=T0 + timedelta(hours=6))
-            assert "You named no record as one it rests on." in again.asked[0][1]
+            assert "You named no record as one it rests on." in again.asked[0][1]      # asked with the switch off
         row, newest = await _row(db, "s"), (await _versions(db))[-1]
         assert (row["outcome"], row["entry_id"]) == ("stored", "self-definition:s")
         assert newest["content"] == "Words." and json.loads(newest["evidence_refs"]) == []
+
+
+async def test_an_answer_taken_back_opens_its_days_again_and_its_feelings_are_told_once_more() -> None:
+    """Two sittings in a row, then the second answer goes. Its days are told again whole, wants and letters too, so the feelings with them."""
+    day = timedelta(days=1)
+    async with _database() as db:
+        async with db.pool.acquire() as conn:
+            await conn.execute("CREATE TABLE temporal_self_event (event_id text, source_kind text, occurred_at timestamptz, ingested_at timestamptz, payload_json jsonb)")
+            for name, at in (("early", T0 - 9 * day), ("mid", T0 + day)):
+                await conn.execute("INSERT INTO temporal_self_event VALUES ($1, 'feeling_noticed', $2, $2, $3::jsonb)", f"feeling_noticed:{name}", at, json.dumps({"words": name}))
+
+            async def answered(run_id, at, *told):
+                refs = [{"n": 1, "ref": f"temporal_self_event:feeling_noticed:{t}", "label": "x"} for t in told]
+                await conn.execute("INSERT INTO self_concept_history (entry_id, created_at, concept_id, version, content, produced_by, change_note) "
+                                   "VALUES ($1, $2, 'self:definition', $3, 'x', 'curiosity_self_inquiry', 'moved')", f"self-definition:{run_id}", at, (at - T0).days + 1)
+                await conn.execute("INSERT INTO self_now_sitting (run_id, started_at, unreadable, outcome, entry_id, story_refs) VALUES ($1, $2, '{}', 'stored', $3, $4::jsonb)",
+                                   run_id, at, f"self-definition:{run_id}", json.dumps(refs))
+
+            async def next_told(now):
+                since = (await conn.fetch(st.LAST_ANSWERED_SQL))[0]["ts"]
+                return since, [r["event_id"].split(":")[1] for r in await conn.fetch(g.FELT_SQL, since, now)]
+
+            await answered("a", T0, "early")
+            assert await next_told(T0 + 2 * day) == (T0, ["mid"])
+            await answered("b", T0 + 2 * day, "mid")
+            assert await next_told(T0 + 3 * day) == (T0 + 2 * day, [])
+            await conn.execute("UPDATE self_concept_history SET withdrawn_at = now() WHERE entry_id = 'self-definition:b'")
+            assert await next_told(T0 + 3 * day) == (T0, ["mid"])              # and not "early": the answer that told it stands
+            await conn.execute("UPDATE temporal_self_event SET ingested_at = $1 WHERE event_id = 'feeling_noticed:early'", T0 + day)
+            assert await next_told(T0 + 3 * day) == (T0, ["mid"])              # a later change of its row does not tell it twice
+            await answered("c", T0 + 3 * day, "mid")
+            assert await next_told(T0 + 4 * day) == (T0 + 3 * day, [])
 
 
 async def test_the_sql_for_feelings_and_for_what_was_never_finished_reads_real_rows() -> None:

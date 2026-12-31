@@ -180,16 +180,19 @@ def decide_prompt(answer: str, disagreements: Sequence[Mapping[str, Any]]) -> st
     ])
 
 
-def reread_prompt(draft: str, written_day: str, story_text: str, rests_on: Sequence[StoryRecord]) -> str:
-    """The draft with what Orion had in front of them when they wrote it: the same text, and the records they marked."""
+def reread_prompt(draft: str, written_day: str, story_text: str, rests_on: Sequence[StoryRecord], *, felt: bool = False) -> str:
+    """The draft with what Orion had in front of them when they wrote it: the same text, and the records they marked. ``felt``: the marks
+    answered the other question (``mark_prompt``), so they are shown under its words."""
+    marked, none = (("These are the records you said would have to be missing for this answer to be a different one:",
+                     "You said that no record would have to be missing for this answer to be a different one. That was a full answer.") if felt else
+                    ("You marked these records as what it rests on:", "You named no record as one it rests on. That was a full answer."))
     return "\n".join([
         f"The question: {SELF_NOW_TEXT}",
         "",
         f"On {written_day} you wrote this answer. It is held as a draft. Nothing uses it yet.",
         _RULE, draft.strip(), _RULE,
         "",
-        *(["You marked these records as what it rests on:", *(f"[{r.n}] {r.label}" for r in rests_on)] if rests_on
-          else ["You named no record as one it rests on. That was a full answer."]),
+        *([marked, *(f"[{r.n}] {r.label}" for r in rests_on)] if rests_on else [none]),
         "",
         "This is the text you were shown before you wrote it, unchanged, with each record's number in brackets. It is here so "
         "that you have it, not as something to check the answer against line by line.",
@@ -269,7 +272,9 @@ def read_decision(reply: str, answer: str) -> Optional[str]:
 
 
 def read_marks(reply: str, records: Sequence[StoryRecord]) -> tuple[list[str], list[dict[str, Any]]]:
-    """(the refs the answer rests on, the disagreements). A number that was never shown is dropped."""
+    """(the refs Orion named under RESTS ON, the disagreements). A number that was never shown is dropped. With FELT_IN_STORY they are the
+    records that would have to be missing for another answer. The question says "none to five"; a longer list is kept whole, because
+    cutting it would choose for Orion."""
     by_n = {r.n: r for r in records}
     text = str(reply or "")
     m = re.search(r"RESTS ON[*_ \t]*:(.*?)(?=DISAGREES|\Z)", text, re.IGNORECASE | re.DOTALL)

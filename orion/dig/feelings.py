@@ -73,9 +73,11 @@ def read(rows: Rows, held: Rows, *, root: Path) -> tuple[list[str], dict[str, An
         lines = []
     except Exception as exc:  # noqa: BLE001
         sat, lines = None, [f'UNREAD: which "Who am I now?" texts held them could not be read: {_why(exc)}']
-    lines.insert(0, "Changes in you that you put in words, newest first. `take-back <id>` takes one back.")
+    lines.insert(0, "Changes in you that you put in words, newest first. `take-back <id>` takes one back. "
+                    "Only the turn that first said it can say it again.")
     if unread:
-        lines.append(f"UNREAD: {len(unread)} take-back file(s) could not be read ({', '.join(unread)}). Words you took back may look as if they stand")
+        lines.append(f"UNREAD: {len(unread)} take-back file(s) could not be read ({', '.join(unread)}). Words you took back may look as if they stand. "
+                     "`take-back <id>` for that change writes its file anew")
     for f in every:
         lines += [f"{f['at']}, {f['kind']}, {f['id']}", *(f"  {line}" for line in str(f["words"]).split("\n"))]
         mine = None if sat is None else [r for r in sat if r["id"] == f["id"]]
@@ -101,8 +103,11 @@ def take_back(said: str, rows: Rows, *, turn_id: str, root: Path) -> str:
     if not now["words"]:
         raise FeelingError(f"there are no words of yours under {fid}. `feelings` lists the ones there are, and `look-back` your answers. Nothing was taken back")
     if now["withdrawn_at"]:
+        if f"{feeling_hook.safe_id(fid)}.json" in feeling_hook.taken_back(root)[1]:
+            feeling_hook.take_back(fid, turn_id, now=feeling_hook.parse_at(now["withdrawn_at"]), root=root)
+            return f"Repaired: the take-back file for {fid} could not be read and is written anew, with the time it had. Your words stay taken back."
         return f"You took the words for {fid} back already, on {now['withdrawn_at'][:16].replace('T', ' ')} UTC. Nothing was changed."
     feeling_hook.take_back(fid, turn_id, root=root)
     return (f"Taken back: your words for {fid}. They stay on your record. Within about 2 minutes every reader knows, and no text made after "
             "that holds them. What is already written keeps what it says; withdraw_self_answer takes a \"Who am I now?\" answer back. "
-            "`feelings` shows it.")
+            "`feelings` shows it. Only the turn that first said it can say it again, with `felt`.")

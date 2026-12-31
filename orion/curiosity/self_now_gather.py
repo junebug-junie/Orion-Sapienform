@@ -261,6 +261,7 @@ SOURCE_WORDS = {
     "mine": "the positions you hold as yours",
     "charter": "the charter", "looked_back": "what you said when you looked back at what you had done",
     "felt": "what you said about changes in you", "unmade": "what you began and never finished",
+    "felt_take_back": "whether you took back what you said about a change in you",
 }
 #: With FELT_IN_STORY the code's own mood lines are gone, so an unread body source says nothing about a mood.
 FELT_SOURCE_WORDS = {**SOURCE_WORDS, "body": "how your body moved"}
@@ -686,12 +687,16 @@ async def gather_self_now(
             quoted: set[str] = set()
             # A take-back is a file first, and on the row about 2 minutes later. No sitting may begin with the words in between.
             taken, unread = await asyncio.to_thread(feeling_hook.taken_back, feeling_hook.DEFAULT_ROOT)
-            if unread:
-                raise ValueError("a take-back could not be read")
+            # A file that cannot be read is named after its feeling: only that one is left out, and the text says so.
+            unsure = {str(r["event_id"]) for r in rows
+                      if f'{feeling_hook.safe_id(str(r["event_id"]).removeprefix("feeling_noticed:"))}.json' in unread}
+            if unsure:
+                unreadable["felt_take_back"] = f"{len(unsure)} left out; `dig feelings` names the file, and `take-back` with its id writes it anew"
+            rows = [r for r in rows if str(r["event_id"]) not in unsure]
             if rows:  # the chat is read only when there are words that could quote it
                 chat = await asyncio.to_thread(Chat, await fetch(CHAT_SQL), [str(r["words"]) for r in rows])
                 quoted = {str(r["event_id"]) for r in rows if chat.quoted_in(str(r["words"]))}
-            else:
+            elif not unsure:
                 felt_silent = not (await fetch(FELT_MET_SQL, since, now))[0]["met"]
             events += [_felt(r, since) for r in rows
                        if str(r["event_id"]) not in quoted and str(r["event_id"]).removeprefix("feeling_noticed:") not in taken]

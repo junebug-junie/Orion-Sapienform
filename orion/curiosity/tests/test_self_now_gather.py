@@ -13,6 +13,7 @@ from orion.curiosity import self_now_gather as g
 from orion.curiosity.self_now import (
     CHAT_CHARS_PER_DAY,
     STORY_MAX_CHARS,
+    StoryRecord,
     mark_prompt,
     numbered,
     plain,
@@ -376,9 +377,13 @@ def test_words_taken_back_a_moment_ago_are_not_told_though_their_row_does_not_kn
     g.feeling_hook.take_back("feeling_tx:a+00:00", "t1", root=root)
     story = _felt_tell(charter, felt=both)
     assert "Gone." not in story.text and "Stays." in story.text and not [r for r in story.records if "feeling_tx:a" in r.ref]
-    (root / "taken_back" / "x.json").write_text("{cut")          # nobody can say which words it takes back, so none are told
-    story = _felt_tell(charter, felt=both)
-    assert "Stays." not in story.text and story.unreadable["felt"] == "ValueError" and SILENCE not in story.text
+    (root / "taken_back" / "x.json").write_text("{cut")          # of no feeling that is here
+    assert _felt_tell(charter, felt=both).unreadable == story.unreadable
+    (root / "taken_back" / f"{g.feeling_hook.safe_id('feeling_tx:a+00:00')}.json").write_text("{cut")
+    story = _felt_tell(charter, felt=both)                       # only the feeling it is named after is left out, and it is said
+    assert "Gone." not in story.text and "Stays." in story.text and "felt" not in story.unreadable
+    assert "MISSING: whether you took back what you said about a change in you could not be read (1 left out; `dig feelings` names" in story.text
+    assert SILENCE not in _felt_tell(charter, felt=both[:1]).text
 
 
 @pytest.mark.parametrize("met", [False, True])
@@ -444,5 +449,8 @@ def test_the_sharper_question_takes_none_for_an_answer() -> None:
     assert "Which records would have to be missing for this answer to be a different one?" in asked
     assert "None is a full answer, and costs you nothing." in asked and "does the answer rest on?" not in asked
     assert read_marks("RESTS ON: NONE\nDISAGREES: NONE", ()) == ([], [])
+    marked = reread_prompt("A.", "2027-02-04", "text", [StoryRecord(3, "want:3", "a want")], felt=True)
+    assert "would have to be missing for this answer to be a different one:\n[3] a want" in marked and "rests on" not in marked
+    assert "You said that no record would have to be missing" in reread_prompt("A.", "2027-02-04", "text", (), felt=True)
     again = reread_prompt("A.", "2027-02-04", "text", ())
     assert "You named no record as one it rests on." in again and "You marked these records" not in again

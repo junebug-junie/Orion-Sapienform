@@ -3406,6 +3406,14 @@ def cmd_felt(args: list[str], stdin=None) -> str:
     return "Kept as you wrote it. Nothing grades it."
 
 
+def _feelings_root() -> Path:
+    """Where `feelings` and `take-back` look: the hook's folder. With ORION_DIG_HOME set, the same place under it, so a rehearsal on a copy
+    touches nothing real. `felt` always goes to the hook's folder, where the turn that was shown the feeling is on file."""
+    from orion.fcc import feeling_hook
+
+    return home() / "self" / "feelings" if os.environ.get("ORION_DIG_HOME", "").strip() else feeling_hook.DEFAULT_ROOT
+
+
 def _feelings_rows(sql: str, runner=None) -> list[dict]:
     from orion.body_atlas.sources import psql_rows
     from orion.evals.model_replay.sandbox import ReadOnlyPsql
@@ -3416,11 +3424,10 @@ def _feelings_rows(sql: str, runner=None) -> list[dict]:
 def cmd_feelings(out: Out, runner=None) -> str:
     """`feelings`: Orion's own words for changes in them, and which "Who am I now?" texts held them (orion/dig/feelings.py)."""
     from orion.dig import feelings
-    from orion.fcc import feeling_hook
 
     try:
         lines, full = feelings.read(lambda: _feelings_rows(feelings.ROWS_SQL, runner), lambda: _feelings_rows(feelings.HELD_SQL, runner),
-                                    root=feeling_hook.DEFAULT_ROOT)
+                                    root=_feelings_root())
     except RuntimeError as exc:
         raise DigError(f"feelings: your record could not be read: {exc}") from exc
     return capped(lines, tail=f"in full: {out.write('feelings', full)}")
@@ -3429,7 +3436,6 @@ def cmd_feelings(out: Out, runner=None) -> str:
 def cmd_take_back(args: list[str], runner=None) -> str:
     """`take-back <id>`: Orion takes back their words for a feeling, or a "was it worth doing?" answer. Only in a turn of theirs."""
     from orion.dig import feelings, look_back
-    from orion.fcc import feeling_hook
 
     if len(args) != 1 or not args[0].strip():
         raise DigError("take-back takes one id: of a feeling (`feelings` lists them) or of an answer (`look-back` lists them). Nothing was taken back")
@@ -3439,8 +3445,8 @@ def cmd_take_back(args: list[str], runner=None) -> str:
     said = args[0].strip().removeprefix("looked_back:")
     try:
         if said.startswith("lb:"):
-            return look_back.take_back(said, home=home())
-        return feelings.take_back(said, lambda: _feelings_rows(feelings.ROWS_SQL, runner), turn_id=turn_id, root=feeling_hook.DEFAULT_ROOT)
+            return look_back.take_back(said, home=home(), today=datetime.now(ZONE).date())
+        return feelings.take_back(said, lambda: _feelings_rows(feelings.ROWS_SQL, runner), turn_id=turn_id, root=_feelings_root())
     except ValueError as exc:    # LookBackError, FeelingError, or no usable id
         raise DigError(f"take-back: {exc}") from exc
     except OSError as exc:

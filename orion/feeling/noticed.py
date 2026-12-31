@@ -190,6 +190,17 @@ def with_take_back(payload: Mapping[str, Any], stored: Mapping[str, Any], taken_
     return out if said is not None and said > _at(back) else {**out, "withdrawn_at": back}
 
 
+def without_taken_back(payload: Mapping[str, Any]) -> dict[str, Any]:
+    """``payload`` for a reader that shows a row's fields as they are stored: words that Orion took back are not in it, nor the older labels
+    that quote them. Only `dig feelings` shows them, to Orion."""
+    if not payload.get("withdrawn_at"):
+        return dict(payload)
+    out = {k: v for k, v in payload.items() if k != "words"}
+    if isinstance(old := out.get("supersedes"), list):
+        out["supersedes"] = [{k: v for k, v in o.items() if k != "label"} for o in old if isinstance(o, Mapping)]
+    return out
+
+
 def is_final(payload: Mapping[str, Any], now: datetime) -> bool:
     """Nobody else can meet it. Orion's words may still come after this."""
     return payload.get("why_none") != "waiting" and utc(now) > reach_ends_at(payload)
@@ -209,4 +220,5 @@ __all__ = [
     "parse_won",
     "reach_ends_at",
     "with_take_back",
+    "without_taken_back",
 ]

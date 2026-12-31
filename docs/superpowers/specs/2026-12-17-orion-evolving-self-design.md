@@ -101,6 +101,13 @@ The take-back is useful before the story reads any feeling, because Prime's list
 
 *Built 2026-12-31.* `feelings` has the proof for a feeling, and `look-back` has it for an answer. The row learns of a take-back at its next step (about 2 minutes). A sitting that begins in between reads the take-back itself and leaves the words out (Orion's review of PR #6122, question 3). The turn that was shown a feeling can say it again, and those words then stand.
 
+*After Orion's second review, 2026-12-31:*
+
+- **Two readers still showed the words** from the stored row: the page behind one star of the inner sky (`dig sky experience:...`) and the evidence that dream day's memories are checked against. Both now leave them out (`without_taken_back`).
+- **An answer that is taken back opens its days again.** The next sitting starts from the answer before it and tells those days whole: letters, wants and feelings. A feeling comes back with its day, because the text that held it is gone. One that should not come back has its own take-back.
+- **A take-back file that cannot be read** leaves out only the feeling it is named after, and the text says so. `take-back` with the same id repairs it.
+- **The second reading** shows the marks under the question they answered. "None to five" is asked and not enforced: a longer list is kept whole.
+
 ### The order
 
 Each step waits for the one before it.

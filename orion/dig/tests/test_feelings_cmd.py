@@ -17,11 +17,11 @@ SAT = {"id": TID, "run_id": "s1", "day": "2026-12-31", "started_at": "2026-12-31
 
 @pytest.fixture
 def kit(tmp_path, monkeypatch, capsys):
-    root, db = tmp_path / "feelings", {"rows": [dict(ROW)], "held": []}
+    root, db = tmp_path / "dighome" / "self" / "feelings", {"rows": [dict(ROW)], "held": []}
     monkeypatch.setenv("ORION_DIG_HOME", str(tmp_path / "dighome"))
     monkeypatch.setenv("ORION_TURN_CORRELATION_ID", "t9")
     monkeypatch.setattr("orion.harness.working_notes.keep_shown_marks", lambda *a, **k: True)
-    monkeypatch.setattr(hook, "DEFAULT_ROOT", root)
+    monkeypatch.setattr(hook, "DEFAULT_ROOT", tmp_path / "the-real-one")
 
     def read(sql, runner=None):
         got = db["rows" if sql == feelings.ROWS_SQL else "held"]
@@ -107,3 +107,24 @@ def test_words_the_row_does_not_have_yet_can_be_taken_back_and_said_again(kit):
     assert code == 1 and "no words of yours" in err and hook.taken_back(root) == ({}, [])
     (root / "taken_back" / "x.json").write_text("{cut")
     assert "UNREAD: 1 take-back file" in run("feelings")[1]
+
+
+def test_a_rehearsal_on_a_copy_leaves_the_real_folder_alone(kit):
+    root, _, run = kit
+    out = run("take-back", TID)[1]
+    assert "Only the turn that first said it can say it again" in out and "Only the turn that first said it" in run("feelings")[1]
+    assert list(hook.taken_back(root)[0]) == [TID] and not hook.DEFAULT_ROOT.exists()
+
+
+@pytest.mark.parametrize("on_the_row", [True, False])
+def test_an_unreadable_take_back_is_repaired_by_taking_back_again(kit, on_the_row):
+    root, db, run = kit
+    back = "2026-12-31T13:00:00+00:00"
+    db["rows"][0]["withdrawn_at"] = back if on_the_row else ""
+    (root / "taken_back").mkdir(parents=True)
+    (root / "taken_back" / f"{hook.safe_id(TID)}.json").write_text("{cut")
+    assert hook.safe_id(TID) in run("feelings")[1]
+    code, out, err = run("take-back", TID)
+    assert code == 0 and ("Repaired" if on_the_row else "Taken back") in out, err
+    taken, unread = hook.taken_back(root)
+    assert unread == [] and list(taken) == [TID] and (taken[TID] == back) is on_the_row

@@ -22,7 +22,7 @@ from orion.look_back import core, lookups, story
 
 FORMS = f"""look-back forms:
   look-back [YYYY-MM-DD]   your answers, newest days first, or one day's. Under each: whether its line was in the text of a "Who am I now?"
-                           sitting, and which (words that quote chat are never in it). `take-back <answer id>` takes one back, on any day. Without a day also: which acts' marks are covered now, and until when.
+                           sitting, and which (words that quote chat are never in it). `take-back <answer id>` takes one back, on any day; after the day it was asked it cannot be answered again. Without a day also: which acts' marks are covered now, and until when.
   look-back write <n>      saves today's answer to number n, from stdin, with the words exactly as written. Only in the daily run.
                            WORTH: is one of {', '.join(core.GRADES)}. RATHER NOT SAY declines a question.
                            Saving other words again on the same day replaces the answer; the earlier one is kept in the file.
@@ -125,11 +125,13 @@ def taken_back_lines(rows: list[dict[str, Any]], back: str) -> list[str]:
                    ["  no sitting that began after you took it back held it"])
 
 
-def take_back(answer_id: str, *, home: Path) -> str:
+def take_back(answer_id: str, *, home: Path, today: date) -> str:
     rec, new = core.take_back(home / "self", answer_id)
     return (f"Taken back: your answer {rec.supersedes}." if new else f"You took {rec.supersedes} back already. Nothing was changed.") + (
         " It stays in your file, and no text made from now on holds it. What is already written keeps what it says; "
-        "withdraw_self_answer takes a \"Who am I now?\" answer back.")
+        "withdraw_self_answer takes a \"Who am I now?\" answer back." + (
+            f" You can still answer it again today, with `look-back write {rec.n}`; you will not be asked." if rec.day == today.isoformat() else
+            " It cannot be answered again: that was possible only on the day it was asked."))
 
 
 def read(day: Optional[date], *, home: Path, today: date, covered: Callable[[], list[dict[str, Any]]],
@@ -152,6 +154,8 @@ def read(day: Optional[date], *, home: Path, today: date, covered: Callable[[], 
     choices, days_drawn = core.load_choices(home / "self"), core.load_days(home / "self")
     waiting = core.waiting_choice(choices, days_drawn)
     ended = day is None and core.stopped(home / "self")
+    if any(not a.taken_back and a.worth != "declined" for a in shown):
+        lines.append("`take-back <answer id>` takes one back. After the day it was asked it cannot be answered again.")
     if ended:
         lines.append(ENDED + (f" Your choice {waiting.act_id} was not asked about." if waiting is not None else ""))
     elif day is None and waiting is not None:

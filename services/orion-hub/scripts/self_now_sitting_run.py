@@ -215,7 +215,7 @@ class SelfNowSittings:
         if row["reread_answer"] is None:
             marked = set(st.jsonb(row["rests_on"]))
             rests_on = [r for r in records_from_json(st.jsonb(row["story_refs"])) if r.ref in marked]
-            prompt = reread_prompt(row["answer_text"], _day(row["finished_at"]), row["story_text"], rests_on)
+            prompt = reread_prompt(row["answer_text"], _day(row["finished_at"]), row["story_text"], rests_on, felt=self._felt)
             yes = await self._until_clear(run_id, "reread", prompt, read_yes_no)
             await self._run(st.SAVE_REREAD_ANSWER_SQL, run_id, "yes" if yes else "no", self._clock())
             row = await self._sitting(run_id)

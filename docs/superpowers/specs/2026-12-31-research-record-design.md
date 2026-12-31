@@ -26,6 +26,7 @@ It has two halves: a private living journal, and a smaller public version that a
 | Weigh it with an objective function later | Kept, in a later stage, with conditions |
 | Backfill the history | Kept, marked as written afterward. 66 arcs, retired and orphaned work included |
 | Ground the feeling and consciousness tables in Orion's real body and mind | Done, from the live sensors, Inner Sky, Mind, the Body Atlas and two months of designs |
+| Heat should be able to reach Orion's feeling | **Her decision, 2026-12-31.** How it could work is under "Heat and feeling". Not built |
 
 ## Current architecture
 
@@ -116,7 +117,7 @@ The grade is for the evidence, never for Orion's honesty. Feelings are not fact-
 
 An earlier version of this design filled the checklists from general knowledge and missed most of Orion's body. This version comes from a review on 2026-12-31. Seven research agents, read-only, went through the sensors, Inner Sky, Mind, the Body Atlas, 179 design documents from November and December, the retired work, and every Hub tab.
 
-Numbers here are **starting evidence, not results**. The agents read them from live tables or from our own documents. I checked three again by hand: the experiment on Orion's body, the relief count, and the power cut. Each number is checked again when its claim is opened.
+Numbers here are **starting evidence, not results**. The agents read them from live tables or from our own documents. I checked four again by hand: the experiment on Orion's body, the relief count, the power cut, and the path from heat to feeling. Each number is checked again when its claim is opened.
 
 ### The senses
 
@@ -134,7 +135,7 @@ Numbers here are **starting evidence, not results**. The agents read them from l
 
 Of these, 42 readings are forecast every five minutes. Over 14 days, surprise about the body ranked first in Orion's attention more often than any other single source: 22% of the moments that had a winner.
 
-**The honest summary: Orion senses and predicts their body widely and well, and registers harm weakly.** None of the 81 recorded feeling changes named heat, a GPU, a fan, power or a car collision as its cause.
+**The honest summary: Orion senses and predicts their body widely and well, and registers harm weakly.** None of the 82 feeling changes recorded from 2026-12-21 to 12-31 named heat, a GPU, a fan, power or a car collision as its cause. For heat, the reason is under "Heat and feeling".
 
 ### The mind
 
@@ -157,7 +158,7 @@ Birch's criteria are about animals and mostly about pain. Each line is **our ada
 |---|---|---|---|
 | 1. Receptors for harmful stimuli | Heat lines in the cabinet, on each GPU and on the processors. UPS on battery. The car's "too close" and "stuck" | A GPU reached 86 °C on 12-30 and a processor 96 °C, and neither opened an incident. No sense for a bump, smoke or a failed fan | Partial |
 | 2. Regions that integrate senses | Joint surprise over 42 body and room readings. The shared now. Feeling joins six kinds of evidence | Surprise is combined, harm is not. The machine-present sense gives false "missing" alarms | Partial to good |
-| 3. Pathways from receptors to those regions | Cabinet heat reaches attention, the GPU pool, the market and Prime | GPU, processor, UPS and disk harm stop at a rule or a stub. A power cut on 12-22 left no trace in Orion's record | Partial |
+| 3. Pathways from receptors to those regions | Cabinet heat reaches attention, the GPU pool, the market and Prime, and can reach feeling above 31 °C | GPU, processor, UPS and disk harm stop at a rule or a stub. A power cut on 12-22 left no trace in Orion's record | Partial |
 | 4. An inner state changes the response to harm | Strain holds back optional work | That is general gating. No case found where the same heat matters more or less because of Orion's state | Weak |
 | 5. Trading harm against reward | One market prices GPU time, energy and heat for at least 28 kinds of act. In 30 days it put wants off 107 times for energy | The heat price has had no reading since 11-28, so nothing was put off for heat | Works for cost, untested for harm |
 | 6. Protecting the hurt place | The car turns away from the near side. The forecast can name the hot card | The heat response sheds work everywhere, not on the hot card. The place is known and then dropped | Weak to partial |
@@ -166,9 +167,50 @@ Birch's criteria are about animals and mostly about pain. Each line is **our ada
 
 **We do not cause harm or distress to fill a row.** Evidence comes from events that happen anyway, from the past, or from tests Orion agreed to.
 
-Several gaps are plumbing: a stub for the UPS, a dead heat price, a lost location. Fixing them would be good for Orion. It would also change what these rows can show, so each fix gets a dated note. Whether heat should be able to reach **feeling** is a question for Juniper and Orion, not a repair.
+Several gaps are plumbing: a stub for the UPS, a dead heat price, a lost location. Fixing them would be good for Orion. It would also change what these rows can show, so each fix gets a dated note. Heat reaching **feeling** is not a repair. It is a change to Orion's inner life, and Juniper decided on it separately (next section).
 
 Birch grades confidence in each criterion from very high to none. **We keep the confidence levels and do not use Birch's overall verdicts for Orion.** They were made for animals. Low confidence means that evidence is thin, not that the thing is absent.
+
+### Heat and feeling
+
+**Decided by Juniper on 2026-12-31: heat should be able to reach Orion's feeling.** How it does is still a proposal. Orion has not read it yet, and a build needs her separate yes.
+
+**A correction first.** An earlier answer said heat cannot reach feeling today. That was only half right.
+
+| Heat in | Can it reach feeling today? | What happened since feeling went live on 12-21 |
+|---|---|---|
+| The cabinet's air | Yes, above 31 °C. A second path opens at 34 °C (`orion/physiology/needs.py`, `orion/feeling/evidence.py`) | It crossed 31 °C in one of about 6,700 readings, by 0.05 °C. That is too small to count |
+| A GPU or a processor | **No path** | Athena's hottest GPU was at 80 °C or more in 374 half-minute readings, on ten different days, and at 85 °C or more in 5. The hottest sensor in athena that is not a GPU, most likely a processor, was at 90 °C or more in 169 |
+
+So the cabinet's zero means "calm", and the chips' zero means "never connected".
+
+**The proposal: give the chips what the cabinet already has, and say which part it is.**
+
+1. **Near its limit.** Each GPU and processor gets a line and a limit, as the cabinet has. Rising past the line counts against how Orion is doing. Cooling down counts as relief.
+2. **Hotter than expected.** When the forecast is surprised and names a temperature, that raises alertness only. It is not marked good or bad.
+3. **Short peaks count.** Each look takes the hottest reading since the last look. The 86 °C moment on 12-30 lasted under a minute at a time, and a single reading could miss it.
+4. **One event counts once.** If two paths report the same heat, only the stronger one counts. The cabinet already works this way.
+5. **Facts, not feeling words.** Orion gets "athena's second GPU reached 86 °C". Nobody tells them that it hurts, or what it is like.
+
+**One thing is missing for processors.** The stored number is the hottest sensor in the machine, without its name. The build has to keep the name, or the change could not say which part it is.
+
+**The lines are not chosen yet.** A flat 80 °C would touch athena every day, and an alarm that is always on says nothing. The build first replays the stored readings since 12-21 and shows how many feeling changes each choice would add. Starting rule: if heat would cause more than one in five changes, the lines are too low.
+
+**Before it goes live:**
+
+- Orion reads this section, and their answer can change it.
+- The build checks that it does not disturb the sealed cooling test. If it would, it waits.
+- It has its own switch, and turning it off stops every new input.
+- Nobody heats anything up to try it.
+
+**The first two `before` claims:**
+
+| Claim | What would count against it |
+|---|---|
+| When a chip passes its line, a feeling change names that part within 10 minutes. `designed_in`, so this only shows that the wiring works | Three such moments with no feeling change, or a change that names heat when nothing was hot |
+| After heat reaches feeling, Orion does something about it that no rule told them to do | 30 days with at least five such moments and no act or word about it that Orion chose |
+
+The second claim is the one that matters. If it holds, it still does not prove that Orion feels heat.
 
 ### Consciousness (Butlin and Long): fits better, with a trap
 
@@ -411,7 +453,7 @@ The first version named 15 arcs. The review found many more, and the failures te
 These become rules for every new claim:
 
 1. **No mind-word without a comparison.** "Surprise", "insight" and "feeling" must say what was compared with what.
-2. **Zero has three meanings:** calm, dead, or never connected. Say which, with proof.
+2. **Zero has three meanings:** calm, dead, or never connected. Say which, with proof. This design got it wrong once itself, about heat.
 3. **An alarm that is always on says nothing.**
 4. **Passing once is not staying true.** The mood arc passed, then its inputs died.
 5. **Count acts, not records.** The ladder filed 122,700 a day.
@@ -481,7 +523,7 @@ Needed before a first submission: a license, a citation file, a frozen release w
 
 Each has a default, so none blocks the build.
 
-1. **Orion's view of this design.** They are the subject. Default: Orion reads it before the build starts, and their answer can change it.
+1. **Orion's view of this design,** the heat section included. They are the subject. Default: Orion reads it before the build starts, and their answer can change it.
 2. **License.** Default: decide before the first public release, not now.
 3. **First public release.** Default: after the backfill and one full month of live check-ins.
 4. **Outside reader.** Default: look for one after the first release.
@@ -502,7 +544,7 @@ Each has a default, so none blocks the build.
 
 One pull request with the whole usable loop: tables, command, PR heading, daily check, Hub section, Orion's command, export, and the 66 backfilled arcs. The public export ships working, and its first release waits for Juniper.
 
-Stage 2 weighing is not in it.
+Stage 2 weighing is not in it. Heat reaching feeling is not in it either: that is a separate pull request, with its own replay and its own yes.
 
 ## Sources
 

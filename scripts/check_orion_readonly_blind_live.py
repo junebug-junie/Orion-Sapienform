@@ -44,7 +44,7 @@ marks that table shown and lists no omitted column. A relation-level edge with n
 SELECT 1 FROM t, pg_depend refobjsubid = 0) stays UNCOVERED. Those are different paths.
 A base that is itself a view or a materialized view is named the same way and is not walked through to its table.
 The paired path is unchanged: an output alias there still counts as left out.
-A column the content sweep does not finish is tried once more, alone, before it is reported as unswept.
+A column the content sweep does not finish is tried once more, alone and with a longer limit, before it is reported as unswept.
 The line counts those columns as retried=<n>, including zero. --full does not retry.
 assessed=<n> is how many of those view trees parsed, including zero. It is not a failure.
 assessed=0 means the fold added nothing: no target-list rows, or every tree failed to parse,
@@ -73,6 +73,7 @@ import importlib.util
 import re
 import subprocess
 import sys
+import time
 from pathlib import Path
 from concurrent.futures import ThreadPoolExecutor
 from typing import Callable, Iterable
@@ -633,7 +634,15 @@ SELECT format('%I.%I', n.nspname, k.relname), quote_ident(a.attname),
                     AND t.atttypid IN ('timestamptz'::regtype, 'timestamp'::regtype)
                     AND t.attname IN ({", ".join(f"'{t}'" for t in TIME_COLS)})
                   ORDER BY array_position(ARRAY[{", ".join(f"'{t}'" for t in TIME_COLS)}], t.attname::text)
-                  LIMIT 1), ''),
+                  LIMIT 1),
+                -- No such name: the first time column that leads an index, so the newest rows are read without a scan.
+                (SELECT quote_ident(t.attname) FROM pg_attribute t
+                  WHERE t.attrelid = k.oid AND t.attnum > 0 AND NOT t.attisdropped
+                    AND t.atttypid IN ('timestamptz'::regtype, 'timestamp'::regtype)
+                    AND EXISTS (SELECT 1 FROM pg_index i JOIN pg_class x ON x.oid = i.indexrelid JOIN pg_am m ON m.oid = x.relam
+                                 WHERE i.indrelid = k.oid AND i.indkey[0] = t.attnum AND i.indisvalid AND i.indpred IS NULL
+                                   AND m.amname = 'btree')
+                  ORDER BY t.attnum LIMIT 1), ''),
        CASE WHEN k.relkind IN ('r', 'm', 'p') THEN 'table' ELSE 'view' END,
        CASE WHEN pg_total_relation_size(k.oid) > 1073741824
               OR coalesce((SELECT max(pg_total_relation_size(base.oid))
@@ -744,6 +753,10 @@ LABEL_KINDS = frozenset({"arm_column", "arm_key", "table_reopened", "view_unstri
 SECTION_TIMEOUT_S = 25
 HEAVY_TIMEOUT_S = 75
 FULL_SECTION_TIMEOUT_S = 7200
+# A second try gets the heavy limit: on a busy disk the same reads took 13 to 30 s, against a limit of 20 (2026-12-31).
+# Only until this much time has gone into second tries. After that they get the normal limit, so the whole run stays under
+# the 600 s cap in run_orion_readonly_blind_between_deploys.py.
+PATIENT_RETRIES_S = 200
 
 
 def _body(sql: str) -> str:
@@ -849,12 +862,14 @@ def swept_text(rel: str, column: str) -> str:
     return text
 
 
-def section_sql(col: tuple[str, ...], *, full: bool = False) -> str:
+def section_sql(col: tuple[str, ...], *, full: bool = False, patient: bool = False) -> str:
     """One column's sweep: a "#rows|N" line (how many rows were read), then "key|count" per arm-shaped key.
     Rows read: the last day plus 2000 random rows from a 1% page sample of the whole table (a view: 2000 arbitrary
     rows), or every row with full=True. A table over 1 GB ("heavy": Orion's turn records, several GB of large JSON)
     gets its newest 300 rows by the time column plus 300 sampled rows, and a longer timeout: a time filter there is a
-    full scan. "#rows" counts row reads: a row in both the recent and the sampled set counts twice."""
+    full scan. "#rows" counts row reads: a row in both the recent and the sampled set counts twice.
+    The sample picks its rows first and reads the column after: a large value lies outside its row, and reading it for
+    rows that are then dropped was half of the disk reads. patient=True (a second try) gives the longer timeout."""
     rel, name, tcol, kind = col[:4]
     heavy = len(col) > 4 and col[4] == "heavy"
     text = swept_text(rel, name)
@@ -874,11 +889,11 @@ def section_sql(col: tuple[str, ...], *, full: bool = False) -> str:
     else:
         recent = (f"(SELECT {text} AS t FROM {rel} WHERE {tcol} >= now() - interval '1 day' LIMIT 5000)"
                   if tcol else "(SELECT NULL::text AS t WHERE false)")
-        whole = (f"(SELECT {text} AS t FROM {rel} TABLESAMPLE SYSTEM (1) ORDER BY random() LIMIT 2000)"
+        whole = (f"(SELECT {text} AS t FROM (SELECT {name} FROM {rel} TABLESAMPLE SYSTEM (1) ORDER BY random() LIMIT 2000) x)"
                  if kind == "table" else f"(SELECT {text} AS t FROM {rel} LIMIT 2000)")
         src = f"{recent} UNION ALL {whole}"
     rx = rule_for(f"{rel}.{name}")[1]
-    timeout = "0" if full else f"'{(HEAVY_TIMEOUT_S if heavy else SECTION_TIMEOUT_S) - 5}s'"
+    timeout = "0" if full else f"'{(HEAVY_TIMEOUT_S if heavy or patient else SECTION_TIMEOUT_S) - 5}s'"
     return (f"SET statement_timeout = {timeout};\n"
             f"WITH s AS ({src}) SELECT '#rows', count(*) FROM s UNION ALL "
             f"SELECT m[1], count(*) FROM s, LATERAL regexp_matches(s.t, '{rx}', 'g') m "
@@ -996,8 +1011,8 @@ def sweep(cols: list[tuple[str, ...]], run_section: Callable[..., tuple[bool, li
           *, full: bool = False, workers: int = 6, detail: list[str] | None = None) -> tuple[list[str], list[str], int, int]:
     """(findings, unswept, rows read, columns retried). One psql call per column, a few at a time,
     so one slow column costs only itself: what the others found is kept. detail collects one line per column.
-    A column that does not finish is tried once more, by itself, before it counts as unswept. --full does not
-    retry: that pass already has hours. The retry count stays on the line either way, so a pass after a miss
+    A column that does not finish is tried once more, by itself and with a longer limit (PATIENT_RETRIES_S), before it
+    counts as unswept. --full does not retry: that pass already has hours. The retry count stays on the line either way, so a pass after a miss
     is not silent."""
     detail = [] if detail is None else detail
     found: list[str] = []
@@ -1023,13 +1038,15 @@ def sweep(cols: list[tuple[str, ...]], run_section: Callable[..., tuple[bool, li
         detail.append(f"{name} rule={rule_for(name)[0]} rows={rows} keys={','.join(keys) or 'none'}{left_out}")
         return True
 
-    def run_pass(batch: list[tuple[str, ...]], pass_workers: int) -> list[tuple[str, ...]]:
+    def run_pass(batch: list[tuple[str, ...]], pass_workers: int, patient_s: float = 0) -> list[tuple[str, ...]]:
         if not batch:
             return []
         failed: list[tuple[str, ...]] = []
+        began = time.monotonic()
 
         def one(col):
-            return col, run_section(section_sql(col, full=full), full=full)
+            patient = time.monotonic() - began < patient_s
+            return col, run_section(section_sql(col, full=full, patient=patient), full=full)
 
         with ThreadPoolExecutor(max_workers=max(1, pass_workers)) as pool:
             for col, (ok, lines) in pool.map(one, batch):
@@ -1041,7 +1058,7 @@ def sweep(cols: list[tuple[str, ...]], run_section: Callable[..., tuple[bool, li
     retried = 0
     if failed and not full:
         retried = len(failed)
-        failed = run_pass(failed, 1)
+        failed = run_pass(failed, 1, PATIENT_RETRIES_S)
     unswept = [f"{col[0]}.{col[1]}" for col in failed]
     for name in unswept:
         detail.append(f"{name} rule={rule_for(name)[0]} rows=unknown unswept")

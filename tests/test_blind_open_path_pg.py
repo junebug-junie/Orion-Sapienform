@@ -105,3 +105,29 @@ def test_a_blind_experiment_cannot_name_an_open_path():
             for path in paths:
                 assert len(path) >= 2, f"{table}.{column}: name the object the arm sits in, not a bare key"
                 assert _gate()._shape_arm(path[-1]) and ".".join((column, *path)) not in hidden.get(table, ())
+
+
+def test_a_table_whose_time_column_has_an_unknown_name_is_still_read_by_its_newest_rows(server):  # noqa: F811
+    """orion_turn_step keeps its time in recorded_at. The check did not know that name, so the last day was never read on purpose."""
+    admin = {**server, "dbname": f"time_col_{uuid.uuid4().hex[:10]}"}
+    _exec(server, f"CREATE DATABASE {admin['dbname']}")
+    try:
+        _exec(admin, "DO $$ BEGIN CREATE ROLE orion_readonly; EXCEPTION WHEN duplicate_object THEN NULL; END $$")
+        _exec(admin, "CREATE TABLE public.steps (step jsonb, seen_at timestamptz, recorded_at timestamptz DEFAULT now());"
+                     "CREATE INDEX ON public.steps (recorded_at);"
+                     "CREATE TABLE public.known (j jsonb, recorded_at timestamptz, created_at timestamptz);"
+                     "CREATE INDEX ON public.known (recorded_at);"
+                     "CREATE TABLE public.partial (j jsonb, recorded_at timestamptz);"
+                     "CREATE INDEX ON public.partial (recorded_at) WHERE recorded_at IS NOT NULL;"
+                     "CREATE TABLE public.no_index (j jsonb, recorded_at timestamptz);"
+                     "GRANT SELECT ON ALL TABLES IN SCHEMA public TO orion_readonly;"
+                     """INSERT INTO public.steps (step) VALUES ('{"arm": "treated"}')""")
+        g = _gate()
+        cols = {r[0]: r for r in _exec(admin, g.JSON_COLS_SQL)}
+        assert {t: r[2] for t, r in cols.items()} == {"public.steps": "recorded_at", "public.known": "created_at",
+                                                      "public.partial": "", "public.no_index": ""}
+        # One row: a 1% page sample may miss it, so it is found through the last day.
+        rows = dict(_exec(admin, g.section_sql(cols["public.steps"])))
+        assert rows["arm"] >= 1
+    finally:
+        _exec(server, f"DROP DATABASE {admin['dbname']} WITH (FORCE)")

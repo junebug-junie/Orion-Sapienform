@@ -154,6 +154,32 @@ def test_an_unswept_column_is_tried_once_more_and_a_second_miss_stays_unswept():
     assert retried == 1
 
 
+def test_the_second_try_gets_a_longer_limit_until_the_time_for_second_tries_is_used(monkeypatch):
+    """2026-12-31: orion_turn_step needed 13 to 30 s of disk reads against a limit of 20, twice in a row, and grants were refused."""
+    g = _gate()
+    short, long = f"'{g.SECTION_TIMEOUT_S - 5}s'", f"'{g.HEAVY_TIMEOUT_S - 5}s'"
+    clock = [0.0]
+    monkeypatch.setattr(g.time, "monotonic", lambda: clock[0])
+    limits: dict[str, list[str]] = {}
+
+    def slow(sql, full=False):
+        rel = re.search(r"FROM (public\.\w+) ", sql)[1]
+        limits.setdefault(rel, []).append(re.search(r"statement_timeout = ('\d+s')", sql)[1])
+        if len(limits[rel]) == 1:
+            return False, []
+        clock[0] += g.PATIENT_RETRIES_S / 2 + 1
+        return True, ["#rows|1"]
+
+    cols = [(f"public.{t}", "j", "", "table") for t in "abc"]
+    assert g.sweep(cols, slow, workers=1) == ([], [], 3, 3)
+    assert limits == {"public.a": [short, long], "public.b": [short, long], "public.c": [short, short]}
+
+
+def test_the_sample_reads_the_column_only_for_the_rows_it_keeps():
+    sql = _gate().section_sql(("public.t", "doc", "", "table"))
+    assert "SELECT doc::text AS t FROM (SELECT doc FROM public.t TABLESAMPLE SYSTEM (1) ORDER BY random() LIMIT 2000) x" in sql
+
+
 def test_fold_hides_an_omitted_output_column_and_leaves_the_filter_table():
     """Issue #5434: SELECT a.id AS renamed FROM a, b WHERE b.id = a.id assesses a, not b."""
     import base64

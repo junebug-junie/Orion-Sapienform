@@ -784,7 +784,12 @@ def with_retry_note(prompt: str, note: str | None) -> str:
     return f"{prompt}\n\n{note}" if note else prompt
 
 
-_HANDLE_IN_TEXT = re.compile(r"\[(\s*S\s*\d[^\[\]]*)\]", re.I)
+# A list of handles and nothing else, so "[S25 Ultra]" stays. Before an inner bracket ("[S2 [a]]") only the opening one changes.
+_HANDLE_IN_TEXT = re.compile(r"\[(\s*S\s*\d+(?:\s*[,;]\s*S?\s*\d+)*\s*)(?:(\])|(?=\[))", re.I)
+
+
+def _in_round_brackets(found: re.Match[str]) -> str:
+    return f"({found[1]}" + (")" if found[2] else "")
 
 
 def source_lines(sources: Sequence[PageSource]) -> list[str]:
@@ -793,7 +798,8 @@ def source_lines(sources: Sequence[PageSource]) -> list[str]:
     out = []
     for handle, src in handle_map(sources).items():
         stamp = f" {src.when.isoformat()}" if src.when else ""
-        out.append(f"[{handle}]{stamp} {src.label}: {_HANDLE_IN_TEXT.sub(r'(\1)', ' '.join(src.text.split()))}")
+        text = _HANDLE_IN_TEXT.sub(_in_round_brackets, " ".join(src.text.split()))
+        out.append(f"[{handle}]{stamp} {src.label}: {text}")
     return out
 
 

@@ -57,7 +57,7 @@ from orion.schemas.memory_episode import (
     DistillEvidenceV1,
     EpisodeDistillationV1,
 )
-from orion.memory.episode.brought import puts_their_words_in_her_mouth
+from orion.memory.episode.brought import QUESTION, puts_their_words_in_her_mouth
 from orion.schemas.carried import BROUGHT_UNKNOWN, part_id
 from orion.schemas.said import SPEAKER_ORION, SPEAKER_UNKNOWN, speaker_is_juniper, words_are_junipers, words_are_junipers_sql
 
@@ -513,6 +513,7 @@ def validate_distillation(
     juniper_prompts = [t.prompt for t in turns if not t.is_command and t.said_by is None]
     with_carried = {t.correlation_id for t in turns if t.carried}
     parts = [t.prompt for t in turns if t.carried]
+    brought_by = {t.carried_from for t in turns if t.carried_from}
     episode_start = min((t.created_at for t in turns if t.created_at), default=None)
     category_required = stakes_category_required(prompt_version)
     memories: list[ValidatedMemory] = []
@@ -561,11 +562,11 @@ def validate_distillation(
         people = {turn.carried_from for _, turn, _ in verified if turn is not None and turn.carried_from}
         if voice in HEARD_VOICES and len(people) > 1:
             voice, why_not = None, "quotes_from_two_speakers"
-        elif voice is not None and voice != SOMEONE_VOICE and puts_their_words_in_her_mouth(
+        elif voice is not None and puts_their_words_in_her_mouth(
                 statement, voice=voice, her_prompts=juniper_prompts, parts=parts,
                 reply_quotes=[ev.quote for ev, _, fld in verified if fld == "response"],
                 replies=[turn.response for _, turn, fld in verified if turn is not None and fld == "response"],
-                cites_the_message=any(turn is not None and turn.correlation_id in with_carried for _, turn, _ in checked)):
+                speakers=brought_by):
             voice, why_not = None, "somebody_elses_words_labelled_as_junipers"
         if voice is None:
             rejections.append(Rejection("memory", idx, why_not, raw))
@@ -669,6 +670,9 @@ def validate_distillation(
         checked = _verify(q.evidence, by_label)
         if not text or not any(ev.verified for ev, _, _ in checked):
             rejections.append(Rejection("question", idx, "no_verified_quote" if text else "empty_question", raw))
+            continue
+        if puts_their_words_in_her_mouth(text, voice=QUESTION, her_prompts=juniper_prompts, parts=parts, speakers=brought_by):
+            rejections.append(Rejection("question", idx, "somebody_elses_words_labelled_as_junipers", raw))
             continue
         keys = [k for k in (normalize_referent_key(r.key) for r in q.referents) if k]
         questions.append(

@@ -146,7 +146,10 @@ def render_prompt(
     turns: list[EpisodeTurn],
     candidate_referents: Iterable[str] = (),
     tz_name: str = DEFAULT_TZ,
+    whole: Optional[list[EpisodeTurn]] = None,
 ) -> str:
+    """``whole``: the episode, when ``turns`` is one piece of it. Whether she brought words is a fact about the episode: a later
+    piece can speak of them too, so it gets the same rules."""
     from jinja2 import Environment, StrictUndefined
 
     tz = ZoneInfo(tz_name)
@@ -156,7 +159,7 @@ def render_prompt(
 
     env = Environment(undefined=StrictUndefined, autoescape=False, keep_trailing_newline=True)
     template = env.from_string(PROMPT_PATH.read_text(encoding="utf-8"))
-    brought = {t.correlation_id for t in turns if t.carried}
+    brought = {t.correlation_id for t in whole or turns if t.carried}
     times = [t.created_at for t in turns if t.created_at]
     return template.render(
         episode_id=episode_id,
@@ -178,8 +181,8 @@ def render_prompt(
             }
             for t in turns
         ],
-        carried_words=any(t.carried for t in turns),
-        somebody_else=any(t.said_by not in (None, SPEAKER_ORION) for t in turns),
+        carried_words=bool(brought),
+        somebody_else=any(t.said_by not in (None, SPEAKER_ORION) for t in whole or turns),
     )
 
 
@@ -217,15 +220,22 @@ def parse_distillation(text: str) -> EpisodeDistillationV1:
     return EpisodeDistillationV1(memories=memories, questions=questions)
 
 
+def can_split(turns: list[EpisodeTurn]) -> bool:
+    return any(not t.carried for t in turns[1:])
+
+
 def split_point(turns: list[EpisodeTurn]) -> int:
     """Where to cut a conversation in two: the turn boundary that leaves the halves closest in length.
-    Always 1..len-1, so neither half is empty. Needs at least two turns."""
-    if len(turns) < 2:
+    Always 1..len-1, so neither half is empty, and never between a message and the words brought with it. ValueError when no
+    such boundary is left."""
+    if not can_split(turns):
         raise ValueError("cannot_split_one_turn")
     sizes = [len(t.prompt) + len(t.response) for t in turns]
-    total, before, best, best_gap = sum(sizes), 0, 1, None
+    total, before, best, best_gap = sum(sizes), 0, 0, None
     for i in range(1, len(turns)):
         before += sizes[i - 1]
+        if turns[i].carried:
+            continue
         gap = abs(total - 2 * before)
         if best_gap is None or gap < best_gap:
             best, best_gap = i, gap

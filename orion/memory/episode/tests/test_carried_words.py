@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import pytest
 
-from orion.memory.episode.distill import render_prompt, turns_from_rows, turns_from_state, turns_to_state
+from orion.memory.episode.distill import can_split, render_prompt, split_point, turns_from_rows, turns_from_state, turns_to_state
 from orion.memory.episode.tests.test_who_said import mem, quote, run
 from orion.memory.episode.validate import coverage
 from orion.memory.pages.lately import sources_from_rows
@@ -155,6 +155,81 @@ def test_her_own_words_about_the_thread_are_still_hers(hers, cited, voice, state
 def test_an_episode_without_brought_words_is_judged_as_before():
     plain = turns_from_rows([{"correlation_id": "m-1", "prompt": LINE, "response": "They rot.", "created_at": "2026-12-31T09:00:00+00:00"}])
     assert run(plain, mem(HER_LINE, statement=f"Juniper told me that {CLAIM.lower()}.")).memories
+
+
+PARAPHRASE = "that fruit goes bad in its core before the skin shows anything"
+
+
+def test_a_paraphrase_is_refused_whichever_message_of_hers_it_cites():
+    turns = episode(more=["Thanks, that was a really good read tonight."])
+    cited = quote("t2", "that was a really good read tonight")
+    assert run(turns, mem(cited, statement=f"Juniper told me {PARAPHRASE}.")).memories == []
+    assert run(turns, mem(cited, statement="Juniper told me it was a really good read tonight.")).memories
+
+
+@pytest.mark.parametrize("voice, statement, kept", [
+    ("orion_thought", f"She told me {PARAPHRASE}.", False), ("orion_thought", f"I remember that she said {CLAIM.lower()}.", False),
+    ("orion_thought", f"I told her {PARAPHRASE}.", True),
+    ("someone_said", f"Juniper told me that {CLAIM.lower()}.", False),
+    ("someone_said", f"Juniper told me that reddit:pear_fan says {CLAIM.lower()}.", True),
+    ("someone_said", f"Juniper showed me a comment by reddit:pear_fan, who says {CLAIM.lower()}.", True),
+    # One shared word is no claim. In a thought it takes two.
+    ("orion_thought", "I often wonder about Juniper and pears.", True)])
+def test_what_any_other_memory_says_she_said_is_asked_the_same(voice, statement, kept):
+    cited = quote("t1.1", "Pears rot from the inside") if voice == "someone_said" else HER_LINE
+    result = run(episode(), mem(cited, voice=voice, statement=statement))
+    assert bool(result.memories) is kept, result.rejections
+
+
+@pytest.mark.parametrize("text, kept", [
+    (f"Why did Juniper tell me {PARAPHRASE}?", False), (f"Why does Juniper believe {CLAIM.lower()}?", False),
+    ("What does Juniper want to do with the thread?", True), (f"Is it true that {CLAIM.lower()}?", True)])
+def test_a_question_does_not_say_she_said_it_either(text, kept):
+    from orion.memory.episode.validate import validate_distillation
+    from orion.schemas.memory_episode import EpisodeDistillationV1
+
+    asked = EpisodeDistillationV1.model_validate({"memories": [], "questions": [{"text": text, "kind": "question", "scope": "juniper", "evidence": [HER_LINE]}]})
+    result = validate_distillation(asked, episode(), episode_id="e")
+    assert bool(result.questions) is kept and [r.reason for r in result.rejections] == ([] if kept else ["somebody_elses_words_labelled_as_junipers"])
+
+
+@pytest.mark.parametrize("theirs, line, statement, own", [
+    ("Груши гниют изнутри зимой.", "Что ты думаешь об этом?", "Джунипер сказала мне что груши гниют изнутри зимой.", "Джунипер спросила меня что ты думаешь об этом."),
+    ("梨子会从里面开始腐烂。", "你觉得这个讨论怎么样，请告诉我你的想法", "Juniper told me that 梨子会从里面开始腐烂 every winter.", "Juniper asked me 你觉得这个讨论怎么样 this very evening."),
+])
+def test_the_rule_reads_every_script(theirs, line, statement, own):
+    turns = episode(line, theirs, reply="...")
+    assert run(turns, mem(quote("t1", line), statement=statement)).memories == []
+    assert run(turns, mem(quote("t1", line), statement=own)).memories
+
+
+def test_a_statement_in_her_voice_without_a_word_to_judge_is_refused():
+    from orion.memory.episode.brought import puts_their_words_in_her_mouth
+
+    assert puts_their_words_in_her_mouth("Juniper told me that it is so.", voice="juniper_said", her_prompts=[LINE], parts=[CLAIM])
+
+
+def test_a_long_episode_is_never_cut_between_her_message_and_what_it_brought():
+    turns = episode(LINE, "Pears. " * 400, "Figs. " * 400, more=["Thank you.", "Good night."])
+    at = split_point(turns)
+    assert [t.label for t in turns[at:]] == ["t2", "t3"]
+    assert not can_split(turns[:at])
+    with pytest.raises(ValueError):
+        split_point(turns[:at])
+    # The later piece shows no part, and still gets the rules.
+    later = render_prompt(episode_id="e", turns=turns[at:], whole=turns)
+    assert "words of other people that Juniper brought" in later
+    assert "words of other people that Juniper brought" not in render_prompt(episode_id="e", turns=turns[at:])
+
+
+@pytest.mark.parametrize("text, shown", [
+    ("my [S25 Ultra] and [s3://bucket/key]", "my [S25 Ultra] and [s3://bucket/key]"), ("[S2 [a]] x", "(S2 [a]] x"),
+    ("[S2] [ s3 ; S4 ] [S5, 6]", "(S2) ( s3 ; S4 ) (S5, 6)")])
+def test_only_a_record_number_in_brackets_is_rewritten(text, shown):
+    from orion.memory.pages.fold import PageSource, source_lines
+
+    [line] = source_lines([PageSource(ref="r", kind="episode_memory", label="x", text=text)])
+    assert line.endswith(f": {shown}")
 
 
 def test_what_the_rule_does_not_see():

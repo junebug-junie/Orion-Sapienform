@@ -16,7 +16,7 @@ from orion.cognition.workflows import (
     workflow_registry_payload,
 )
 from orion.core.bus.bus_schemas import AttachmentRefV1
-from orion.schemas.carried import CARRIED_HISTORY_MAX_CHARS, carried_block, carried_of, cut_history
+from orion.schemas.carried import CARRIED_HISTORY_MAX_CHARS, CARRIED_WINDOW_MAX_CHARS, CarriedBundleV1, carried_block, carried_of, cut_history
 from orion.schemas.cortex.contracts import CortexChatRequest
 from scripts.settings import settings
 from orion.cognition.answer_contract_normalize import build_answer_contract_draft_for_hub
@@ -276,6 +276,7 @@ def build_continuity_messages(
     max_turns = max(0, int(turns or 0))
     max_msgs = 2 * max_turns if max_turns else 0
     normalized: List[Dict[str, str]] = []
+    bundles: Dict[int, CarriedBundleV1] = {}
 
     if isinstance(history, list):
         for item in history:
@@ -315,12 +316,19 @@ def build_continuity_messages(
                 entry["answers"] = str(item["answers"])
             normalized.append(entry)
             # Other people's words that came with her message: a line of their own, never inside hers. The unified turn only.
-            brought = carried_block(carried_of(item), max_chars=CARRIED_HISTORY_MAX_CHARS) if keep_timestamps else ""
+            brought = carried_of(item) if keep_timestamps else None
             if brought:
-                normalized.append({**{k: entry[k] for k in ("ts", "other_chat") if k in entry}, "role": "system", "content": brought})
+                normalized.append({**{k: entry[k] for k in ("ts", "other_chat") if k in entry}, "role": "system", "content": carried_block(brought)})
+                bundles[id(normalized[-1])] = brought
 
     if max_msgs > 0:
         normalized = cut_history(normalized, max_msgs)
+    # The newest thread is shown most fully; all of them together have a limit.
+    left = CARRIED_WINDOW_MAX_CHARS
+    for line in reversed(normalized):
+        if id(line) in bundles:
+            line["content"] = carried_block(bundles[id(line)], max_chars=min(left, CARRIED_HISTORY_MAX_CHARS))
+            left = max(0, left - len(line["content"].partition("\n")[2]))
 
     if not normalized:
         prompt = str(latest_user_prompt or "").strip()

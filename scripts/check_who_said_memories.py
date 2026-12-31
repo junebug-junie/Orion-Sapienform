@@ -81,13 +81,15 @@ WHO_SPOKE_REASONS = ("quotes_from_two_speakers", "somebody_elses_words_labelled_
                      "somebody_elses_words_labelled_as_orions")
 _REASONS = ", ".join(f"'{r}'" for r in WHO_SPOKE_REASONS)
 _SOMEBODY = f"(c.speaker IS DISTINCT FROM '{SPEAKER_ORION}' AND NOT {words_are_junipers_sql('c')})"
+# She confirmed it or wrote it herself (orion/memory/episode/confirmation.py), so it is hers whatever it was made of.
+_NOT_CONFIRMED = "m.confirmation_state IS DISTINCT FROM 'confirmed'"
 COUNTS_SQL = f"""
 WITH cited AS (
   SELECT m.memory_id, bool_or({_SOMEBODY}) AS quotes_somebody, bool_or({words_are_junipers_sql('c')}) AS quotes_her
   FROM episode_memory m
   JOIN episode_memory_evidence e ON e.memory_id = m.memory_id AND e.verified AND e.source_kind = 'chat_prompt'
   JOIN chat_history_log c ON c.correlation_id = e.source_id AND c.speaker IS NOT NULL
-  WHERE m.voice IN ({_VOICES}) AND m.created_at >= '{{since}}'::timestamptz
+  WHERE m.voice IN ({_VOICES}) AND {_NOT_CONFIRMED} AND m.created_at >= '{{since}}'::timestamptz
   GROUP BY m.memory_id
 ), quoted AS (
   SELECT DISTINCT e.source_id FROM episode_memory m
@@ -103,7 +105,7 @@ SELECT json_build_object(
   'wrong', (SELECT count(*) FROM cited WHERE quotes_somebody OR NOT quotes_her),
   'wrong_part', (SELECT count(DISTINCT m.memory_id) FROM episode_memory m
                  JOIN episode_memory_evidence e ON e.memory_id = m.memory_id AND e.verified AND e.source_kind = 'chat_carried'
-                 WHERE m.voice IN ({_VOICES}) AND m.created_at >= '{{since}}'::timestamptz),
+                 WHERE m.voice IN ({_VOICES}) AND {_NOT_CONFIRMED} AND m.created_at >= '{{since}}'::timestamptz),
   'brought', (SELECT count(*) FROM brought), 'parts', (SELECT COALESCE(sum(parts), 0) FROM brought),
   'not_one_row', (SELECT count(*) FROM quoted q
                   WHERE (SELECT count(*) FROM chat_history_log c WHERE c.correlation_id = q.source_id) <> 1),
@@ -141,7 +143,7 @@ SELECT coalesce(json_agg(json_build_object('voice', m.voice, 'statement', m.stat
          SELECT coalesce(json_agg(json_build_object('kind', e.source_kind, 'id', split_part(e.source_id, '#', 1), 'quote', e.quote, 'verified', e.verified)), '[]')
          FROM episode_memory_evidence e WHERE e.memory_id = m.memory_id))), '[]')
 FROM episode_memory m JOIN ep ON ep.episode_id = m.episode_id
-WHERE m.voice <> '{SOMEONE_VOICE}' AND m.created_at >= '{{since}}'::timestamptz
+WHERE {_NOT_CONFIRMED} AND m.created_at >= '{{since}}'::timestamptz
 """
 
 
@@ -154,7 +156,7 @@ def crossed(rows: list[dict[str, Any]]) -> int:
             parts=[str(p.get("text") or "") for t in m["turns"] for p in t["parts"] or []],
             reply_quotes=[q["quote"] for q in m["quotes"] if q["kind"] == "chat_response" and q["verified"]],
             replies=[t["response"] or "" for t in m["turns"] if t["id"] in replied],
-            cites_the_message=any(t["parts"] and t["id"] in {q["id"] for q in m["quotes"]} for t in m["turns"]))
+            speakers=[str(p.get("speaker") or "") for t in m["turns"] for p in t["parts"] or []])
     return sum(map(is_crossed, rows))
 
 

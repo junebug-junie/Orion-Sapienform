@@ -325,3 +325,19 @@ def test_a_reply_shown_without_the_parts_says_it_may_repeat_them():
     row = {"prompt": ASK, "response": "They say pears rot.", "carried": STORED}
     event = {"source_kind": "chat_turn", "label": ""}
     assert note in evidence_text(event, row).text and note not in evidence_text(event, {**row, "carried": None}).text
+
+
+def test_all_earlier_threads_together_have_a_limit_and_the_newest_is_shown_most_fully():
+    from orion.schemas.carried import CARRIED_WINDOW_MAX_CHARS, carried_from_page
+
+    def said(i):
+        thread = carried_from_page({"parts": [{"platform": "reddit", "handle": f"n{i}", "words": "own", "text": "pear " * 3900}]}, own_words="x")
+        return {"role": "user", "content": f"look {i}", "carried": thread.model_dump(mode="json")}
+
+    build = _SCRIPTS["scripts.cortex_request_builder"].build_continuity_messages
+    turns = turn_orchestrator.recent_turns_before("now", build(history=[said(i) for i in range(12)], latest_user_prompt="now", turns=12, keep_timestamps=True))
+    threads = [t.content for t in turns if t.role == "system"]
+    assert len(threads) == 12
+    words = [len(t.partition("\n")[2]) for t in threads]
+    assert sum(words) < CARRIED_WINDOW_MAX_CHARS + 12 * 60 and min(words[-2:]) > 5900
+    assert "n11" in threads[-1] and all("Not shown here" in t for t in threads[:8])

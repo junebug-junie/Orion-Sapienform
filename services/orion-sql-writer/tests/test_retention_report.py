@@ -17,17 +17,20 @@ _spec.loader.exec_module(report)
 START = datetime(2026, 12, 31, tzinfo=timezone.utc)
 
 
-def _day(*, failed_every: int = 0, batch_sec: float = 0.4) -> list[str]:
+def _day(*, failed_every: int = 0, batch_sec: float = 0.4, behind: range = range(0), skip_hour: int | None = None) -> list[str]:
     lines = []
     for n in range(1200):  # one cycle every 72 s: a day
-        at = (START + timedelta(seconds=72 * n)).isoformat()
+        when = START + timedelta(seconds=72 * n)
+        if when.hour == skip_hour:
+            continue
+        at = when.isoformat()
         for table in report.MAX_FAILED:
             head = f"{at} athena orion-athena-sql-writer[1]: [SQL_WRITER] INFO - sql-writer.grammar_truth - {table}"
             if table == "grammar_events" and failed_every and n % failed_every == 0:
                 lines.append(f"{head}_retention_failed cutoff=x rows_pruned=0 batches=0")
                 continue
             lines.append(f"{head}_retention_batch batch=1 deleted=9 cutoff=x batch_sec={batch_sec:.2f}")
-            lines.append(f"{head}_retention_complete cutoff=x rows_pruned=9 batches=1 elapsed_sec=0.50 remaining_debt=0")
+            lines.append(f"{head}_retention_complete cutoff=x rows_pruned=9 batches=1 elapsed_sec=0.50 remaining_debt={300 if n in behind else 0}")
     return lines
 
 
@@ -37,6 +40,9 @@ def _day(*, failed_every: int = 0, batch_sec: float = 0.4) -> list[str]:
         (_day(), "PASS"),
         (_day(failed_every=6), "REOPEN"),  # 17%, what the old delete did
         (_day(batch_sec=6.0), "REOPEN"),
+        (_day(behind=range(100, 107)), "PASS"),  # 7 runs left old rows: 576 s between clear runs
+        (_day(behind=range(100, 108)), "REOPEN"),  # 8 runs: 648 s
+        (_day(skip_hour=12), "TOO_SHORT"),  # the hour the nightly backup starts
         (_day()[:2000], "TOO_SHORT"),
         ([], "TOO_SHORT"),
     ],

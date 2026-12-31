@@ -85,7 +85,7 @@ No key added, removed, renamed or changed. One comment line in `.env_example`.
 
 ```text
 ORION_TEST_PG_URI=<throwaway postgres:15> pytest test_retention_report.py test_retention_delete_pg.py test_grammar_truth.py test_grammar_retention_periodic.py
-84 passed
+87 passed
 
 The same Postgres tests with the old SQL put back: 1 failed (test_the_delete_never_reads_the_random_id_index), 1 passed
 ```
@@ -109,11 +109,13 @@ It says `PASS` or `REOPEN`. The limits are a judgement, set before the new delet
 | `grammar_events` runs that failed | 133 of 790 (16.8%) | 2% |
 | the same, while the label check ran | 20 of 46 (43.5%) | 10% |
 | `grammar_events` seconds per batch, 95th percentile | not logged | 5 s |
+| longest stretch with old `grammar_events` rows left over | 7,492 s | 600 s |
+| the same for `grammar_edges`, `grammar_atoms`, `substrate_organ_emissions` | 236, 240, 342 s | 600 s |
 | `grammar_edges` runs that failed | 1 of 790 | 1% |
 | `grammar_atoms` runs that failed | 3 of 790 | 1% |
 | `substrate_organ_emissions` runs that failed | 3 of 790 | 1% |
 
-The old window holds a bad stretch: 67 of the 133 failures were between 12:00 and 14:00 UTC. A timed-out batch rolls back, so a slow delete leaves old rows in place and loses nothing.
+The old window holds a bad stretch: 67 of the 133 failures were between 12:00 and 14:00 UTC. The nightly database backup starts at 12:00 UTC and ran until 14:06 that day. The disk under Postgres read 11 to 18 MB/s in those two hours on each of the last five days, against 1 to 6 MB/s in the hours around them (up to 9 MB/s after 14:00 on 2026-12-30). So a `PASS` needs a run in every hour of the UTC day, and the script prints the window it counted. A timed-out batch rolls back, so a slow delete leaves old rows in place and loses nothing.
 
 ## Review findings fixed
 

@@ -60,7 +60,21 @@ def test_a_log_without_the_new_lines_is_not_ok():
 def test_a_let_go_that_did_not_run_fails():
     aside = "hub_gc_set_aside pause_sec=0.30 set_aside_sec=0.000 times=4 rss_mb=13000 let_go_or_start={}"
     assert run([0.01], [(NOW - 60, aside.format("2026-12-30T11:30:12Z"))])[0] == 1
-    assert run([0.01], [(NOW - 60, aside.format("2026-12-31T11:30:12Z"))])[0] == 0
+    on_time = (NOW - 60, aside.format("2026-12-31T11:30:12Z"))
+    assert run([0.01], [INSTALLED, on_time])[0] == 0
+    # The journal is cut by size: a let-go that ran but is no longer in it says nothing about memory.
+    assert run([0.01], [on_time])[0] == 2
+
+
+def test_the_longest_set_aside_is_named():
+    line = "hub_gc_watch installed set_aside_from_sec=0.25 set_aside_sec=1.250 rss_mb=300"
+    assert "setting aside itself took at most 1.250s" in run([0.01], [(NOW - 60, line)])[1]
+
+
+def test_without_a_journal_it_says_where_to_run(monkeypatch, capsys):
+    monkeypatch.setattr(check.shutil, "which", lambda _: None)
+    monkeypatch.setattr("sys.argv", ["check_hub_freezes.py"])
+    assert check.main() == 2 and "on athena itself" in capsys.readouterr().out
 
 
 @pytest.mark.parametrize("rss, rising, code", [(13_000, 2, 0), (16_001, 0, 1), (13_400, 3, 1)])

@@ -5,6 +5,9 @@
     python3 scripts/check_hub_freezes.py --minutes 2 --log-hours 6
 
 Nothing schedules this. A person or a session runs it by hand, 20 minutes or more after a Hub deploy.
+Run it on athena itself, as a user who may read the system journal (the group `adm`). It cannot run in a
+container: there is no `journalctl`, and Hub's port is not there. The journal is cut by size and held 18
+hours on 2026-12-31, so read the nightly let-go between 11:35 UTC and about 05:00 UTC the next day.
 
 Asks for one static file once a second. A static file reads no database, so a slow answer means that
 the whole of Hub waited. Then reads Hub's garbage-collection lines in the system journal.
@@ -13,12 +16,14 @@ explains is counted as planned and does not fail.
 
 Exit 1: an answer slower than 1 s with no such line, a request that failed, a let-go that did not run
 for over 25 hours, more than 16,000 MB after one, or memory that rose three nights running.
-Exit 2: Hub or its log could not be read, or the running Hub does not have the let-go. Exit 0: none of these.
+Exit 2: Hub or its log could not be read, the running Hub does not have the let-go, or no let-go and
+no start of Hub is left in the log. Exit 0: none of these.
 """
 from __future__ import annotations
 
 import argparse
 import re
+import shutil
 import subprocess
 import time
 import urllib.request
@@ -28,10 +33,11 @@ SLOW_SEC = 1.0
 MAX_MB = 16_000
 RISING_NIGHTS = 3
 LET_GO_LATE_SEC = 25 * 3600
-READ_LOG_HOURS = 26  # always far enough back to see the last nightly let-go
+READ_LOG_HOURS = 26  # as far back as the last nightly let-go; the journal may hold less
 PAUSE = re.compile(r"hub_gc_pause sec=([\d.]+)")
 LET_GO = re.compile(r"hub_gc_let_go sec=([\d.]+) .*frozen=(\d+) freed=(\d+) .*rss_mb=(-?\d+) rising_nights=(\d+)")
 LET_GO_OR_START = re.compile(r"let_go_or_start=(\S+)")
+SET_ASIDE = re.compile(r"set_aside_sec=([\d.]+)")
 
 Line = tuple[float, str]  # when it was logged (seconds since 1970), the text
 
@@ -50,9 +56,11 @@ def parse(journal: str) -> list[Line]:
 def _memory(lines: list[Line], now: float) -> tuple[int, list[str]]:
     seen = []  # every time at which a let-go, or the start of Hub, is known to have happened
     last = None
+    started = False
     for at, text in lines:
         if "hub_gc_watch installed" in text:
             seen.append(at)
+            started = True
             last = None  # a new process: the nights before it say nothing about its memory
         elif found := LET_GO.search(text):
             seen.append(at)
@@ -60,13 +68,15 @@ def _memory(lines: list[Line], now: float) -> tuple[int, list[str]]:
         elif found := LET_GO_OR_START.search(text):
             seen.append(datetime.strptime(found[1], "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc).timestamp())
     if not seen:
-        return 2, [f"COULD NOT MEASURE: no let-go, set-aside or start of the watch in {READ_LOG_HOURS} hours of Hub's log"]
+        return 2, [f"COULD NOT MEASURE: no let-go, set-aside or start of the watch in what is left of Hub's log"]
     code, out = 0, []
     if now - max(seen) > LET_GO_LATE_SEC:
         code = 1
         out.append(f"LET-GO DID NOT RUN: the last one, or the start of Hub, was {(now - max(seen)) / 3600:.0f} hours ago")
+    if last is None and started:
+        return code, out + ["no nightly let-go since Hub started"]
     if last is None:
-        return code, out + ["no nightly let-go since Hub started, or none in the log"]
+        return code or 2, out + ["COULD NOT MEASURE memory: no let-go line is left in the log, or none ran since Hub started"]
     sec, frozen, freed, rss, rising = last.groups()
     out.append(f"last let-go: sec={sec} frozen={frozen} freed={freed} rss_mb={rss} rising_nights={rising}")
     if int(rss) > MAX_MB or int(rising) >= RISING_NIGHTS:
@@ -99,6 +109,9 @@ def summarize(answers: list[tuple[float, float]], failed: int, lines: list[Line]
               and not any(end - 1 <= at <= end + 5 and p <= sec + 0.1 for _, end, sec in let_gos)]
     out.append(f"last {log_hours:g} h: hub_gc_pause of 1 s or more={len(pauses)} longest={max(pauses, default=0):.1f}s "
                f"hub_gc_set_aside={sum('hub_gc_set_aside' in t for at, t in lines if at >= now - log_hours * 3600)}")
+    aside = [float(m[1]) for _, text in lines if (m := SET_ASIDE.search(text))]
+    if aside:
+        out.append(f"setting aside itself took at most {max(aside):.3f}s")
     code, memory = _memory(lines, now)
     return (1 if freezes else code), out + memory + ["FREEZES" if freezes else "pages: OK"]
 
@@ -109,6 +122,9 @@ def main() -> int:
     ap.add_argument("--log-hours", type=float, default=6)
     ap.add_argument("--url", default="http://127.0.0.1:8080/static/js/orion-energy.js")
     args = ap.parse_args()
+    if not shutil.which("journalctl"):
+        print("COULD NOT MEASURE: no journalctl here. Run this on athena itself, not in a container.")
+        return 2
     answers, failed, end = [], 0, time.monotonic() + args.minutes * 60
     while time.monotonic() < end:
         asked, t = time.time(), time.monotonic()

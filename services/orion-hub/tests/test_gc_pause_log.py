@@ -184,9 +184,63 @@ def test_after_a_set_aside_a_full_collection_is_much_shorter(monkeypatch):
     graph = [[Node()] for _ in range(300_000)]
     ref = weakref.ref(graph[0][0])
     walked = min(timed() for _ in range(3))
-    gc_pause_log.install()
-    gc.collect()
+    watch = gc_pause_log.install()
     after = min(timed() for _ in range(3))
+    watch.stop()
     assert after < walked / 3
     del graph
     assert ref() is None  # a replaced graph still leaves memory
+
+
+def test_a_stopped_watch_leaves_nothing_behind(monkeypatch):
+    """Its thread reads the real clock: left behind, it would do the nightly let-go inside another test."""
+    monkeypatch.setattr(gc_pause_log, "WATCH_SEC", 0.01)
+    watch = gc_pause_log.install()
+    assert watch.thread.is_alive() and watch.on_gc in gc.callbacks
+    watch.stop()
+    watch.thread.join(5)
+    assert not watch.thread.is_alive() and watch.on_gc not in gc.callbacks
+    watch.stop()  # twice is fine
+
+
+def test_what_loaded_before_the_start_is_set_aside_before_it_is_walked(monkeypatch):
+    """Hub's graphs load on import. The other order would walk them all, for 8 s."""
+    order = []
+    monkeypatch.setattr(gc_pause_log.gc, "freeze", lambda: order.append("freeze"))
+    monkeypatch.setattr(gc_pause_log.gc, "collect", lambda: order.append("collect") or 0)
+    gc_pause_log.install().stop()
+    assert order == ["freeze", "collect"]
+
+
+def test_hubs_shutdown_stops_the_watch():
+    source = (pathlib.Path(gc_pause_log.__file__).parent / "main.py").read_text()
+    shutdown = source.split("async def shutdown_event()")[1]
+    assert "app.state.gc_watch = gc_pause_log.install()" in source and "gc_watch.stop()" in shutdown
+
+
+def test_a_full_walk_does_not_make_the_next_collection_long():
+    """Python waits for a quarter of the last walk before the next one. After a walk of the whole heap
+    that quarter is a pause by itself, so the watch follows each set-aside with a short collection."""
+    watch = gc_pause_log.GcWatch()
+    heap = [[i] for i in range(2_000_000)]
+
+    def grow():
+        """Objects waiting for a full collection when the next one starts."""
+        seen, more = [], []
+        hook = lambda phase, info: seen.append(len(more)) if phase == "start" and info["generation"] == 2 else None
+        gc.callbacks.append(hook)
+        while not seen and len(more) < 1_000_000:
+            more.append([1])
+        gc.callbacks.remove(hook)
+        return len(more)
+
+    gc.callbacks.clear()  # another test may have started Hub
+    gc.collect()
+    gc.freeze()
+    without = grow()
+    gc.unfreeze()
+    gc.collect()
+    gc.freeze()
+    watch._notes.append((8.0, 2, 0, 0.0))  # what on_gc notes after such a walk
+    watch.tick()
+    assert grow() < without / 2 and len(heap) == 2_000_000

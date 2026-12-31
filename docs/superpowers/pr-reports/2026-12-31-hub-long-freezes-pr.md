@@ -20,7 +20,7 @@ No broader arc found. I searched `docs/superpowers/specs/` and the issue list fo
 - A request for the Concept Atlas summary no longer holds every other page while the graph reloads. The atlas itself still waits for the reload.
 - Every time memory is set aside, Hub's log says so, with Hub's memory size. Silence no longer means both "fixed" and "not running".
 - When the graph cannot be read, the atlas says so. It used to show zero concepts.
-- `python3 scripts/check_hub_freezes.py` runs the check from issue #5131 against the live Hub in 10 minutes. It only reads. It also fails when the nightly let-go did not run, or when memory keeps rising. Nothing schedules it: it is run by hand after the deploy.
+- `python3 scripts/check_hub_freezes.py` runs the check from issue #5131 against the live Hub in 10 minutes. It only reads. It also fails when the nightly let-go did not run, or when memory keeps rising. Nothing schedules it: it is run by hand after the deploy, on athena itself. It cannot run in a container.
 - A burst of requests for the atlas's other graph pages can no longer take all of Hub's shared threads. At most four run at a time.
 - A check in CI refuses a graph reload inside a route that runs on the thread that answers every page.
 
@@ -35,6 +35,7 @@ No broader arc found. I searched `docs/superpowers/specs/` and the issue list fo
 ## Summary
 
 - `gc_pause_log.py`: when a full collection takes 0.25 s or more, its survivors are set aside with `gc.freeze()`, so later collections do not walk them again. Every night all of it is let go and collected once. Log lines are written from a thread, never inside a collection.
+- What was loaded before Hub's start, both graphs, is set aside before the first request. A short collection follows each set-aside, so the next full one is not a quarter of the heap long.
 - `concept_atlas_summary` and `concept_atlas_network` are plain `def` routes, so FastAPI runs them in a thread. The summary takes one snapshot, not two. At most four summaries wait for a reload; the next gets `graph_reloading`.
 - `/structure`, `/neighborhood` and `/path` share four places in the other thread pool. The next gets `graph_busy`.
 - `check_async_routes_not_blocking.py` flags `store.snapshot()` reached from an async route. It is narrow on purpose: that one method, in Hub's scripts folder only.
@@ -52,7 +53,14 @@ Trial on Hub's own image (Python 3.10.12), the real store class, 150,000 made-up
 
 On the same image, a full collection over 6,000,000 made-up objects took 0.75 to 0.83 s before the set-aside and 0.0000 s after it.
 
-The live heap is far larger than this trial, so the live pause is UNVERIFIED.
+The live heap is far larger than that trial. A second trial matched its pause: 72,000,000 made-up objects, Python 3.12.3 (not Hub's 3.10.12, but the same rule for when a full collection starts), each graph replaced once:
+
+| | first full collection after the start | longest pause in the next graph reload |
+| --- | --- | --- |
+| this branch before Orion's third review | 8.2 s | 1.3 s |
+| this branch now | 0.0 s | 0.3 to 0.4 s |
+
+So the earlier version would still have paused Hub for about 8 s once after each start, and for over 1 s in the first reload after a start or a nightly let-go. The live pause is UNVERIFIED.
 
 How much memory the set-aside can strand in a day, from the live numbers: 407,274 objects in 13.2 hours is about 740,000 a day. In a trial, objects of the usual kinds took 100 to 130 bytes each, so about 90 MB a day. At 1,000 bytes each it would be about 700 MB. This counts every freed object as stranded, which is too many: only those alive at the moment of a set-aside are. It does not cover an object that holds a very large text. The real number is `freed=` on the nightly line.
 
@@ -72,7 +80,7 @@ Hub only. No contract changed.
 - `scripts/check_hub_freezes.py`: the live check.
 - `services/orion-hub/tests/`: tests for all three, and one direct caller updated.
 - `services/orion-hub/README.md`: both rules.
-- `docs/superpowers/specs/2026-11-13-core-memory-pages-and-concept-growth-design.md`: takes private words out again. A merge had put them back on main, and that fails CI for every branch made from it. The text is the same as in PR #6111 and PR #6118.
+- `services/orion-hub/scripts/main.py`: Hub's shutdown stops the watch.
 
 ## Schema / bus / API changes
 
@@ -87,6 +95,7 @@ None.
 ```text
 services/orion-hub: pytest tests      7,797 passed, 1,048 skipped, 2 failed
 check_async_routes_not_blocking.py    clean
+After Orion's third review, by hand: 7,700 passed, 1,236 skipped, 18 failed. 16 of the failures need `node`, which that shell did not have. The other two are the ones below.
 After Orion's second review: 236 passed, in the touched files and every atlas test. The full suite above is from before the first review. CI ran it again on the new code: 7,818 passed, 1,050 skipped, 1 failed. The failure was a new test that counted objects left by other tests; the test is fixed.
 ```
 
@@ -124,6 +133,13 @@ The trial ran in throwaway containers from the live Hub image, without network. 
   - Fix: only the part of a wait that the let-go covers is excused, and ordinary garbage is counted apart.
   - Evidence: the same first test, and `test_ordinary_garbage_is_not_counted_as_stranded`.
 
+- Finding (Orion, round 3): nobody had said where the live check can run, the first set-aside moves the whole live heap, and a test left the watch's thread running, which could do the nightly let-go inside another test.
+  - Fix: the check says where to run and stops at once without a journal. It names the longest set-aside, and exits 2 when no let-go is left in the log. `stop()` ends the watch, in the test and in Hub's shutdown. The question about the first set-aside also led to the two pauses in the second trial above, both fixed.
+  - Evidence: `test_without_a_journal_it_says_where_to_run`, `test_the_longest_set_aside_is_named`, `test_a_stopped_watch_leaves_nothing_behind`, `test_what_loaded_before_the_start_is_set_aside_before_it_is_walked`, `test_a_full_walk_does_not_make_the_next_collection_long`.
+- Finding (fourth subagent review): no test covered the set-aside at the start, and one message of the live check could be false.
+  - Fix: both.
+  - Evidence: the fourth test in the line above.
+
 ## Restart required
 
 Hub must be rebuilt and restarted. The post-pull deploy does that. Expect about 5 minutes without Hub, and any reply in progress is cut off.
@@ -137,6 +153,10 @@ Hub must be rebuilt and restarted. The post-pull deploy does that. Expect about 
 - Severity: medium, later
 - Concern: on Python 3.12 the same case held nearly a whole replaced graph.
 - Mitigation: clear those errors before Hub's Python is upgraded.
+
+- Severity: low
+- Concern: athena's journal held about 18 hours of log on 2026-12-31. Between about 05:00 and 11:30 UTC the live check may not find the last let-go.
+- Mitigation: it then exits 2 and says so. Run it after 11:35 UTC.
 
 ## PR link
 

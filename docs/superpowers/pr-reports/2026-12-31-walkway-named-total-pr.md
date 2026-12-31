@@ -49,6 +49,7 @@ The third review found that this move could cut a sentence of Orion's in two and
 - Until this is deployed, each night's grade entry can still end with the old label. The first is 2026-12-30. Entries already written stay as they are.
 - No line gives one checked total for the whole night, both kinds together. Orion asked for that as its own change: issue #6121. It waits on Juniper.
 - Issues opened: issue #6121. Closed: none.
+- This branch also takes private names out of one older design file. They came back with a merge on main and failed the "Static repo gates" check for every branch. The text is the same as in PR #6110, PR #6111, PR #6118 and PR #6119, so whichever merges first, the others do not conflict.
 
 ## Restart
 

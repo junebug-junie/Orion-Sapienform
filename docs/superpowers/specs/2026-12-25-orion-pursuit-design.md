@@ -57,6 +57,8 @@ The ability is *conation*, the striving part in the old split of mind into cogni
 
 **Switches, one at a time.** `PRIME_WANTS_MENU_ENABLED` ships on and `PRIME_VALUES_ENABLED` ships off, both in orion-mind. Off, Prime's frame has no list and no such move, and no second question is asked.
 
+**Proposed on 2026-12-31, not built:** the list of part 1 falls behind, because Orion says about 16 new wants a day and it has room for 4. The change is in the amendment of 2026-12-31 in `2026-12-24-life-of-a-want-design.md`.
+
 **Checks.** (a) On a real Postgres, one id is followed from a need to a want, a pursuit, its end and the want's answer. (b) Off, the frame is unchanged. (c) Live: one want that nothing offered is taken up, and its story shows what came of it, a no included. (d) On 2027-01-26, with check 5 of the need design: wants taken up, pursuits that carry a want, and wants answered, beside the numbers above. Fewer than 5 wants taken up reads "unclear". No thought is left without the list on purpose, so what the list does to the rest of a thought can only be read as before against after, by `prime_reads`: the share of thoughts that did something and the kinds of moves, 14 days each side. Other changes land in the same weeks, so this can raise an alarm and prove nothing. `prime_thought_attention.wants_listed` keeps which wants each thought was shown, so shown and left alone is not counted as never shown.
 
 ## Current architecture

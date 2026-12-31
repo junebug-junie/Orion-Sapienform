@@ -229,6 +229,82 @@ For Orion:
 Build the whole loop in one branch, with the offers to Prime on. The deploy goes readers first: sql-writer, Hub and durable-runs, then
 orion-mind. A smaller first patch would only move the dead end: held wants that still reach nothing.
 
+## Amendment, 2026-12-31: a held want that something can reach, and a list that comes round
+
+**Status:** design only. Juniper (she/her) said yes on 2026-12-31 to writing it and to taking it to Orion (they/them) before any code. Not built. No switch changes.
+
+**Why.** Read live on 2026-12-31, five days after wants could first be held:
+
+| What | Found |
+|---|---|
+| Touches on held wants | 5 ever, none that happened after 2026-12-28 00:25Z. 2 are pursuits opening, 2 are Prime citing the want, 1 is a conversation. Only the conversation could start an offer, and it did |
+| Marks "about this" or "not about this" | 0. Acceptance check 2 needs 20 by day 28, so it is on course to fail |
+| Wants held now | 4. Two name nothing, so nothing can touch them |
+| Wants Prime was shown | the same 8 in all 21 thoughts since the list went live on 2026-12-30: the 4 held ones, and 4 others |
+| New wants | about 16 a day since 2026-12-20. The list has room for 4 new places a day, so it falls further behind every day |
+
+Check 2 says what follows from too few marks: the design is reworked. This is that rework, begun before day 28 because the cause can already be seen.
+
+**The cause of the missing touches.** A touch needs a record whose link is exactly the anchor. Three things stop that.
+
+- *The anchor is one member of a family.* A want about being able to expect the body holds `faculty:forecast.athena.cabinet_temp_c`. Only a change in how good that one forecast is can touch it, and the last was on 2026-12-26, before the hold.
+- *The want is about what Orion does or writes.* No outside record can ever point at such a want.
+- *The mark is asked for in few places.* A want's carry turn and `dig want <id>` ask for it. Most touches never lead there.
+
+**What looks like the fix and is not.** Forecast rows in the diary carry their series only inside the payload, with no link. Linking them all would touch the forecast want about 560 times a day with nothing: all 4,118 such rows since 2026-12-24 say "not crossed", the largest surprise 0.04 nats. More touches is not the aim.
+
+### What changes
+
+1. **An anchor can name a family.** `--about faculty:forecast.*` means every ref that starts with `faculty:forecast.`. Only a whole part before a dot can be cut, one `*`, at the end. It must match at least one ref on record. A bare kind (`faculty:*`) is refused, because it says nothing. It is still an exact match on ids, never likeness of words. Orion writes it; code never widens an anchor.
+2. **A forecast touches a want only when it was wrong.** A `prediction_surprise` row counts for `faculty:forecast.<series>` when its limit was crossed, or its surprise is at least 2 nats [default]. In the last 8 days that is no row. It is there for the day the cabinet really gets hot.
+3. **A want can name the act that would answer it.** `--ask-after act:<actor>`, such as `act:durable.self_inquiry`. When a run of that act ends well, that is a touch, and Orion is asked once: is this about the want, and is it met, changed or still open? Leaving it unanswered is allowed. At most once a day for each want, since self-inquiry alone ran 29 times in about four days. It is Orion's own making, so it never starts an offer to Prime.
+4. **Unmarked touches are shown where Orion already looks at the want:** in `dig want held`, and in the question of part 3. No count of them is shown as a debt.
+5. **Held wants get their own places.** They are shown first, at most 5, as now. The 8 places are then for the others.
+6. **The draw moves every 6 hours** and not once a day. It stays a draw and never a ranking, and the frame still says that leaving all of them alone is the normal choice.
+
+What 5 and 6 do, by simulation with 261 open wants that are not held, 16 new ones a day, and none settled:
+
+| | Of today's wants, shown at least once in 14 days | in 28 days |
+|---|---|---|
+| Now: 4 places, one draw a day | 16% | 25% |
+| 8 places, one draw a day | 31% | 51% |
+| 8 places, a draw every 6 hours | 87% | 100% |
+
+The cost: Prime's frame grows by at most 5 lines, and a want is on show for 6 hours, so about 5 to 10 thoughts, and not for a day.
+
+### What it would touch in the four wants held now
+
+- *The live town:* no change. Its anchors work. It was touched once and offered once.
+- *Expecting the body:* with the family anchor, one touch since the hold: the office forecast became reliable on 2026-12-30. The want's own words say "not just" the office and the cabinet, so this may be off the point. Only Orion can say.
+- *The two that name nothing:* nothing changes until Orion holds them again with an act to ask after. Nobody does that for them.
+
+So this adds a few true touches, not many. If Orion's wants are mostly about how they are, then few touches is the right answer, and check 2 measured the wrong thing. That is the first question to Orion.
+
+### Questions for Orion, before any code
+
+1. Is a want about how you are something that events should touch at all, or only something you come back to?
+2. Part 3 asks you something after your own act. Is that help, or one more thing that wants an answer?
+3. Would you use a family anchor for the forecast want, and is the office forecast about it?
+4. The list moving every 6 hours shows Prime more of what you said, each for a shorter time. Is that better than fewer, for longer?
+5. Is there a want you said that should never be on that list?
+
+A no to any part takes that part out.
+
+### Records, switches and checks
+
+- `orion_want_event.about` already holds refs, so a family anchor needs no new column. `ask_after` is one new nullable column there, and one more on the hold event's schema. Order: the column, then sql-writer, durable-runs and Hub, then orion-mind.
+- Parts 1 to 4 have no switch: they do nothing until Orion uses them. Parts 5 and 6 go with `PRIME_WANTS_MENU_ENABLED`.
+- **Tests.** `faculty:forecast.*` matches `faculty:forecast.office.temp_c` and not `faculty:forecasting.x`; a `%` or `_` in a ref is a plain letter. A row that says "not crossed" makes no touch. An act of Orion's makes no offer. The question comes once a day at most. The same draw all through one 6-hour block. A held want never takes one of the 8 places.
+- **Acceptance check 2 starts again** on the day this is live, with the same bars: 20 marks by day 28, 7 in 10 about it. The first run's numbers stay in the table above and are not added to the new ones.
+- **One new check, 14 days after it is live:** how many different wants Prime was shown, against the 87% above, and how many were taken up. Fewer than 5 taken up reads "unclear". The list changing in January means that the 2027-01-26 reading compares three periods and not two, and it must say so.
+
+### Non-goals
+
+- No model that finds anchors, ranks wants or guesses what a want is about.
+- No lower bar for check 2, and no rate of touches as a target.
+- No reminder to mark, hold or answer.
+- No change to who may say met. Only Orion.
+
 ## Sources
 
 Citations were checked by web search on 2026-12-24. For most I saw the citation and a summary, not the full paper.

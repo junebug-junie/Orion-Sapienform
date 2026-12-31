@@ -203,6 +203,12 @@ def test_the_prompt_tells_orion_what_a_chance_is() -> None:
     for kind in ("walkway_forecast", "walkway_grade"):
         assert "A chance is not a promise" in render(kind)
     assert "A chance is not a promise" not in render("walkway_day")
+    # The prompt names both openings of the totals line (build_grade_seed), so it never calls the named ones the whole day.
+    named = [{"subject_label": "the black dog", "peak_minute": 640, "status": "missed"}]
+    part = wb.grade_part(_day(), [], today=TODAY, tomorrow=TOMORROW)
+    for bands in (part, None):
+        opening = wf.build_grade_seed(named, [], day=TODAY, tz=TZ, bands=bands)["say_last"].split(":")[0]
+        assert f'"{opening}"' in render("walkway_grade")
 
 
 DSN = os.environ.get("ORION_SCOUT_TEST_DSN", "")

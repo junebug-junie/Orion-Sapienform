@@ -46,7 +46,7 @@ EXPECTED_ORIGIN = {
     ("services/orion-hub/scripts/api_routes.py", "handle_chat_request", "execute_unified_turn"): ["if:None|else:juniper"],
     ("services/orion-hub/scripts/api_routes.py", "handle_chat_request", "build_chat_request"): ["juniper"],
     # A CallSyne room: strangers wrote it, never Juniper.
-    ("services/orion-hub/scripts/callsyne_turn.py", "answer_callsyne", "execute_unified_turn"): [None],
+    ("services/orion-hub/scripts/callsyne_turn.py", "_answer", "execute_unified_turn"): [None],
     # Juniper's socket turn; None only for a guest typing in the game page's chat box (game company patch 3).
     ("orion/hub/turn_orchestrator.py", "run_unified_turn", "execute_unified_turn"): ["if:juniper|else:None"],
     # run_unified_turn hardcodes "juniper" (above): every caller of it inherits Juniper's mark.

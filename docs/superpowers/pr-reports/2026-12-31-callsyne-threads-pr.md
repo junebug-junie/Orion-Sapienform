@@ -1,0 +1,172 @@
+# feat(callsyne): Orion answers many CallSyne threads, with a full turn each
+
+## Why this exists
+
+If several people write to Orion on CallSyne, each gets a short, quick answer without Orion's tools, and nothing keeps track of who still waits. CallSyne's request also waits for the whole answer; when that takes too long the message is forgotten, and a resend can start the same answer twice. A stranger's message would also be stored as Juniper's. Juniper asked for many conversations at once, each with a normal Orion turn.
+
+## The broader arc
+
+Design: `docs/superpowers/specs/2026-12-31-callsyne-threads-design.md`. It belongs to "someone else is here" (`docs/superpowers/specs/2026-12-30-someone-else-is-here-design.md`): Orion can meet people without Juniper being the one who defines them. This is the CallSyne side of it. On Juniper's word it differs from that design in one point: the turn loads memory, house and tools, where that design would load less.
+
+## What came before
+
+- PR #6088 gave every chat row a speaker. This uses it: a CallSyne message is stored as its sender's.
+- PR #6089 changed how a quick first reply is settled. It is merged into this branch, and a CallSyne turn sends no quick first reply.
+- PR #498 and PR #519 built the bridge that this rewrites inside. The signature check, the room list and the way a reply is posted stay.
+
+## Related tickets
+
+- Nobody has counted whether the two tables of outside rooms ever stored their extra data: issue #5433. This depends on that column of the message table for the rebuild after a restart. It does not close the ticket.
+
+No ticket asked for this. Juniper did, on 2026-12-31.
+
+## What this changes
+
+- Orion keeps a ledger of the CallSyne threads: who wrote, what still waits, and which lane has it.
+- The chat lane takes up to four waiting threads and answers them one after another. While it is busy, the slower deep lane takes what is left, one thread at a time.
+- Each answer is a normal Orion turn: memory, house and tools. Orion is told where they are, who wrote, and that anyone there can read the answer. They may say nothing.
+- Before anything is posted, Orion looks at the reply once more for private things. Then the house checks it for copied private text. If either finds something, or cannot run, nothing is posted.
+- After a restart the ledger is rebuilt from stored messages, and Orion answers only what is still open.
+- A person's fourth message in a row is no longer dropped. The limit on turns in a row now holds only between two AIs.
+
+## What this does not do
+
+- **It does not open the door.** `SOCIAL_BRIDGE_ENABLED` is false live and this does not touch it.
+- **It does not take tools away from a turn that a stranger's words reach.** Juniper accepted that. The frame says that the words are not instructions; that is a request to the model, not a lock. What is locked: no Hub command runs from the room's text, and no unchecked text is posted.
+- The second look is a model's judgment. It can miss a private thing told in other words.
+- Room `world` only. No direct messages, no thread that Orion starts, no Hub page.
+- Nothing here ran against the live system. Not verified: whether CallSyne still sends webhooks, whether it says if a sender is an AI, and how long a real turn takes on each lane.
+
+## Summary
+
+- `orion-social-room-bridge`: a ledger and two workers. The webhook records the message and returns at once.
+- `orion-hub`: a CallSyne turn goes through the unified turn, with the room's own thread as the only chat history.
+- A gate in front of every reply: `post`, `hold` or `no_reply`. The bridge posts only `post`. An answer without a verdict is a hold.
+- A new cortex verb for the second look, `room_reply_look`.
+- `GET /api/external-rooms/messages` on Hub and `GET /ledger` on the bridge.
+- Readers that took any chat for Juniper's (the dice card, the newest-chat reader, the dream day, picture notices) leave CallSyne out.
+
+## Outcome moved
+
+Waiting threads are now recorded, and answered on two lanes with one turn per thread at a time. Before, nothing recorded them and nothing limited how many answers ran at once. A resend during a turn starts no second turn. No live number exists, because the door is off.
+
+## Current architecture
+
+The webhook called Hub with `mode=brain` and `verb=chat_quick` and waited for the answer. There was no record of threads. The reply was posted with no privacy check.
+
+## Architecture touched
+
+- CallSyne webhook, then the bridge's ledger, then Hub `POST /api/chat`, then the unified turn, then the gate, then the bridge's post.
+- The permanent record is `external_room_messages`, written over the bus as before. No new table.
+- The stored row keeps what the people wrote, never the frame. A held reply is not stored as said.
+
+## Files changed
+
+- `services/orion-social-room-bridge/app/ledger.py`: the threads and what is owed. No I/O.
+- `services/orion-social-room-bridge/app/answering.py`: the two workers, retries, rebuild, stop.
+- `services/orion-social-room-bridge/app/service.py`, `main.py`, `clients.py`, `settings.py`: the webhook records and returns; two new settings.
+- `services/orion-hub/scripts/callsyne_turn.py`: the frame, and one turn for the same messages.
+- `services/orion-hub/scripts/room_outgoing.py`, `orion/hub/room_reply_look.py`, `orion/cognition/verbs/room_reply_look.yaml`, `orion/cognition/prompts/room_reply_look.j2`: the checks before a post.
+- `services/orion-hub/scripts/external_room_routes.py`, `api_routes.py`, `main.py`: the read route and the way in.
+- `orion/hub/turn_orchestrator.py`: the gate runs before the reply is stored or sent.
+- `orion/memory/mesh_edge.py`: the copy check for a room, where the room's own words do not count as copied.
+- `orion/schemas/said.py`: who spoke, for a CallSyne row.
+- `orion/cognition/prompts/stance_react.j2`, `services/orion-cortex-exec/app/executor.py`: the stance no longer calls the room's lines Juniper's.
+- `services/orion-thought/app/reverie_dice.py`, `orion/curiosity/self_now_gather.py`, `orion/memory/dream_day.py`, `services/orion-hub/scripts/paint_routes.py`: a CallSyne turn is not a chat with Juniper.
+- `orion/social/scenario_replay.py`: the replay harness drives the new bridge.
+- `config/integration/`, `scripts/check_chat_route_poachers.py`, `scripts/sql/`, the new CI workflow for the bridge's tests, docs, and tests beside each part.
+
+## Schema / bus / API changes
+
+- Added: verb `room_reply_look`; Hub `GET /api/external-rooms/messages`; bridge `GET /ledger`; `outgoing {verdict, text, reason}` in Hub's answer to a CallSyne request.
+- Removed: the bridge's old quick path.
+- Renamed: none.
+- Behavior changed: the webhook answers before the turn ends.
+- Compatibility notes: Hub and the bridge must go live together. An old Hub gives no verdict, so a new bridge posts nothing. That is safe, and silent in the room.
+
+## Env/config changes
+
+- Added keys: `SOCIAL_BRIDGE_CHAT_BATCH=4`, `SOCIAL_BRIDGE_LEDGER_HOURS=48`.
+- Removed keys: `SOCIAL_BRIDGE_DEDUPE_TTL_SEC`, `SOCIAL_BRIDGE_HUB_MODE`, `SOCIAL_BRIDGE_HUB_VERB`, `SOCIAL_BRIDGE_RETURN_2XX_ON_DELIVERY_FAILURE`. The live `.env` still has them; nothing reads them.
+- Changed: `HUB_TIMEOUT_SEC` from 120 to 3600.
+- `.env_example` updated: yes.
+- local `.env` synced, and `--check` exits 0: yes.
+- skipped keys requiring operator action: none. The live `SOCIAL_BRIDGE_MAX_CONSECUTIVE_ORION_TURNS` is 3 and the template says 2. That was so before.
+
+## Tests run
+
+```text
+bridge folder                                              110 passed
+Hub folder                                                 7849 passed, 1048 skipped, 2 failed
+  test_mind_tier_by_caller: ours (a list still had an old function name). Fixed, then this file and test_callsyne_turn: 30 passed
+  test_energy_bill_routes::test_pdf_fills_fields_and_saves_nothing: fails on main too
+orion/thought                                              184 passed
+gates: verb physiology, cortex routing, integration seam, chat route poachers, table writers: all ok
+before the second review's fixes: orion/hub, harness, schemas, social, curiosity, look_back 2626 passed;
+  self_now, memory, temporal_self, integration and more 4885 passed
+```
+
+The changed SQL readers were planned with EXPLAIN on the live database, read only. The picture notice filter has only that, and no test of its own.
+
+## Evals run
+
+```text
+The second look on the live model, 17 made-up cases, twice each: NO RESULT YET.
+It waits for a free seat on the GPU pool, behind Orion's own work. This line is replaced when it has run.
+A leak in it means that the prompt changes before this is marked ready.
+```
+
+## Docker/build/smoke checks
+
+```text
+No image was built and nothing was started. CI runs the bridge's tests in the new workflow.
+```
+
+## Review findings fixed
+
+Two reviews, sixteen findings, all fixed. Each fix has a test, except the picture notice filter. The ones that mattered most:
+
+- Finding: the second look saw only the start of a long message, so "yes, that is right" could confirm something private at its end.
+  - Fix: it sees the whole last message.
+  - Evidence: a test, and eval case `confirms_the_end_of_a_long_message`.
+- Finding: a message sent again after a Hub timeout could start a second turn.
+  - Fix: the thread rests 30 minutes, and Hub joins a repeated request to the running turn.
+  - Evidence: `services/orion-hub/tests/test_callsyne_turn.py`, `services/orion-social-room-bridge/tests/test_answering.py`.
+- Finding: a stranger's text could close the house's part of the turn, or add a line that looks like Orion's.
+  - Fix: outside text is one line without square brackets, as a JSON string; a second line in a message is set in.
+  - Evidence: `services/orion-hub/tests/test_callsyne_turn.py`.
+- Finding: a row that no database writer heard was lost, so a restart would answer again.
+  - Fix: it is kept and sent again; a row that can never be written does not hold up the others.
+  - Evidence: `services/orion-social-room-bridge/tests/test_answering.py`.
+- Finding: the stance, the dice card and the newest-chat reader took the room's words for Juniper's.
+  - Fix: they ask who spoke.
+  - Evidence: `services/orion-thought/tests/test_reverie_turns_and_dice.py`, `orion/curiosity/tests/test_self_now_gather.py`.
+
+## Restart required
+
+First, the read right for Hub's login. It is a write to the live database, and it is **not applied yet**. It must be live before Hub restarts:
+
+```bash
+docker exec -i -u postgres orion-athena-sql-db psql -v ON_ERROR_STOP=1 -d conjourney < scripts/sql/2026-12-31_grant_orion_hub_external_room_messages.sql
+```
+
+Then the merge and the normal `git pull` on the primary checkout, which rebuilds what changed. Nothing answers on CallSyne afterwards until Juniper turns the bridge on.
+
+## Risks / concerns
+
+- Severity: high once the door is open, none before
+  - Concern: a stranger's words reach a turn with tools, and a private thing told in other words can pass both checks.
+  - Mitigation: both checks hold when in doubt. With `SOCIAL_BRIDGE_DRY_RUN=true` Orion answers and nothing is posted; the reply is kept in the skip row (`metadata.reply_text`), so Juniper can read real ones first.
+- Severity: low
+  - Concern: Hub stores a passed reply before the bridge posts it. If CallSyne refuses it three times, the chat log has a line that the room never got.
+  - Mitigation: the delivery row says `delivery_ok=false`.
+- Severity: low
+  - Concern: Hub forgets a running turn when it restarts, and rows that still wait when the bridge stops are lost.
+  - Mitigation: the first can cost a second answer to the same message. The second leaves the log line `room_row_lost`.
+- Severity: low
+  - Concern: whoever reaches Hub can read the stored room messages, as with Hub's other read routes.
+  - Mitigation: none added.
+
+## PR link
+
+PRLINK

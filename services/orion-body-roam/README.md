@@ -61,7 +61,8 @@ counting), `app/map_keeper.py` (its live state), `app/map_store.py` (its SQL).
   trouble 1".
 - A blurred close-up (`close_up` on `/nav`: something is at the nose) makes no place and joins none. Its row says so in
   the options ("the picture is blurred") and has no place, embedding or guess. No route is learned into it or out of it.
-  The bet on the step before it settles as usual: it is about the way and its trouble, not about where it led. The row also has no caption, things or picture address: Orion forgets by place,
+  The step into it still counts as a try of that way from the last place, with its trouble: Kev reads it, and
+  `body_place_route` (the Hub's picture of the routes) does not have it, because it leads to no place. The bet on the step before it settles as usual: it is about the way and its trouble, not about where it led. The row also has no caption, things or picture address: Orion forgets by place,
   so a forget could never reach them.
 - A route is learned when a stored segment covers the whole step. After each roam and at each start, all routes are
   worked out again from the stored rows and replace `body_place_route`.

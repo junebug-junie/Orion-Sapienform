@@ -598,6 +598,8 @@ def test_no_route_is_learned_into_or_out_of_a_blurred_close_up_and_the_restart_a
     rig, first = run(go())
     again = rebuild(rig.rows(), [s.model_dump(mode="json") for s in rig.segments])
     assert rig.keeper.routes.rows == again.rows and len(again.rows) == 1
+    assert rig.keeper.routes.into_blur == again.into_blur == {(first.place_id, "left"): [1, 0]}
+    assert (rig.keeper.routes.steps, rig.keeper.routes.troubles) == (again.steps, again.troubles) == (2, 0)
     assert next(iter(again.rows))[2] == first.place_id, "only the step between the two clear looks"
 
 
@@ -628,3 +630,38 @@ def test_a_blurred_look_that_matches_a_refusal_is_still_a_refused_look():
     rig, d, refused = run(go())
     assert (d.look_sha256, d.caption, d.place_id, d.place_refused) == (None,) * 4 and not any(o.things for o in d.options)
     assert refused.place_refused is True and rig.places.places() == []
+
+
+def test_a_roam_that_ends_after_a_blur_settles_that_step_first_and_voids_only_the_open_bet():
+    async def go():
+        rig = MapRig()
+        first = await rig.look(A)
+        blur(rig)
+        await rig.look(A)
+        blur(rig, False)
+        last = await rig.look(A)
+        await rig.drive(60, 160, trouble=True)
+        await rig.drive(60, 160)
+        await rig.drive(60, 160, ended="eyes_lost")
+        await rig.done()
+        return rig, first, last
+
+    rig, first, last = run(go())
+    assert [s[:3] for s in rig.settled] == [(f"car-{first.decision_id}", "failure", "trouble"),
+                                            (f"car-{last.decision_id}", "void", "roam_ended")]
+
+
+def test_kev_reads_the_trouble_of_a_step_that_ended_at_a_blur():
+    async def go():
+        rig = MapRig()
+        await rig.look(A)
+        blur(rig)
+        await rig.look(A)
+        await rig.drive(60, 160, trouble=True)
+        blur(rig, False)
+        await rig.look(A)
+        await rig.look(A)
+        return rig
+
+    body = [b for b in run(go()).world.kev_bodies if kev_mod.QUESTION_ID in b["questions"]][-1]
+    assert "driven this way from here 1 time, trouble 1" in str(body)

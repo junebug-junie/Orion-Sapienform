@@ -36,6 +36,7 @@ from orion.embodiment.roam.house_map import (
     rebuild,
     step_between,
     way_driven,
+    way_into_blur,
 )
 from orion.embodiment.roam.places import Place, PlaceMemory, PlaceObservation, as_vector, cosine_distance
 from orion.schemas.physical_body_roam import BodyRoamDecisionV1
@@ -341,7 +342,8 @@ class MapKeeper:
 
     def no_place(self, decision_id: str, taken_at: Optional[datetime], *, blurred: bool = False) -> None:
         """A look that names no place: vision failed, Orion refused it, or it was one blurred surface at the nose. It
-        stands between its neighbours, so no route is learned into it or out of it."""
+        stands between its neighbours, so no route is learned into it or out of it. The way into a blur still counts as a
+        try of that way (Routes.into_blur)."""
         trip, at = self.trip, _seconds(taken_at)
         if trip is None or trip.state != "writing":
             return
@@ -398,13 +400,13 @@ class MapKeeper:
                 key = self.routes.add(step, at=datetime.fromtimestamp(a.at, tz=timezone.utc))
                 if key is not None:
                     keys.append(key)
+            self.routes.add_into_blur(a, b, trip.drive)
             way = trip.bets.pop(a.decision_id, None)
             if way is None:
                 continue
             # The bet is on the way and its trouble, not on where it led. So a step that ended at a blurred surface
             # settles too: left out, the steps into walls would be missing from the forecast.
-            told = step is not None or (b.blurred and a.place_id is not None and a.at is not None and b.at > a.at)
-            did = trip.drive.way(a.at, b.at) if told else None
+            did = step.did if step is not None else way_into_blur(a, b, trip.drive)
             result, outcome = ("void", "not_measured") if did is None else ("void", "other_way") if did != way else (
                 ("failure", "trouble") if met_trouble(a, b, trip.drive) else ("success", "no_trouble"))
             bets.append((a.decision_id, result, outcome, {"did": did}))

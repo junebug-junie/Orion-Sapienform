@@ -5,6 +5,6 @@
 --   python3 scripts/apply_orion_readonly_grant.py scripts/sql/2026-12-30_grant_orion_readonly_chat_autopilot_line.sql
 BEGIN;
 SET LOCAL lock_timeout = '10s';
-GRANT SELECT (line_id, message_id, session_id, kind, line, miss_reason, said_at, turn_end, ended_at, end_inferred, answered_in, settled, told_in, told_at, told_last_in, told_first_in, tellings, created_at) ON public.chat_autopilot_line TO orion_readonly;
+GRANT SELECT (line_id, message_id, session_id, kind, line, miss_reason, said_at, turn_end, ended_at, end_inferred, answered_in, settled, told_in, told_at, told_turns, told_answered, tellings, created_at) ON public.chat_autopilot_line TO orion_readonly;
 COMMIT;
 -- Undo: REVOKE SELECT ON public.chat_autopilot_line FROM orion_readonly;

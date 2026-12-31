@@ -161,7 +161,7 @@ def test_a_line_that_is_not_known_to_be_settled_comes_back_one_more_time_and_the
     world.lines.ended("m3", "stopped")    # a turn that dies costs no telling
     assert len(world.tell("m4")) == 1 and world.tell("beside") == []
     world.lines.answered(["m4"], answered_in="m4", session_id=S, told=1, told_settled=second)
-    assert world.rows("settled, told_in, told_first_in, tellings") == [(settled, "m4", "m2", 2)]
+    assert world.rows("settled, told_in, told_answered, tellings") == [(settled, "m4", ["m2", "m4"], 2)]
     world.lines.ended("m4", "failed")
     world.sweep()
     assert world.tell("m5") == [] and world.rows("settled, told_in") == [(settled, "m4")]
@@ -208,8 +208,52 @@ def test_a_reply_that_is_saved_after_its_turn_was_given_up_still_counts(world, j
     assert len(world.tell("m2")) == 1
     world.lines.give_back("m2")
     world.lines.answered(["m2"], answered_in="m2", session_id=S, told=1, told_settled=judge)
-    assert world.rows("settled, told_first_in, tellings") == [(settled, "m2", 1)]
+    assert world.rows("settled, told_answered, tellings") == [(settled, ["m2"], 1)]
     assert bool(world.tell("m3")) is again
+
+
+@pytest.mark.parametrize("m3_first", [True, False])
+@pytest.mark.parametrize("judge, settled", [(True, "told_later"), (False, "told_open"), (None, "told_open")])
+def test_a_late_reply_counts_when_another_turn_was_told_in_the_meantime(world, m3_first, judge, settled):
+    """m2 was given up, m3 was told, then m2's reply was saved. m3's reply did not settle it."""
+    world.ack("m1")
+    world.lines.ended("m1", "failed")
+    assert len(world.tell("m2")) == 1
+    world.lines.ended("m2", "failed")
+    assert len(world.tell("m3")) == 1
+    late = [lambda: world.lines.answered(["m3"], answered_in="m3", session_id=S, told=1, told_settled=False),
+            lambda: world.lines.answered(["m2"], answered_in="m2", session_id=S, told=1, told_settled=judge)]
+    for step in late if m3_first else late[::-1]:
+        step()
+    assert world.rows("settled") == [(settled,)] and world.tell("m4") == [], "two replies knew of it"
+    if judge:
+        assert world.rows("told_in") == [("m2",)]
+
+
+def test_a_late_no_does_not_take_the_line_from_the_turn_that_has_it(world):
+    world.ack("m1")
+    world.lines.ended("m1", "failed")
+    world.tell("m2")
+    world.lines.ended("m2", "failed")
+    world.tell("m3")
+    world.lines.answered(["m2"], answered_in="m2", session_id=S, told=1, told_settled=False)
+    assert world.rows("settled, told_in, told_answered, tellings") == [("told_open", "m3", ["m2"], 1)] and world.tell("m4") == []
+    world.lines.answered(["m3"], answered_in="m3", session_id=S, told=1, told_settled=True)
+    assert world.rows("settled, told_in, told_answered, tellings") == [("told_later", "m3", ["m2", "m3"], 2)]
+
+
+@pytest.mark.parametrize("told_between", [False, True])
+@pytest.mark.parametrize("judge, settled", [(True, "reply"), (False, "open"), (None, "unseen")])
+def test_a_reply_whose_first_save_failed_still_closes_its_own_line(world, told_between, judge, settled):
+    """The save failed, the lane's end closed the row, and then the save was tried again, with the judge's answer."""
+    world.ack("m1")
+    world.lines.answered(["m1"], answered_in="m1", session_id=S)
+    if told_between:
+        assert len(world.tell("m2")) == 1
+        world.lines.ended("m2", "stopped")
+    world.lines.answered(["m1"], answered_in="m1", session_id=S, seen=["m1"], settled=judge)
+    assert world.rows("settled") == [(settled,)]
+    assert bool(world.tell("m3")) is (judge is not True)
 
 
 @pytest.mark.parametrize("own_first", [True, False])
@@ -309,7 +353,7 @@ def test_a_start_in_the_middle_of_the_turn_that_was_told(world, saved, comes_bac
     world.do("update chat_autopilot_line set told_at = now() - interval '3 minutes'")
     _started(world, timedelta(seconds=90))
     world.sweep()
-    assert world.rows("settled, told_in, told_first_in, tellings") == [(settled, None, "m2" if saved else None, int(saved))]
+    assert world.rows("settled, told_in, told_answered, tellings") == [(settled, None, ["m2"] if saved else [], int(saved))]
     assert bool(world.tell("m3")) is comes_back
 
 

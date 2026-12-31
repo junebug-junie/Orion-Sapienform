@@ -32,9 +32,10 @@ UPDATE chat_autopilot_line SET turn_end = :turn_end, ended_at = now(), end_infer
 """
 # How many delivered replies may know of a line that none of them is known to have settled (Juniper, 2026-12-30: "one more time").
 TELLINGS_MAX = 2
-# told_in names a turn that was told of the line and is not over yet.
-_NOT_OVER = f"coalesce(settled, '') NOT IN ('reply', 'told_later') AND tellings < {TELLINGS_MAX}"
-_BEING_TOLD = f"told_in IS NOT NULL AND {_NOT_OVER}"
+# told_turns: every later message whose turn was told of the line, last one last. told_answered: those whose reply came and was
+# counted. told_in: the one that has the line now, and it is not over yet.
+_NOT_SETTLED = "coalesce(settled, '') NOT IN ('reply', 'told_later')"
+_BEING_TOLD = f"told_in IS NOT NULL AND NOT told_in = ANY(told_answered) AND {_NOT_SETTLED}"
 # The turn that was told of an earlier line died too, so nobody settled it: the next one is told. That costs no telling.
 _TELL_AGAIN_SQL = f"""
 UPDATE chat_autopilot_line SET told_in = NULL, told_at = NULL WHERE told_in = :message_id AND {_BEING_TOLD}
@@ -46,37 +47,48 @@ UPDATE chat_autopilot_line SET turn_end = 'answered', ended_at = CASE WHEN turn_
   session_id = coalesce(session_id, :session_id),
   settled = CASE WHEN kind = 'ack' AND line IS NOT NULL
     THEN CASE WHEN message_id = ANY(CAST(:seen AS text[])) AND :settled = 'reply' AND settled IS DISTINCT FROM 'told_later' THEN 'reply'
+      WHEN message_id = ANY(CAST(:seen AS text[])) AND :settled = 'open' AND settled = 'unseen' THEN 'open'
       ELSE coalesce(nullif(settled, 'unknown'), CASE WHEN message_id = ANY(CAST(:seen AS text[])) THEN :settled
         WHEN said_at < :hub_started THEN 'unknown' ELSE 'unseen' END) END END
 WHERE message_id = ANY(:message_ids) AND (turn_end IS DISTINCT FROM 'answered'
-  OR (settled = 'unknown' AND message_id = ANY(CAST(:seen AS text[]))))    -- the sweep saw the saved reply before the judge's answer came
+  OR (message_id = ANY(CAST(:seen AS text[])) AND (settled = 'unknown'    -- the sweep saw the saved reply before the judge's answer came
+    OR (settled = 'unseen' AND :settled = 'open')    -- its first save failed, and the lane's end closed the row without the judge
+    OR (settled NOT IN ('reply', 'told_later') AND :settled = 'reply'))))
 """
 # The turn that was told of an earlier line answered. That alone settles nothing: the judge says it. When it is not known to be
-# settled and a telling is left, told_in is empty again, so the next turn is told; told_first_in keeps who was told first.
-_TOLD = f"""settled = :told, told_first_in = coalesce(told_first_in, told_last_in), tellings = tellings + 1,
-  told_in = CASE WHEN :told = 'told_later' OR tellings + 1 >= {TELLINGS_MAX} THEN told_last_in END,
-  told_at = CASE WHEN :told = 'told_later' OR tellings + 1 >= {TELLINGS_MAX} THEN told_at END"""
+# settled and a telling is left, told_in is empty again, so the next turn is told. A reply can be saved after its turn was given up
+# and another turn was told: it counts, "settled" always wins, and anything less leaves the line with the turn that has it now.
+def _told(by: str) -> str:
+    keep = f"(:told = 'told_later' OR tellings + 1 >= {TELLINGS_MAX})"
+    return f"""settled = CASE WHEN :told <> 'told_later' AND settled IN ('told_open', 'told_unknown') AND told_turns[cardinality(told_turns)] <> {by}
+    THEN settled ELSE :told END,
+  tellings = tellings + 1, told_answered = array_append(told_answered, {by}),
+  told_in = CASE WHEN :told <> 'told_later' AND told_in <> {by} THEN told_in WHEN {keep} THEN {by} END,
+  told_at = CASE WHEN told_in = {by} THEN CASE WHEN {keep} THEN told_at END WHEN :told <> 'told_later' THEN told_at END"""
+
+
 _TOLD_LATER_SQL = f"""
-UPDATE chat_autopilot_line SET {_TOLD} WHERE {_NOT_OVER} AND told_last_in = :answered_in AND told_first_in IS DISTINCT FROM :answered_in
-"""    # told_last_in and not told_in: its turn was given up, and then its reply was saved after all
-# The sweep saw the saved reply before the judge's answer came. That telling is counted already. "Settled" always wins; anything
-# less does not when the next turn was told in the meantime.
+UPDATE chat_autopilot_line SET {_told("CAST(:answered_in AS text)")}
+WHERE {_NOT_SETTLED} AND :answered_in = ANY(told_turns) AND NOT :answered_in = ANY(told_answered)
+"""
+# The sweep saw the saved reply before the judge's answer came. That telling is counted already.
 _TOLD_LATER_LATE_SQL = f"""
-UPDATE chat_autopilot_line SET settled = :told, told_in = CASE WHEN :told = 'told_later' THEN :answered_in ELSE told_in END
-WHERE settled = 'told_unknown' AND ((told_in = :answered_in AND tellings >= {TELLINGS_MAX})
-  OR (told_first_in = :answered_in AND (told_in IS NULL OR :told = 'told_later')))
+UPDATE chat_autopilot_line SET settled = :told, told_in = CASE WHEN :told = 'told_later' THEN :answered_in ELSE told_in END,
+  told_at = CASE WHEN :told <> 'told_later' OR told_in = :answered_in THEN told_at END
+WHERE {_NOT_SETTLED} AND :answered_in = ANY(told_answered) AND (:told = 'told_later' OR (settled = 'told_unknown'
+  AND told_answered[cardinality(told_answered)] = :answered_in AND coalesce(told_in, :answered_in) = :answered_in))
 """
 # A line comes back when its turn died or was put off, when the judge said that its reply left something of it standing, when
 # that reply was written without knowing of it, or when no judge gave an answer. And one more time when the reply that was told
 # of it is not known to have settled it. Not after a no of Orion's (declined): that is an answer.
 # 'unknown': its own reply knew of the line, so that was the first telling.
 _TELL_SQL = f"""
-UPDATE chat_autopilot_line l SET told_in = :message_id, told_last_in = :message_id, told_at = now(),
+UPDATE chat_autopilot_line l SET told_in = :message_id, told_turns = array_append(array_remove(l.told_turns, :message_id), :message_id), told_at = now(),
   tellings = CASE WHEN l.settled = 'unknown' THEN greatest(l.tellings, 1) ELSE l.tellings END
 WHERE l.line_id IN (
   SELECT o.line_id FROM chat_autopilot_line o
   WHERE o.session_id = :session_id AND o.kind = 'ack' AND o.line IS NOT NULL AND o.message_id <> :message_id
-    AND (o.told_in IS NULL OR o.told_in = :message_id) AND o.told_first_in IS DISTINCT FROM :message_id
+    AND (o.told_in IS NULL OR o.told_in = :message_id) AND NOT :message_id = ANY(o.told_answered)
     AND o.tellings < {TELLINGS_MAX}
     AND (o.settled IN ('open', 'unseen', 'unknown', 'told_open', 'told_unknown') OR (o.settled IS NULL AND o.turn_end IN ('stopped', 'failed', 'dropped', 'deferred')))
   ORDER BY o.said_at LIMIT :most FOR UPDATE)
@@ -109,7 +121,7 @@ WHERE a.line_id = e.line_id AND e.how IS NOT NULL
 """
 # The same for the turn that was told of an earlier line. It may have no line of its own, so its own rows alone do not say it.
 _SWEEP_TOLD_LATER_SQL = f"""
-UPDATE chat_autopilot_line t SET {_TOLD}
+UPDATE chat_autopilot_line t SET {_told("t.told_in")}
 WHERE {_BEING_TOLD}
   AND EXISTS (SELECT 1 FROM chat_history_log c WHERE c.correlation_id = t.told_in AND btrim(coalesce(c.response, '')) <> '')
 """

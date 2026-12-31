@@ -84,6 +84,13 @@ def test_the_saved_reply_says_what_became_of_the_lines_from_before(monkeypatch, 
     assert [(kw["told"], kw["told_settled"]) for _, kw in ANSWERED] == [(told or 0, told_settled)]
 
 
+def test_a_reply_without_its_attempts_record_counts_as_told_and_not_checked(monkeypatch):
+    from orion.hub.durable_chat_reply import run_with_text
+
+    _save(monkeypatch, run_with_text(None, turn_id=CHAT, text="Both are fine."))
+    assert [(kw["told"], kw["told_settled"]) for _, kw in ANSWERED] == [(1, None)]
+
+
 def test_a_third_message_is_found_in_the_prompt_too(monkeypatch):
     third = HarnessInterjectionV1(id="33333333-3333-4333-8333-333333333333", text="é, and the green?\n\nthat too", said_at=LATER.said_at)
     turn, lines = _save(monkeypatch, _run(LATER, third))

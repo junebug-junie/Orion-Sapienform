@@ -12,6 +12,7 @@ from orion.schemas.cognition.answer_contract import AnswerContract
 from orion.hub.association import build_hub_association_bundle
 from orion.hub.chat_route import CHAT_ROUTE_UNIFIED_TURN_HARNESS
 from orion.hub.chat_turn_path import refused_for_no_gpu
+from orion.hub.durable_chat_reply import ATTEMPT_RECORD_MISSING
 from orion.cockpit.builders import extract_mind_quality_fields
 from orion.cockpit.markers import COCKPIT_MOTOR_BOOT_MARKER, COCKPIT_WORKING_NOTES_MARKER
 from orion.hub.cockpit_emit import (
@@ -2611,11 +2612,13 @@ async def _publish_unified_turn_chat_history(
 
     # Not from this run when an earlier attempt's reply was saved: its judge spoke about another text. A quick ack that came after
     # the motor was asked was never settled: this reply did not know of it.
+    # Without the attempt's record nobody knows if the motor was told of the earlier lines. It counts as told and not checked.
+    told = 1 if run.grounding_status == ATTEMPT_RECORD_MISSING else run.earlier_lines_told or 0
     autopilot_lines.answered(
         [persist_id, *(m.id for m in later)], answered_in=persist_id, session_id=session_id,
         seen=[*([persist_id] if knew_first_reply or not saved_now else []), *(m.id for m in later if m.ack)],
         settled=getattr(run.reflection, "settles_first_reply", None) if saved_now else None,
-        told=(run.earlier_lines_told or 0) if saved_now else None,
+        told=told if saved_now else None,
         told_settled=getattr(run.reflection, "settles_earlier_lines", None))
 
     # 2026-08-14: the third, raw-dict legacy publish to `chat_history_channel`

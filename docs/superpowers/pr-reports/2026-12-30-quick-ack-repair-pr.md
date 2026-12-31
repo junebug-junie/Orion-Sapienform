@@ -86,7 +86,7 @@ orion-hub (socket handler, lanes, turn orchestrator, page), orion-harness-govern
 ```text
 services/orion-hub, full: 2 failed, 7709 passed, 980 skipped. Both failures are also on main:
   test_the_real_repo_is_clean, test_pdf_fills_fields_and_saves_nothing
-services/orion-hub/tests/test_autopilot_lines_pg.py and the four files beside it, on a throwaway Postgres 16, after the last change: 197 passed
+services/orion-hub/tests/test_autopilot_lines_pg.py and the four files beside it, on a throwaway Postgres 16, after the last change: 206 passed
 orion/harness temporal_self schemas, after the last change: 2139 passed
 services/orion-durable-runs/tests/test_autopilot_turn_postgres.py: 6 passed
 orion/harness hub fcc temporal_self schemas understanding integration wants: 3329 passed
@@ -189,6 +189,19 @@ A second independent review, of the change for "one more time", found five point
   - Evidence: `test_a_late_answer_of_the_judge_does_not_reach_into_the_next_telling`
 - Finding: a late verdict moved the recorded end time.
   - Evidence: `test_a_verdict_after_the_sweep_does_not_move_the_recorded_end`
+
+A third independent review, of those five fixes, found three more. All are fixed:
+
+- Finding: when a reply's first save failed, the row was closed as `unseen`, and the judge's answer of the second save was ignored.
+  - Fix: a reply that knew of the line and has the judge's answer changes such a row.
+  - Evidence: `test_a_reply_whose_first_save_failed_still_closes_its_own_line`
+- Finding: a reply saved late was not counted, and its verdict was lost, when another turn had been told in the meantime.
+  - Fix: the row keeps every turn that was told (`told_turns`) and every one whose reply was counted (`told_answered`). They replace `told_last_in` and `told_first_in`.
+  - Evidence: `test_a_late_reply_counts_when_another_turn_was_told_in_the_meantime`, `test_a_late_no_does_not_take_the_line_from_the_turn_that_has_it`
+- Finding: a reply whose attempt left no record counted as never told.
+  - Fix: it counts as told and not checked.
+  - Evidence: `test_a_reply_without_its_attempts_record_counts_as_told_and_not_checked`
+- Left as it is: when a reply's first save failed and no judge answered either, the row stays `unseen`, and the line can come back twice instead of once.
 
 ## Restart required
 

@@ -42,11 +42,12 @@ create table if not exists chat_autopilot_line (
     -- known to have settled the line and one more turn may be told.
     told_in text,
     told_at timestamptz,
-    -- The last message whose turn was told of it. Stays when that turn dies: its reply can still be saved.
-    told_last_in text,
-    -- The first later message whose turn was told of it and answered.
-    told_first_in text,
-    -- How many delivered replies were written after being told of it. At most 2, then it never comes back. When the line comes
+    -- Every later message whose turn was told of it, the last one last. A turn that dies stays in it: its reply can still be saved.
+    told_turns text[] not null default '{}',
+    -- Those of them whose reply came, in the order in which they were counted.
+    told_answered text[] not null default '{}',
+    -- How many delivered replies were written after being told of it. At 2 it never comes back. A reply that is saved late, after
+    -- another turn was told, can make it 3. When the line comes
     -- back after 'unknown', its own reply counts as the first: that turn knew of the line.
     tellings smallint not null default 0,
     created_at timestamptz not null default now(),

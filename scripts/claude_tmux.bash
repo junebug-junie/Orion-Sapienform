@@ -54,6 +54,14 @@ __orion_cc_write_without_resume() {
   mv "$tmp" "$dest"
 }
 
+# A resume in another folder would let Claude work in a different checkout, so it is refused.
+# The map's sessions table refuses for the same reason.
+__orion_cc_folder_ok() {
+  [ -n "$1" ] && [ -d "$1" ] && return 0
+  echo "Not resumed: the folder ${1:-(not saved)} of this session no longer exists (the worktree was probably removed). Session id: $2"
+  return 1
+}
+
 # r writes ended/<name>.resume and closes that tmux server.
 # Whichever shell was blocked in `claude` or `claude-reopen` calls this when
 # tmux returns. Both can wake up. A lock file that bash creates itself (set -C) lets
@@ -100,8 +108,9 @@ __orion_cc_consume_resume() {
   fi
   rm -f "$claim_txt" "$claim_resume" "$resume_file" "$__orion_cc_ended_dir/$name.briefed"
   rm -f "$lock"
+  __orion_cc_folder_ok "$cwd" "$sid" || return 1
   (
-    cd "${cwd:-$PWD}" 2>/dev/null || true
+    cd "$cwd" || exit 1
     claude --resume "$sid"
   )
   rc=$?
@@ -122,8 +131,10 @@ __orion_cc_say_left() {
   [ -f "$row" ] || row="$__orion_cc_ended_dir/$name.live"
   sid=$(sed -n 's/^session=//p' "$row" 2>/dev/null | head -1)
   cwd=$(sed -n 's/^cwd=//p' "$row" 2>/dev/null | head -1)
-  if [ -n "$sid" ]; then
-    printf 'Left %s (ended). Resume: cd %q && claude --resume %s\n' "$name" "${cwd:-$PWD}" "$sid"
+  if [ -n "$sid" ] && [ -d "$cwd" ]; then
+    printf 'Left %s (ended). Resume: cd %q && claude --resume %s\n' "$name" "$cwd" "$sid"
+  elif [ -n "$sid" ]; then  # a resume line for another folder would open a different checkout
+    printf 'Left %s (ended). No resume: its folder %s is gone. Session id: %s\n' "$name" "${cwd:-(not saved)}" "$sid"
   elif [ -f "$row" ] || [ "$rc" = 0 ]; then
     printf 'Left %s (ended).\n' "$name"
   fi  # else tmux never started: there was no session to leave
@@ -313,6 +324,7 @@ claude-reopen() {
       ;;
     *)
       if [ -z "$sid" ]; then echo "Its session id was not saved. Find it on the map: $__orion_cc_map"; return 1; fi
+      __orion_cc_folder_ok "$path" "$sid" || return 1
       tmux -L "$name" kill-server 2>/dev/null || true
       # Keep the ended row. Clear the flag so it is not consumed again.
       # A failed resume stays listable.
@@ -320,7 +332,7 @@ claude-reopen() {
         __orion_cc_write_without_resume "$__orion_cc_ended_dir/$name.txt" "$__orion_cc_ended_dir/$name.txt"
       fi
       rm -f "$__orion_cc_ended_dir/$name.resume"
-      (cd "${path:-$PWD}" 2>/dev/null || true; claude --resume "$sid")
+      (cd "$path" || exit 1; claude --resume "$sid")
       ;;
   esac
 }

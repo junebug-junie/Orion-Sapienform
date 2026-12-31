@@ -272,6 +272,9 @@ def test_a_forecast_that_was_wrong_touches_once_a_spell_and_a_right_one_never():
         got = await w.touches()
         assert set(got) == {"prediction_surprise:60"} and len(w.market.bids) == 1        # and it starts an offer
         assert got["prediction_surprise:60"]["anchor_ref"] == "faculty:forecast.athena.cabinet_temp_c"
+        await forecast(w, 59, T + 49 * H)                                        # the true first row, stored late, is no second touch
+        await w.tick(T + 60 * H + 5 * M)
+        assert set(await w.touches()) == {"prediction_surprise:60"}
         # Five more days of heat stay the same spell, also when its first row is older than the lookback.
         for n in range(100, 112):
             await forecast(w, n, T + 60 * H + (n - 99) * 10 * H)

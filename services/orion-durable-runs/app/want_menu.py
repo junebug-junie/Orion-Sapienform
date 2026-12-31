@@ -24,6 +24,7 @@ from orion.wants.offers import OFFER_LIFE
 logger = logging.getLogger("orion-durable-runs.want-menu")
 
 STATEMENT_TIMEOUT_MS = 5000
+PEOPLE_TIMEOUT_MS = 1000  # orion-mind waits 4 s for the page. A stuck table of people must cost the drawn places only, not the held wants
 EVENTS_SQL = "SELECT * FROM orion_want_event"
 THERE_SQL = "SELECT to_regclass(%(t)s) IS NOT NULL AS y"
 # The turn each want was said in. By the primary key.
@@ -52,13 +53,19 @@ async def _if_there(conn: Any, table: str, sql: str, **params: Any) -> list[dict
 
 
 async def _people(conn: Any) -> Optional[frozenset[str]]:
-    """The names of the people Orion knows, hashed. None: they could not be read. In a savepoint, so the rest of the page still can be."""
+    """The names of the people Orion knows, hashed. None: they could not be read, or there were none, which a house with people in it never
+    has (orion/memory/mesh_edge.py refuses the same). In a savepoint, so the rest of the page still can be read."""
     try:
         async with conn.transaction():
-            return name_hashes(r["text"] for r in await _rows(conn, PERSON_NAMES_SQL))
+            await conn.execute(f"SET LOCAL statement_timeout = {PEOPLE_TIMEOUT_MS}")
+            people = name_hashes(r["text"] for r in await _rows(conn, PERSON_NAMES_SQL))
+            await conn.execute(f"SET LOCAL statement_timeout = {STATEMENT_TIMEOUT_MS}")
     except PgError as exc:
         logger.warning("want_menu_people_unread err=%s", type(exc).__name__)
         return None
+    if not people:
+        logger.warning("want_menu_people_unread err=no_names")
+    return people or None
 
 
 async def read_menu(pool: Any, now: datetime) -> WantsToTakeUpV1:

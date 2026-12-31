@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import asyncio
 import sys
+import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -156,4 +157,18 @@ def test_while_the_people_can_not_be_read_the_held_wants_stay_and_nothing_is_dra
         assert set(ids(await read_menu(w.pool, w.now))) == {POND, WALL, TOWN} and len(await drawn(w)) == 1
         await w.sql("ALTER TABLE person RENAME TO gone")                    # a draw that is kept is not shown unchecked either
         assert ids(await read_menu(w.pool, w.now)) == [POND]
+    run(go)
+
+
+def test_a_table_of_people_with_no_names_or_that_is_stuck_counts_as_unread():
+    async def go(w):
+        await three(w)
+        await w.sql("UPDATE person SET display_name = 'mail carrier'")
+        got = await read_menu(w.pool, w.now)
+        assert ids(got) == [POND] and got.names_read is False and await drawn(w) == []
+        async with w.pool.connection() as other, other.transaction():
+            await other.execute("LOCK TABLE person")
+            began = time.monotonic()
+            got = await read_menu(w.pool, w.now)
+        assert ids(got) == [POND] and got.names_read is False and time.monotonic() - began < 3      # orion-mind gives the page 4 s
     run(go)

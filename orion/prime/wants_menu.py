@@ -94,7 +94,7 @@ def _place(nth: int, block: datetime) -> int:
 
 
 def names_somebody(events: Iterable[Mapping[str, Any]], hashes: set[str], people: Collection[str]) -> set[str]:
-    """The wants whose words now hold a private name. ``hashes``: ``load_hashes``; ``people``: ``name_hashes`` of the person table."""
+    """The wants whose words now hold a private name. A person's name counts only with a capital, so that one called Will does not hide "will". ``hashes``: ``load_hashes``; ``people``: ``name_hashes`` of the person table."""
     return {str(w["want_id"]) for w in fold_wants([dict(e) for e in events]) if holds_name(_one_line(w["current"].get("words")), hashes, people)}
 
 

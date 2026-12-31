@@ -98,7 +98,10 @@ RoamEndReason = Literal[
 ]
 
 RoamSegmentEvent = Literal[
-    "stuck", "escape", "avoid", "steer_applied", "hold", "resume", "blind", "look"
+    "stuck", "escape", "avoid", "steer_applied", "hold", "resume", "blind", "look",
+    "near",      # the front distance sensor, not the camera, stopped the car: detail = cm
+    "close_up",  # the camera saw one blurred surface at the nose
+    "eyes",      # the distance sensor: detail = "lost" (no reading for 0.5 s) or "back"
 ]
 
 

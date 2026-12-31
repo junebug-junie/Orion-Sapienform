@@ -32,7 +32,7 @@ What happens, in order:
 6. Free roam (spec 2026-12-25). The capture thread also runs the camera
    reflex (app/floor_nav.py) on every frame and keeps the answer.
    GET /nav returns it: {ts, frame_age_ms, free (nine sectors, 0..1),
-   shift_px, floor_seen}. The body runtime polls it while a roam window is
+   shift_px, floor_seen, close_up}. The body runtime polls it while a roam window is
    open and drives from it.
    GET /frame.jpg returns the newest ring frame as a JPEG, with its time in
    the X-Frame-Ts header. The roam planner and the Hub panel fetch it. This

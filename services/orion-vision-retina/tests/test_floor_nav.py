@@ -297,3 +297,54 @@ def test_compose_publishes_the_body_ring_on_tailscale_only():
     env = (root / ".env_example").read_text()
     assert "\nORION_BODY_RETINA_BIND=100.124.50.72\n" in env and "\nORION_BODY_RETINA_FPS=10.0\n" in env
     assert "RETINA_FPS=${ORION_BODY_RETINA_FPS:-10.0}" in svc["environment"]
+
+
+# ------------------------------------------------------------------ a blurred surface at the nose
+def blurred_close_up(noise: int = 4) -> np.ndarray:
+    """What the camera gives with its nose against a red box (2026-12-30): soft shades, no edge anywhere, some noise."""
+    y, x = np.mgrid[0:H, 0:W]
+    soft = 1.0 / (1.0 + np.exp((y - 150 - 0.15 * x) / 45.0))       # a slope over about 200 rows
+    img = np.stack([80 + 130 * soft, 12 + 90 * soft, 5 + 80 * soft], axis=2)
+    img += np.random.default_rng(1).integers(-noise, noise + 1, size=img.shape)
+    return np.clip(img, 0, 255).astype(np.uint8)
+
+
+def test_a_blurred_close_up_is_a_thing_at_the_nose_and_not_open_floor(monkeypatch):
+    img = blurred_close_up()
+    out = nav_of(img)
+    assert out["close_up"] is True and out["floor_seen"] is False and out["free"] == [0.0] * 9
+    monkeypatch.setattr(fn, "CLOSE_UP_SHARPEST", 0.0)
+    was = nav_of(img)
+    assert was["floor_seen"] is True and min(was["free"][3:6]) >= 0.7, "without the rule: open floor, full speed"
+
+
+@pytest.mark.parametrize("wall", [(230, 230, 225), (180, 150, 120)])
+def test_a_bare_room_is_not_a_close_up(wall):
+    """Little detail, but one sharp line where the wall meets the floor."""
+    out = nav_of(scene(200, wall=wall))
+    assert out["close_up"] is False and out["floor_seen"] is True
+
+
+def test_a_dim_room_is_not_a_close_up(monkeypatch):
+    """Every brightness step shrinks with the light, but so does the room: judged by its light it is still sharp."""
+    room = scene(200, wall=(190, 170, 150), noise=2).astype(np.float64)
+    room[:200] += np.linspace(65, 0, 200)[:, None, None]       # a lamp lights the top of the wall
+    dim = (room * 0.3).astype(np.uint8)
+    out = nav_of(dim)
+    assert out["sharpest"] < fn.CLOSE_UP_SHARPEST and out["close_up"] is False and out["floor_seen"] is True
+    monkeypatch.setattr(fn, "CLOSE_UP_SHARE", 99.0)
+    assert nav_of(dim)["close_up"] is True, "without the second line this room read as a thing at the nose"
+
+
+def test_a_dark_or_flat_frame_is_blind_and_not_a_close_up():
+    for img in (np.zeros((H, W, 3), dtype=np.uint8), np.full((H, W, 3), 140, dtype=np.uint8)):
+        out = nav_of(img)
+        assert out["floor_seen"] is False and out["close_up"] is False
+
+
+def test_a_close_up_teaches_the_floor_model_nothing():
+    nav = FloorNav()
+    nav.update(100.0, scene(200))
+    kept = len(nav._models)
+    nav.update(101.0, blurred_close_up())
+    assert len(nav._models) == kept, "the thing at the nose must not become floor"

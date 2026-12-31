@@ -21,9 +21,10 @@ Free floor is appearance-based obstacle detection (Ulrich and Nourbakhsh, 2000,
 What this cannot see (the spec says so too): a drop that looks like floor,
 glass, a wall the same colour as the floor, anything in a dark room. A frame
 that is too dark, or one flat surface from edge to edge (a covered lens, the
-nose against a plain wall), says floor_seen false: the car holds. When the
-car's nose is against a thing with some pattern on it, that thing fills the
-strip and reads as floor. The roam driver's stuck rule (motors on, view
+nose against a plain wall), says floor_seen false: the car holds. A lit frame
+that is one blurred surface says close_up true, with every sector 0: something
+is at the nose, and the car turns away. When the car's nose is against a thing
+with some pattern on it, that thing fills the strip and reads as floor. The roam driver's stuck rule (motors on, view
 still) is the backstop for that.
 
 The view shift is FFT phase correlation between this frame and the one
@@ -70,6 +71,17 @@ DARK_MEAN = 0.08
 # match the strip and read "floor to the horizon". Camera noise on a flat surface is about 0.015
 # (the test scenes use that); a floor with a wall above it is above 0.1. UNVERIFIED on the car.
 UNIFORM_STD = 0.03
+# A lit frame whose sharpest edges are softer than this is one blurred surface: the camera can not focus that near, so
+# something is at the nose. Its colours fill the strip and would read "floor to the horizon". Measured is the 99th
+# percentile of the brightness step per pixel (160 x 120, 0..1 scale): the sharpest edges and not the mean, because a
+# bare room has little detail too, but still a sharp line where the wall meets the floor. On the 131 looks of the roams
+# of 2026-12-30 the 16 softest are at 0.0343 or less (9 of them too dark or flat anyway), two looks into a shaggy rug
+# at 0.038 and 0.040, and every other view at 0.052 or more. Chosen on those same looks, so UNVERIFIED on other
+# roams. A smooth steel door is not caught (0.14: its reflections are sharp). The car's distance sensor is for that.
+CLOSE_UP_SHARPEST = 0.036
+# ... and softer than this share of the mean brightness. Less light makes every step smaller, so the line above alone
+# would call a dim room blurred. On the same looks: close-ups 0.111 or less.
+CLOSE_UP_SHARE = 0.12
 MODELS_KEPT = 6                 # recent floor models ...
 MODEL_EVERY_S = 0.5             # ... one kept every half second: about 3 s of memory
 ROW_FLOOR_SHARE = 0.6           # a sector row is free when this share of its pixels is floor
@@ -126,6 +138,12 @@ class FloorModel:
     hue_ok: np.ndarray        # bool per hue bin
     intensity_ok: np.ndarray  # bool per intensity bin
     grey_ok: bool             # the strip held pixels with no usable hue
+
+
+def sharpest(gray: np.ndarray) -> float:
+    """How hard the sharpest edges of a 120 x 160 grey frame are: the brightness step that 1 pixel in 100 exceeds."""
+    gy, gx = np.gradient(gray)
+    return float(np.percentile(np.hypot(gx, gy), 99))
 
 
 def _bins(x: np.ndarray, n: int) -> np.ndarray:
@@ -222,6 +240,10 @@ class FloorNav:
         gray = rgb.mean(axis=2, dtype=np.float64)
         floor_seen = bool(val.mean() >= DARK_MEAN and _strip(val).mean() >= DARK_MEAN
                           and float(gray.std()) >= UNIFORM_STD)
+        # Lit, not flat, and no sharp edge anywhere: a blurred surface at the nose. Not floor, and not blind either.
+        edge = sharpest(gray)
+        close_up = floor_seen and edge < CLOSE_UP_SHARPEST and edge < CLOSE_UP_SHARE * float(gray.mean())
+        floor_seen = floor_seen and not close_up
         if floor_seen:
             now_model = model_from_strip(hue, sat, val)
             free = free_runs(floor_mask(hue, sat, val, [now_model, *self._models]))
@@ -236,7 +258,8 @@ class FloorNav:
             shift, strength, dx, dy = view_shift(self._prev_gray, gray)
         self._prev_gray = gray
         out = {"ts": float(ts), "free": free, "shift_px": None if shift is None else round(shift, 2),
-               "floor_seen": floor_seen, "shift_strength": round(float(strength), 4), "shift_dx": int(dx),
+               "floor_seen": floor_seen, "close_up": close_up, "sharpest": round(edge, 4),
+               "shift_strength": round(float(strength), 4), "shift_dx": int(dx),
                "shift_dy": int(dy), "compute_ms": round((time.perf_counter() - started) * 1000.0, 2)}
         with self._lock:
             self._latest = out

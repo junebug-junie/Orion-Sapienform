@@ -352,7 +352,7 @@ class Planner:
                                              timings=timings), None)
 
         nav_only = build_options(free=nav.free, detections=[], image_width=1.0, novelty=None, place_visits=None,
-                                 intent=intent, blocked_free=self.cfg.blocked_free)
+                                 intent=intent, blocked_free=self.cfg.blocked_free, close_up=nav.close_up)
 
         # 2. Store the frame, then detect, caption and embed it side by side.
         sha: Optional[str] = None
@@ -415,7 +415,7 @@ class Planner:
         # 4. Options.
         options = build_options(free=nav.free, detections=look.detections, image_width=look.image_width,
                                 novelty=seen.novelty, place_visits=seen.place.visits, intent=intent,
-                                blocked_free=self.cfg.blocked_free)
+                                blocked_free=self.cfg.blocked_free, close_up=nav.close_up)
         options = mark_targets(options, look.detections, look.image_width, target_term)
         row: dict[str, Any] = dict(look_sha=sha, look_taken_at=frame.taken_at, caption=caption,
                                    place_id=seen.place.place_id, place_is_new=seen.is_new,

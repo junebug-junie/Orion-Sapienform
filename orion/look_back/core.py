@@ -69,6 +69,10 @@ SAME_GRADE_LIMIT = 0.80
 DECLINE = "RATHER NOT SAY"
 NOTHING = "NOTHING I CAN POINT TO"
 WHY_MAX, CHANGED_MAX, DIFFERENTLY_MAX = 800, 1500, 1000
+#: Said before Orion saves. On 2026-12-30 all three answers were refused at least once for one of these, and the prompt named no length.
+LIMITS_WORDS = (
+    f"Length: WHY takes at most {WHY_MAX} characters, CHANGED {CHANGED_MAX}, DIFFERENTLY {DIFFERENTLY_MAX}. RESTS ON takes only numbers of the "
+    "records above, or: nothing. Something that is not on the list goes after CHANGED, in your words.")
 
 
 class LookBackError(ValueError):
@@ -128,7 +132,7 @@ class MarksBackV1(_M):
 #: 1: the pages up to 2026-12-30, which did not follow a concern to the run that worked on it, or a picture to the chat. 2: they do. Raise it when
 #: what a page can show changes: the report counts the answers by it.
 PAGE_VERSION = 2
-#: The 60, the 80% and the counts by family start with this page version. The 2 answers on version 1 are kept and shown apart; a second asking of one
+#: The 60, the 80% and the counts by family start with this page version. The answers on version 1 (5, from 2026-12-29 and 2026-12-30) are kept and shown apart; a second asking of one
 #: shows its old page again, so that pair compares like with like. Set on 2026-12-30, before
 #: the first answer on version 2 (Orion's first review of PR #6073). A later page version does not move it by itself: that would start the 60 again.
 COUNTED_FROM_PAGE = 2
@@ -611,7 +615,7 @@ def answer_prompt(item: DayItemV1) -> str:
         "Now you can look things up if you want to. You do not have to, and your answer does not have to change. What you save now "
         f"is your answer. The act's id is {item.act_id}.", "", MARKS_WORDS, KEPT_WORDS, "", QUESTIONS, "",
         "Save it with this command:",
-        save_command(n), "",
+        save_command(n), "", LIMITS_WORDS,
         "Keep the five labels, each at the start of a line, and EOF alone on the last line. Your words are saved exactly as you "
         "write them: quotes, backticks and $ are safe there. To decline a question, write RATHER NOT SAY as its answer. " + DECLINE_ALL
         + " If the save is refused, fix what it names and save again (at most 2 more tries). If it is refused because your words name a "

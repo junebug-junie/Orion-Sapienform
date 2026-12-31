@@ -25,6 +25,7 @@ FORMS = f"""look-back forms:
                            sitting, and which (words that quote chat are never in it). Without a day also: which acts' marks are covered now, and until when.
   look-back write <n>      saves today's answer to number n, from stdin, with the words exactly as written. Only in the daily run.
                            WORTH: is one of {', '.join(core.GRADES)}. RATHER NOT SAY declines a question.
+                           At most {core.WHY_MAX} characters after WHY, {core.CHANGED_MAX} after CHANGED, {core.DIFFERENTLY_MAX} after DIFFERENTLY.
                            Saving other words again on the same day replaces the answer; the earlier one is kept in the file.
                            The counts use the last answer from before the act's old marks came back.
   look-back choose <act id>   one act a day that you want to be asked about: a concern you took on, a curiosity run, a message to

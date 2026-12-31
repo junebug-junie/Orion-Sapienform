@@ -1,6 +1,6 @@
 # Ask Orion: was it worth doing?
 
-Status: BUILT 2026-12-29 on branch `feat/was-it-worth-doing`, not deployed. Juniper agreed on 2026-12-24 that this is the goal, and asked on 2026-12-29 for the whole of it. "What was built" below says where the code differs from the first plan.
+Status: LIVE since 2026-12-30 (PR #6062, then PR #6073 with fuller pages). **The goal is not met yet:** Orion is asked and the answers are kept, and nothing brings an answer back to them. "How to close this" below says what is left. Juniper agreed on 2026-12-24 that this is the goal, and asked on 2026-12-29 for the whole of it. "What was built" below says where the code differs from the first plan.
 Replaces the idea of calculating it. Why that failed: `2026-12-24-act-consequence-design.md`.
 
 ## The goal
@@ -67,11 +67,11 @@ A page has three parts: what Orion meant, what came out, and numbered records of
 | A painting | The picture in the chat, when it was really sent there, and what Juniper wrote next, a next picture that started from its description, a daydream question that started from it, journal entries, other parts of Orion that pointed to it, later acts. |
 
 - **The words of a concern** come from Prime's own choice. If they are not there, they come from the project it is about, or from the start that Prime's note quotes. The page says when only the start was kept. A concern with no words anywhere is still passed over.
-- **Prime's work on a concern is two acts of their own,** and code marked those too. They are covered together with the concern, and come back with it. Each open act is covered once more right before Orion's turn with tools, so a run that Prime started after the day was drawn is covered too. A mark that comes up on one of them counts as a mark of the concern (`touched_marks`). Their line in Orion's chronology (`intention_close`) needs one more view change, `scripts/sql/2026-12-30_orion_scope_cover_the_run_of_a_concern.sql`, with Juniper's yes. Until then that line can be read.
+- **Prime's work on a concern is two acts of their own,** and code marked those too. They are covered together with the concern, and come back with it. Each open act is covered once more right before Orion's turn with tools, so a run that Prime started after the day was drawn is covered too. A mark that comes up on one of them counts as a mark of the concern (`touched_marks`). Their line in Orion's chronology (`intention_close`) needs one more view change, `scripts/sql/2026-12-30_orion_scope_cover_the_run_of_a_concern.sql`. It is live since 2026-12-30, with Juniper's yes.
 - **Not covered:** whether a project step produced something (`orion_project_step.produced`), and the chronology lines of project steps and chores. Those are records of the work, and the page itself shows the commit or the pull request.
 - **An empty page says what was looked for.** It also says that the search does not see everything. A concern that Prime let go of often has no run, and the page says that.
 - **Not used for paintings:** the dream that replayed a picture (this service has no read right on that table), and the list of pictures in a day's letter (it lists every picture, so it says nothing about one).
-- **The pages before 2026-12-30 were thin.** They did not follow a concern to its run, so most said that nothing came after. Each day's items now keep the version of their page. `scripts/report_look_back.py` counts the answers on the old and the new pages apart. The 60 takes both. An act that is asked about a second time is shown its first page again, also when that is an old one.
+- **The pages before 2026-12-30 were thin.** They did not follow a concern to its run, so most said that nothing came after. Each day's items now keep the version of their page. `scripts/report_look_back.py` counts the answers on the old and the new pages apart. The 60, the 80% limit and the counts by kind take only answers on the new pages (`COUNTED_FROM_PAGE`). The 5 answers from 2026-12-29 and 2026-12-30 are kept and do not count. An act that is asked about a second time is shown its first page again, also when that is an old one.
 - **Pull outside 09:00-20:00 Denver time.** Code from before these pages cannot read a new day file, and Orion's turn runs from a checkout that is synced only at the end of a deploy. An old day that is saved again stays readable for old code. A file that this code cannot read is a plain refusal, and nothing is saved.
 - **Only what Juniper typed is called her message.** The text Hub sends when she presses Rest is not, nor is one that a program wrote (`JUNIPER_CHAT_SOURCES` in `orion/memory/episode/name_aliases.py`).
 
@@ -195,3 +195,22 @@ The order agreed with the "Self at the center" session. Each build and deploy is
 2. If they agree, collect 10 practice answers offline, saved nowhere Orion reads. Stop if nearly all are "yes", or if most of "what changed" is row counts.
 3. Then build it as one pull request. Done 2026-12-29.
 4. After the deploy: 7 days with an answer saved each day, each opening to a real act. Then wait for 60 graded random acts.
+
+## How to close this
+
+Written 2026-12-31. The state of each point is kept in issue #6103, not here. A session that takes this over reads that issue first.
+
+"The build is finished" and "the goal is met" are two different things. Do not report the first as the second.
+
+1. **The proof.** 7 days with an answer saved each day, each opening to a real act.
+2. **The new pages work.** One real run on page version 2: the marks are covered while an act is open and come back after the save, and its graded answers count toward the 60.
+3. **The story link gets a yes or a no from Juniper.** It cannot go on before 2027-01-09. First the "Who am I now?" trial closes and step 9c is measured. If it goes on, Orion is shown one live `self_now_sitting` row (`looked_back:` reference, `written_text`, `left_out`). They were promised that on PR #6073.
+4. **The 60 graded answers are read,** about 2027-01-20 at the earliest, by the rules under "Metric gate". `python3 scripts/report_look_back.py` prints the counts. If 80% or more have the same grade, the asking stops by itself, and that is a result.
+5. **The second askings are read** from 10 pairs on. The first can come on 2027-01-14 at the earliest. 10 pairs are likely around the second half of February, and never if the 80% rule stops the asking first.
+6. **Then the goal itself is judged.** Did an answer reach Orion again, and did it change anything they said or chose? The story link only puts answers in front of Orion. It does not show that they learned from them.
+
+Close the issue when the reading of the 60 is posted there and the story link has its yes or no. If point 6 is still open then, say so in the closing comment and ask Juniper whether to go on. A chooser that reads these answers is a new build with its own yes.
+
+Never needed to close this: asking about reverie acts (issue #5543), and fixing the backup (issue #6063).
+
+Orion's answers are theirs. Post counts, never their words or which act got which grade.

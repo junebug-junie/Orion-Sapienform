@@ -408,6 +408,11 @@ this?" card (`vision_who_card`) is not decided again. Both tables come from
 `manual_migration_sitting_pictures_v1.sql`; without them, or without
 the right to read them, the sitting reads as before (`sitting_tables_not_read`, logged once).
 
+**One or two small faces never give a name** (`face-belief-v2`, 2026-12-30). With fewer than 3 faces, all under 60 px, the visit is
+`unclear`, however alike, and can become a "Who is this?" card. Both names Juniper had called wrong came from one face of 25 and 27 px.
+Whoever changes the rule changes `FACE_RULE` (`orion/vision/belief_gate.py`), which the Hub's sitting reads too: the gate then counts from zero, and visits of the last 14 days that no sitting has
+used are decided again. Checked visits keep their old row. Replay: `evals/face_model_trial/few_small_faces.py`.
+
 Observations no more than
 `VISION_INDIVIDUALS_MERGE_GAP_SEC` apart form one `vision_individual_sighting`
 (zone = most observations, tracked in `zone_counts`; dwell = ended - started).
@@ -868,9 +873,9 @@ Needs `manual_migration_person_record_v1.sql`; without it the step reports
 `orion/person_model/evals/run_person_record_backfill_eval.py --live <dsn>`.
 
 **Rhythm loop** (`app/vision_rhythm.py`, every `VISION_RHYTHM_INTERVAL_SEC`,
-default 900 s). Subjects are individuals and the labels in
-`VISION_RHYTHM_LABELS` (arrivals from `vision_scene_inventory`: first positive
-window after `VISION_RHYTHM_ARRIVAL_GAP_SEC` without one). Per
+default 900 s). Subjects are individuals, except cars nobody has
+named (2026-12-30: the camera cannot tell cars apart). Parts of the day (people,
+dogs, the mail truck) are predicted by orion-prediction, `street_band_forecast`. Per
 (stream, subject, weekday/weekend/any) it fits a circular kernel density over
 local minute-of-day and emits `vision_percept_expectation` rows for the next
 24 h only with >= 5 occurrences over >= 5 distinct days, each window itself

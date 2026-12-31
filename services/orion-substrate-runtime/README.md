@@ -1487,6 +1487,8 @@ in this sitting (or since the sitting began). A win resets it, so a short sittin
 take over. The clock is in memory: after a restart a sitting's pull counts from its first input. `false` restores
 the top-tenth rule.
 
+**A feeling that wins attention (2026-12-30).** When the selected loop of a stored contest is `node:substrate.feeling`, the row says which change won (`frame.debug.world_first.feeling_transition_id`), and Redis `orion:feeling:won` hands its facts on once, for 40 minutes. orion-harness-governor and orion-durable-runs read it. A pulse that can not be named is logged as `substrate_feeling_won_unnamed`, never guessed. `FEELING_NOTICED_ENABLED=false` and a restart turn both off. Design: `docs/superpowers/specs/2026-12-30-noticing-a-feeling-design.md`.
+
 **Reactions and Feeling, both off (2026-12-24, mind design steps 5 and 6).** `ATTENTION_REACTIONS_ENABLED=true` adds
 one candidate, `thought:reaction`: the newest thing an organ or a replicant made of a thought that won attention, by its
 stored citation (`orion/attention/reactions.py`). It names the thought it answers in `world_evidence`, wins once, and a chain

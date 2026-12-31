@@ -495,3 +495,19 @@ async def test_execute_unified_turn_copies_workspace_and_ignores_a_payload_workd
             utterance_origin="juniper",
         )
     assert harness_client_run.await_args.args[0].workspace is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("payload, expected", [({}, False), ({"no_write": True}, True), ({"x_no_write": True}, True)])
+async def test_the_governor_is_told_when_a_chat_turn_is_not_kept(payload, expected) -> None:
+    """An eval posts to /api/chat, so its workflow is "chat" like Juniper's. no_write is the only thing that tells them apart,
+    and the governor shows such a turn no noticed feeling."""
+    harness_client_run = AsyncMock(return_value=_harness_run())
+    patches = _hub_client_patches(thought=_thought(), harness_run=harness_client_run)
+    with patches[0], patches[1], patches[2]:
+        await execute_unified_turn(
+            bus=MagicMock(), correlation_id=_CORR_ID, session_id="sess-1", user_message="hello", payload=payload,
+            emit_observation_fn=lambda **_kwargs: None, utterance_origin="juniper",
+        )
+    request = harness_client_run.await_args.args[0]
+    assert (request.workflow, request.no_write) == ("chat", expected)

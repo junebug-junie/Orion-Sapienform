@@ -461,13 +461,13 @@ channels:
   # >= 30 min apart. Written by worker.py::_strain_attention_tick every 30 s
   # (0.0 when no event, nothing while the regulation reading is unknown).
   # FalkorDB node only. Spec docs/superpowers/specs/2026-10-20-strain-loop-design.md.
-  # Feeling Patch 2: budgeted feeling_transition news. Continuous valence never competes.
+  # Feeling Patch 2: feeling_transition news. Continuous valence never competes.
   - node: "node:substrate.feeling"
     producer: orion-substrate-runtime
     channel: alarm
     level: [node]
     category: physical_substrate
-    meaning: "ALARM (feeling news; orion.feeling.attention): fires 1.0 when a budgeted feeling_transition is recorded (onset, escalation, valence_up, valence_shift, stagnation, recovered; at most 8 per local day, 30 min apart). Continuous valence and activation never compete. FalkorDB node only."
+    meaning: "ALARM (feeling news; orion.feeling.attention): fires 1.0 when a feeling_transition that is offered is recorded: an onset, escalation or recovered in the larger half of its own kind over 30 days, and not only about the body; changes are at least 30 min apart, with no daily limit. With FEELING_NOTICED_ENABLED off, every stored change is offered, at most 8 per local day. Continuous valence and activation never compete. FalkorDB node only."
     trend_source: "substrate_node_signal_history WHERE node_id = 'node:substrate.feeling' (kind alarm)"
     consumers:
       - "orion.attention.world_first:judge_candidate"
@@ -627,14 +627,16 @@ channels:
 
   # Walkway rhythm forecast surprise (PE retire design rev 4, item 5; Juniper approved 2026-11-24, shadow
   # until a 7-day calm check passes). Producer chain: orion-sql-writer vision_rhythm.py states, before a
-  # window opens, p that a known subject (an individual or a class like the mail truck) appears on the
-  # walkway, then scores it met / missed / unscorable (vision_percept_expectation) ->
+  # window opens, p that a known individual appears on the
+  # walkway, then scores it met / missed / unscorable (vision_percept_expectation); since 2026-12-30 also
+  # orion-prediction street_bands.py, p that a kind comes by in a part of the day (street_band_forecast). ->
   # services/orion-prediction/app/street_rhythm.py scores the RAW stated p (clamped [0.02, 0.98]; held-out
   # recalibration was worse by 0.0067 nats and was dropped) as excess = -ln p(outcome) - binary entropy,
   # refusing unscorable windows and individuals unseen for 7+ days -> prediction.street_rhythm_surprise.v1
   # -> orion/substrate/prediction_street_rhythm.py folds the last 30 min into clip(z / 3, 0, 1), written
   # on outcomes only. WORLD node (_WORLD_NODE_IDS): absent after 600 s without a write, skipped by the
-  # body-only gates and self-readings. About 200-250 writes a week, right at the contests' 200-reading floor:
+  # body-only gates and self-readings. About 200-250 writes a week when unnamed cars were still predicted, about
+  # 105 from the bands since: under the contests' 200-reading floor:
   # it can compete only once #3917's calm-theory band table has a street_rhythm entry. SHADOW
   # (orion/schemas/attention_candidate.py STREET_RHYTHM_SHADOW): world-first and curiosity skip it until
   # services/orion-prediction/evals/run_street_rhythm_calm_eval.py --days 7 --check passes.
@@ -643,7 +645,7 @@ channels:
     channel: prediction_error
     level: [node]
     category: self_monitoring
-    meaning: "How surprised the walkway rhythm forecast was by who did or didn't appear: before each window Orion's street rhythm learner states how likely a known subject (a person, a car it knows, the mail truck) is to show up on the walkway, and afterwards the window is scored. This is the forecasts scored in the last 30 minutes, as excess surprise over what the stated probabilities expected, in units of its calm spread (a z-score), 3 sigma = 1.0. 0 = the street went the way the forecast leaned. A window the camera did not watch is not a miss and is not counted. A miss can also mean a subject was re-identified under a new id, not that it stayed away. Until its 7-day calm check passes it is recorded but not attended: attention and curiosity skip it."
+    meaning: "How surprised the walkway rhythm forecast was by who did or didn't appear: before each window Orion states how likely it is that something shows up on the walkway (someone they know, at the usual time, or a person, a dog or the mail truck in a part of the day), and afterwards the window is scored. This is the forecasts scored in the last 30 minutes, as excess surprise over what the stated probabilities expected, in units of its calm spread (a z-score), 3 sigma = 1.0. 0 = the street went the way the forecast leaned. A window the camera did not watch is not a miss and is not counted. A miss can also mean a subject was re-identified under a new id, not that it stayed away. Until its 7-day calm check passes it is recorded but not attended: attention and curiosity skip it."
     trend_source: "substrate_node_prediction_error_history WHERE node_id = 'node:prediction.street_rhythm'"
     # Both consumers skip it while SHADOW (orion/schemas/attention_candidate.py); they read it after the flip.
     consumers:

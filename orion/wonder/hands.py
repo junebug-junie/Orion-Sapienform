@@ -33,6 +33,7 @@ TABLE_NAMES = (
     "cockpit_turn_sighting",
     "temporal_self_event",
     "feeling_transition",
+    "feeling_noticed",
     "arousal_transition",
     "orion_ask",
     "grammar_acts",

@@ -791,6 +791,10 @@ class Settings(BaseSettings):
     # Rollback: false + restart. Ship on.
     feeling_attention_enabled: bool = Field(True, alias="FEELING_ATTENTION_ENABLED")
     feeling_understanding_enabled: bool = Field(True, alias="FEELING_UNDERSTANDING_ENABLED")
+    # Noticing a feeling (docs/superpowers/specs/2026-12-30-noticing-a-feeling-design.md): every change is stored, with no daily
+    # limit; only one that stands out among its kind is offered to Attention; each win gets a feeling_noticed row. The same
+    # switch is in orion-substrate-runtime and orion-harness-governor. false + restart = as before.
+    feeling_noticed_enabled: bool = Field(True, alias="FEELING_NOTICED_ENABLED")
     feeling_redis_ttl_sec: int = Field(360, gt=0, alias="FEELING_REDIS_TTL_SEC")
     # Never under two orienting windows (600 s): "already fired" after a restart and the win lookup both rest on it.
     feeling_news_min_gap_sec: float = Field(1800.0, ge=600.0, alias="FEELING_NEWS_MIN_GAP_SEC")

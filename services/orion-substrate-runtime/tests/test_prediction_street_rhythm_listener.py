@@ -94,3 +94,13 @@ def test_health_status_reports_shadow_and_the_window():
     st = w.prediction_street_rhythm_status()
     assert st["enabled"] is True and st["shadow"] is True
     assert st["node"]["n"] == 1 and st["node"]["value"] == 1.0
+
+
+def test_a_band_is_evidence_under_its_own_table():
+    w = _worker()
+    band = {"expectation_id": "street_band_forecast:b1", "subject_key": "band:person", "key_age_days": None}
+    w._process_prediction_street_rhythm(_payload(**band, subject_kind="band"), now=NOW)
+    assert w.writes[0]["evidence_event_ids"] == ["street_band_forecast:b1"]
+    # A kind this service does not know (what a band is to the version before this one): counted, dropped, not raised.
+    w._process_prediction_street_rhythm(_payload(**band, subject_kind="later"), now=NOW)
+    assert len(w.writes) == 1 and w._prediction_street_rhythm_state().counts["invalid_total"] == 1

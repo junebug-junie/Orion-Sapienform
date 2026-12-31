@@ -21,6 +21,10 @@ CHECKS_SQL = ("SELECT k.clue, k.stream_id, k.said_label, k.true_label, k.verdict
               "AND NOT EXISTS (SELECT 1 FROM vision_belief_check o WHERE o.sitting_id = k.sitting_id AND o.verdict IS NULL) "
               "ORDER BY k.answered_at, k.check_id")
 
+# The rule that puts a name to a visit by the face (orion-sql-writer app/vision_belief.py). Whoever changes the rule changes this name in the same
+# change: the count starts again. The sitting offers only visits this rule decided, so no answer is spent on a rule that has ended.
+FACE_RULE = "face-belief-v2"      # v1 (to 2026-12-30) also named from one small face
+
 # How a picture joins a named group by the body: the model behind vision_crop_observation.embedding and the lines in IndividualsConfig
 # (orion-sql-writer). Whoever changes one of them gives this a new name, in the same change: the count starts again, and every quiet camera
 # gives body names again until Juniper finds them wrong. So measure the new rule first. BODY_RULE_SINCE is the day it

@@ -208,7 +208,7 @@ A line that says "please use your wiki" would be weak. The prompt has such a lin
 - **When a pursuit rests or ends,** `pursue next` prints: *Does this change your map?* with the pages on this trail, the blank spots it touched, and any try whose structured `outcome` was `did_not`.
 - **When `close` ends an investigation,** the same line.
 - **Once a week,** one offer of a sitting: the loose ends, the blank spots, and marked ways, by name only. Orion can link, write, rest or leave it. It spends one of the self-started turns Orion already has. One command declines it. After two declines in a row it stops until Orion asks for it. It never lists reminders that Orion left unanswered.
-  *As built, 2026-12-31:* the offer is one line of counts at the start of a promise turn or an unmarked pursuit turn, the first one after a week. No turn is started for it. The list also names pages tied to nothing, because no reminder can bring those up. A turn that could not answer gives its offer back. No answer is not a decline.
+  *As built, 2026-12-31:* the offer is one line of counts at the start of a promise turn or an unmarked pursuit turn, the first one after a week. No turn is started for it. The list also names pages tied to nothing, because no reminder can bring those up. A turn that could not answer, or a resumed one that never saw the line, gives its offer back. No answer is not a decline. The last answer in a turn counts, so reading the list and then declining is a decline. A promise turn's reply can reach Juniper (her chat, her letter), so the line says that the command is the answer.
 
 No answer is a fine answer. It is counted as asked, never as a failure.
 

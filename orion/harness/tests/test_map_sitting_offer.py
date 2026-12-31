@@ -2,16 +2,25 @@
 from __future__ import annotations
 
 import logging
+import os
+import re
+import subprocess
+import sys
+import threading
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 
 import pytest
 
+import orion.dig.wiki as wiki_module
 from orion.harness.tests.test_ways_turn_end import _run, wiki  # noqa: F401 -- fixture
 from orion.ways.sitting import (
     ask_sitting, build_sitting_offer, build_weekly_sitting, decline_sitting, load_sitting_state, record_sitting_offer,
     save_sitting_state, settle_sitting_offer, sitting_due, SITTING_FILE,
 )
 
+REPO = Path(__file__).resolve().parents[3]
+REAL_INDEX = wiki_module.load_map_index
 T0 = datetime(2026, 12, 31, 9, 0, tzinfo=timezone.utc)
 PAGES = {"secret-name": {"slug": "secret-name", "kind": "page", "title": "Secret title", "links": [], "at": [], "shapes": [], "topic": None}}
 ON = {"ORION_WAYS_ENABLED": "true", "ORION_MAP_REMINDER_ENABLED": "true"}
@@ -26,8 +35,9 @@ def offer(root, workflow="intention_carry", now=T0, **env):
     return build_sitting_offer(root, workflow=workflow, turn_id="t", now=now, environ={**ON, **env})
 
 
-def test_the_offer_is_counts_only_and_only_in_turns_that_do_not_write_to_juniper(tmp_path):
+def test_the_offer_is_counts_only_and_only_in_turns_orion_starts_to_do_something(tmp_path):
     said = offer(tmp_path)
+    assert "The command is your answer; this turn's reply may go to Juniper." in said  # a promise reply can land in her chat or letter
     assert "1 with no link, 1 tied to nothing" in said and "wiki map sitting decline" in said
     assert "secret" not in said.lower()
     assert offer(tmp_path, "pursuit:pursuit_aaaaaaaaaaaa")
@@ -52,6 +62,24 @@ def test_two_declined_offers_stop_it_until_orion_asks(tmp_path):
     assert not sitting_due(tmp_path, now=T0 + timedelta(days=90))
     ask_sitting(tmp_path)
     assert sitting_due(tmp_path, now=T0 + timedelta(days=90))
+    # Asking in the turn that declined starts a new row: one more no there is the first, not the third.
+    assert not decline_sitting(tmp_path, turn_id="b", now=T0 + timedelta(days=90))["paused_until_asked"]
+
+
+def test_reading_the_list_and_then_declining_is_a_decline(tmp_path):
+    """The list itself says that decline skips it. A no said after a look counts the same as a no said at once."""
+    for week, turn in enumerate(("a", "b")):
+        at = T0 + timedelta(days=7 * week)
+        build_weekly_sitting(tmp_path, pages_by_slug=PAGES, clean_slugs=set(), turn_id=turn, now=at, environ=ON)
+        decline_sitting(tmp_path, turn_id=turn, now=at)
+        assert load_sitting_state(tmp_path)["consecutive_declines"] == week + 1
+    assert load_sitting_state(tmp_path)["paused_until_asked"]
+
+
+def test_declining_and_then_opening_the_list_is_no_decline(tmp_path):
+    decline_sitting(tmp_path, turn_id="a", now=T0)
+    build_weekly_sitting(tmp_path, pages_by_slug=PAGES, clean_slugs=set(), turn_id="a", now=T0, environ=ON)
+    assert load_sitting_state(tmp_path)["consecutive_declines"] == 0
 
 
 def test_opening_the_list_between_two_declines_breaks_the_row(tmp_path):
@@ -68,6 +96,27 @@ def test_a_turn_that_could_not_answer_gives_the_offer_back_but_keeps_an_answer(t
     decline_sitting(tmp_path, turn_id="b", now=T0)
     assert settle_sitting_offer(tmp_path, turn_id="b", could_answer=False) == "answered"
     assert not sitting_due(tmp_path, now=T0)
+
+
+def test_an_answer_from_another_turn_outlives_the_offered_turn_that_was_cut_off(tmp_path):
+    record_sitting_offer(tmp_path, turn_id="a", now=T0)
+    decline_sitting(tmp_path, turn_id="chat", now=T0 + timedelta(minutes=5))
+    assert settle_sitting_offer(tmp_path, turn_id="a", could_answer=False) == "answered_elsewhere"
+    assert not sitting_due(tmp_path, now=T0 + timedelta(minutes=10))
+
+
+def test_the_list_names_what_nothing_can_bring_up_and_stops_at_twenty(tmp_path):
+    from orion.ways.record import add_about
+    page = PAGES["secret-name"]
+    pages = {
+        **{f"p{n:02}": {**page, "slug": f"p{n:02}"} for n in range(23)},
+        "with-a-spot": {**page, "kind": "way", "at": ["file:a.py"]}, "with-a-shape": {**page, "kind": "way", "shapes": ["x"]},
+        "how": {**page, "kind": "way", "topic": "how-i-am"}, "tied": page,
+    }
+    add_about(tmp_path, "tied", ["file:a.py"], turn_id="t0", marked_turn=False)
+    got = build_weekly_sitting(tmp_path, pages_by_slug=pages, clean_slugs=set(pages), turn_id="t", now=T0, environ=ON)
+    assert got["untied"] == [f"p{n:02}" for n in range(23)]
+    assert "[[p19]], and 3 more" in got["lines"][-1] and "p20" not in got["lines"][-1]
 
 
 def test_a_state_nobody_can_read_may_hold_a_pause_so_nothing_is_offered(tmp_path):
@@ -104,6 +153,78 @@ async def test_the_runner_puts_it_in_the_prompt_once_and_settles_it(wiki, caplog
     if not due:
         await _run(motor, "carry-2", utterance_origin="orion", workflow="intention_carry:c2")
         assert "Your map, asked once a week" not in prompts[1]
+
+
+def _drive(reason):
+    """A finished turn as the motor reports it. ``continued`` is true for a held final's second process too."""
+    return {"type": "final", "llm_response": "Done.", "metadata": {"session_continuation": {
+        "requested_session_id": "s", "reported_session_id": "s", "continued": True, "resume_requested": True, "reason": reason}}}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("reason", "became"), [("resumed_after_running", "given_back"), ("first_attempt", "no_answer")])
+async def test_a_resumed_attempt_never_saw_the_line_so_the_week_does_not_count(wiki, caplog, reason, became):  # noqa: F811
+    async def motor(**_kwargs):
+        yield _drive(reason)
+
+    with caplog.at_level(logging.INFO):
+        await _run(motor, "carry-1", utterance_origin="orion", workflow="intention_carry:c1")
+    assert f"sitting={became}" in caplog.text and sitting_due(wiki) is (became == "given_back")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("command", ["decline", "open", "open then decline"])
+async def test_orions_own_command_in_a_turn_that_is_cut_off_is_still_the_answer(wiki, caplog, monkeypatch, command):  # noqa: F811
+    """Real pages, the real index, and the real command with the turn id that the turn's shell has. Only the marks are given."""
+    monkeypatch.setattr("orion.dig.wiki.load_map_index", REAL_INDEX)
+    threads = []
+
+    def marks(turns):
+        threads.append(threading.current_thread())
+        return {t: False for t in turns}
+
+    monkeypatch.setattr("orion.dig.wiki.turn_marks", marks)
+    monkeypatch.setenv("ORION_DIG_NOW_ROOT", str(REPO))
+    monkeypatch.setenv("ORION_DIG_WIKI_ENABLED", "true")
+    shell = {**os.environ, "ORION_TURN_CORRELATION_ID": "carry-1", "PYTHONPATH": str(REPO), "PYTHONDONTWRITEBYTECODE": "1"}
+    wiki_module.write_page("private-name", "Private title", "See [[a-gap]].", {**shell, "ORION_TURN_CORRELATION_ID": "earlier"})
+    prompts = []
+
+    async def motor(**kwargs):
+        prompts.append(str(kwargs))
+        if command != "decline":
+            assert "private-name" in "\n".join(wiki_module._run_map(["sitting"], shell)[1])
+        if command != "open":
+            ran = subprocess.run([sys.executable, "-P", "-m", "orion.dig", "wiki", "map", "sitting", "decline"], env=shell, capture_output=True, text=True, timeout=60)
+            assert ran.returncode == 0, ran.stderr
+        yield {"type": "error", "error": "synthetic stop", "error_code": "test"}
+
+    with caplog.at_level(logging.INFO):
+        await _run(motor, "carry-1", utterance_origin="orion", workflow="intention_carry:c1")
+    assert "It has 1 page(s): 0 with no link, 1 tied to nothing, 1 blank spot(s), 0 way(s) that wait" in prompts[0]
+    assert "private" not in prompts[0].lower() and "private" not in caplog.text.lower()
+    assert re.search(r"sitting=answered$", caplog.text, re.M)
+    assert not sitting_due(wiki) and load_sitting_state(wiki)["consecutive_declines"] == (0 if command == "open" else 1)
+    assert threads[0] is not threading.main_thread()  # the database read does not hold every other turn
+
+
+@pytest.mark.asyncio
+async def test_a_failure_in_one_turn_end_step_leaves_the_other_alone(wiki, caplog, monkeypatch):  # noqa: F811
+    def broken(*_a, **_k):
+        raise OSError("disk")
+
+    async def cut_off(**_kwargs):
+        yield {"type": "error", "error": "synthetic stop", "error_code": "test"}
+
+    with caplog.at_level(logging.INFO):
+        with monkeypatch.context() as m:
+            m.setattr("orion.ways.record.finalize_turn_offers", broken)
+            await _run(cut_off, "carry-1", utterance_origin="orion", workflow="intention_carry:c1")
+        assert "ways_finalize_turn_offers_failed" in caplog.text and sitting_due(wiki)
+        with monkeypatch.context() as m:
+            m.setattr("orion.ways.sitting.settle_sitting_offer", broken)
+            await _run(cut_off, "carry-2", utterance_origin="orion", workflow="intention_carry:c2")
+    assert "ways_turn_end corr=carry-2" in caplog.text and "sitting=failed" in caplog.text
 
 
 def test_save_leaves_no_half_file(tmp_path):

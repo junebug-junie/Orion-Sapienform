@@ -670,8 +670,9 @@ class HarnessRunner:
         if map_reminder_block is None and wonder_binding is None:
             try:
                 from orion.ways.sitting import build_sitting_offer
-                map_reminder_block = build_sitting_offer(
-                    Path(os.environ.get("ORION_DIG_HOME") or "/mnt/orion-fcc") / "wiki",
+                # In a thread: it reads the marks from the database, and every other turn waits on this loop.
+                map_reminder_block = await asyncio.to_thread(
+                    build_sitting_offer, Path(os.environ.get("ORION_DIG_HOME") or "/mnt/orion-fcc") / "wiki",
                     workflow=turn_workflow_label(request), turn_id=str(request.correlation_id or ""),
                 )
                 sitting_offered = map_reminder_block is not None
@@ -1094,15 +1095,28 @@ class HarnessRunner:
             outside_content.observe_digs(str(request.correlation_id or ""))
             outside_seen = [r for r in outside_content.reasons() if not (r == "resume" and started_fresh)]
             second_hand_seen = outside_content.second_hand()
+            could_answer = bool(
+                draft_text
+                and not motor_failed
+                and compliance_verdict == "completed"
+                # An overflow can arrive as a clean final: Orion never got to answer.
+                and not is_context_overflow_text(draft_text)
+            )
+            sitting = "not_offered"
+            if sitting_offered:
+                try:
+                    from orion.ways.sitting import settle_sitting_offer
+                    sitting = settle_sitting_offer(
+                        Path(os.environ.get("ORION_DIG_HOME") or "/mnt/orion-fcc") / "wiki", turn_id=str(request.correlation_id or ""),
+                        # A resumed attempt gets a short "you were interrupted" prompt, not the one with the offer in it.
+                        # `continued` does not say this: it is also true for the second process of a fresh one.
+                        could_answer=could_answer and not str((session_continuation or {}).get("reason") or "").startswith("resumed_after_"),
+                    )
+                except Exception:  # noqa: BLE001 -- never break turn finalization
+                    sitting = "failed"
+                    logger.warning("map_sitting_not_settled corr=%s", request.correlation_id, exc_info=True)
             try:
                 from orion.ways.record import finalize_turn_offers, is_map_quiet, map_reminder_enabled, ways_enabled
-                could_answer = bool(
-                    draft_text
-                    and not motor_failed
-                    and compliance_verdict == "completed"
-                    # An overflow can arrive as a clean final: Orion never got to answer.
-                    and not is_context_overflow_text(draft_text)
-                )
                 lane, closed = "off", 0
                 if ways_enabled():
                     wiki_dir = Path(os.environ.get("ORION_DIG_HOME") or "/mnt/orion-fcc") / "wiki"
@@ -1111,10 +1125,6 @@ class HarnessRunner:
                         closed = len(finalize_turn_offers(
                             wiki_dir, turn_id=str(request.correlation_id or ""), completed=could_answer,
                         ))
-                sitting = "not_offered"
-                if sitting_offered:
-                    from orion.ways.sitting import settle_sitting_offer
-                    sitting = settle_sitting_offer(wiki_dir, turn_id=str(request.correlation_id or ""), could_answer=could_answer)
                 reminder = "on" if map_reminder_enabled() else "off"
                 if reminder == "on" and lane == "read" and is_map_quiet(wiki_dir):
                     reminder = "quiet"  # Orion's own `wiki map quiet`, not a switch

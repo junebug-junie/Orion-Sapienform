@@ -889,6 +889,10 @@ class _CountingSubstrateStore:
         self.edges_written += 1
 
 
+def _concepts_in(snapshot: Any) -> list[Any]:
+    return [n for n in snapshot.nodes.values() if getattr(n, "node_kind", None) == "concept"]
+
+
 def _concept_nodes(store: Any) -> list[Any]:
     """All concept-kind nodes from the store's snapshot, or [] on any failure."""
     try:
@@ -896,7 +900,7 @@ def _concept_nodes(store: Any) -> list[Any]:
     except Exception as exc:
         logger.warning("concept_atlas_snapshot_failed error=%s", exc)
         return []
-    return [n for n in snapshot.nodes.values() if getattr(n, "node_kind", None) == "concept"]
+    return _concepts_in(snapshot)
 
 
 def _typed_relation_classification_candidates(store: Any) -> tuple[dict[str, Any], list[Any]]:
@@ -1112,7 +1116,9 @@ def _resolve_store_for_graph_param(graph: Optional[str]) -> tuple[Any, str]:
 
 
 @router.get("/api/substrate/concepts/summary")
-async def concept_atlas_summary(graph: Optional[str] = Query(None)) -> dict[str, Any]:
+def concept_atlas_summary(graph: Optional[str] = Query(None)) -> dict[str, Any]:
+    # A plain `def`, so FastAPI runs it in a thread: snapshot() may reload the whole graph, which
+    # held every Hub page for 2 min 40 s on 2026-12-31 when this ran on the event loop.
     store, graph_label = _resolve_store_for_graph_param(graph)
     if store is None:
         return _unavailable(
@@ -1125,7 +1131,13 @@ async def concept_atlas_summary(graph: Optional[str] = Query(None)) -> dict[str,
             graph=graph_label,
         )
 
-    concept_nodes = _concept_nodes(store)
+    # One snapshot for both halves: a write between two would reload the graph twice.
+    try:
+        snapshot = store.snapshot()
+    except Exception as exc:
+        logger.warning("concept_atlas_snapshot_failed error=%s", exc)
+        snapshot = None
+    concept_nodes = _concepts_in(snapshot) if snapshot is not None else []
 
     by_promotion_state: dict[str, int] = {}
     by_anchor_scope: dict[str, int] = {}
@@ -1135,9 +1147,8 @@ async def concept_atlas_summary(graph: Optional[str] = Query(None)) -> dict[str,
 
     edge_counts_by_predicate: dict[str, int] = {}
     try:
-        snapshot = store.snapshot()
         concept_ids = {n.node_id for n in concept_nodes}
-        for edge in snapshot.edges.values():
+        for edge in snapshot.edges.values() if snapshot is not None else ():
             if edge.source.node_id in concept_ids or edge.target.node_id in concept_ids:
                 edge_counts_by_predicate[edge.predicate] = edge_counts_by_predicate.get(edge.predicate, 0) + 1
     except Exception as exc:
@@ -1246,7 +1257,7 @@ def _compute_connected_components(nodes: list[Any], edges: list[Any]) -> dict[st
 
 
 @router.get("/api/substrate/concepts/network")
-async def concept_atlas_network(
+def concept_atlas_network(
     scope: Optional[str] = Query(None),
     min_activation: Optional[str] = Query(None),
     focus: Optional[str] = Query(None),

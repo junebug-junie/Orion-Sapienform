@@ -4743,6 +4743,14 @@ Trace per row: `door`, `door_reason`, `door_judged_at`, `door_judge_model`, `doo
 A garbage collection of 0.5 s or more is logged as `hub_gc_pause sec=<n> generation=<g> collected=<n>`.
 Every Hub page waits for that long. A freeze with no such line next to it has another cause.
 
+Hub keeps two whole concept graphs in memory, and a full collection used to walk all of it (8 to 19 s,
+issue #5131). Now a full collection of 0.25 s or more sets its survivors aside (`gc.freeze()`), so the
+next one does not walk them. They are still freed when nothing refers to them any more, except
+reference cycles, so watch Hub's memory over days.
+
+A concept graph reload takes minutes. Never call `store.snapshot()` in an `async def` route:
+`scripts/check_async_routes_not_blocking.py` refuses it.
+
 ### Office visits get attention and one curious message (`scripts/office_reach_out.py`)
 
 **What it does.** When Juniper (probably) spends a minute or more in the office, Orion asks her in Hub

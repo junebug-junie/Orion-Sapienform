@@ -1,0 +1,45 @@
+"""A graph reload behind the Concept Atlas must not hold the other Hub pages."""
+import asyncio
+import threading
+from types import SimpleNamespace
+
+import httpx
+import pytest
+from fastapi import FastAPI
+
+from scripts import concept_atlas_routes as routes
+
+
+@pytest.mark.parametrize("path, method", [
+    ("/api/substrate/concepts/summary", "snapshot"),
+    ("/api/substrate/concepts/network", "query_concept_region"),
+])
+def test_other_pages_answer_while_the_graph_reloads(monkeypatch, path, method):
+    release, entered, calls = threading.Event(), threading.Event(), []
+
+    def slow(**_):
+        calls.append(1)
+        entered.set()
+        release.wait(5)
+        return SimpleNamespace(nodes={}, edges={}, slice=SimpleNamespace(nodes=[], edges=[]), truncated=False)
+
+    monkeypatch.setattr(routes, "_get_substrate_store", lambda: SimpleNamespace(**{method: slow}))
+    app = FastAPI()
+    app.include_router(routes.router)
+
+    @app.get("/other")
+    async def other():
+        return {"ok": True}
+
+    async def run():
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://hub") as client:
+            atlas = asyncio.create_task(client.get(path))
+            while not entered.is_set():
+                await asyncio.sleep(0.01)
+            answered = (await client.get("/other")).status_code
+            still_loading = not atlas.done()
+            release.set()
+            return answered, still_loading, (await atlas).status_code
+
+    assert asyncio.run(run()) == (200, True, 200)
+    assert len(calls) == 1  # one reload per request, never two

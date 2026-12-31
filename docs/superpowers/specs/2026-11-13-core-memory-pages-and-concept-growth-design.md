@@ -12,6 +12,8 @@ Amended: 2026-12-06, Phase 2 concept-growth design grounded in live counts. Impl
 shape for births, survival, archive, and the `memory_page_read` ledger lives in
 `docs/superpowers/specs/2026-12-06-core-memory-concept-growth-phase2-design.md` (issue #3689).
 Where that doc and this one disagree on Phase 2 build order, the 2026-12-06 doc wins.
+Amended: 2026-12-31, private names in three lines of the Graphiti trial result were replaced by role words. They are
+replaced and not struck, because struck text can still be read. The results did not change.
 Branch: `docs/memory-core-pages`
 
 ## Arsonist summary

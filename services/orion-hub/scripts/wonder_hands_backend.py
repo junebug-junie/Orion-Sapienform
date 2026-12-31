@@ -142,7 +142,7 @@ def _read_camera_frame_bytes(
 # something else. Then the one that shares the most words, then the newest.
 # Orion often asks in a whole sentence, and then some word of it is in no memory at all. That word used to be the rarest, so
 # nothing could match: four of four asks in the sitting of 2026-12-31. Such an ask is met by a
-# memory that holds three of its words, the rarest ones first.
+# memory that holds three of its words, two of them in fewer than 1 memory of 100: "something", "want" and "Juniper" are no match.
 REMEMBER_ABOUT_SQL = (
     "WITH m AS MATERIALIZED ("
     "  SELECT memory_id, occurred_at, statement, tsvector_to_array(to_tsvector('english', statement)) AS words "
@@ -151,7 +151,8 @@ REMEMBER_ABOUT_SQL = (
     "  SELECT lex, (SELECT count(*) FROM m WHERE lex = ANY(m.words)) AS n "
     "  FROM unnest(tsvector_to_array(to_tsvector('english', $1::text))) AS lex"
     ") SELECT memory_id AS id, occurred_at, statement FROM m "
-    "WHERE CASE WHEN EXISTS (SELECT 1 FROM asked WHERE n = 0) THEN (SELECT count(*) FROM asked WHERE lex = ANY(m.words)) >= 3 "
+    "WHERE CASE WHEN EXISTS (SELECT 1 FROM asked WHERE n = 0) THEN "
+    "(SELECT count(*) >= 3 AND count(*) FILTER (WHERE n = 1 OR n * 100 < (SELECT count(*) FROM m)) >= 2 FROM asked WHERE lex = ANY(m.words)) "
     "ELSE (SELECT lex FROM asked ORDER BY n, lex LIMIT 1) = ANY(m.words) END "
     "ORDER BY CASE WHEN EXISTS (SELECT 1 FROM asked WHERE n = 0) THEN (SELECT sum(1.0 / n) FROM asked WHERE lex = ANY(m.words)) END DESC, "
     "(SELECT count(*) FROM asked WHERE lex = ANY(m.words)) DESC, occurred_at DESC NULLS LAST LIMIT 1"

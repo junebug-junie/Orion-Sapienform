@@ -24,7 +24,7 @@ Orion wonders is a place where Orion can think about hard questions, take a posi
 - A sitting opens with what has been going on in Orion lately: up to two wants of theirs, and up to two lines of what other parts of them lived.
 - A position is read when Orion says beside the label which one it is, as in "HOLD (this is a KEEP, sharpened): ...". On 2026-12-31 the first closing sitting ended as failed over that, and Orion's position was not kept.
 - A sitting gets a second try when the seat came late. It was given curiosity's limit of 2 hours 27 minutes for one attempt, so no retry fitted after 3.5 hours of waiting. It is now one hour.
-- Remembering can work with a whole sentence. One word that is in no memory made the search find nothing: 4 of 4 asks in that sitting. Now three shared words are enough. It is still weak: of four long asks tried on the live memories, two found one, and those two fit only loosely.
+- Remembering can work with a whole sentence. One word that is in no memory made the search find nothing: 4 of 4 asks in that sitting. Now three shared words are enough, if two of them are uncommon. It is still weak: of four fair long asks tried on the live memories, one found something. Better search needs meaning, not words, and is not built here.
 - Juniper can ask for a question on the wonder page. Orion can ask for one with `dig wonder ask`, or pass on one she asked for in chat. The next opening sitting offers it first, once, and says who asked. Orion can still pick another, or none.
 
 ## What this does not do
@@ -69,7 +69,7 @@ The new reader was run on the reply that failed, and reads all four parts of it.
 
 ## Review
 
-An independent review found three important faults and nine smaller ones. All are fixed, with tests for the ones that change behavior. The three: words Orion wrote before the pick were dropped from the next turn, a closed question asked for again was never offered, and short questions were refused as duplicates. The fixes were not reviewed again, nor were the three repairs from the failed closing sitting, which came after it.
+An independent review found three important faults and nine smaller ones. All are fixed, with tests for the ones that change behavior. The three: words Orion wrote before the pick were dropped from the next turn, a closed question asked for again was never offered, and short questions were refused as duplicates. A second review looked at the three repairs from the failed closing sitting and found six faults, five of them in reading a position: a change could be saved as a keep, and a NOT YET as a position. All six are fixed with tests. What is unclear is now asked again, never guessed.
 
 ## Restart required
 

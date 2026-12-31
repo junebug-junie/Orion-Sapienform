@@ -245,7 +245,7 @@ def _unmarked(reply: Optional[str]) -> str:
 def said_not_yet(reply: Optional[str]) -> bool:
     text = _unmarked(reply)
     return bool(re.match(r"(?i)\W*NOT YET\b", text)
-                or (re.search(r"(?im)^\W*NOT YET\b", text) and not _field(text, "HOLD")))
+                or (re.search(r"(?im)^\W*NOT YET\b", text) and not _field(text, "HOLD", strict=True)))
 
 
 # Orion's own ways of saying no in a sitting (their note on PR #6026, 2026-12-29). "No, ..." with more after it is not one:
@@ -398,18 +398,26 @@ def page_left_out(reply: str) -> list[dict[str, Any]]:
     return [{"lost": end, "chars": len(gone), "began": _clean(gone)[:120]} for end, gone in lost]
 
 
-# How a line opens a part of a position. With a colon in any case; in capitals also with an aside before the colon, with a dash, or
-# alone on its line. Live 2026-12-31: "HOLD (this is a KEEP, sharpened): ..." was not read, and a whole position was lost.
-def _label(names: str) -> str:
-    return rf"[^\w\n]*(?:(?i:{names})[ \t]*:|(?:{names})[ \t]*(?:\((?P<aside>[^\n]*?)\)[ \t]*)?(?::|[—–]|-(?=\s)|$))"
+# How a line opens a part of a position: the label and a colon. When no line does, looser forms are read, in capitals only: under a
+# heading or a bullet, with an aside before the colon, with a dash, or alone on the line. Live 2026-12-31: "HOLD (this is a KEEP,
+# sharpened): ..." was not read, and a whole position was lost. What stays unclear is asked again, never guessed.
+_OPENS = r"(?:#{1,6}[ \t]+|[-*•][ \t]+)?"
+_MOVES = (("LET GO", "let_go"), ("CHANGE", "change"), ("KEEP", "keep"))
 
 
-_FIELD_BOUNDARY = _label("HOLD|BECAUSE|SO|WOULD CHANGE IT") + r"|(?:KEEP|CHANGE|LET GO)(?:\s*[:\-—]|\s*$)|NOT YET\b"
+def _loose(names: str) -> str:
+    return rf"{_OPENS}(?:{names})[ \t]*(?:\((?P<aside>[^\n]*?)\)[ \t]*)?(?::|[—–]|-(?=\s)|$)"
 
 
-def _field(reply: str, name: str) -> Optional[str]:
+_FIELD_BOUNDARY = (r"(?:HOLD|BECAUSE|SO|WOULD CHANGE IT)\s*:|" + _loose("HOLD|BECAUSE|SO|WOULD CHANGE IT")
+                   + rf"|{_OPENS}(?:KEEP|CHANGE|LET GO)(?:\s*[:\-—]|\s*$)|NOT YET\b")
+
+
+def _field(reply: str, name: str, *, strict: bool = False) -> Optional[str]:
     reply = _unmarked(reply)
-    m = re.search(rf"(?m)^{_label(name)}[ \t]*(?P<rest>.*)$", reply)
+    m = re.search(rf"(?im)^{name}:[ \t]*(?P<rest>.*)$", reply)
+    if not m and not strict:
+        m = re.search(rf"(?m)^{_loose(name)}[ \t]*(?P<rest>.*)$", reply)
     if not m:
         return None
     parts = [m["rest"].strip()] if m["rest"].strip() else []
@@ -426,15 +434,32 @@ def _field(reply: str, name: str) -> Optional[str]:
     return val or None
 
 
+def _aside_move(aside: str) -> tuple[Optional[str], Optional[str]]:
+    """Which move an aside names, and the reason in it. A move it denies ("not a CHANGE") is not one. Two moves, or one with a no
+    beside it, can not be told apart from here, so Orion is asked again."""
+    left = re.sub(r"\bWOULD CHANGE IT\b|(?i:\b(?:not|never|no)[ \t]+(?:an?[ \t]+)?)(?:LET GO|CHANGE|KEEP)\b", "", aside)
+    named = [(word, code) for word, code in _MOVES if re.search(rf"\b{word}\b", left)]
+    if not named:
+        return None, aside
+    if len(named) > 1 or re.search(r"(?i)\b(?:not|never|no|nothing)\b|n['’]t\b", left):
+        raise UnclearReply("the aside does not say which move it is")
+    word, code = named[0]
+    said = re.sub(rf"(?i)\b(?:this|it|is|a|an|my|the)\b|\W", "", re.sub(rf"\b{word}\b", "", left))
+    return code, aside if said else None
+
+
 def _move_and_reason(text: str, *, has_prior: bool = False) -> tuple[str, Optional[str]]:
     # Check LET GO and CHANGE before KEEP, requiring uppercase directive words so prose starting
     # with "Keep ..." never hijacks a CHANGE/LET GO or turns a first stand into keep.
-    for word, code in (("LET GO", "let_go"), ("CHANGE", "change"), ("KEEP", "keep")):
+    text = _unmarked(text)
+    for word, code in _MOVES:
         if not has_prior and code == "keep":
             continue
-        m = re.search(rf"(?m)^{word}(?:\s*[:\-—]\s*|\s*$|\s+)(.*)$", text)
+        m = re.search(rf"(?m)^{_OPENS}{word}(?:\s*[:\-—]\s*|\s*$|\s+)(.*)$", text)
         if m:
             reason = (m.group(1) or "").strip()
+            if re.match(rf"^(?:{_FIELD_BOUNDARY})", reason):  # the next line, and it is the next part: no reason was given
+                return code, None
             if not reason:
                 tail = text[m.end():].splitlines()
                 extra: list[str] = []
@@ -449,12 +474,14 @@ def _move_and_reason(text: str, *, has_prior: bool = False) -> tuple[str, Option
                     extra.append(s)
                 reason = " ".join(extra).strip()
             return code, reason or None
+    if re.match(r"(?:LET GO|CHANGE)\b", _field(text, "HOLD") or ""):
+        raise UnclearReply("a move stands where the position should be")
     # Said beside the label instead of on a line of its own. The aside is kept, whatever it says.
-    hold = re.search(rf"(?m)^{_label('HOLD')}", _unmarked(text))
+    hold = None if _field(text, "HOLD", strict=True) else re.search(rf"(?m)^{_loose('HOLD')}", text)
     aside = ((hold["aside"] if hold else "") or "").strip()
-    for word, code in (("LET GO", "let_go"), ("CHANGE", "change"), ("KEEP", "keep")):
-        if (has_prior or code != "keep") and re.search(rf"\b{word}\b", aside):
-            return code, aside
+    move, reason = _aside_move(aside) if aside else (None, None)
+    if move and (has_prior or move != "keep"):
+        return move, reason
     return "first", aside or None
 
 

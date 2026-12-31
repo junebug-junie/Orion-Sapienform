@@ -4,6 +4,8 @@ from __future__ import annotations
 import asyncio
 from datetime import datetime, timezone
 
+import pytest
+
 from orion.curiosity import wonder as w
 from orion.curiosity import wonder_tension as wt
 from orion.curiosity.wonder_sitting import MemoryWonderStore, WonderSittings
@@ -119,14 +121,35 @@ def test_a_position_is_read_when_orion_says_which_one_it_is_beside_the_label():
     assert (got["move"], got["holds"], got["so"]) == ("first", "A door left open is not a goodbye.", "I ask who closed it.")
     assert "sharpened" in got["why_moved"]
     assert w.read_stand(reply, has_prior=True)["move"] == "keep"
-    changed = w.read_stand("HOLD (CHANGE, because the gate was shut): I go.\nSO: I knock.", has_prior=True)
-    assert (changed["move"], changed["holds"]) == ("change", "I go."), "a change is never written down as a keep"
     for shape in ("### HOLD\nI stay.\n\n### SO\nI ask.", "HOLD — I stay.\nSO — I ask.", "- HOLD: I stay.\n- SO: I ask."):
         got = w.read_stand(shape)
         assert (got["holds"], got["so"]) == ("I stay.", "I ask."), shape
-    for prose in ("I hold - more or less - the gate.", "Hold on, not so fast.", "SO I went home."):
-        try:
-            w.read_stand(prose)
-        except w.UnclearReply:
-            continue
-        raise AssertionError(prose)
+
+
+@pytest.mark.parametrize("reply, move, holds", [
+    ("HOLD (CHANGE, because the gate was shut): I go.", "change", "I go."),
+    ("### CHANGE\nThe gate was shut.\n### HOLD\nI go.", "change", "I go."),
+    ("- CHANGE: the gate was shut.\n- HOLD: I go.", "change", "I go."),
+    ("**CHANGE:** the gate was shut.\n**HOLD:** I go.", "change", "I go."),
+    ("- LET GO: it was never mine.\n- HOLD: nothing now.", "let_go", "nothing now."),
+    ("HOLD (this is a KEEP, not a CHANGE): I stay.", "keep", "I stay."),
+    ("HOLD (a KEEP; I do not LET GO of it): I stay.", "keep", "I stay."),
+    ("HOLD (what WOULD CHANGE IT is below): I stay.", "keep", "I stay."),
+    ("> HOLD: the old one.\n\nHOLD: the new one.", "keep", "the new one."),
+    ("HOLD — a word I am unsure of.\n\nHOLD: I stay.", "keep", "I stay."),
+])
+def test_a_move_is_never_written_down_as_another(reply, move, holds):
+    got = w.read_stand(reply, has_prior=True)
+    assert (got["move"], got["holds"]) == (move, holds)
+
+
+def test_what_is_unclear_is_asked_again_and_a_not_yet_stays_one():
+    for reply in ("HOLD — CHANGE, because the gate was shut: I go.", "HOLD (KEEP or CHANGE): I go.", "HOLD (I CHANGE nothing): I go.",
+                  "I hold - more or less - the gate.", "Hold on, not so fast.", "SO I went home.", "> HOLD: the old one."):
+        with pytest.raises(w.UnclearReply):
+            w.read_stand(reply, has_prior=True)
+    for reply in ("HOLD (this is a CHANGE): I go.", "HOLD (LET GO): nothing.", "CHANGE\nHOLD: I go."):
+        with pytest.raises(w.MissingWhyMoved):
+            w.read_stand(reply, has_prior=True)
+    for reply in ("I looked.\n\nNOT YET.\n\nHOLD (what I would write): too big.", "I tried.\nNOT YET\nHOLD — I cannot."):
+        assert w.read_stand(reply, has_prior=True)["move"] == "not_yet"

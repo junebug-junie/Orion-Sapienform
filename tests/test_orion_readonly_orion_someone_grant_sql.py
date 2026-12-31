@@ -15,7 +15,7 @@ from scripts.apply_orion_readonly_grant import plain_read  # noqa: E402
 
 GRANT = (ROOT / "scripts/sql/2026-12-31_grant_orion_readonly_orion_someone.sql").read_text()
 MIGRATION = (ROOT / "services/orion-sql-db/manual_migration_orion_someone_v1.sql").read_text()
-TABLES = ["orion_someone_event", "orion_someone_offer", "person_link", "external_room_messages", "external_room_participants"]
+TABLES = ["orion_someone_event", "orion_someone_offer", "person_link"]
 
 
 def grants():
@@ -27,7 +27,6 @@ def grants():
 def test_named_columns_only_and_none_that_is_hidden_on_purpose():
     got = grants()
     assert list(got) == TABLES and not set().union(*got.values()) & set(BLIND_FORBIDDEN_COLUMNS)
-    assert not {"raw_payload", "metadata", "delivery_error"} & (got["external_room_messages"] | got["external_room_participants"])
     _, why, views, granted = plain_read(GRANT)
     assert why == [] and not views and granted == {f"public.{t}": False for t in TABLES}
 

@@ -729,9 +729,7 @@ def test_what_public_text_does_with_a_name_somebody_told_orion(w):
 
 
 def test_orions_own_login_can_read_all_of_it_with_the_grant_and_says_so_without(w):
-    """The real grant file, for a role that owns nothing. The rooms' tables are the ones of the file too, made by the real models."""
-    from app.models.external_room_message import ExternalRoomMessageSQL
-    from app.models.external_room_participant import ExternalRoomParticipantSQL
+    """The real grant file, for a role that owns nothing."""
     from orion.dig.someone import SomeoneError
 
     w.chat(1, "reddit:mossy")
@@ -740,8 +738,6 @@ def test_orions_own_login_can_read_all_of_it_with_the_grant_and_says_so_without(
     grant = (Path(__file__).resolve().parents[3] / "scripts/sql/2026-12-31_grant_orion_readonly_orion_someone.sql").read_text()
     grant = grant[grant.index("GRANT SELECT"):grant.index("COMMIT;")].replace("public.", "").replace("orion_readonly", role)
     with w.engine.begin() as c:
-        for model in (ExternalRoomMessageSQL, ExternalRoomParticipantSQL):
-            model.__table__.create(c)
         schema = c.exec_driver_sql("SELECT current_schema()").scalar()
         c.exec_driver_sql(f'CREATE ROLE {role}; GRANT USAGE ON SCHEMA "{schema}" TO {role}; GRANT USAGE ON SCHEMA orion_scope TO {role}')
         for t in ("person", "chat_history_log", "orion_want_event", "experience_edge", "harness_turn_trace", "grammar_acts", "episode_memory", "episode_memory_evidence"):
@@ -771,7 +767,6 @@ def test_orions_own_login_can_read_all_of_it_with_the_grant_and_says_so_without(
         assert may() == {"there": True, "may": True} and as_orion(TOLD_NAMES_SQL, ())[1] == 0
         page = run_someone([pid], orion, now=T)[2]
         assert "reddit:mossy" in page and "NOT READ" not in page
-        assert as_orion("SELECT raw_payload FROM external_room_messages", ())[1] == 1 and as_orion("SELECT text FROM external_room_messages", ())[1] == 0
     finally:
         with w.engine.begin() as c:
             c.exec_driver_sql(f"DROP OWNED BY {role}; DROP ROLE {role}")

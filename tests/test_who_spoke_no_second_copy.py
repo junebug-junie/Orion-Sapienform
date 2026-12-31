@@ -40,6 +40,7 @@ IS_A_QUERY = re.compile(r"\bSELECT\b", re.I)
 EVERYBODYS_WORDS = {
     "orion/introspect/daydream_pictures.py": "pictures Orion put on a reply, whoever got it",
     "orion/look_back/story.py": "looks for a quote in any message, whoever's",
+    "orion/someone/someone.py": "each row keeps its speaker, and every reader of it asks for one person's speakers or leaves Juniper out",
     "orion/substrate/integration_rung_load.py": "counts what Orion said unasked",
     "services/orion-graphiti-adapter/scripts/graphiti_trial2_inputs.py": "one-off trial input, over old rows",
     "services/orion-hub/scripts/juniper_guess.py": "every reply that could have given an answer away: one too many is safe",

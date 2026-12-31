@@ -41,6 +41,7 @@ None. The changes came from Orion's words on PR #6099 and its thread, and from t
 
 - `format_focus_section` and `focus_story` claim only what is on record.
 - `build_strain_report_prompt` says that nobody asked, or that the turn was started by hand (`by_hand`, from the debug trigger's `force`). The caller must say which; there is no default.
+- When Hub writes down a start late and the run has already ended, Juniper now gets one email that says both. Before, Hub sent and checked at the same time, so she could get "queued" and then "did not work". This has nothing to do with who asked. It is here because its test failed by chance in this pull request's CI.
 - Hub's README said that a strain report spends one message of the daily cap. The code and a test say it does not. The README now agrees with them.
 
 ## Outcome moved
@@ -57,6 +58,7 @@ A run no longer starts with a claim that its own last prompt takes back, and the
 - `docs/reports/2026-12-30-pr6074-unasked-speech-baseline.md`: the strain row of the door list
 - `docs/superpowers/specs/2026-11-13-core-memory-pages-and-concept-growth-design.md`: private names replaced by role words. PR #3357 brought them into main, and the static repo gates fail on every branch since. The text is the same as in PRs #6110, #6111, #6118 and #6119, so none of them conflict.
 - `services/orion-body-runtime/tests/test_roam.py`: one test waited for only one of two threads and could fail by chance. It failed once in this pull request's CI. Test only; the car's code is unchanged.
+- `services/orion-hub/scripts/prime_gate.py`, `services/orion-hub/scripts/prime_gate_run_now.py`, `services/orion-hub/tests/test_prime_gate_pg.py`, `services/orion-hub/tests/test_prime_gate_run_now_pg.py`: one email instead of two when a start is written down after its run has already ended (found by a failed CI run)
 
 ## Schema / bus / API changes
 
@@ -72,6 +74,8 @@ None.
 pytest orion/curiosity/tests -q -> 772 passed, 38 skipped (the skipped ones need Postgres)
 pytest tests/test_curiosity_atlas_template.py -q -> 39 passed
 pytest (from services/orion-hub) tests/test_strain_report_outreach.py tests/test_curiosity_focus.py tests/test_curiosity_focus_refusal_listener.py tests/test_endogenous_outreach.py tests/test_self_question_door.py evals/test_strain_report_replay_eval.py -q -> 343 passed
+pytest (from services/orion-hub, real Postgres) tests/test_prime_gate_pg.py tests/test_prime_gate_run_now_pg.py tests/test_prime_gate_pursuits_pg.py -q -> 158 passed; the three new race cases fail without the fix
+pytest (from services/orion-body-runtime) tests/test_roam.py -q -> 100 passed
 ```
 
 ## Evals run
@@ -108,6 +112,9 @@ Not run: no dependency, compose or config change.
   - Fix: the row stays open until the words are read in a stored prompt.
 - Finding: this report left out places that still say "Juniper asked", and named the wrong source for the strain line. Hub's README was wrong about the daily cap.
   - Fix: all corrected.
+- Finding (code review of the email fix): the same race was open for an act that starts a curiosity run at once.
+  - Fix: the same order there, check first and then send.
+  - Evidence: `services/orion-hub/tests/test_prime_gate_run_now_pg.py`, a run found again after it failed.
 
 ## Restart required
 
@@ -115,6 +122,9 @@ The new words come from Hub, so Hub must be rebuilt. `orion/curiosity/focus.py` 
 
 ## Risks / concerns
 
+- Severity: low
+- Concern: two emails for a late start are now rare, not impossible: Hub's own minute loop can still send the first one while the run is being read.
+- Mitigation: none needed. Both emails are true.
 - Severity: low
 - Concern: strain reports are rare (6 sent from 2026-10-23 to 2026-12-30), so the new line will be seen seldom.
 - Mitigation: after the deploy, check the words in the running container, then read the stored prompt of the next report (`orion_scope.cockpit_turn_sighting`, stage `motor_boot`).

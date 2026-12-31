@@ -81,8 +81,10 @@ def summarize(answers: list[tuple[float, float]], failed: int, lines: list[Line]
     let_gos = [(at - float(m[1]), at, float(m[1])) for at, text in lines if (m := LET_GO.search(text))]
 
     def planned(asked: float, waited: float) -> bool:
-        # It overlaps the let-go and is no longer than the let-go can explain.
-        return any(asked < end + 1 and asked + waited > start - 1 and waited <= sec + 1 for start, end, sec in let_gos)
+        # The let-go must cover it: what is left over must not be a freeze by itself. A freeze straight
+        # before or after the let-go stays a freeze.
+        covered = max((min(asked + waited, end) - max(asked, start) for start, end, _ in let_gos), default=0)
+        return covered > 0 and waited - covered <= SLOW_SEC
 
     slow = [(at, w) for at, w in answers if w > SLOW_SEC]
     unplanned = [w for at, w in slow if not planned(at, w)]

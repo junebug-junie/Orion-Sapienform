@@ -8,7 +8,8 @@ So when a full collection takes a noticeable time, what survived it is set aside
 and later collections do not walk it again. Set-aside objects are still freed when their last
 reference goes, which is how a replaced graph goes away. A reference cycle that was alive at that
 moment and dies later is not, so once a night everything is let go and collected: one pause of about
-12 s that frees what was stranded that day. ``freed=`` on that line is the size of the leak.
+12 s that frees what was stranded that day. Ordinary garbage is collected
+just before and counted apart, so ``freed=`` on that line is what the set-aside had stranded.
 
 This runs in a thread inside Hub, so it starts again with Hub. A restart sets nothing aside twice:
 the new process starts empty, and ``gc.freeze()`` on what is already set aside does nothing.
@@ -97,6 +98,7 @@ class GcWatch:
 
     def _let_go(self) -> None:
         before_mb, began = _rss_mb(), time.perf_counter()
+        ordinary = gc.collect()  # what is not set aside, so short; keeps it out of ``freed``
         frozen = gc.get_freeze_count()
         gc.unfreeze()
         freed = gc.collect()  # the one long pause of the day; its survivors are set aside again
@@ -105,8 +107,8 @@ class GcWatch:
         self._rising = self._rising + 1 if grew else 0
         self._after_mb = after_mb
         logger.log(logging.WARNING if self._rising >= RISING_NIGHTS else logging.INFO,
-                   "hub_gc_let_go sec=%.1f set_aside_times=%d frozen=%d freed=%d rss_mb_before=%d rss_mb=%d rising_nights=%d",
-                   sec, self._times, frozen, freed, before_mb, after_mb, self._rising)
+                   "hub_gc_let_go sec=%.1f set_aside_times=%d frozen=%d freed=%d ordinary=%d rss_mb_before=%d rss_mb=%d rising_nights=%d",
+                   sec, self._times, frozen, freed, ordinary, before_mb, after_mb, self._rising)
         self._times = 0
 
     def run(self) -> None:

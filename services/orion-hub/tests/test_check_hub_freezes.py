@@ -14,7 +14,7 @@ INSTALLED = (NOW - HOUR, "hub_gc_watch installed set_aside_from_sec=0.25 rss_mb=
 
 
 def let_go(at, sec=12.0, rss=13_000, rising=0):
-    return (at, f"hub_gc_let_go sec={sec} set_aside_times=9 frozen=60000000 freed=400000 "
+    return (at, f"hub_gc_let_go sec={sec} set_aside_times=9 frozen=60000000 freed=400000 ordinary=20000 "
                 f"rss_mb_before=13100 rss_mb={rss} rising_nights={rising}")
 
 
@@ -33,6 +33,9 @@ def test_a_wait_the_nightly_let_go_explains_is_planned():
     # asked at NOW-100, the let-go ran from NOW-101 to NOW-89
     code, out = run([11.0], [INSTALLED, let_go(NOW - 89)])
     assert code == 0 and "slower_than_1s=0 planned=1" in out[0]
+    # a freeze of the same length straight after it, or straight before it, is still a freeze
+    assert run([12.5], [INSTALLED, let_go(NOW - 99)])[0] == 1
+    assert run([12.5], [INSTALLED, let_go(NOW - 76)])[0] == 1
     assert run([11.0], [INSTALLED, let_go(NOW - 50)])[0] == 1  # another time
     assert run([60.0], [INSTALLED, let_go(NOW - 89)])[0] == 1  # far longer than the let-go
     assert run([11.0], [INSTALLED, let_go(NOW - 89)], failed=1)[0] == 1

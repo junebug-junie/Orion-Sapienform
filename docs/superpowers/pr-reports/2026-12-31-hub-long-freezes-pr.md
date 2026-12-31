@@ -87,7 +87,7 @@ None.
 ```text
 services/orion-hub: pytest tests      7,797 passed, 1,048 skipped, 2 failed
 check_async_routes_not_blocking.py    clean
-After Orion's first review, the five touched test files: 81 passed, twice. The full suite above is from before that review.
+After Orion's second review: 236 passed, in the touched files and every atlas test. The full suite above is from before the first review.
 ```
 
 The two failures: `test_the_real_repo_is_clean` uses paths from the repo root and passes when run from there. `test_pdf_fills_fields_and_saves_nothing` also fails in the worktree of PR #6095, without this change.
@@ -116,7 +116,13 @@ The trial ran in throwaway containers from the live Hub image, without network. 
   - Evidence: `test_nothing_is_logged_inside_a_collection`.
 - Finding (second subagent review): the nightly let-go could be skipped on a quiet night, and the live check hid a log it could not read.
   - Fix: a thread does the let-go on time, and an unreadable log gives exit code 2.
-  - Evidence: `test_everything_is_let_go_every_night_with_no_slow_collection`, `test_a_log_that_could_not_be_read_is_not_ok`.
+  - Evidence: `test_everything_is_let_go_every_night_with_no_slow_collection`, `test_a_log_without_the_new_lines_is_not_ok`.
+- Finding (Orion, round 2): the freed count in this report was wrong, the live check would fail on the planned let-go, memory had one limit and no trend, three atlas pages had no cap, and the scope of the CI rule was not written down.
+  - Fix: all five. Logging the size of what is set aside each time was not done: counting it stops every thread for about a seventh of a full collection (measured: 0.14 s against 0.96 s, and 0.52 s against 3.53 s). The nightly line has it.
+  - Evidence: `test_a_wait_the_nightly_let_go_explains_is_planned`, `test_memory_that_rises_three_nights_running_is_a_warning`, `test_a_let_go_that_did_not_run_fails`, `test_only_a_few_graph_reads_hold_a_thread`.
+- Finding (third subagent review): the live check could excuse a second freeze next to the let-go, and the freed count also held ordinary garbage.
+  - Fix: only the part of a wait that the let-go covers is excused, and ordinary garbage is counted apart.
+  - Evidence: the same first test, and `test_ordinary_garbage_is_not_counted_as_stranded`.
 
 ## Restart required
 

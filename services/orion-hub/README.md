@@ -4755,8 +4755,8 @@ Lines to look for:
 - `hub_gc_watch installed` at the start.
 - `hub_gc_set_aside ... rss_mb= let_go_or_start=` each time. The last field is when the last let-go ran,
   or when Hub started, so any later line proves that it ran.
-- `hub_gc_let_go sec= frozen= freed= rss_mb_before= rss_mb= rising_nights=` once a night. `freed` is
-  what the set-aside had stranded. `frozen` is counted only here: counting it holds every thread for
+- `hub_gc_let_go sec= frozen= freed= ordinary= rss_mb_before= rss_mb= rising_nights=` once a night. `freed` is
+  what the set-aside had stranded; `ordinary` is garbage that was not set aside, collected just before. `frozen` is counted only here: counting it holds every thread for
   about a seventh of a full collection, which on Hub is 1 to 3 s.
 
 Memory has failed when `rss_mb` after a let-go is over 16,000 (it was about 13,000 before this), or when

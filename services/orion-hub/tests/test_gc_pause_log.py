@@ -124,6 +124,31 @@ def test_the_let_go_line_is_the_one_the_live_check_reads(monkeypatch, log):
     assert int(found[2]) > 0 and found[3] == "123"
 
 
+def test_ordinary_garbage_is_not_counted_as_stranded(log):
+    class Node:
+        pass
+
+    def cycles(n):
+        for _ in range(n):
+            node = Node()
+            node.me = node
+
+    t = [datetime(2026, 12, 31, 9, 0, tzinfo=timezone.utc)]
+    watch = gc_pause_log.GcWatch(now=lambda: t[0])
+    gc.disable()
+    try:
+        gc.collect()
+        cycles(1000)
+        gc.freeze()  # these 1,000 are stranded
+        cycles(5000)  # these are ordinary
+        t[0] += timedelta(hours=3)
+        watch.tick()
+    finally:
+        gc.enable()
+    freed, ordinary = (int(log()[-1].split(f" {k}=")[1].split()[0]) for k in ("freed", "ordinary"))
+    assert 1000 <= freed < 4000 and ordinary >= 5000
+
+
 def test_a_stranded_cycle_is_freed_by_the_nightly_let_go():
     class Node:
         pass

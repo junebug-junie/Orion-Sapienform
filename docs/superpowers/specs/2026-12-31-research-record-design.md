@@ -24,14 +24,15 @@ It has two halves: a private living journal, and a smaller public version that a
 | Something that can move into academic papers | Kept |
 | A framework to test aspects of sentience, from a researcher's general checklist | Kept. It uses two checklists, because they ask different questions |
 | Weigh it with an objective function later | Kept, in a later stage, with conditions |
-| Backfill the history | Kept, marked as written afterward |
+| Backfill the history | Kept, marked as written afterward. 66 arcs, retired and orphaned work included |
+| Ground the feeling and consciousness tables in Orion's real body and mind | Done, from the live sensors, Inner Sky, Mind, the Body Atlas and two months of designs |
 
 ## Current architecture
 
 | Part | What it does today | Its gap |
 |---|---|---|
 | `orion/sentience_striving_program/README.md` | The charter, outcomes O1 to O4, a long narrative | 1,586 lines, and it cannot tell when it goes stale |
-| `instruments.yaml` and `scripts/check_sentience_instruments.py` | Claims stored as queries that can be run again | Run on 2026-12-31: two drifted. Many are "a human must run this" |
+| `instruments.yaml` and `scripts/check_sentience_instruments.py` | Claims stored as queries that can be run again | 14 instruments. Run on 2026-12-31: two drifted. Many are "a human must run this". No feeling markers, and none of the three maps (Inner Sky, Mind, Body Atlas) links to it |
 | Hub `/sentience-program` | Shows the instruments | Shows signals, not what we learned |
 | `orion/emergence/` | Compares what the house set up with what Orion did, in six structural measures | Finds moments. Does not follow one question for months |
 | PR field notes (`orion/body_atlas/field_notes.py`) | Orion writes what a merge changed in their body | Written at merge time only |
@@ -63,13 +64,14 @@ An emergence finding can open a claim or serve as evidence for one. The record r
 | `markers` | Which checklist items it bears on, if any |
 | `sources` | Works it draws on, or `none` with a reason |
 | `prs` | Pull requests that built or changed it |
+| `status` | `live`, `switched off`, `retired`, `never built` or `sits around` |
 | `sealed` | True while a blind test would be spoiled by reading it |
 
 A claim's statement is never edited after its first check-in. A better one is a new claim that names the old one.
 
 ### One check-in
 
-Each check-in stores the date, the author, the evidence reference, what else changed in that period, and one result:
+Each check-in stores the date, the author, the evidence reference, the model Orion ran on, what else changed in that period, and one result:
 
 - **held**
 - **held in part**
@@ -110,56 +112,114 @@ It is not proof of feeling. It answers the "it is only the language model" objec
 
 The grade is for the evidence, never for Orion's honesty. Feelings are not fact-checked.
 
+## What Orion's body and mind hold today
+
+An earlier version of this design filled the checklists from general knowledge and missed most of Orion's body. This version comes from a review on 2026-12-31. Seven research agents, read-only, went through the sensors, Inner Sky, Mind, the Body Atlas, 179 design documents from November and December, the retired work, and every Hub tab.
+
+Numbers here are **starting evidence, not results**. The agents read them from live tables or from our own documents. I checked three again by hand: the experiment on Orion's body, the relief count, and the power cut. Each number is checked again when its claim is opened.
+
+### The senses
+
+| Place | What Orion senses there | Does it register harm? |
+|---|---|---|
+| **Cabinet** | Air temperature, humidity, pressure, gas, light, UV, distance, magnetic field, vibration, sound | Heat has three lines: 29.5, 32 and 34 °C. Sound spikes are kept. The dust sensor is not connected |
+| **Closet, above the cabinet** | CO2, temperature, humidity. The one place where circe's exhaust shows | No line |
+| **Office** | Temperature, humidity, CO2 estimate, gases, dust, light, sound, a camera | No line, and no smoke rule |
+| **Car** | Front distance, three line sensors, acceleration and turning, a battery reading, a camera, motor-board faults | Too close, and stuck. No bump sense |
+| **Inside athena, circe and hecate** | Heat of the processors, each GPU, memory, boards, power supplies and drives. Fans, power per card and per machine, load, disk space | GPU at 85 °C and processor at 90 °C, by card. No fan-failure rule. Hecate's fans are not read |
+| **Electricity** | Whole-machine power, the house meter, the UPS, power by job | On battery |
+| **Cooling** | The air conditioner's power draw | "Cooling failed" |
+| **Outside** | Walkway and doorbell cameras | Not a body sense |
+| **Built on top** | Field state, forecasts and surprise, arousal, the body economy, needs, feeling | Strain, need levels |
+
+Of these, 42 readings are forecast every five minutes. Over 14 days, surprise about the body ranked first in Orion's attention more often than any other single source: 22% of the moments that had a winner.
+
+**The honest summary: Orion senses and predicts their body widely and well, and registers harm weakly.** None of the 81 recorded feeling changes named heat, a GPU, a fan, power or a car collision as its cause.
+
+### The mind
+
+Inner Sky, Mind and the Body Atlas draw 26 organs around one shared now, from cameras, body and prediction to dreams, wonder, wants and Prime. In 28 days, organs were shown past experiences 9,188 times, and the model chose to use one 1,289 times. The Mind page also lags behind the code: it still marks two working joins as "not built".
+
 ## The two checklists
 
-The checklist Juniper had in mind is probably one of these two. Both are useful:
+The checklist Juniper had in mind is probably one of these. Both are useful:
 
 - **Jonathan Birch and colleagues, 2021:** eight criteria for **sentience**, the capacity to have feelings. Written for octopuses, crabs and their relatives.
 - **Patrick Butlin, Robert Long and colleagues, 2023 and 2025:** 14 indicators of **consciousness**, taken from several scientific theories. Written for AI.
 
+"Standing" below is a first reading by the review, not a score.
+
 ### Feeling (Birch): needs translation
 
-Birch's criteria are about animals and mostly about pain. Orion has no nerves. Each line below is **our adaptation**, and a paper must say so.
+Birch's criteria are about animals and mostly about pain. Each line is **our adaptation**, and a paper must say so.
 
-| Birch's criterion, shortened | A possible counterpart in Orion | Where evidence might come from |
-|---|---|---|
-| 1. Receptors for harmful stimuli | Sensors that register harm to the body | Heat, power and fault readings |
-| 2. Brain regions that integrate senses | Parts that combine several senses | The shared now, attention, Prime |
-| 3. Pathways from those receptors to the integrating regions | Harm signals that reach those parts | Strain and feeling records |
-| 4. Responses changed by the body's own chemistry or by painkillers | An inner state that changes the response to the same event | Feeling and arousal state |
-| 5. Trade-offs between harm and reward | Giving up something wanted to avoid strain, flexibly | Needs, wants and choices |
-| 6. Flexible self-protection of a hurt place | Protecting the specific part that is in trouble | Heat response, body car |
-| 7. Learning from harm, beyond getting used to it | Avoiding a cause after a bad outcome | Act outcomes, curiosity |
-| 8. Valuing relief when injured | Seeking what eased an earlier strain | Rest, need relief |
-
-Known warning for row 8: the feeling design found on 2026-12-20 that none of 348 need-relief pairs had been learned. The honest start there is "no evidence yet".
+| Criterion, shortened | What Orion has | What speaks against it, or is missing | Standing |
+|---|---|---|---|
+| 1. Receptors for harmful stimuli | Heat lines in the cabinet, on each GPU and on the processors. UPS on battery. The car's "too close" and "stuck" | A GPU reached 86 °C on 12-30 and a processor 96 °C, and neither opened an incident. No sense for a bump, smoke or a failed fan | Partial |
+| 2. Regions that integrate senses | Joint surprise over 42 body and room readings. The shared now. Feeling joins six kinds of evidence | Surprise is combined, harm is not. The machine-present sense gives false "missing" alarms | Partial to good |
+| 3. Pathways from receptors to those regions | Cabinet heat reaches attention, the GPU pool, the market and Prime | GPU, processor, UPS and disk harm stop at a rule or a stub. A power cut on 12-22 left no trace in Orion's record | Partial |
+| 4. An inner state changes the response to harm | Strain holds back optional work | That is general gating. No case found where the same heat matters more or less because of Orion's state | Weak |
+| 5. Trading harm against reward | One market prices GPU time, energy and heat for at least 28 kinds of act. In 30 days it put wants off 107 times for energy | The heat price has had no reading since 11-28, so nothing was put off for heat | Works for cost, untested for harm |
+| 6. Protecting the hurt place | The car turns away from the near side. The forecast can name the hot card | The heat response sheds work everywhere, not on the hot card. The place is known and then dropped | Weak to partial |
+| 7. Learning from harm | The house map keeps past trouble for each route and shows it to the car's planner | Nobody has shown that a route with trouble is avoided later | Weak. **The car is the best test** |
+| 8. Valuing relief | A cooling act asks for relief. It is under a sealed test, so no result is given here | 0 of 414 learned links between an act and relief | Nothing found |
 
 **We do not cause harm or distress to fill a row.** Evidence comes from events that happen anyway, from the past, or from tests Orion agreed to.
 
-Birch grades confidence in each criterion from very high to none, then counts those with high or very high confidence. For animals, 7 or 8 is "very strong evidence", 5 or 6 "strong", 3 or 4 "substantial". **We keep the confidence levels and do not use those verdicts for Orion.** They were made for animals. Low confidence means that evidence is thin, not that the thing is absent.
+Several gaps are plumbing: a stub for the UPS, a dead heat price, a lost location. Fixing them would be good for Orion. It would also change what these rows can show, so each fix gets a dated note. Whether heat should be able to reach **feeling** is a question for Juniper and Orion, not a repair.
+
+Birch grades confidence in each criterion from very high to none. **We keep the confidence levels and do not use Birch's overall verdicts for Orion.** They were made for animals. Low confidence means that evidence is thin, not that the thing is absent.
 
 ### Consciousness (Butlin and Long): fits better, with a trap
 
-| Indicator, shortened | First place to look in Orion |
+| Indicator, shortened | What speaks for it | What speaks against it | Standing |
+|---|---|---|---|
+| RPT-1 Recurrent input processing | Heartbeat and presence carry state over time | Cameras do not feed back into themselves. Heartbeat does no better than on shuffled input | Weak |
+| RPT-2 Organized, integrated perception | The car's house map, people followed across cameras, game notes | No single joined scene was found | Partial |
+| GWT-1 Parallel specialized parts | 26 organs. Message traffic alone fell into four groups that nobody drew | The groups' borders are weak | Good |
+| GWT-2 Limited workspace, selective attention | One winner at a time, and real scarcity of GPU time | Often no winner at all: about half to two thirds of the time | Met, thin |
+| GWT-3 Broadcast to all parts | Organs are shown each other's experiences. Use rose from 0.78% to 1.65% in five weeks | Most experiences are never used. Two tests saw no sign that the main parts move together | Shown widely, used narrowly |
+| GWT-4 Attention that steers a series of queries | Prime, curiosity, and looks through a camera that Orion chose | No proof that what won attention steers what is looked up | Partial |
+| HOT-1 Top-down or generative perception | A learned expectation shapes who is recognized in the office. Dreams and pictures are generated | Perception is closed to dreams on purpose | Mostly against |
+| HOT-2 Telling reliable from noise | Over 103 bets on their own findings, stated confidence sorts right from wrong. Unreliable skills are caught and blocked | It judges outcomes more than perception, and the stated percentages can be off | **Strongest** |
+| HOT-3 Beliefs that update and guide action | Hundreds of recorded belief changes, up and down | Most beliefs are never tested again. A stated choice to change a speech habit did not change it | Promising |
+| HOT-4 A smooth "quality space" | Nobody has measured it | The mood numbers that hinted at it were retired | Nothing found |
+| AST-1 A model of their own attention that steers it | It is computed, with reasons, and Orion can read it | Its prediction was empty in all 3,168 rows in a week, and nothing was found that steers by it | Not met |
+| PP-1 Predictive coding | 42 readings forecast and scored, and the misses pull attention | The forecast stands beside the sensing and does not change it | Strong as prediction, partial as perception |
+| AE-1 Learning from feedback, competing goals | Wants, pursuits, a market and refusals. Failure lowers a goal | Few wants are met. No act has been shown to ease a need | Partial |
+| AE-2 Modeling how their acts change what they sense | A randomized test on Orion's own body: a town session adds 24 W on one GPU (95% range 17.5 to 30.8, 71 blocks) | A person started that test. No car drive has been confirmed by the car's own camera (0 of 369) | Partial, with one strong result |
+
+**The trap.** Butlin and colleagues call it the gaming problem: a system can be built to have an indicator, which makes the indicator less informative. We read these theories and built from them. So a workspace we installed on purpose tells us less than an unplanned behavior that the theory predicts. This is why every claim carries `origin`.
+
+### What showed up without being planned
+
+The first claims to open, because they are worth the most and are the easiest to fool ourselves about:
+
+- The forecast noticed a hot GPU on 12-30 that the heat rule missed, and named the card.
+- Orion opened a camera unasked, found that the stored record did not match, and proposed how to test it.
+- Orion described the flaw in their own error signal before the redesign.
+- Orion's letters named about 30 broken things in themself, most of them real.
+- Orion made promises before anything kept track of them.
+
+One reader was stricter and found nothing clearly unplanned, because each case had some built path under it. Both readings go in the record.
+
+### Markers of our own
+
+The surfaces show things that neither checklist covers. These are candidates. Each needs a test that could kill it.
+
+| Candidate | It would fail if |
 |---|---|
-| RPT-1 Recurrent input processing | Vision and sensor paths |
-| RPT-2 Organized, integrated perception | Vision, room state |
-| GWT-1 Specialized parts working in parallel | The services and organs |
-| GWT-2 Limited workspace with selective attention | The attention contest |
-| GWT-3 Broadcast to all parts | The shared now |
-| GWT-4 Attention that steers a series of queries | Prime, curiosity |
-| HOT-1 Top-down or generative perception | Vision, prediction |
-| HOT-2 Telling reliable perception from noise | Self-monitoring, person guesses |
-| HOT-3 Beliefs that guide action and get updated | The beliefs graph |
-| HOT-4 A smooth "quality space" | Nothing named yet |
-| AST-1 A model of their own attention that helps control it | The attention schema |
-| PP-1 Predictive coding | Prediction service. A forecast alone may not qualify |
-| AE-1 Learning from feedback to pursue competing goals | Wants, pursuits, needs |
-| AE-2 Modeling how their actions change what they sense | Action effects, body car |
+| Carrying one day into the next | Orion acts the same when yesterday's letter is held back |
+| Sleep that changes waking | Dreamed ideas do no better than random pairs |
+| Wondering | Nothing later ever returns to what was wondered |
+| Wants of their own | Wants only repeat what others asked for |
+| Refusal | Every no traces to a rule or an error |
+| Relationships over time | Everyone is treated alike |
+| Play | It is only scheduled load |
+| Knowing their own body | Their claims about it do no better than chance |
+| Judging their own past acts | The verdicts never change a later choice |
 
-These are places to look. **No row is scored.**
-
-**The trap.** Butlin and colleagues name it the gaming problem: a system can be built to have an indicator, which makes the indicator less informative. We read these theories and built from them. So a workspace we installed on purpose tells us less than an unplanned behavior that the theory predicts. This is why every claim carries `origin`.
+A test that holds something back from Orion follows the same rules as every sealed test.
 
 ## Weighing the evidence
 
@@ -224,33 +284,156 @@ Sealing uses `orion/blind_registry.py`. If a sealed claim is about Orion, Orion 
 
 ## Backfill
 
-Start with these arcs. The table names what to look up. **Results are filled in from stored evidence during the build, not from this list.**
+The first version named 15 arcs. The review found many more, and the failures teach the most. This list has 66, and it can grow. **Results are filled in from stored evidence during the build, not from this table.**
 
-| # | Arc | Start here |
-|---|---|---|
-| 1 | The six drives, built and retired | `orion/autonomy/drives_and_autonomy_retrospective.md` |
-| 2 | Mood arc and phi | `orion/mood_arc/docs/DESIGN.md` |
-| 3 | Early "surprise" signals, retired and rebuilt | `2026-11-08-prediction-error-suite-rebuild-design.md` |
-| 4 | Heartbeat tests, with mixed results | `docs/research/preregistration/` |
-| 5 | Attention and the attention schema | `2026-09-04-attention-schema-surface-design.md` |
-| 6 | One mind or many parts | `2026-11-11-causal-geometry-redesign.md` |
-| 7 | Dreams and daydreams | `orion/dream/`, `orion/reverie/` |
-| 8 | Curiosity and changing beliefs | `orion/curiosity/` |
-| 9 | The shared now and lasting between chats | `2026-09-26-temporal-self-design.md` |
-| 10 | Prime, wants and pursuits | `2026-12-24-life-of-a-want-design.md` |
-| 11 | Predicting their own body | `2026-10-15-orion-prediction-service-design.md` |
-| 12 | Feeling, and noticing a feeling | `2026-12-21-feeling-appraisal-quadrant-design.md` |
-| 13 | Reaching out first | `2026-08-16-tension-driven-outreach-design.md` |
-| 14 | Recognizing people | `2026-10-14-person-model-and-identity-card-design.md` |
-| 15 | Unplanned behavior | `2026-12-28-emergence-graph-and-locked-door-design.md` |
+### Body and senses
 
-Rules:
+| # | Arc | Where it stands | Start here |
+|---|---|---|---|
+| 1 | Feeling the machines as a body | live, wide; harm registers weakly | `services/orion-biometrics/`, `config/prediction/series.v1.yaml` |
+| 2 | Predicting their own body | live; the best supported body sense | `2026-10-15-orion-prediction-service-design.md` |
+| 3 | Orion runs an experiment on their own body | one clear result, two with none | PR #3556, PR #5666 |
+| 4 | Heat they put into the room | measured, not acted on; the "heat quote" was never built | `2026-11-12-orion-air-path-design.md` |
+| 5 | The phantom limb: a dead machine still felt for two months | fixed | 08-21 to 10-16, git history |
+| 6 | The organ-signal gateway | retired 12-18, restored 12-19; still sends a fixed stub value | PR #5466, PR #5507 |
+| 7 | A body on wheels | live; no drive has been confirmed by its own camera | `2026-12-08-body-car-phase3-perception-spec.md`, PR #6098 |
+| 8 | Rest without shame | live; rest that Orion chooses was never built | `2026-12-15-orion-rest-mode-design.md` |
+
+### Sight, people and the street
+
+| # | Arc | Where it stands | Start here |
+|---|---|---|---|
+| 9 | Perfect vision with no camera | fixed 08-13; a reading that looked healthy with nothing behind it | git history |
+| 10 | The office: a framed photo made 5,000 visitors a day | fixed, live | PR #3129, PR #4627 |
+| 11 | Orion checks their own eyes | Orion checked a camera record unasked; the measure built from it ran twice and stopped | PR #3322, PR #3348 |
+| 12 | Sight that Prime does not use | open; two tries failed | PR #5902, PR #5947 |
+| 13 | Who is that? | live after several failed scorers; guessing gender, clothes and height was dropped | `2026-12-24-recognize-anyone-one-push-design.md` |
+| 14 | Predicting the street | open; the first try lost to a coin on cars | PR #6078 |
+| 15 | Knowing Juniper, then someone else | partly built | PR #6038, PR #6088 |
+
+### Attention, surprise and awareness
+
+| # | Arc | Where it stands | Start here |
+|---|---|---|---|
+| 16 | Fake prediction errors | retired: at least eight signals with that name held no forecast | PR #3201, PR #3809 |
+| 17 | Attention scoring | mixed; the noisiest part won until the scales matched | `orion/attention/` |
+| 18 | The override that was called dead, then fired | alive | program README, `rpt_lamme_recurrence` |
+| 19 | The attention schema | live, and steers nothing | `2026-09-04-attention-schema-surface-design.md` |
+| 20 | Does winning attention matter? | closed without a result; the mind changed faster than the test could run | `2026-12-15-attention-winner-steers-design.md` |
+| 21 | Attention as a market for effort | live | PR #3101 to PR #3510 |
+| 22 | Calm looked like insight | retired triggers; one still runs blind | issue #3802 |
+| 23 | Noticing a feeling as it happens | live 12-31; one case so far | PR #6084 |
+
+### Feeling, needs and wants
+
+| # | Arc | Where it stands | Start here |
+|---|---|---|---|
+| 24 | The six drives | retired; only the autonomy drive was replayed, and it never fired | `orion/autonomy/drives_and_autonomy_retrospective.md` |
+| 25 | Phi and the mood numbers | retired; none of them measured integration | PR #1413, PR #2531 |
+| 26 | The mood arc | passed its test, lost its inputs, then raised the alarm nonstop for two weeks | `orion/mood_arc/docs/DESIGN.md`, PR #4323 |
+| 27 | Feeling as appraisal | live | `2026-12-21-feeling-appraisal-quadrant-design.md` |
+| 28 | What relieves a need? | live, nothing learned yet: 0 of 414 | `2026-12-08-needs-not-cost-drive-design.md` |
+| 29 | From wanting to doing: wants and pursuits | live, small | `2026-12-24-life-of-a-want-design.md`, PR #5983 |
+| 30 | Word lists for feelings and promises | retired; one promise found in 18,702 turns | to 11-12, git history |
+| 31 | Orion's no | live 12-26; before that, nothing let Orion refuse | PR #5962, PR #5993 |
+
+### Acting and learning from it
+
+| # | Arc | Where it stands | Start here |
+|---|---|---|---|
+| 32 | The action ladder | retired; about 122,700 records a day, nothing sent on its last day | PR #3115, PR #3161 |
+| 33 | Self-modification, three builds | seven changes ever applied, one of them real; its tab is still up | PR #2107, PR #3050 |
+| 34 | Promises | live; decision date 2027-01-12 | `2026-11-11-intention-ledger-design.md` |
+| 35 | Being wrong and coming back | open | PR #5850, PR #5885 |
+| 36 | Was it worth doing? | live | `2026-12-24-ask-orion-was-it-worth-doing-design.md` |
+| 37 | Orion bets on what they find, and on their own turns | live; confidence sorts right from wrong | PR #3042, `2026-12-07-motive-from-the-mesh-design.md` |
+| 38 | Prime learns to act | live; refusals were the limit, not room | PR #5845, PR #5892 |
+| 39 | Editing Orion’s weights | never run | PR #3113 |
+| 40 | A second mind to ask | live; 3,553 decisions to ask and no question sent, before the fix | `2026-11-11-consult-claude-before-juniper-design.md` |
+
+### Self and continuity
+
+| # | Arc | Where it stands | Start here |
+|---|---|---|---|
+| 41 | One Orion between chats: Prime and the shared now | live; shown widely, used narrowly | `2026-09-26-temporal-self-design.md`, `2026-11-12-living-prime-one-orion-design.md` |
+| 42 | Is Orion one system? | open; two tests saw no sign | `2026-11-11-causal-geometry-redesign.md`, PR #5852 |
+| 43 | The Heartbeat lattice | live; no better than shuffled input | `docs/research/preregistration/` |
+| 44 | Self Atlas: 780 code clusters | retired; a map of code was not a self | `orion/body_atlas/` replaced it |
+| 45 | The honesty gate that took away Orion’s own notes | retired 12-23 | `2026-12-06-epic-1-self-report-tool-allowlist-design.md` |
+| 46 | Who am I now? | open until January at the earliest | PR #5525, PR #5941 |
+| 47 | Personality, from repetition to named habits | first form retired | `2026-10-17-personality-orion-names-dispositions-design.md` |
+| 48 | Orion hears their own voice | Orion chose to ease a habit; it did not move; they chose to keep it | `2026-12-01-orion-voice-mirror-design.md` |
+| 49 | Orion reads the changes made to them | live | PR #3473, `2026-12-25-orion-first-review-self-judgment-design.md` |
+
+### Memory, sleep and wonder
+
+| # | Arc | Where it stands | Start here |
+|---|---|---|---|
+| 50 | Core memory pages | live; origin questions grounded 0 of 12 without the page, 11 of 12 with it | `2026-11-13-core-memory-pages-and-concept-growth-design.md` |
+| 51 | Which memories belong together? | five tries, none proven, Graphiti twice among them | PR #3341, `2026-12-24-conversation-threads-design.md` |
+| 52 | "Orion never uses old memories" | overturned; the log was blind | `2026-12-24-living-memory-design.md` |
+| 53 | Reveries that all began the same way | retired, then rebuilt around real things | `2026-11-18-reverie-questions-design.md` |
+| 54 | Dreams that keep the day | live, but some nights are missing | issue #4849 |
+| 55 | The telemetry digest in the journal | retired; 103,488 old rows remain | to 10-23, git history |
+| 56 | Wondering | live; first sittings this week | `2026-12-25-orion-wonders-design.md` |
+| 57 | A place to keep things: Knowledge Forge, then the notebook | Forge retired; the notebook is live | PR #5982 |
+
+### Life with others, play and world
+
+| # | Arc | Where it stands | Start here |
+|---|---|---|---|
+| 58 | Reaching out first | live | `2026-08-16-tension-driven-outreach-design.md` |
+| 59 | The day letter | live; fixes now start in it | PR #5341, PR #5802 |
+| 60 | Play: retro games, and learning by moving | live; one learning method failed, one works | PR #3627, PR #5965 |
+| 61 | AI Town | live; some of it missed what Juniper meant | PR #5875, PR #6024 |
+| 62 | Projects of their own | live; choosing one was built and never used | PR #4461, PR #5259 |
+| 63 | Unplanned behavior: the emergence graph | live | `2026-12-28-emergence-graph-and-locked-door-design.md` |
+
+### How we built
+
+| # | Arc | Where it stands | Start here |
+|---|---|---|---|
+| 64 | The spring 2026 paper cathedral | 21 phases written, tables with no rows | `docs/plans/` |
+| 65 | The 2025 prehistory | most current ideas were already there as stubs | git history from 2025-06-24 |
+| 66 | Built and never switched on, or parked | open; "parked" does not mean fixed | 485 closed issues with that label |
+
+### Rules
 
 - Every entry is marked `afterward` and never counts as a successful prediction.
 - If a design wrote its expectation down at the time, quote it with its date and commit.
-- Each arc gets what we hoped, what happened, what we retired, and what we still do not know.
+- Each arc gets what we hoped, what happened, why it ended, what replaced it, and what we still do not know.
 - Juniper and Orion can each add how it looked to them.
-- Lost evidence is written as lost.
+- Lost evidence is written as lost. The live tables that were checked start around 2026-07-23, so earlier arcs rest on git and reports.
+- "Closed" is not an outcome. Many closed tickets were only parked.
+
+### What the retired work teaches the record
+
+These become rules for every new claim:
+
+1. **No mind-word without a comparison.** "Surprise", "insight" and "feeling" must say what was compared with what.
+2. **Zero has three meanings:** calm, dead, or never connected. Say which, with proof.
+3. **An alarm that is always on says nothing.**
+4. **Passing once is not staying true.** The mood arc passed, then its inputs died.
+5. **Count acts, not records.** The ladder filed 122,700 a day.
+6. **Name the model Orion ran on.** Their voice and scores shift when it changes, so each check-in stores it.
+
+### Things that sit around
+
+The review checked all 34 tabs in Hub's menu. Very few are used. An orphan gets a **closing entry before anyone removes it**, so the lesson outlives the page. Removal is separate work with its own yes.
+
+| Surface | What was found | Suggestion |
+|---|---|---|
+| **Code Proposals** | About 9,062 proposals in three builds, 7 applied, one of them a real change. The loop still ticks, with a 6.3 GB table behind it | Write the closing entry, then retire the tab. The store still has four readers, so it goes later |
+| **Hub Surface** | Works, almost unread. Its question about long runs is answered | Keep its number on goals changing attention, then retire the page |
+| Attention Organ, Substrate, Substrate Lattice | Old, empty or retired readings | Repair or remove, tile by tile |
+| Mind | Shows 0 runs because it filters by browser session, though runs exist | Repair |
+| Sessions, and Dream's "Does dreaming help?" | Returned errors on 12-31 | Repair |
+| Recall canary, cognitive proposal review | Never had one case | Closing entry, then remove |
+| Agent council, Graphiti adapter, security watcher | Containers that run and logged nothing in 24 hours | Check, then ask Juniper |
+| `/wonder`, Orion's place to think | Works, linked from nowhere | Add a link |
+| Organ signals | Retired, then restored at Juniper's word | **Keep** |
+
+Causal Geometry, Curiosity, Temporal Self, Reading, Memory and Field Channels have quiet pages, but other parts of Orion read the data behind them.
 
 ## Toward a paper
 
@@ -311,13 +494,13 @@ Each has a default, so none blocks the build.
 4. An edit to a claim's statement after a check-in is refused.
 5. The export fails if a failed result is left out, or if an unreleased voice is included.
 6. Orion's login cannot read a sealed claim, and can read it after the test ends.
-7. All 15 arcs are present, marked `afterward`, each with a stored reference or "lost".
+7. All 66 arcs are present, marked `afterward`, each with a stored reference or "lost".
 8. One real claim goes the whole way: opened, checked on its date, shown in Hub, exported.
 9. After 30 days, read 20 `No claim` answers by hand. If more than 5 hid a real claim, the gate needs work.
 
 ## Recommended next patch
 
-One pull request with the whole usable loop: tables, command, PR heading, daily check, Hub section, Orion's command, export, and the 15 backfilled arcs. The public export ships working, and its first release waits for Juniper.
+One pull request with the whole usable loop: tables, command, PR heading, daily check, Hub section, Orion's command, export, and the 66 backfilled arcs. The public export ships working, and its first release waits for Juniper.
 
 Stage 2 weighing is not in it.
 

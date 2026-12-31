@@ -18,10 +18,14 @@ No broader arc found. I searched `docs/superpowers/specs/` and the issue list fo
 
 - Python's memory cleanup should no longer stop Hub for many seconds.
 - A request for the Concept Atlas summary no longer holds every other page while the graph reloads. The atlas itself still waits for the reload.
+- Every time memory is set aside, Hub's log says so, with Hub's memory size. Silence no longer means both "fixed" and "not running".
+- When the graph cannot be read, the atlas says so. It used to show zero concepts.
+- `python3 scripts/check_hub_freezes.py` runs the check from issue #5131 against the live Hub in 10 minutes. It only reads.
 - A check in CI refuses a graph reload inside a route that runs on the thread that answers every page.
 
 ## What this does not do
 
+- It keeps one pause of about 12 s a day, at 10:00 UTC (3 or 4 in the morning in Denver). That is the price for not letting memory grow.
 - It does not make a graph reload faster. A reload still takes minutes, runs in a thread, and can still cause short stalls.
 - It does not explain two busy background threads seen for about 2 minutes after the 08:36 UTC reload on 2026-12-31.
 - It does not shorten Hub's start.
@@ -29,8 +33,8 @@ No broader arc found. I searched `docs/superpowers/specs/` and the issue list fo
 
 ## Summary
 
-- `gc_pause_log.py`: when a full collection takes 0.25 s or more, its survivors are set aside with `gc.freeze()`, so later collections do not walk them again.
-- `concept_atlas_summary` and `concept_atlas_network` are plain `def` routes, so FastAPI runs them in a thread. The summary takes one snapshot, not two.
+- `gc_pause_log.py`: when a full collection takes 0.25 s or more, its survivors are set aside with `gc.freeze()`, so later collections do not walk them again. Every night all of it is let go and collected once. Log lines are written from a thread, never inside a collection.
+- `concept_atlas_summary` and `concept_atlas_network` are plain `def` routes, so FastAPI runs them in a thread. The summary takes one snapshot, not two. At most four summaries wait for a reload; the next gets `graph_reloading`.
 - `check_async_routes_not_blocking.py` flags `store.snapshot()` reached from an async route.
 
 ## Outcome moved
@@ -43,6 +47,8 @@ Trial on Hub's own image (Python 3.10.12), the real store class, 150,000 made-up
 | --- | --- | --- | --- |
 | before | 1.39 s | 1,451 MB | 0 |
 | after | 0.33 s | 1,450 MB | 0 |
+
+On the same image, a full collection over 6,000,000 made-up objects took 0.75 to 0.83 s before the set-aside and 0.0000 s after it.
 
 The live heap is far larger than this trial, so the live pause is UNVERIFIED.
 
@@ -59,13 +65,14 @@ Hub only. No contract changed.
 - `services/orion-hub/scripts/gc_pause_log.py`: sets survivors aside.
 - `services/orion-hub/scripts/concept_atlas_routes.py`: the two routes.
 - `scripts/check_async_routes_not_blocking.py`: the new rule.
+- `scripts/check_hub_freezes.py`: the live check.
 - `services/orion-hub/tests/`: tests for all three, and one direct caller updated.
 - `services/orion-hub/README.md`: both rules.
 - `docs/superpowers/specs/2026-11-13-core-memory-pages-and-concept-growth-design.md`: takes private words out again. A merge had put them back on main, and that fails CI for every branch made from it. The text is the same as in PR #6111 and PR #6118.
 
 ## Schema / bus / API changes
 
-None. The two routes answer as before.
+- Behavior changed: `GET /api/substrate/concepts/summary` answers `available: false` with the reason `snapshot_failed` or `graph_reloading`. The atlas page already shows a reason.
 
 ## Env/config changes
 
@@ -76,6 +83,7 @@ None.
 ```text
 services/orion-hub: pytest tests      7,797 passed, 1,048 skipped, 2 failed
 check_async_routes_not_blocking.py    clean
+After Orion's first review, the five touched test files: 81 passed, twice. The full suite above is from before that review.
 ```
 
 The two failures: `test_the_real_repo_is_clean` uses paths from the repo root and passes when run from there. `test_pdf_fills_fields_and_saves_nothing` also fails in the worktree of PR #6095, without this change.
@@ -96,6 +104,16 @@ The trial ran in throwaway containers from the live Hub image, without network. 
   - Fix: none needed.
   - Evidence: it also ran graph reloads on Python 3.10.12 with a freeze in the middle, and replaced graphs were freed.
 
+- Finding (Orion, round 1): no log line showed that the fix runs, nothing bounded the memory, one test could not show a shorter pause, a failed read looked like an empty graph, and the live check had no command.
+  - Fix: all five, as above.
+  - Evidence: `test_gc_pause_log.py`, `test_concept_atlas_reload_off_loop.py`, `test_check_hub_freezes.py`.
+- Finding (second subagent review): logging inside a collection can hang Hub. The version live today has that risk too, for pauses of 0.5 s or more. The reviewer made it happen on Python 3.10 with extreme settings only.
+  - Fix: the callback only takes a note, and a thread logs it.
+  - Evidence: `test_nothing_is_logged_inside_a_collection`.
+- Finding (second subagent review): the nightly let-go could be skipped on a quiet night, and the live check hid a log it could not read.
+  - Fix: a thread does the let-go on time, and an unreadable log gives exit code 2.
+  - Evidence: `test_everything_is_let_go_every_night_with_no_slow_collection`, `test_a_log_that_could_not_be_read_is_not_ok`.
+
 ## Restart required
 
 Hub must be rebuilt and restarted. The post-pull deploy does that. Expect about 5 minutes without Hub, and any reply in progress is cut off.
@@ -103,8 +121,8 @@ Hub must be rebuilt and restarted. The post-pull deploy does that. Expect about 
 ## Risks / concerns
 
 - Severity: low
-- Concern: a reference cycle that is alive when survivors are set aside is never freed. One known case: a refused graph row keeps its error and one page of nodes (`orion/substrate/falkor_store.py`, `decode_page`).
-- Mitigation: watch Hub's memory for a few days after the deploy. Fixing that case touches a shared file and would restart many services, so it is left out.
+- Concern: a reference cycle that is alive when survivors are set aside is freed only by the nightly let-go. One known case: a refused graph row keeps its error and one page of nodes (`orion/substrate/falkor_store.py`, `decode_page`).
+- Mitigation: `hub_gc_let_go` logs memory before and after each night. Over 16,000 MB after it means that this failed (about 13,000 MB before the change). Fixing that case touches a shared file and would restart many services, so it is left out.
 
 - Severity: medium, later
 - Concern: on Python 3.12 the same case held nearly a whole replaced graph.

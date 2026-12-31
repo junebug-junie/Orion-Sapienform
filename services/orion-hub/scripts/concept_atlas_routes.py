@@ -23,6 +23,7 @@ import asyncio
 import hashlib
 import json
 import logging
+import threading
 from datetime import datetime, timedelta, timezone
 from typing import Any, Optional
 
@@ -1115,6 +1116,12 @@ def _resolve_store_for_graph_param(graph: Optional[str]) -> tuple[Any, str]:
     return _get_substrate_store(), "orion"
 
 
+# A reload takes minutes and each waiting summary holds one of the threads that every plain `def`
+# route shares (40), so only a few may wait.
+_SUMMARY_MAX_WAITING = 4
+_summary_slots = threading.BoundedSemaphore(_SUMMARY_MAX_WAITING)
+
+
 @router.get("/api/substrate/concepts/summary")
 def concept_atlas_summary(graph: Optional[str] = Query(None)) -> dict[str, Any]:
     # A plain `def`, so FastAPI runs it in a thread: snapshot() may reload the whole graph, which
@@ -1131,13 +1138,21 @@ def concept_atlas_summary(graph: Optional[str] = Query(None)) -> dict[str, Any]:
             graph=graph_label,
         )
 
-    # One snapshot for both halves: a write between two would reload the graph twice.
+    empty: dict[str, Any] = dict(
+        total_concepts=0, by_promotion_state={}, by_anchor_scope={}, edge_counts_by_predicate={}, at_risk=[],
+        graph=graph_label,
+    )
+    if not _summary_slots.acquire(blocking=False):
+        return _unavailable("graph_reloading", **empty)
     try:
+        # One snapshot for both halves: a write between two would reload the graph twice.
         snapshot = store.snapshot()
     except Exception as exc:
         logger.warning("concept_atlas_snapshot_failed error=%s", exc)
-        snapshot = None
-    concept_nodes = _concepts_in(snapshot) if snapshot is not None else []
+        return _unavailable("snapshot_failed", str(exc), **empty)  # never a confident zero
+    finally:
+        _summary_slots.release()
+    concept_nodes = _concepts_in(snapshot)
 
     by_promotion_state: dict[str, int] = {}
     by_anchor_scope: dict[str, int] = {}
@@ -1148,7 +1163,7 @@ def concept_atlas_summary(graph: Optional[str] = Query(None)) -> dict[str, Any]:
     edge_counts_by_predicate: dict[str, int] = {}
     try:
         concept_ids = {n.node_id for n in concept_nodes}
-        for edge in snapshot.edges.values() if snapshot is not None else ():
+        for edge in snapshot.edges.values():
             if edge.source.node_id in concept_ids or edge.target.node_id in concept_ids:
                 edge_counts_by_predicate[edge.predicate] = edge_counts_by_predicate.get(edge.predicate, 0) + 1
     except Exception as exc:

@@ -4746,7 +4746,12 @@ Every Hub page waits for that long. A freeze with no such line next to it has an
 Hub keeps two whole concept graphs in memory, and a full collection used to walk all of it (8 to 19 s,
 issue #5131). Now a full collection of 0.25 s or more sets its survivors aside (`gc.freeze()`), so the
 next one does not walk them. They are still freed when nothing refers to them any more, except
-reference cycles, so watch Hub's memory over days.
+reference cycles. So every night at 10:00 UTC everything is let go and one full collection walks the
+whole heap: one pause of about 12 s. Lines to look for: `hub_gc_watch installed` at the start,
+`hub_gc_set_aside ... times= rss_mb=` each time, `hub_gc_let_go` once a night. Memory has failed when
+`rss_mb` after a night's let-go is over 16,000 (it was about 13,000 before this).
+
+Measure it: `python3 scripts/check_hub_freezes.py` (10 minutes, read-only, issue #5131).
 
 A concept graph reload takes minutes. Never call `store.snapshot()` in an `async def` route:
 `scripts/check_async_routes_not_blocking.py` refuses it.

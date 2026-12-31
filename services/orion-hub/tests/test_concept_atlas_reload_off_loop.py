@@ -43,3 +43,26 @@ def test_other_pages_answer_while_the_graph_reloads(monkeypatch, path, method):
 
     assert asyncio.run(run()) == (200, True, 200)
     assert len(calls) == 1  # one reload per request, never two
+
+
+def test_a_failed_snapshot_is_not_an_empty_graph(monkeypatch):
+    def broken():
+        raise RuntimeError("no graph")
+
+    monkeypatch.setattr(routes, "_get_substrate_store", lambda: SimpleNamespace(snapshot=broken))
+    answer = routes.concept_atlas_summary(graph=None)
+    assert (answer["available"], answer["reason"], answer["error"]) == (False, "snapshot_failed", "no graph")
+
+
+def test_only_a_few_requests_wait_for_a_reload(monkeypatch):
+    monkeypatch.setattr(routes, "_summary_slots", threading.BoundedSemaphore(1))
+    answers = []
+
+    def slow():
+        answers.append(routes.concept_atlas_summary(graph=None))  # a second request during the reload
+        return SimpleNamespace(nodes={}, edges={})
+
+    monkeypatch.setattr(routes, "_get_substrate_store", lambda: SimpleNamespace(snapshot=slow))
+    assert routes.concept_atlas_summary(graph=None)["available"] is True
+    assert answers[0]["reason"] == "graph_reloading"
+    assert routes.concept_atlas_summary(graph=None)["available"] is True  # the slot came back

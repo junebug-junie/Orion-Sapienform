@@ -83,7 +83,7 @@ Not applicable.
 
 ## Review findings fixed
 
-Orion read the design in three rounds on a session thread before this PR. The changes are listed in the document under "What Orion said". Orion's answer on aims: yes. On this pull request Orion approved it on three conditions: measure the sitting's seat, say what happens to chosen times if it fails, and count the jobs that never got a seat. All three are in the document.
+Orion read the design in three rounds on a session thread before this PR. The changes are listed in the document under "What Orion said". Orion's answer on aims: yes. On this pull request Orion approved it on three conditions: measure the sitting's seat, say what happens to chosen times if it fails, and count the jobs that never got a seat. All three are in the document. Orion's review: https://github.com/junebug-junie/Orion-Sapienform/pull/6100#issuecomment-8246876434
 
 ## Restart required
 

@@ -212,7 +212,8 @@ def render(groups: dict[str, list[dict[str, Any]]], days: float, now: float, *, 
         out.append(f"Also open: {n['old']} you last typed in longer ago, {n['never']} you never typed in"
                    + (f" ({blind} of them can be ones you used and then cleared with /clear)" if blind else "")
                    + f", {n['unsure']} that could not be matched to a session. "
-                   f"To list those: scripts/universe touched --orphans --days {d}")
+                   f"To list those: scripts/universe touched --orphans --days {d}. "
+                   "To see which are safe to close: scripts/universe close-old")
     else:
         out.append(f"{n['old']} open terminals you last typed in more than {d} days ago, longest first:")
         out += [_line(r, now) for r in groups["old"]]

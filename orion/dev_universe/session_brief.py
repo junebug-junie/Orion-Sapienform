@@ -449,6 +449,43 @@ def default_hub_get(path: str, timeout: float) -> dict[str, Any]:
     return payload
 
 
+def _one_field(text: str) -> str:
+    """No tab, newline or other control character: the shell splits these lines on tabs."""
+    return "".join(c if c.isprintable() else " " for c in text)
+
+
+def choice_rows(rows: list[str], *, match: str, limit: int, snapshot_path: Path | str,
+                projects_root: Path | str) -> tuple[list[str], int]:
+    """(rows for the claude-reopen menu, how many matched). In: name, state, folder, session id,
+    split by tabs. Out: the same four, then the two label lines. Every word of match must be in
+    the row's label, name, folder or last prompt. Newest activity first; a session the map does not know
+    comes last. One process for the whole list: one per row took over a minute for 324."""
+    snap = load_snapshot(snapshot_path) or {}
+    known = {s["id"]: s for s in snap.get("sessions") or [] if isinstance(s, dict) and s.get("id")}
+    bodies = snap.get("bodies") if isinstance(snap.get("bodies"), list) else []
+    words = match.lower().split()
+    found = []
+    for row in rows:
+        parts = row.rstrip("\n").split("\t")
+        if len(parts) != 4 or not parts[0]:
+            continue
+        name, state, folder, sid = parts
+        session = known.get(sid)
+        where = folder or _norm((session or {}).get("cwd"))
+        rename = load_rename(sid, claude_projects_root=projects_root, cwd=where or None) if sid else None
+        line1, line2 = format_list_entry(
+            state="ended, brief on screen" if state == "brief" else state, tmux=name, folder=where, rename=rename,
+            title=(session or {}).get("title"), last_prompt=(session or {}).get("last_prompt"),
+            open_pr_count=len(open_pr_numbers(session, bodies)))
+        hay = " ".join([name, where, _norm(rename), _norm((session or {}).get("title")),
+                        _norm((session or {}).get("last_prompt"))]).lower()
+        if all(w in hay for w in words):
+            found.append((_norm((session or {}).get("last_at")),
+                          "\t".join([*parts, _one_field(line1), _one_field(line2 or "")])))
+    found.sort(key=lambda f: f[0], reverse=True)
+    return [f[1] for f in found[:limit]], len(found)
+
+
 def list_label_lines(
     *,
     session_id: str,
@@ -585,6 +622,12 @@ def _main(argv: list[str] | None) -> int:
     list_p.add_argument("--snapshot", type=Path, default=DEFAULT_SNAPSHOT_PATH)
     list_p.add_argument("--projects-root", type=Path, default=DEFAULT_PROJECTS_ROOT)
 
+    rows_p = sub.add_parser("choices", help="the claude-reopen menu: rows on stdin, matching rows with labels out")
+    rows_p.add_argument("--match", default="")
+    rows_p.add_argument("--limit", type=int, default=20)
+    rows_p.add_argument("--snapshot", type=Path, default=DEFAULT_SNAPSHOT_PATH)
+    rows_p.add_argument("--projects-root", type=Path, default=DEFAULT_PROJECTS_ROOT)
+
     write_p = sub.add_parser("write-brief", help="write ended/<tmux>.brief.txt")
     write_p.add_argument("--tmux", required=True)
     write_p.add_argument("--ended-dir", type=Path, required=True)
@@ -604,6 +647,11 @@ def _main(argv: list[str] | None) -> int:
         print(line1)
         if line2:
             print(f"  {line2}")
+        return 0
+    if args.cmd == "choices":
+        shown, total = choice_rows(sys.stdin.read().splitlines(), match=args.match, limit=args.limit,
+                                   snapshot_path=args.snapshot, projects_root=args.projects_root)
+        print("\n".join([str(total), *shown]))  # the count first, so an empty answer is not a crash
         return 0
     write_brief_file(
         tmux=args.tmux,

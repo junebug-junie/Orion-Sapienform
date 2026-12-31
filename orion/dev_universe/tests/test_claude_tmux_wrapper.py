@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import shutil
 import socket
@@ -885,3 +886,55 @@ def test_a_session_whose_folder_is_gone_is_not_resumed_somewhere_else(tmp_path, 
         assert "rc=1 did=\n" in proc.stdout
         assert "claude" not in log.read_text()
         assert (ended / "cc-x.txt").read_text() == row  # still listed, and not asked to resume again
+
+
+@pytest.mark.parametrize("call", ["__orion_cc_attach", "claude"])
+def test_a_refused_resume_is_an_error_not_the_ended_sessions_status(tmp_path, call):
+    out = _left(tmp_path, "cc-main-1a2b", alive=call != "claude", saved=".txt", cwd="/nowhere/gone",
+                call=f"__orion_cc_name() {{ echo cc-main-1a2b; }}; __orion_cc_should_wrap() {{ true; }}; trap 'echo rc=$?' EXIT; {call}")
+    assert "Not resumed: the folder" in out and out.endswith("rc=1\n")
+
+
+def _reopen(tmp_path, args: str, repo: str = str(REPO), rows: int = 0) -> str:
+    ended = tmp_path / "ended"
+    if not ended.exists():
+        ended.mkdir()
+        saved = {"cc-a-0001": ("s1", "/w/blue"), "cc-b-0002": ("s2", "/w/red"), "cc-c-0003": ("s3", "")}
+        saved.update({f"cc-n-{i:04d}": (f"n{i}", "/w/n") for i in range(rows)})
+        for name, (sid, cwd) in saved.items():
+            (ended / f"{name}.txt").write_text(f"status=0\nsession={sid}\ncwd={cwd}\n")
+        snap = tmp_path / ".orion" / "dev-universe"
+        snap.mkdir(parents=True)
+        (snap / "snapshot.json").write_text(json.dumps({"sessions": [
+            {"id": "s1", "title": "Sky\tmap", "last_prompt": "ship it", "last_at": "2026-01-01T00:00:00Z", "cwd": "/w/blue"},
+            {"id": "s2", "title": "Slow hub", "last_at": "2026-01-03T00:00:00Z", "cwd": "/w/red"}], "bodies": []}))
+    proc = subprocess.run(["bash", "-c", f'source "{FN}"; __orion_cc_repo={repo}; claude-reopen {args}; echo "rc=$?"'],
+                          capture_output=True, text=True, cwd=tmp_path, timeout=30,
+                          env={"PATH": "/usr/bin:/bin", "HOME": str(tmp_path), "ORION_CC_ENDED_DIR": str(ended),
+                               "TMUX_TMPDIR": str(tmp_path)})
+    return proc.stdout
+
+
+def test_reopen_shows_the_newest_first_and_finds_words(tmp_path):
+    lines = _reopen(tmp_path, "<<< ''").splitlines()
+    assert lines[0].startswith("  1) closed  Slow hub") and lines[1].startswith("  2) closed  Sky map")
+    assert "cc-c-0003" in lines[3]
+    for words in ("sky", "MAP blue", "ship", "cc-a"):  # title, folder, last prompt, name
+        out = _reopen(tmp_path, f"{words} <<< ''")
+        assert "Sky map" in out and "Slow hub" not in out, words
+    assert "No session matches 'sky red'" in _reopen(tmp_path, "sky red <<< ''")
+
+
+def test_reopen_says_how_many_it_left_out(tmp_path):
+    out = _reopen(tmp_path, "<<< ''", rows=30)
+    assert "  20) " in out and "  21) " not in out and "The 20 newest of 33." in out
+
+
+def test_reopen_picks_the_row_it_showed_also_with_an_empty_folder(tmp_path):
+    assert "folder /w/blue of this session no longer exists (the worktree was probably removed). Session id: s1" in _reopen(tmp_path, "sky <<< 1")
+    assert "folder (not saved) of this session no longer exists (the worktree was probably removed). Session id: s3" in _reopen(tmp_path, "cc-c <<< 1")
+
+
+def test_reopen_without_the_helper_still_filters_by_name_and_folder(tmp_path):
+    out = _reopen(tmp_path, "BLUE <<< ''", repo="/no/such/checkout")
+    assert "cc-a-0001" in out and "cc-b-0002" not in out

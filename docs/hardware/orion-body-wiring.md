@@ -47,7 +47,7 @@ mode=<rc|pi|stop> steer=<n> throttle=<n> left=<n> right=<n>
 
 ### The kit's own sensors (firmware v2.2, 2026-12-27)
 
-Pins read from ELEGOO's stock V4.0 source. **UNVERIFIED on this car** until the bench test. Juniper said on 2026-12-27 that the front "eyes" are plugged in and clear.
+Pins read from ELEGOO's stock V4.0 source and the kit's shield drawing. The front distance pins are proven on this car (below). The rest of the bench test is still owed.
 
 | Sensor | Uno pins |
 |---|---|
@@ -57,6 +57,23 @@ Pins read from ELEGOO's stock V4.0 source. **UNVERIFIED on this car** until the 
 | Motion chip | I2C (A4, A5), address 0x68 |
 
 - **A0 has two claims.** The planned E_STOP sense wire uses A0 too. When it is fitted, the right line sensor must be unplugged.
+- **The first front sensor was dead, or its cable was.** On 2026-12-30 its echo line stayed high for a whole minute, also when read the way ELEGOO's own code does. Juniper fitted a new HC-SR04 with four jumper wires on 2026-12-31, and it reads.
+
+**Front distance, measured by Juniper on 2026-12-31** (firmware v2.2, sensor mounted on the car, car standing still, tape from the eyes to the thing):
+
+| In front of the car | Real distance | Reads | What it read |
+|---|---|---|---|
+| Baseboard | 9.9 cm (3.9 in) | 30 | 8 cm (29 times), 9 cm (once) |
+| Baseboard | 20.1 cm (7.9 in) | 30 | 20 to 21 cm |
+| Baseboard | 50 cm (19.7 in) | 35 | 50 cm (34 times), 51 cm (once) |
+| Door | 100 cm (39.4 in) | 35 | 100 to 102 cm |
+| Chair leg, straight ahead | about 30 cm (12 in, not taped exactly) | 35 | 31 to 32 cm |
+
+- No read was missed in these five. With a hand moving in front of it, 6 of 35 reads said "nothing within 2 m", so one such read does not prove an open way.
+- The camera sits right under the eyes and sticks out 0.6 cm (1/4 in) ahead of them.
+- Not measured: a thing to the side of the car's middle, a slanted wall, soft things, and how far the car rolls on after a stop.
+- The board has two 4-pin sockets. ULTRASONIC (5V, 13, 12, GND) is for the eyes. UART (TXD, RXD, GND, 5V) shares the Pi's serial line to the Uno: never put a sensor's signal wires there.
+
 - **The head turns.** Its left-right motor belongs on pin 10 and its up-down motor on pin 11 in the stock kit. The remote's receiver holds both today, so nothing drives the head and it can sit at any angle. Point it straight ahead by hand before trusting a distance.
 
 ### Arbitration (v1.1 truth)

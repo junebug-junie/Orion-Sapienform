@@ -402,7 +402,7 @@ def test_every_sensor_reading_of_a_roam_is_stored_with_its_segment(rig):
     rig.run(1.0)
     view = rig.rt.senses_view()
     assert view["dist_cm"] == -1 and view["acc_mg"] is None and view["age_s"] == 0.0
-    assert rig.rt.roam.run.phase == "cruising", "a reading changes no driving rule"
+    assert rig.rt.roam.run.phase == "cruising", "42 cm and nothing within 2 m are both room enough to drive"
     rig.operator("stop")
     seg = assert_ended(rig, "stopped_by_juniper")[0]
     rows = seg["sense_trace"]
@@ -414,6 +414,7 @@ def test_every_sensor_reading_of_a_roam_is_stored_with_its_segment(rig):
 
 
 def test_a_car_without_the_sensor_firmware_stores_an_empty_sense_trace(rig):
+    rig.eyes = False
     rig.start_roam()
     rig.run(1.0)
     rig.operator("stop")
@@ -1067,7 +1068,7 @@ def test_a_v20_uno_never_gets_a_speed_above_120(sim_exe):
         r.start_roam(lease_id)
         r.run(3.0)
         assert r.motor_lines() and all(max(abs(l), abs(v)) <= 120 for l, v in speeds(r))
-        assert (120, 120) in speeds(r), "cruise is cut to the cap"
+        assert set(speeds(r)[1:]) == {(110, 110)}, "v2.0 reads no eyes, so the car goes at its slow pace"
     finally:
         r.kill()
 

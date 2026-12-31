@@ -36,6 +36,7 @@ class FakeRetina:
         self.nav_free = [1.0] * 9      # nine sectors, left to right: open floor
         self.nav_shift = 3.0           # the view moves: the car is not stuck
         self.nav_floor_seen = True
+        self.nav_close_up = False      # one blurred surface at the nose
         self.nav_lag_s = 0.1           # age of the newest frame
         self.nav_down = False
         self.nav_calls = 0
@@ -47,7 +48,8 @@ class FakeRetina:
                 raise ConnectionRefusedError("retina not listening")
             ts = self.clock.wall() - self.nav_lag_s
             return {"ts": ts, "frame_age_ms": int(self.nav_lag_s * 1000), "free": list(self.nav_free),
-                    "shift_px": self.nav_shift, "floor_seen": self.nav_floor_seen}
+                    "shift_px": self.nav_shift, "floor_seen": self.nav_floor_seen,
+                    "close_up": self.nav_close_up}
         self.calls.append((method, url, body))
         if url.endswith("/health"):
             return dict(self.health)
@@ -91,6 +93,7 @@ class Rig:
         self.pub = FakePublisher()
         self.fake = FakeRetina()
         self.fake.clock = self.clock
+        self.eyes = True     # start_roam gives a v2.2 car eyes that see nothing near, unless a test set its own #sense
         self.link = (RetinaLink("http://orion-body-retina:8000", http=self.fake, mono=self.clock.mono)
                      if retina else None)
         if self.link is not None:
@@ -222,8 +225,17 @@ class Rig:
         assert rep["ok"], rep
         return rep["lease_id"]
 
+    def see(self, cm: int) -> None:
+        """What the car's front distance sensor reads from now on (-1: nothing within 2 m, -2: no answer)."""
+        self.tr._send_raw(f"#sense {cm} 610 598 604 0 0 0 0 0 0 0 698")
+        self.run(0.1)
+
     def start_roam(self, lease_id: str | None = None, *, chooser: str = "juniper", **kw) -> str:
         """Open a window when none is given, let the camera reflex answer once, start a roam."""
+        if self.rt.tracker.hello is None:
+            self.boot()
+        if self.eyes and not self.tr.sensing and self.rt.tracker.hello.fw == "v2.2":
+            self.see(-1)
         lease_id = lease_id or self.open_window()
         self.run(0.2)   # the nav poll starts with the window; the first answer is needed for a start
         st = self.roam_req("start", chooser=chooser, lease_id=lease_id, intent=kw.pop("intent", "see the room"),

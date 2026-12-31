@@ -115,7 +115,8 @@ class RetinaLink:
                 if shift is not None:
                     self._shift_peak = shift if self._shift_peak is None else max(self._shift_peak, shift)
                     self._shift_sum += shift
-            self._nav = dict(n, ts=ts, free=free, shift_px=shift, floor_seen=n.get("floor_seen") is True)
+            self._nav = dict(n, ts=ts, free=free, shift_px=shift, floor_seen=n.get("floor_seen") is True,
+                             close_up=n.get("close_up") is True)
 
     def nav(self) -> Optional[dict]:
         """The newest /nav answer, or None before the first good one. The caller checks ts for age."""

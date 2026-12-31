@@ -326,7 +326,7 @@ def test_the_ack_and_the_turn_know_who_is_listening(hub, small, motor, monkeypat
 
     from orion.schemas.listener import ListenerV1
 
-    there = ListenerV1(kind=kind, people=["reddit:somebody"])
+    there = ListenerV1(kind=kind, people=["reddit:somebody" if kind == "someone" else kind])
     lanes = _SCRIPTS["scripts.turn_lanes"]
     monkeypatch.setattr(lanes, "LaneMessage", functools.partial(lanes.LaneMessage, listener=there))
     monkeypatch.setattr(wh.settings, "HUB_LISTENER_FENCE_ENABLED", on, raising=False)

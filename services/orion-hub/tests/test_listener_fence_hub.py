@@ -3,6 +3,7 @@ for anybody else unless orion/common_ground/producers.py allows it. And with the
 
 from __future__ import annotations
 
+import asyncio
 from datetime import datetime, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -43,11 +44,17 @@ class _Settings:
         return getattr(self._real, name)
 
 
-async def turn(monkeypatch, *, fence_on=True, **more) -> SimpleNamespace:
+def applied(req):
+    return req.listener.kind if req.listener else None
+
+
+async def turn(monkeypatch, *, fence_on=True, hears=None, thought_says=applied, run_says=applied, **more) -> SimpleNamespace:
+    """``hears``: the name the stance finds in the message. ``thought_says``, ``run_says``: whom those services say they fenced for."""
     bus = _FakeBus(redis=_FakeRedis())
     bus.enabled = True
     await keep_chat_turn_fact(bus, fact=FACT_FIRST_REPLY, chat_correlation_id=MESSAGE, value=mark("first_reply"))
-    harness, sent = AsyncMock(return_value=_make_run("a reply")), []
+    harness = AsyncMock(side_effect=lambda req, **_k: _make_run("a reply").model_copy(update={"listener_applied": run_says(req)}))
+    sent, told = [], []
     patches = _hub_client_patches(thought=_thought(), harness_run=harness)
     import scripts.autopilot_lines as lines
     import scripts.chat_history_rehydrate as rehydrate
@@ -71,6 +78,9 @@ async def turn(monkeypatch, *, fence_on=True, **more) -> SimpleNamespace:
     }.items():
         monkeypatch.setattr(orch, name, value)
     with patches[0], patches[1] as react, patches[2]:
+        result = type(react.return_value)
+        react.side_effect = lambda req, **_k: result(thought=_thought().model_copy(update={
+            "listener_applied": thought_says(req), "spoken_name": hears}))
         monkeypatch.setattr(orch, "build_hub_association_bundle", lambda **k: HubAssociationBundleV1(
             correlation_id=mark("association"), broadcast=None, broadcast_stale=True, read_source="felt_state_reader"))
         monkeypatch.setattr("orion.hub.promise_ledger.promise_view_for_turn", AsyncMock(return_value=SimpleNamespace(
@@ -84,14 +94,17 @@ async def turn(monkeypatch, *, fence_on=True, **more) -> SimpleNamespace:
             return [{"speaker": s, "prompt": f"{mark('their_exchanges')} {s}", "response": "ok", "created_at": now} for s in (SOMEONE, "juniper")]
 
         monkeypatch.setattr(rehydrate, "fetch_exchange_rows", rows)
-        await orch.execute_unified_turn(**{**dict(
+        frames = await orch.execute_unified_turn(**{**dict(
             bus=bus, correlation_id=MESSAGE, session_id="s", user_message="THE MESSAGE", payload={"mode": "orion"}, utterance_origin="juniper",
-            emit_observation_fn=lambda **_kw: None, settings=_Settings(fence_on), reading_context="unified_chat",
+            emit_observation_fn=lambda **kw: told.append(kw), settings=_Settings(fence_on), reading_context="unified_chat",
             continuity_messages=[{"role": "user", "content": mark("session_recent_lines")}, {"role": "user", "content": "THE MESSAGE"}],
             mind_appraisal_text=mark("curiosity_run"), retrieval_query=mark("recall"), workspace=mark("tools"),
         ), **more})
-    stance, run = react.await_args.args[0], harness.await_args.args[0]
-    return SimpleNamespace(stance=stance, run=run, rows=sent, text=stance.model_dump_json() + run.model_dump_json())
+        for task in [t for t in asyncio.all_tasks() if t is not asyncio.current_task()]:    # what it publishes beside the reply
+            await asyncio.wait({task}, timeout=2)
+    stance, run = react.await_args.args[0], harness.await_args.args[0] if harness.await_args else None
+    return SimpleNamespace(stance=stance, run=run, rows=sent, text=stance.model_dump_json() + (run.model_dump_json() if run else ""), frames=frames,
+                           stances=[c.args[0] for c in react.await_args_list], published=bus.published, observed=told)
 
 
 HUB = {"session_recent_lines", "full_situation", "outreach_provenance", "game_sitting", "prime", "pre_turn_appraisal", "association",
@@ -119,7 +132,8 @@ async def test_for_juniper_every_marker_leaves_hub(monkeypatch, more):
 async def test_for_anybody_else_only_what_the_list_allows(monkeypatch, caplog, listener):
     with caplog.at_level("INFO", logger="orion.common_ground.fence"):
         out = await turn(monkeypatch, listener=listener)
-    allowed = {p.name for p in PRODUCERS if listener.kind in p.listeners} - (set() if listener.kind == "someone" else {"their_exchanges"})
+    allowed = {p.name for p in PRODUCERS if listener.kind in p.listeners} - {"at_the_door"} - (
+        set() if listener.kind == "someone" else {"their_exchanges"})
     assert {n for n in HUB | FOR_OTHERS if mark(n) in out.text} == allowed
     assert out.run.user_message == "THE MESSAGE" and out.run.reading_binding is None and out.run.permissions.read_memory is False
     assert out.stance.listener == out.run.listener == listener

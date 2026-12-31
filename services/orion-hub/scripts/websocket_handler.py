@@ -1400,7 +1400,8 @@ async def websocket_endpoint(websocket: WebSocket):
     async def _settle_game_player(message: LaneMessage) -> None:
         """Who sent a message from the game page, by what the page was told. A stated guest is fenced. When nobody was stated, the
         page cannot tell, and Juniper's own game must lose nothing: such a turn keeps what it had before the fence."""
-        if settings.HUB_LISTENER_FENCE_ENABLED is not True or message.listener is not None or not _from_the_game_page(message.data):
+        if settings.HUB_LISTENER_FENCE_ENABLED is not True or message.listener is not None or not _from_the_game_page(message.data) \
+                or is_third_party_room(message.data):
             return
         from scripts.retro_commentary import who_plays
 
@@ -1832,7 +1833,7 @@ async def websocket_endpoint(websocket: WebSocket):
             # Deterministic chat claim for a named PR: do not enter the unified FCC turn.
             # A stopped message claims nothing (the stop check below ends it), and once the claim is being
             # made there is nothing left to stop.
-            if client_mode in ("orion", "agent") and not message.stopped and not fenced and retro_origin == "juniper":
+            if client_mode in ("orion", "agent") and not message.stopped and not fenced and retro_origin == "juniper" and not is_third_party_room(data):
                 from scripts.pr_review_claim_chat import handle_pr_review_claim_chat
 
                 could_stop, message.can_stop = message.can_stop, False
@@ -3190,8 +3191,8 @@ async def websocket_endpoint(websocket: WebSocket):
                 and str(data.get("mode") or "").strip().lower() in ("orion", "agent"),
             )
             message.door = door
-            if _from_the_game_page(data) or is_third_party_room(data):
-                message.origin = None
+            if settings.HUB_LISTENER_FENCE_ENABLED is True and (_from_the_game_page(data) or is_third_party_room(data)):
+                message.origin = None    # who it is gets asked when it is needed (_settle_game_player), or stays unknown
             if data.get("audio") and not (data.get("text_input") or data.get("text") or data.get("content")):
                 message.hearing = _keep_task(asyncio.create_task(_hear(message)))
             elif _is_orion_chat(data):

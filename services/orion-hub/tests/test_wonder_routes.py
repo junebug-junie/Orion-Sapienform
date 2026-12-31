@@ -267,6 +267,58 @@ def test_docker_caller_cannot_read_wonder_routes_and_withdraw_requires_live_turn
     assert docker_client.post("/api/wonder/threads/being-alive/close", json={"turn_id": "live-t1"}).status_code == 200
 
 
+def test_whose_question_it_is_comes_from_where_it_was_asked(monkeypatch):
+    from orion.curiosity.wonder_sitting import PostgresWonderStore
+    from orion.hub import live_turns
+
+    asked = []
+
+    async def ask(self, words, *, by, kind="question"):
+        asked.append((words, by, kind))
+        return ("enough_this_week", "") if "third" in words else ("added", f"{by}-1")
+
+    monkeypatch.setattr(PostgresWonderStore, "ask_for_question", ask)
+    url, q = "/api/wonder/threads", "What is a house at night?"
+    her, orion = _client(), _client(host="172.18.0.5")
+    assert her.post(url, json={"words": f" {q}\n", "kind": "experiment"}).json()["asked_by"] == "juniper"
+    assert asked == [(q, "juniper", "experiment")]
+    assert orion.post(url, json={"words": q}).status_code == 400, "no turn"
+    assert orion.post(url, json={"words": q, "turn_id": "gone"}).status_code == 403
+    for bad in ({"words": "short"}, {"words": "x" * 401}, {"words": q, "kind": "order"}, [q]):
+        assert her.post(url, json=bad).status_code == 400
+    assert her.post(url, content='{"words": "What is a house at night?"}', headers={"content-type": "text/plain"}).status_code == 415
+    with live_turns.opened("chat", browser_turn_outside_docker=True), live_turns.opened("own", browser_turn_outside_docker=False):
+        assert orion.post(url, json={"words": q, "turn_id": "chat"}).json()["asked_by"] == "orion"
+        assert orion.post(url, json={"words": q, "turn_id": "chat", "for_juniper": True}).json()["asked_by"] == "juniper"
+        assert orion.post(url, json={"words": q, "turn_id": "own", "for_juniper": True}).status_code == 403, "she is not there"
+        assert orion.post(url, json={"words": "a third question", "turn_id": "own"}).status_code == 409
+
+
+def test_the_now_is_read_under_wonders_own_key_and_only_life_is_shown(monkeypatch):
+    import httpx
+    from scripts import wonder_run
+
+    calls = []
+
+    def answer(request):
+        calls.append(request)
+        return httpx.Response(200, json={"shown_id": "abc", "items": [
+            {"source_kind": "prediction_surprise", "label": "prediction surprise: athena.cabinet_temp_c shed > 34.0: forecast 0%"},
+            {"source_kind": "orion_want", "label": "orion want: I want: a weekly census of every quiet lane [spoke]"},
+            {"source_kind": "street_day", "label": "street day: the road was quiet all night [quiet]"}]})
+
+    real = httpx.AsyncClient
+    monkeypatch.setattr(wonder_run.httpx, "AsyncClient", lambda **kw: real(transport=httpx.MockTransport(answer)))
+    assert asyncio.run(wonder_run.read_wonder_now("http://d", run_id="w1")) == (["the road was quiet all night"], "abc")
+    asyncio.run(wonder_run.close_wonder_now("http://d", run_id="w1", shown_id="abc"))
+    assert calls[0].url.params["organ"] == "wonder" and calls[1].url.path == "/temporal-self/now/use"
+    from orion.schemas.temporal_self import ExperienceCitesV1
+
+    assert ExperienceCitesV1.model_validate_json(calls[1].content).cites == []
+    monkeypatch.setattr(wonder_run.httpx, "AsyncClient", lambda **kw: real(transport=httpx.MockTransport(lambda r: httpx.Response(422))))
+    assert asyncio.run(wonder_run.read_wonder_now("http://d", run_id="w1")) == ([], ""), "an older durable-runs costs the lines, not the sitting"
+
+
 def test_tick_wonder_skips_cleanly_before_migration_and_recovers_stale_sitting(monkeypatch, caplog):
     import asyncio
     import logging
@@ -567,7 +619,7 @@ def test_old_memories_are_drawn_and_not_the_same_oldest_rows():
 
     source = (Path(__file__).resolve().parents[1] / "scripts/wonder_run.py").read_text()
     assert "occurred_at ASC" not in source and "letter_date ASC" not in source and "BY day ASC" not in source
-    assert source.count("ORDER BY random()") == 4
+    assert source.count("ORDER BY random()") == 7  # four for the surprise and the memories, one each for letters, dreams and choices
 
 
 def test_a_sitting_that_got_the_gpu_while_juniper_talks_has_not_started():

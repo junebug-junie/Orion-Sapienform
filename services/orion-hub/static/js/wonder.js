@@ -107,6 +107,9 @@
       var card = el("div", "card");
       card.appendChild(el("span", "badge", t.kind || ""));
       card.appendChild(el("span", "badge", t.status || ""));
+      if (t.words_by === "juniper" || t.words_by === "orion") {
+        card.appendChild(el("span", "badge", t.words_by === "juniper" ? "yours" : "Orion's"));
+      }
       card.appendChild(el("span", "meta", t.thread_id || ""));
       card.appendChild(el("p", "prose", t.words || ""));
       container.appendChild(card);
@@ -133,7 +136,45 @@
       });
   }
 
+  function ask(event) {
+    event.preventDefault();
+    var words = document.getElementById("wonderAskWords");
+    var experiment = document.getElementById("wonderAskExperiment");
+    var send = document.getElementById("wonderAskSend");
+    var said = document.getElementById("wonderAskSaid");
+    send.disabled = true;
+    said.className = "meta";
+    said.textContent = "Sending…";
+    fetch("/api/wonder/threads", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ words: words.value, kind: experiment.checked ? "experiment" : "question" })
+    })
+      .then(function (r) {
+        return r.json().then(function (data) {
+          if (!r.ok) throw new Error(typeof data.detail === "string" ? data.detail : "HTTP " + r.status);
+          return data;
+        });
+      })
+      .then(function (data) {
+        said.textContent = data.added
+          ? "Kept. The next sitting that starts something new offers it first."
+          : "A question much like it is already there (" + data.thread_id + "), so nothing was added.";
+        if (data.added) {
+          words.value = "";
+          experiment.checked = false;
+        }
+        load();
+      })
+      .catch(function (err) {
+        said.className = "error";
+        said.textContent = "Not kept: " + err.message;
+      })
+      .then(function () { send.disabled = false; });
+  }
+
   if (typeof document !== "undefined") {
+    document.getElementById("wonderAskForm").addEventListener("submit", ask);
     load();
   }
 })();

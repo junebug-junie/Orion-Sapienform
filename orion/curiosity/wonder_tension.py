@@ -16,7 +16,7 @@ from zoneinfo import ZoneInfo
 from orion.reverie.seed_selection import LivedDoc, centered_cosine_ranks, pick_far_partner
 
 DENVER = ZoneInfo("America/Denver")
-MAX_TENSIONS = 12
+MAX_TENSIONS = 14
 RECENT_THREAD_COOLDOWN_HOURS = 48
 SURPRISE_NO_REPEAT_DAYS = 60
 NEW_QUESTIONS_PER_WEEK = 2
@@ -27,8 +27,8 @@ AGAINST_CHOICE = "A real choice you said went against where you stood: "
 
 @dataclass(frozen=True)
 class TensionItem:
-    priority: int  # 1..5, lower is higher priority
-    kind: str  # against_choice | dropped_want | lost_bet | juniper_week | far_memory
+    priority: int  # 1..6, lower is higher priority
+    kind: str  # against_choice | dropped_want | lost_bet | juniper_week | letter | dream | choice | far_memory
     words: str
     day: str
     ref: str
@@ -46,6 +46,42 @@ def _plain(text: str, *, limit: int = 240) -> str:
     if len(cleaned) <= limit:
         return cleaned
     return cleaned[: limit - 1].rstrip() + "…"
+
+
+_REF = re.compile(r"\s*\[[^\]\s]*[:_][^\]]*(?:\]|$)|\*\*|(?<!\w)\*|\*(?!\w)")  # [arc:593b…], bold and italic marks
+_NOT_PROSE = re.compile(r"[`_=<>|{}\\]|\w/\w|\w\.\w{2,}|#\d|https?:|\b(?=\w*\d)(?=\w*[a-z])\w{7,}\b", re.I)
+PASSAGE_MIN, PASSAGE_MAX = 90, 320
+
+
+def reads_as_life(text: str) -> bool:
+    """Words a person could have written about a day. By shape, never by subject: no code, path, id or address in it, and few
+    numbers. A moment that is a log line pulls a sitting toward upkeep."""
+    tokens = (text or "").split()
+    return (len(tokens) >= 4 and not _NOT_PROSE.search(text)
+            and sum(any(c.isdigit() for c in t) for t in tokens) <= len(tokens) // 12)
+
+
+def passages(text: str) -> list[str]:
+    """The stretches of a letter or a dream that read as life, whole sentences each, in order."""
+    out = []
+    for para in re.split(r"\n\s*\n", text or ""):
+        if para.lstrip().startswith(("#", "-", "|", ">", "*   ", "[picture]")):  # a heading, a list, a table, a quote, a caption
+            continue
+        run = ""
+        for sentence in re.split(r"(?<=[.!?])\s+", " ".join(_REF.sub("", para).split())):
+            fits = reads_as_life(sentence) or (run and len(sentence.split()) < 4 and not _NOT_PROSE.search(sentence))
+            if fits and len(run) + len(sentence) < PASSAGE_MAX:
+                run = f"{run} {sentence}".strip()
+                continue
+            out.append(run)
+            run = sentence if fits and len(sentence) < PASSAGE_MAX else ""
+        out.append(run)
+    return [p for p in out if len(p) >= PASSAGE_MIN]
+
+
+# The names a bet has in the records say nothing to Orion. A bet with no plain words here is not a moment.
+_BET_WORDS = {"turn.self.asks_question": "that your reply would end on a question",
+              "turn.self.more_steps_than_usual": "that a turn would take you more steps than usual"}
 
 
 def format_readable_choice(row: Mapping[str, Any]) -> Optional[str]:
@@ -90,10 +126,13 @@ def collect_tensions(
     changed_wants: Sequence[Mapping[str, Any]] = (),
     lost_bets: Sequence[Mapping[str, Any]] = (),
     juniper_moments: Sequence[Mapping[str, Any]] = (),
+    letters: Sequence[Mapping[str, Any]] = (),
+    dreams: Sequence[Mapping[str, Any]] = (),
+    choices: Sequence[Mapping[str, Any]] = (),
     far_memories: Sequence[Mapping[str, Any]] = (),
     limit: int = MAX_TENSIONS,
 ) -> list[TensionItem]:
-    """Build up to 12 life tensions in exact Section 2 priority order (1..5). Pure, no ids in words."""
+    """Build the life tensions in exact Section 2 priority order (1..6). Pure, no ids in words."""
     out: list[TensionItem] = []
 
     # 1. Real choice Orion marked against a position on a thread (position words are NOT shown here).
@@ -121,7 +160,7 @@ def collect_tensions(
         if not words:
             continue
         verb = "dropped" if action == "dropped" else "changed"
-        line = f"You {verb} a want ({words})" + (f" because {because}." if because else ".")
+        line = f"You {verb} a want ({words})" + (f" because {because}." if because and not _NOT_PROSE.search(because) else ".")
         out.append(
             TensionItem(
                 priority=2,
@@ -134,7 +173,7 @@ def collect_tensions(
 
     # 3. A bet Orion was sure of and lost, told in plain words (no margins, SE, or ids).
     for row in lost_bets:
-        claim = _plain(str(row.get("words") or row.get("claim") or row.get("faculty") or ""), limit=180)
+        claim = _plain(str(row.get("words") or row.get("claim") or _BET_WORDS.get(str(row.get("faculty"))) or ""), limit=180)
         if not claim:
             continue
         out.append(
@@ -162,14 +201,23 @@ def collect_tensions(
             )
         )
 
-    # 5. An old memory far from today's subjects.
+    # 5. A stretch of a letter Orion wrote, a dream, or a real choice (what was picked and passed over).
+    for kind, rows, lead in (("letter", letters, "From a letter you wrote"), ("dream", dreams, "From a dream of yours"),
+                             ("choice", choices, "A real choice of yours")):
+        for row in rows:
+            text = _plain(str(row.get("words") or ""), limit=PASSAGE_MAX)
+            if text:
+                out.append(TensionItem(priority=5, kind=kind, words=f"{lead}: {text}",
+                                       day=_day_str(row.get("day")), ref=f"{kind}:{row.get('ref') or ''}"))
+
+    # 6. An old memory far from today's subjects.
     for row in far_memories:
         mem = _plain(str(row.get("words") or row.get("text") or row.get("statement") or ""), limit=220)
         if not mem:
             continue
         out.append(
             TensionItem(
-                priority=5,
+                priority=6,
                 kind="far_memory",
                 words=f"An older memory: {mem}",
                 day=_day_str(row.get("occurred_at") or row.get("day")),
@@ -233,6 +281,7 @@ def select_offers(
     recent_thread_times: Mapping[str, datetime] = (),
     answered_card: Optional[Mapping[str, Any]] = None,
     quiet_due_threads: Mapping[str, str] = (),
+    asked_threads: Mapping[str, tuple[str, str]] = (),
     max_offers: int = 3,
 ) -> tuple[list[dict[str, str]], Optional[dict[str, str]]]:
     """Choose up to 3 threads to offer and an optional closed-thread Juniper answer banner.
@@ -242,6 +291,7 @@ def select_offers(
     - Not the thread of the last sitting, none within 48h, no closed or resting threads.
     - An answered Juniper card puts its thread FIRST ahead of 48h and rest, with her exact words as
       the tension. If that thread is closed, returns it as ``closed_answer`` shown alone above the 3.
+    - A question somebody asked for outside a sitting comes first, once. The asking is what stands beside it.
     - A 60-day trying position not yet offered gets offered once with its age as its tension.
     - At least one ``experiment`` thread is included when one has a tension.
     """
@@ -302,6 +352,14 @@ def select_offers(
                     },
                 )
             )
+            continue
+
+        if tid in asked_threads:
+            who, day = asked_threads[tid]
+            candidates.append((-1, {
+                "thread_id": tid, "kind": str(t.get("kind") or "question"), "words": str(t["words"]),
+                "tension": "Juniper asked you to sit with this." if who == "juniper" else "You asked to sit with this.",
+                "day": day, "tension_kind": "asked"}))
             continue
 
         tension = matched_tensions.get(tid)

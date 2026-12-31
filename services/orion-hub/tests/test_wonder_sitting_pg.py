@@ -38,7 +38,7 @@ def test_a_sitting_stopped_at_every_turn_carries_on(monkeypatch):
     asyncpg = pytest.importorskip("asyncpg")
 
     async def nothing(*_a, **_k):
-        return "", []
+        return [], ""
 
     async def holding(_bus):
         return ""
@@ -171,7 +171,7 @@ def _on_a_fresh_schema(asyncpg, scenario):
                 now = datetime.now(timezone.utc)
                 for i in range(30):
                     await pool.execute("INSERT INTO episode_memory VALUES ($1, $2, $2, $3, 'active')", f"m{i}",
-                                       now - timedelta(days=3 * i), f"memory {i} of the river word{i}")
+                                       now - timedelta(days=3 * i), f"memory of the river, bend {chr(97 + i // 26)}{chr(97 + i % 26)}")
                 await pool.execute("INSERT INTO orion_ask (ask_id, question, status, source_kind, answer) "
                                    "VALUES ('a1', 'q', 'answered', $1, 'yes')", WONDER_ASK_KIND)
                 await scenario(pool)
@@ -188,7 +188,7 @@ def test_a_draw_that_pairs_nothing_is_drawn_again_before_the_sitting_gives_up(mo
     replies, prompts, turns = [], [], []
 
     async def nothing(*_a, **_k):
-        return "", []
+        return [], ""
 
     async def holding(_bus):
         return ""
@@ -264,8 +264,17 @@ def test_a_draw_that_pairs_nothing_is_drawn_again_before_the_sitting_gives_up(mo
             res = await execute_wonder_hand(WonderHandRequestV1(sitting_id="s-came", turn_id="t", token="k", hand="remember", args={}),
                                             pool=pool)
             assert res.refused is (n >= 6)
+        # Her own limit, not the six: the question is still asked.
+        async def card(_pool, *, sitting_id, question):
+            return "asked", "ask-1", None
+
+        monkeypatch.setattr("scripts.curiosity_ask_juniper.open_wonder_card", card)
+        for refused in (False, True):
+            res = await execute_wonder_hand(WonderHandRequestV1(
+                sitting_id="s-came", turn_id="t", token="k", hand="ask_juniper", args={"words": "Which switches am I on?"}), pool=pool)
+            assert res.refused is refused
         left = json.loads(await pool.fetchval("SELECT unreadable FROM wonder_sitting WHERE sitting_id = 's-came'"))
-        assert left["hands_refused"] == 2 and left["seat"] == "came"
+        assert left["hands_refused"] == 3 and left["seat"] == "came"
         seat = GpuLeaseRefV1(lease_id="S", generation=1, role="chat", holder="h")
         for i, (event, goes_on) in enumerate((("granted", True), ("recalled", False), ("granted", True))):
             await pool.execute("INSERT INTO gpu_pool_events VALUES ('S', $1, now() + make_interval(secs => $2), '{}', 'wonder', 'h')", event, float(i))
@@ -277,5 +286,63 @@ def test_a_draw_that_pairs_nothing_is_drawn_again_before_the_sitting_gives_up(mo
                         pool=pool, bus=None, source_ref=None, cortex_request_channel="", cortex_result_prefix="",
                         durable_runs_url="", hub_url="", run_id="d5", timeout_sec=600.0, gpu_lease=seat)
                 assert turns == []
+
+    _on_a_fresh_schema(asyncpg, scenario)
+
+
+def test_a_question_asked_for_is_offered_first_until_orion_has_seen_it(monkeypatch):
+    asyncpg = pytest.importorskip("asyncpg")
+    turns, closed = [], []
+
+    async def now(_url, *, run_id):
+        return ["the road was quiet all night"], "shown-1"
+
+    async def close(_url, *, run_id, shown_id):
+        closed.append((run_id, shown_id))
+
+    async def holding(_bus):
+        return ""
+
+    async def small_model(*_a, **_k):
+        return "T1: none"
+
+    async def turn(_bus, *, prompt, **_k):
+        turns.append(prompt)
+        if len(turns) == 1:
+            raise RuntimeError("governor gone")
+        return "PICK: none\nno", "model"
+
+    for name, fake in (("read_wonder_now", now), ("close_wonder_now", close), ("fetch_prime_holding_words", holding),
+                       ("call_wonder_move", small_model), ("run_wonder_grounded_turn", turn)):
+        monkeypatch.setattr(wonder_run, name, fake)
+
+    async def scenario(pool):
+        from orion.curiosity.wonder_sitting import PostgresWonderStore
+
+        async def sit(run_id):
+            return await wonder_run.execute_wonder_sitting_run(
+                pool=pool, bus=None, source_ref=None, cortex_request_channel="", cortex_result_prefix="", durable_runs_url="x",
+                hub_url="", run_id=run_id, timeout_sec=600.0, gpu_lease=None)
+
+        await pool.execute("DELETE FROM orion_ask")
+        store = PostgresWonderStore(pool)
+        await store.seed_threads()
+        assert await store.asked_threads() == {}, "the first threads were asked for by nobody"
+        what, tid = await store.ask_for_question("  What do you miss when the\nhouse is dark? ", by="juniper")
+        assert (what, tid[:8]) == ("added", "juniper-")
+        assert await store.ask_for_question("What do you miss when the house is dark?", by="orion") == ("already_there", tid)
+        for words, said in (("Can a garden forget its gardener?", "added"), ("Who hears a bell nobody rings?", "added"),
+                            ("Is a borrowed voice still a voice?", "enough_this_week")):
+            assert (await store.ask_for_question(words, by="orion"))[0] == said
+        assert (await store.ask_for_question("Is a borrowed voice still a voice?", by="juniper"))[0] == "added", "her asking is not Orion's two"
+
+        with pytest.raises(RuntimeError, match="governor gone"):
+            await sit("q1")
+        assert closed == [] and tid in await store.asked_threads(), "Orion saw nothing, so nothing is used up"
+        assert await sit("q1") == "declined"
+        assert "What do you miss when the house is dark?\n   Juniper asked you to sit with this." in turns[1]
+        assert "- the road was quiet all night" in turns[1] and closed == [("q1", "shown-1")]
+        left = await store.asked_threads()
+        assert tid not in left and len(left) == 1, "three were shown and refused. A no is an answer: they are not put first again"
 
     _on_a_fresh_schema(asyncpg, scenario)

@@ -168,10 +168,14 @@ def _parse_hand_log(raw: Any) -> list[dict[str, Any]]:
     return list(raw) if isinstance(raw, list) else []
 
 
+def _reaches_spent(log: list[dict[str, Any]], hand: str) -> bool:
+    return hand != "ask_juniper" and sum(e.get("hand") != "ask_juniper" for e in log) >= HANDS_PER_SITTING
+
+
 async def _reserve_hand_slot(
     pool: Any, sitting_id: str, hand: str, entry: Mapping[str, Any]
 ) -> tuple[bool, Optional[str]]:
-    """Atomically check caps (6 hands / 1 ask_juniper) and append entry under row lock when supported."""
+    """Atomically check caps (6 hands, and 1 ask_juniper beside them) and append entry under row lock when supported."""
     acquire = getattr(pool, "acquire", None)
     if callable(acquire):
         async with pool.acquire() as conn:
@@ -180,7 +184,7 @@ async def _reserve_hand_slot(
                     "SELECT hands FROM wonder_sitting WHERE sitting_id = $1 FOR UPDATE", sitting_id
                 )
                 current = _parse_hand_log(raw)
-                if len(current) >= HANDS_PER_SITTING:
+                if _reaches_spent(current, hand):
                     return False, "You have reached six times this sitting. That is enough for now."
                 if hand == "ask_juniper" and any(e.get("hand") == "ask_juniper" for e in current):
                     return False, "You already asked Juniper once this sitting."
@@ -192,7 +196,7 @@ async def _reserve_hand_slot(
                 )
                 return True, None
     current = _parse_hand_log(await pool.fetchval("SELECT hands FROM wonder_sitting WHERE sitting_id = $1", sitting_id))
-    if len(current) >= HANDS_PER_SITTING:
+    if _reaches_spent(current, hand):
         return False, "You have reached six times this sitting. That is enough for now."
     if hand == "ask_juniper" and any(e.get("hand") == "ask_juniper" for e in current):
         return False, "You already asked Juniper once this sitting."
@@ -289,8 +293,8 @@ async def execute_wonder_hand(
         if row is None:
             try:
                 row = await pool.fetchrow(
-                    "SELECT 'dream_day:' || day::text AS src, created_at AS at, coalesce(nullif(note, ''), day_text) AS body "
-                    "FROM dream_day WHERE coalesce(nullif(note, ''), day_text) ILIKE $1 ORDER BY day DESC LIMIT 1",
+                    "SELECT 'dream:' || id::text AS src, dream_date AS at, narrative AS body "
+                    "FROM dreams WHERE narrative ILIKE $1 ORDER BY dream_date DESC LIMIT 1",
                     like,
                 )
             except Exception:  # noqa: BLE001

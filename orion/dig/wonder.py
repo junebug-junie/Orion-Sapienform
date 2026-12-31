@@ -1,4 +1,4 @@
-"""dig wonder: read pages, take one back (`withdraw`), close a thread (`close`).
+"""dig wonder: read pages, take one back (`withdraw`), close a thread (`close`), ask for a question (`ask`).
 
 Design: docs/superpowers/specs/2026-12-25-orion-wonders-design.md (section 9).
 Positions stay closed to Orion until test 2 is read (POSITIONS_OPEN in orion/curiosity/wonder_mine.py). Then the ones that
@@ -60,7 +60,7 @@ def _format_unreadable(raw: Any) -> str:
     if raw.get("surprise_mode"):
         parts.append(f"surprise_mode={raw['surprise_mode']}")
     for k, v in sorted(raw.items()):
-        if v and k not in ("anchor_voice", "surprise", "surprise_mode"):
+        if v and k not in ("anchor_voice", "surprise", "surprise_mode", "alive_today"):
             parts.append(f"{k}={v}")
     return " ".join(parts)
 
@@ -150,6 +150,27 @@ def _default_post(url: str, body: Mapping[str, Any]) -> tuple[int, dict[str, Any
         return exc.code, detail
     except Exception as exc:  # noqa: BLE001
         return 0, {"detail": f"unknown: {type(exc).__name__}"}
+
+
+def ask_for_question(words: str, *, for_juniper: bool = False, experiment: bool = False, post: Optional[PostFn] = None,
+                     environ: Optional[Mapping[str, str]] = None) -> tuple[bool, str, dict[str, Any]]:
+    """Put a question where the next opening sitting offers it first. Refused outside a live Orion turn."""
+    env = environ if environ is not None else os.environ
+    turn_id = str(env.get(TURN_ID_ENV) or "").strip()
+    if not turn_id:
+        return False, f"wonder ask: refused outside a turn (no {TURN_ID_ENV})", {}
+    hub = str(env.get(HUB_URL_ENV) or DEFAULT_HUB_URL).rstrip("/")
+    status, payload = (post or _default_post)(f"{hub}/api/wonder/threads", {
+        "turn_id": turn_id, "words": words, "for_juniper": for_juniper, "kind": "experiment" if experiment else "question"})
+    if status == 200 and payload.get("ok"):
+        if not payload.get("added"):
+            return True, f"wonder ask: a question much like it is already there ({payload.get('thread_id')})", payload
+        whose = "Juniper's" if payload.get("asked_by") == "juniper" else "yours"
+        return True, (f"wonder ask: kept as {whose} ({payload.get('thread_id')}). The next opening sitting offers it first. "
+                      "You can still pick another, or none."), payload
+    if status == 0:
+        return False, "wonder ask: unknown (could not reach Hub)", payload
+    return False, f"wonder ask: refused ({payload.get('detail') or status})", payload
 
 
 def post_wonder_action(

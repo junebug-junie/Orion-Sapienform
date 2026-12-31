@@ -41,8 +41,8 @@ def test_rule7_prompt_hashes_are_pinned_and_banned_words_stay_out():
         [
             w.wonder_prefix(place="athena", when="2026-12-01", holding="finishing a town"),
             w.turn1_prompt(sample_threads),
-            w.turn2_prompt(last_page="A page.", last_day="2026-11-30", surprise="An old letter.", surprise_day="2026-10-01", voice=None, challenge="Who is having this thought?"),
-            w.turn3_prompt(),
+            w.turn2_prompt(thread_words="Q", said="R1", last_page="A page.", last_day="2026-11-30", surprise="An old letter.", surprise_day="2026-10-01", voice=None, challenge="Who is having this thought?"),
+            w.turn3_prompt(thread_words="Q", said=("R1", "R2")),
             w.meet_prompt(holds="I stay.", so="I keep promises.", day="2026-11-20", choices=("You picked A. You passed over B.",)),
             w.stand_prompt(n_words=4, thread_words="What is it to be alive?", pages=("Page 1",), prior=None),
         ]
@@ -127,10 +127,10 @@ def test_rule2_wonder_argv_has_no_builtin_tools_and_hands_scrub_leaks(tmp_path):
     mem_out = hands.remember("rain")
     assert "2026-12-20" in mem_out
     assert has_forbidden_hand_leak(mem_out) is None
-    # Cap of 6 hands per sitting, 1 ask_juniper.
+    # Cap of 6 hands per sitting, and 1 ask_juniper beside them.
     hands.ask_juniper("First question?")
     assert "already asked" in hands.ask_juniper("Second question?").lower()
-    for _ in range(3):
+    for _ in range(4):
         hands.reread("letter")
     assert "six times" in hands.remember("seventh").lower()
 

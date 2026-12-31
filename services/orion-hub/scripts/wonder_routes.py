@@ -9,6 +9,7 @@ Design: docs/superpowers/specs/2026-12-25-orion-wonders-design.md (sections 8, 9
 - ``GET /api/wonder/sittings/{sitting_id}``: one sitting in full (turns, pages, stands, meetings).
 - ``POST /api/wonder/internal/hand``: per-sitting authenticated hand executor for ``orion.wonder.mcp_server``.
 - ``POST /api/wonder/pages/{page_id}/withdraw``: Orion takes back one page (``dig wonder withdraw``).
+- ``POST /api/wonder/threads``: ask for a question. Juniper from her page, or a live turn (``dig wonder ask``).
 - ``POST /api/wonder/threads/{thread_id}/close``: Orion closes one thread (``dig wonder close``).
 """
 from __future__ import annotations
@@ -23,6 +24,7 @@ from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import HTMLResponse
 
 from orion.curiosity.wonder import stand_stage_from_history
+from orion.curiosity.wonder_sitting import PostgresWonderStore
 from orion.hub import live_turns
 from orion.schemas.wonder import WonderHandRequestV1
 from scripts.docker_caller_guard import is_docker_network_caller
@@ -30,6 +32,7 @@ from scripts.wonder_hands_backend import execute_wonder_hand, verify_sitting_tok
 
 router = APIRouter(tags=["wonder"])
 DENVER = ZoneInfo("America/Denver")
+QUESTION_MIN, QUESTION_MAX = 8, 400
 _TEMPLATE = Path(__file__).resolve().parents[1] / "templates" / "wonder.html"
 
 
@@ -44,13 +47,14 @@ def _her_page_only(request: Request) -> None:
         raise HTTPException(403, "this route is Juniper's page; in a turn, use dig wonder")
 
 
-def _require_live_orion_turn(request: Request, turn_id: str) -> None:
+def _require_live_orion_turn(request: Request, turn_id: str) -> live_turns.LiveTurn:
     if not turn_id:
         raise HTTPException(400, "turn_id required: run from an Orion turn")
     turn = live_turns.lookup(turn_id, max_age_s=live_turns.LONGEST_TURN_S)
     if turn is None:
         why = "this turn was stopped" if live_turns.is_stopped(turn_id) else "this turn is not running on this Hub now"
         raise HTTPException(403, why)
+    return turn
 
 
 def _pool(request: Request):
@@ -243,6 +247,39 @@ async def wonder_withdraw_page(page_id: str, request: Request):
     if updated is None:
         raise HTTPException(404, "no such wonder page")
     return {"ok": True, "page": _clean_row(updated)}
+
+
+@router.post("/api/wonder/threads")
+async def wonder_ask_for_question(request: Request):
+    """Whose question it is comes from where it was asked, never from what the caller says: her page is Juniper's. A turn is
+    Orion's, unless it is a turn of her chat and Orion says she asked for it (``for_juniper``)."""
+    if not request.headers.get("content-type", "").startswith("application/json"):
+        raise HTTPException(415, "send JSON")  # another site's form can not send this
+    try:
+        body = await request.json()
+    except ValueError:
+        body = None
+    if not isinstance(body, dict):
+        raise HTTPException(400, "send one JSON object")
+    turn_id = str(body.get("turn_id") or "").strip()
+    by = "juniper"
+    if turn_id or _from_docker(request):
+        turn = _require_live_orion_turn(request, turn_id)
+        by = "orion"
+        if body.get("for_juniper"):
+            if not (turn.browser_turn_outside_docker or turn.at_the_car):
+                raise HTTPException(403, "Juniper is not in this turn, so the question can only be yours")
+            by = "juniper"
+    words = " ".join(str(body.get("words") or "").split())
+    if not QUESTION_MIN <= len(words) <= QUESTION_MAX:
+        raise HTTPException(400, f"a question is {QUESTION_MIN} to {QUESTION_MAX} characters")
+    kind = str(body.get("kind") or "question")
+    if kind not in ("question", "experiment"):
+        raise HTTPException(400, "kind is question or experiment")
+    what, thread_id = await PostgresWonderStore(_pool(request)).ask_for_question(words, by=by, kind=kind)
+    if what == "enough_this_week":
+        raise HTTPException(409, "two questions of yours already came in the last 7 days")
+    return {"ok": True, "added": what == "added", "thread_id": thread_id, "asked_by": by}
 
 
 @router.post("/api/wonder/threads/{thread_id}/close")

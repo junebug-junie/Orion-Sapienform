@@ -34,7 +34,7 @@ WHERE s.move IN ('first', 'change')
 ORDER BY s.created_at = max(s.created_at) OVER () DESC, random() LIMIT 3
 """
 SITTINGS_SQL = """
-SELECT sitting_id, offered, surprise_ref, hands FROM wonder_sitting WHERE thread_id = $1 AND started_at IS NOT NULL
+SELECT sitting_id, offered, surprise_ref, hands, unreadable->'alive_today' AS alive FROM wonder_sitting WHERE thread_id = $1 AND started_at IS NOT NULL
   AND started_at <= (SELECT started_at FROM wonder_sitting WHERE sitting_id = $2) ORDER BY started_at, sitting_id
 """
 ANSWERS_SQL = """
@@ -53,6 +53,7 @@ WORDS_SQL = {
     "episode_memory": "SELECT statement AS body, occurred_at AS at FROM episode_memory WHERE memory_id::text = $1",
     "day_letter": f"SELECT note_md AS body, letter_date AS at, {MARKED_SQL} FROM orion_day_letter WHERE letter_date::text = $1",
     "dream_day": "SELECT coalesce(nullif(note, ''), day_text) AS body, created_at AS at FROM dream_day WHERE day::text = $1",
+    "dream": "SELECT narrative AS body, dream_date AS at FROM dreams WHERE id::text = $1",
     "journal": "SELECT body, created_at AS at FROM journal_entries WHERE entry_id::text = $1",
 }
 INSERT_SQL = """
@@ -101,6 +102,9 @@ async def life_material(pool: Any, *, thread_id: str, sitting_id: str) -> tuple[
     for s in await pool.fetch(SITTINGS_SQL, thread_id, sitting_id):
         sid = str(s["sitting_id"])
         add(f"offered:{sid}", wr.offered_lines(_list(s["offered"])))
+        alive = json.loads(s["alive"]) if isinstance(s["alive"], str) else s["alive"]
+        if alive:
+            add(f"alive:{sid}", [str(line) for line in alive])
         answers = [wr.dated(_day(r["created_at"]), f"Juniper answered a question: {r['answer']}")
                    for r in await pool.fetch(ANSWERS_SQL, w.WONDER_ASK_KIND, sid)]
         if answers:

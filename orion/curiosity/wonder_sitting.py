@@ -19,6 +19,7 @@ import yaml
 from orion.curiosity import wonder as w
 from orion.curiosity import wonder_anchors as wa
 from orion.curiosity import wonder_tension as wt
+from orion.reverie.questions import is_near_duplicate
 from orion.schemas.wonder import WONDER_NOT_IDLE
 
 Ask = Callable[[str, str, int, bool], Awaitable[str]]
@@ -541,6 +542,37 @@ class PostgresWonderStore:
         )
         return tid
 
+    async def ask_for_question(self, words: str, *, by: str, kind: str = "question") -> tuple[str, str]:
+        """(what happened, thread id). ``added``, ``already_there`` or ``enough_this_week``. Asked for outside a sitting, so it
+        has no ``from_sitting``, and the next opening sitting offers it first, once (``asked_threads``)."""
+        words = " ".join((words or "").split())
+        async with self.pool.acquire() as conn, conn.transaction():
+            await conn.execute("SELECT pg_advisory_xact_lock(hashtext('wonder_question'))")
+            for row in await conn.fetch("SELECT thread_id, words FROM wonder_thread WHERE status <> 'closed'"):
+                if is_near_duplicate(words, str(row["words"])):
+                    return "already_there", str(row["thread_id"])
+            if by == "orion" and int(await conn.fetchval(
+                    "SELECT count(*) FROM wonder_thread WHERE words_by = 'orion' AND opened_at > now() - interval '7 days'"
+            ) or 0) >= wt.NEW_QUESTIONS_PER_WEEK:
+                return "enough_this_week", ""
+            tid = f"{by}-" + hashlib.sha256(words.encode("utf-8")).hexdigest()[:10]
+            # Closed once and asked for again: it opens again, as its own choice of whoever asks now.
+            await conn.execute(
+                "INSERT INTO wonder_thread (thread_id, kind, words, words_by, status) VALUES ($1, $2, $3, $4, 'open') "
+                "ON CONFLICT (thread_id) DO UPDATE SET status = 'open', closed_at = NULL",
+                tid, kind, words, by)
+        return "added", tid
+
+    async def asked_threads(self) -> dict[str, tuple[str, str]]:
+        """{thread: (who asked, the day)} for questions asked for outside a sitting that no sitting has shown Orion yet."""
+        rows = await self.pool.fetch(
+            "SELECT t.thread_id, t.words_by, t.opened_at FROM wonder_thread t "
+            "WHERE t.status = 'open' AND t.from_sitting IS NULL AND t.words_by IN ('juniper', 'orion') AND NOT EXISTS ("
+            "SELECT 1 FROM wonder_sitting s JOIN wonder_turn u ON u.sitting_id = s.sitting_id AND u.n = 1 "
+            "WHERE s.offered @> jsonb_build_array(jsonb_build_object('thread_id', t.thread_id))) ORDER BY t.opened_at")
+        return {str(r["thread_id"]): (str(r["words_by"]), _denver_day(r["opened_at"])) for r in rows}
+
+
     async def record_thread_choice(
         self,
         *,
@@ -881,6 +913,7 @@ class WonderSittings:
         surprise: Optional[Mapping[str, str]] = None,
         offers_unread: Sequence[str] = (),
         surprise_unread: Sequence[str] = (),
+        alive_today: Sequence[str] = (),
         served_model: Optional[str] = None,
         get_served_model: Optional[Callable[[], Optional[str]]] = None,
     ) -> str:
@@ -906,10 +939,10 @@ class WonderSittings:
 
         if not await self.store.get_turn(sitting_id, 1):
             await self.store.save_sitting(
-                {"sitting_id": sitting_id, "kind": "open_out", "unreadable": {"offers": list(offers_unread)}}
+                {"sitting_id": sitting_id, "kind": "open_out", "unreadable": {"offers": list(offers_unread), "alive_today": list(alive_today)}}
             )
         _, notices = _ended_card_notices(ended_cards)
-        prompt1 = w.turn1_prompt(offered, closed_answer=closed_answer, ended_notices=notices)
+        prompt1 = w.turn1_prompt(offered, closed_answer=closed_answer, ended_notices=notices, alive_today=alive_today)
         try:
             reply1 = await self._turn(sitting_id, 1, prompt1, read=pick_of)
         except Exception:
@@ -1002,8 +1035,7 @@ class WonderSittings:
             last_page = str(prev_pages[0]["words"])
             last_day = _denver_day(prev_pages[0].get("created_at"), fallback=now)
         else:
-            last_page = "(This is your first sitting with this thread.)"
-            last_day = _denver_day(now)
+            last_page, last_day = "", ""
 
         voice_quote, voice_receipt = await self._resolve_voice(challenge)
         unreadable: dict[str, Any] = {}
@@ -1032,7 +1064,10 @@ class WonderSittings:
                     "unreadable": unreadable,
                 }
             )
+        words, said = str(thread["words"]), thinking or reply1
         prompt2 = w.turn2_prompt(
+            thread_words=words,
+            said=said,
             last_page=last_page,
             last_day=last_day,
             surprise=surprise_words,
@@ -1040,9 +1075,10 @@ class WonderSittings:
             voice=voice_quote,
             challenge=str(challenge["words"]),
         )
-        await self._turn(sitting_id, 2, prompt2)
+        reply2 = await self._turn(sitting_id, 2, prompt2)
 
-        reply3 = await self._turn(sitting_id, 3, w.turn3_prompt(), read=w.read_page, page=True)
+        prompt3 = w.turn3_prompt(thread_words=words, said=(said, reply2))
+        reply3 = await self._turn(sitting_id, 3, prompt3, read=w.read_page, page=True)
         page, ready, new_q = w.read_page(reply3)
         if not w.may_save(kind="open_out", what="page"):
             raise RuntimeError("Rule 4 violation: opening sitting may only save a page")

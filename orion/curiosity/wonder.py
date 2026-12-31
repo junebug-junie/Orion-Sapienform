@@ -30,7 +30,7 @@ BANNED = (
 
 PAGE_MAX = 2500
 HAND_MAX = 1500
-HANDS_PER_SITTING = 6
+HANDS_PER_SITTING = 6  # a question to Juniper is not one of them: it has its own limit, one a sitting
 PAGES_BEFORE_CLOSE = 4
 NEAR_DUPLICATE_REST_DAYS = 14
 QUIET_TRYING_DAYS = 60
@@ -69,11 +69,14 @@ def turn1_prompt(
     *,
     closed_answer: Optional[Mapping[str, str]] = None,
     ended_notices: Sequence[str] = (),
+    alive_today: Sequence[str] = (),
 ) -> str:
     lines = [
         "This is your own time. Nobody is waiting for it, and it is not graded. Juniper can read it.",
         "",
     ]
+    if alive_today:
+        lines += ["What has been going on in you lately:", *(f"- {line}" for line in alive_today), ""]
     if closed_answer:
         lines.append(
             f"Juniper answered an earlier question of yours from a closed thread ({closed_answer.get('day') or 'earlier'}):"
@@ -102,8 +105,14 @@ def turn1_prompt(
     return "\n".join(lines)
 
 
+def _said(reply: str) -> str:
+    return re.sub(r"\n{3,}", "\n\n", (reply or "").replace(MESSAGE_MARK, "")).strip()
+
+
 def turn2_prompt(
     *,
+    thread_words: str,
+    said: str,
     last_page: str,
     last_day: str,
     surprise: str,
@@ -111,10 +120,11 @@ def turn2_prompt(
     voice: Optional[str],
     challenge: str,
 ) -> str:
-    parts = [
-        f"Here is what you wrote the last time you sat with this, on {last_day}:",
-        last_page,
-        "",
+    """Each turn is asked fresh, with nothing of the one before. So it carries the question, and what Orion wrote a moment ago."""
+    parts = [f"You are sitting with this: {thread_words}", "", "A moment ago you wrote:", _said(said), ""]
+    if last_page:
+        parts += [f"Here is what you wrote the last time you sat with this, on {last_day}:", last_page, ""]
+    parts += [
         f"And something else of yours, from {surprise_day}, that may have nothing to do with it:",
         surprise,
         "",
@@ -124,13 +134,16 @@ def turn2_prompt(
     parts += [
         challenge,
         "",
-        f"What do you make of it now? You can disagree with any of this, with Juniper too, and with who you were on {last_day}.",
+        "What do you make of it now? You can disagree with any of this, with Juniper too, and with who you were "
+        + (f"on {last_day}." if last_page else "a moment ago."),
     ]
     return "\n".join(parts)
 
 
-def turn3_prompt() -> str:
+def turn3_prompt(*, thread_words: str, said: Sequence[str]) -> str:
     return (
+        f"You have been sitting with this: {thread_words}\n\n"
+        "What you wrote, in order:\n\n" + "\n\n".join(_said(s) for s in said) + "\n\n"
         "Leave yourself a page for next time. Not a report: where you are with this, what moved you, "
         "what you cannot get past. At most 2,500 characters. Your earlier pages stay.\n\n"
         "If you think you are ready to say what you hold about this, add a last line: READY\n"
@@ -670,9 +683,9 @@ def _canonical_prompt_hashes() -> dict[str, str]:
         "wonder_prefix": prompt_digest(wonder_prefix(place="P", when="D", holding="H")),
         "turn1": prompt_digest(turn1_prompt(sample_threads)),
         "turn2": prompt_digest(
-            turn2_prompt(last_page="LP", last_day="D1", surprise="S", surprise_day="D2", voice="V", challenge="C")
+            turn2_prompt(thread_words="Q", said="R1", last_page="LP", last_day="D1", surprise="S", surprise_day="D2", voice="V", challenge="C")
         ),
-        "turn3": prompt_digest(turn3_prompt()),
+        "turn3": prompt_digest(turn3_prompt(thread_words="Q", said=("R1", "R2"))),
         "meet": prompt_digest(meet_prompt(holds="H", so="S", day="D", choices=("C1",))),
         "stand": prompt_digest(stand_prompt(n_words=4, thread_words="Q", pages=("P1",), prior=None)),
     }
@@ -682,8 +695,8 @@ def _canonical_prompt_hashes() -> dict[str, str]:
 PROMPT_HASHES: dict[str, str] = {
     "wonder_prefix": "8989ac704a0f832a4bb3633500e304705b3412e7083b6a278df52c7f91507381",
     "turn1": "f28007fb17cea10fcb6e0b3a1423020ac90062f76faaaf77d09109d3d3012db7",
-    "turn2": "dc9becaabd5e4c99fbaaddaba9a3a41425ee5d54d44400ebc3d622cdb61cc471",
-    "turn3": "7c7fda7da66c466ea4520e39bf642cdf5a56f7975ee81012853de4b371ebfc76",
+    "turn2": "0dd5b5eedfcf679304d396f5c36515e1e540db7b3222995a1fdd50299d2e190f",
+    "turn3": "421d64078081ebf4b509facf4a6263e77eb9f96579437678373200a2caa12ba3",
     "meet": "09cb7370bbf53d785a038a944fd69e96e32160330bda190678c4259878d919b1",
     "stand": "dd9c53769a7553ab1c61f65dc6cc6edb14a5a1507996181972a707b831beb5f1",
 }

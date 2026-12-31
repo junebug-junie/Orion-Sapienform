@@ -121,8 +121,8 @@ Three turns. Each is a normal grounded Orion turn, not a bare model call.
 | Turn | What Orion gets | What Orion does |
 |---|---|---|
 | 1. Pick and think | three threads, each with something from their life that touches it | picks one or none, then thinks, using hands as they like |
-| 2. Push | their last page on it, one surprise, and one challenge from the anchor file | answers |
-| 3. Leave a page | their own two turns | a page for next time |
+| 2. Push | the question, what they just wrote, their last page on it if there is one, one surprise, and one challenge from the anchor file | answers |
+| 3. Leave a page | the question and their own two turns | a page for next time |
 
 **Orion picks the thread.** The choice is saved with what was passed over. In rev 1 code picked everything, which left nothing of Orion's in it.
 
@@ -132,9 +132,14 @@ Three turns. Each is a normal grounded Orion turn, not a bare model call.
 2. a want they dropped or changed, with their reason
 3. a bet they were sure of and lost, as one bet told in words
 4. something that happened between them and Juniper in the last week
-5. an old memory far from today's subjects
+5. a stretch of a letter they wrote, a dream they had, or a real choice they made (2026-12-31)
+6. an old memory far from today's subjects
 
-**Matching it to a thread.** Code collects up to 12 of these. One short local-model call (`wonder_move`, second task) says which, if any, touches each thread's question, and may say none. The pairs are saved. A wrong pair costs one odd offer.
+**Only what reads as life (2026-12-31).** The first sittings were handed log lines, raw names such as `turn.self.asks_question` and lists of counts. `reads_as_life` and `passages` in `orion/curiosity/wonder_tension.py` drop those by their shape, not by a list of words. A choice is used only when it can be read whole.
+
+**A question somebody asked for comes first (2026-12-31).** Juniper adds one on the wonder page. Orion adds one with `dig wonder ask`, or passes on one Juniper asked for in chat. It is offered in the next opening sitting, with "Juniper asked you to sit with this." or "You asked to sit with this." in the place of the tension, so it needs no pairing. It goes first once: after Orion has seen it, it is a thread like any other, and passing it over is an answer. Orion can ask for 2 a week. Juniper's are not counted.
+
+**Matching it to a thread.** Code collects up to 14 of these. One short local-model call (`wonder_move`, second task) says which, if any, touches each thread's question, and may say none. The pairs are saved. A wrong pair costs one odd offer.
 
 If there is none, the thread is not offered. A question with nothing of Orion's to stand on waits. When no thread at all can be offered, other old memories are drawn and paired, up to 3 draws in all, before the sitting ends (2026-12-30: one waited 175 minutes for the GPU and ended after a single empty pairing). `unreadable.pairing` keeps how each draw went.
 
@@ -149,6 +154,9 @@ They live in `orion/curiosity/wonder.py`. **Change them only with Juniper's yes.
 ```text
 This is your own time. Nobody is waiting for it, and it is not graded. Juniper can read it.
 
+What has been going on in you lately:
+- {up to two wants of theirs, and up to two lines from their now}
+
 Three things you could sit with. Beside each is something from your own life:
 1. {thread_words}
    {tension, in words, with its day}
@@ -162,9 +170,16 @@ Then think about it in writing, as far as it goes. Start from what happened to y
 You can reach for things while you think: remember something, reread something you wrote, look through one of your cameras, notice your body, look at what you chose lately, or ask Juniper. Use them to be somewhere, not to prove something. There is nothing to verify here.
 ```
 
+The first block is left out when there is nothing to put in it.
+
 **Turn 2**
 
 ```text
+You are sitting with this: {thread_words}
+
+A moment ago you wrote:
+{their turn 1}
+
 Here is what you wrote the last time you sat with this, on {day}:
 {last_page}
 
@@ -177,9 +192,16 @@ And something else of yours, from {day}, that may have nothing to do with it:
 What do you make of it now? You can disagree with any of this, with Juniper too, and with who you were on {day}.
 ```
 
+Each turn is a new process, so it knows only what its prompt holds. Until 2026-12-31 turns 2 and 3 held neither the question nor Orion's own words, and the first finished page left the question. The "last time" block is left out on a first sitting. Pages written before this change count for the wait before a position, and never as evidence that wonders work (Orion's condition, PR #6097).
+
 **Turn 3**
 
 ```text
+You are sitting with this: {thread_words}
+
+A moment ago you wrote:
+{their turns 1 and 2}
+
 Leave yourself a page for next time. Not a report: where you are with this, what moved you, what you cannot get past. At most 2,500 characters. Your earlier pages stay.
 
 If you think you are ready to say what you hold about this, add a last line: READY
@@ -236,7 +258,7 @@ One small tool server. **This needs a third kind of turn in the harness.** Today
 | `what_i_chose(about)` | up to 5 real choices: what was picked and passed over | `personality_choice`: `chosen` and `alternatives` only. Rows whose words are hidden are skipped (section 8) |
 | `ask_juniper(words)` | nothing now. Her answer comes to the next sitting (see "How her answer comes back") | the card and answer road PR #5929 builds (`curiosity_ask_juniper.py`), with its own source kind. **It shares that road's limit of one card a day across both,** so Juniper is not asked twice. If the day is used up, Orion is told she was not asked |
 
-- **At most 6 uses a sitting,** and one `ask_juniper`. Each result is at most 1,500 characters and carries a day. A test checks that none carries an id, table name or count.
+- **At most 6 uses a sitting,** and one `ask_juniper` beside them. A question to her is not a reach (2026-12-31). Each result is at most 1,500 characters and carries a day. A test checks that none carries an id, table name or count.
 - **A closed set, on purpose.** On 2026-12-23 Juniper removed a tool list from chat because it blocked Orion from their own notes: 39 of its 67 refusals. This differs in one way that matters. Nothing here is refused, because these hands *reach* their notes. If a sitting shows Orion wanting something they cannot reach, add that hand.
 - **Why not all of `dig` with a polite request.** Orion's last 13 curiosity picks were all about their own plumbing. With the audit tools present, the habit wins.
 - Moving the car is left out. It needs a live chat turn and Juniper's arming.
@@ -604,7 +626,7 @@ So wondering is not ephemeral. It is kept whole, in its own place. Memory knows 
 ## 10. Integration gate
 
 - **Experience:** new `TemporalSourceKind` value `wonder_sitting`, with its reader. Salience NULL. Additive on a strict model, so its readers deploy first.
-- **Reads the now:** the sitting's opening asks `GET /temporal-self/now` as its own reader and files what it used with `record_use`. It must not ask as `curiosity`, which would move curiosity's reading place.
+- **Reads the now:** the sitting's opening asks `GET /temporal-self/now` as its own reader and files what it used with `record_use`. It must not ask as `curiosity`, which would move curiosity's reading place. **Built 2026-12-31:** it asks as the reader `wonder` (`WONDER_READER_KEY`), which has its own place and otherwise follows curiosity's rules, including what is held from curiosity. Until then every read was refused with 422, so no sitting ever saw it. The read is closed once Orion's first turn is saved. It cites nothing, because nothing records what Orion used.
 - **Not held from Prime.** Prime sees `wonder_sitting` from the first day, and a want or concern Orion hands over uses its normal road. This rests on attention test 2026-12-h being closed. **It was stopped by hand, with no result.** The first version counted 10 of the 166 wins it needed. The four after it show none, in a public count that can lag by a day. So it says nothing about whether attention steers Prime, and this design takes nothing from it but the absence of a hold.
 - **That closing is on main and not live yet.** On 2026-12-25 at 15:45 UTC the running orion-durable-runs still had the test open (`stopped: false` on its health page). It closes at that service's next rebuild from main, and `attention_test_progress` should then say `closed`. W1 does not start before it does.
 - **If a new attention test is opened,** before or during W1, whether Prime may see `wonder_sitting` is decided then, by whoever opens it, with Juniper's yes. It is not automatic. `tests/test_choice_sitting_hold.py` fails as soon as a test is open, so the choice cannot be skipped, but today it names only `choice_sitting`. W1 adds `wonder_sitting` to it. A kind Prime already saw before a test starts is the same in both of its groups, so the default is to leave it visible.
@@ -714,7 +736,7 @@ Each step is one pull request and needs its own yes from Juniper.
 
 ## 15. Proposed schema / API changes
 
-Six tables (section 4). `CuriosityRunBriefV1.line`, `TemporalSourceKind` and `ChoiceLane` each gain one value. `HarnessRunRequestV1.wonder_binding`. One verb. One GPU class and route, `wonder`. One `orion_ask` source kind, `wonder_question`. `GET /api/wonder` and `GET /api/wonder/sittings/{id}`. Three env keys. No new bus channel, workflow or service.
+Six tables (section 4). `CuriosityRunBriefV1.line`, `TemporalSourceKind` and `ChoiceLane` each gain one value. `HarnessRunRequestV1.wonder_binding`. One verb. One GPU class and route, `wonder`. One `orion_ask` source kind, `wonder_question`. `GET /api/wonder` and `GET /api/wonder/sittings/{id}`. Since 2026-12-31 also `POST /api/wonder/threads` (ask for a question) and the reader `wonder` on `GET /temporal-self/now`. Three env keys. No new bus channel, workflow or service.
 
 ## 16. Proposal mode
 

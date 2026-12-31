@@ -269,8 +269,9 @@ def test_the_shadow_writes_only_its_own_tables():
     # Expecting's own parts: they read the claims to guess from them, and write one table more (test_expecting_postgres.py).
     expecting = {"expecting_store.py", "expecting_health.py"}
     readers = {p.name for p in APP.glob("*.py") if re.search(r"understanding_(version|claim|miss)\b", p.read_text())}
-    # temporal_self_sources reads the versions as experiences, a kind main leaves out while the switch is off.
-    assert readers <= {p.name for p in own} | expecting | {desk.name, "temporal_self_sources.py", "main.py"}, readers
+    # temporal_self_sources reads the versions as experiences, a kind main leaves out while the switch is off. pursuit_store looks whether the
+    # claim a pursuit is about is there (Join 6, part 6c).
+    assert readers <= {p.name for p in own} | expecting | {desk.name, "temporal_self_sources.py", "main.py", "pursuit_store.py"}, readers
     writes = {t for name in expecting for t in re.findall(r"(?:INSERT INTO|UPDATE|DELETE FROM)\s+(\{?\w+)", (APP / name).read_text())}
     assert writes == {"understanding_miss_answer"}
     assert "publish" not in "".join(p.read_text() for p in own if p.name != "understanding_grade.py")

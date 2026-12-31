@@ -1,0 +1,351 @@
+"""Acceptance checks of docs/superpowers/specs/2026-12-31-callsyne-threads-design.md, on the bridge's side."""
+from __future__ import annotations
+
+import asyncio
+import sys
+from pathlib import Path
+
+import httpx
+import pytest
+
+SERVICE_ROOT = Path(__file__).resolve().parents[1]
+REPO_ROOT = Path(__file__).resolve().parents[3]
+for module_name in [name for name in sys.modules if name == "app" or name.startswith("app.")]:
+    sys.modules.pop(module_name)
+sys.path.insert(0, str(REPO_ROOT))
+sys.path.insert(0, str(SERVICE_ROOT))
+
+from app.answering import read_outgoing
+from app.service import SocialRoomBridgeService
+from app.settings import Settings
+
+
+class Bus:
+    enabled = True
+
+    def __init__(self):
+        self.published = []
+
+    async def publish(self, channel, envelope):
+        self.published.append((channel, envelope))
+
+    async def close(self):
+        pass
+
+
+class Memory:
+    async def get_summary(self, **_):
+        return {}
+
+
+class Hub:
+    """``gate``: a turn waits until it is set. ``results``: one per call, an exception is raised; then a normal reply."""
+
+    def __init__(self, *results, rows=(), gate=None):
+        self.calls, self.results, self.rows, self.gate = [], list(results), rows, gate
+
+    async def chat(self, *, payload, session_id):
+        self.calls.append(payload)
+        if self.gate is not None:
+            await self.gate.wait()
+        result = self.results.pop(0) if self.results else posts(f"answer {len(self.calls)}")
+        if isinstance(result, Exception):
+            raise result
+        return result
+
+    async def external_room_messages(self, *, platform, hours):
+        if isinstance(self.rows, Exception):
+            raise self.rows
+        return list(self.rows)
+
+
+class Room:
+    def __init__(self, *errors):
+        self.posts, self.errors = [], list(errors)
+
+    async def post_message(self, request):
+        self.posts.append(request)
+        if self.errors:
+            error = self.errors.pop(0)
+            if error is not None:
+                raise error
+        return {"message_id": f"out-{len(self.posts)}"}
+
+
+def posts(text):
+    return {"correlation_id": "6a1f0a52-7b8e-4b53-9a53-0f0e8a1b7f10", "outgoing": {"verdict": "post", "text": text}}
+
+
+def refused(code):
+    request = httpx.Request("POST", "https://room.test")
+    return httpx.HTTPStatusError(str(code), request=request, response=httpx.Response(code, request=request, text="no"))
+
+
+def bridge(hub=None, room=None, clock=None, **env):
+    settings = Settings(**{"ORION_BUS_ENABLED": False, "SOCIAL_BRIDGE_SELF_PARTICIPANT_IDS": "orion-bot",
+                           "SOCIAL_BRIDGE_ENABLED": True, "SOCIAL_BRIDGE_DRY_RUN": False,
+                           "SOCIAL_BRIDGE_ROOM_ALLOWLIST": "world", "SOCIAL_BRIDGE_COOLDOWN_SEC": 0,
+                           "SOCIAL_BRIDGE_ONLY_WHEN_ADDRESSED": True, **env})
+    svc = SocialRoomBridgeService(settings=settings, hub_client=hub or Hub(), callsyne_client=room or Room(),
+                                  social_memory_client=Memory(), bus=Bus(), clock=clock or (lambda: 1000.0))
+    svc.answers.post_waits, svc.answers.row_waits = (0.0, 0.0), ()
+    return svc
+
+
+def said(message_id, thread="1", text="Orion, hello?", who="ana", kind="human", **extra):
+    return {"room_id": "world", "thread_id": thread, "message_id": str(message_id), "sender_id": who, "sender_name": who.title(),
+            "sender_kind": kind, "text": text, "created_at": "2026-12-31T10:00:00+00:00", **extra}
+
+
+def rows(svc, direction):
+    return [e.payload for _, e in svc.bus.published if isinstance(e.payload, dict) and e.payload.get("direction") == direction]
+
+
+async def until(check):
+    for _ in range(400):
+        if check():
+            return
+        await asyncio.sleep(0.005)
+    raise AssertionError("it never came")
+
+
+def test_the_webhook_returns_before_the_turn_and_a_second_delivery_gives_one_turn():
+    async def run():
+        svc = bridge(Hub(gate=asyncio.Event()))
+        assert (await svc.accept(said(1)))["status"] == "accepted"
+        assert svc.hub_client.calls == []
+        assert (await svc.accept(said(1)))["status"] == "duplicate"
+        svc.hub_client.gate.set()
+        assert await svc.answers.chat_round() == 1
+        assert await svc.answers.chat_round() == 0
+        assert len(svc.hub_client.calls) == 1 and rows(svc, "skipped") == []
+    asyncio.run(run())
+
+
+def test_chat_takes_four_threads_and_deep_takes_the_fifth_while_chat_is_busy():
+    async def run():
+        hub = Hub(gate=asyncio.Event())
+        svc = bridge(hub)
+        for n in range(1, 7):
+            await svc.accept(said(n, thread=str(n)))
+        assert await svc.answers.deep_round() == "nothing"        # chat is idle: deep has no work
+        chat = asyncio.create_task(svc.answers.chat_round())
+        await until(lambda: hub.calls)
+        deep = asyncio.create_task(svc.answers.deep_round())
+        await until(lambda: len(hub.calls) == 2)
+        assert [t["lane"] for t in svc.ledger.snapshot()] == ["chat"] * 4 + ["deep", None]
+        hub.gate.set()
+        assert await chat == 4 and await deep == "answered"
+        assert await svc.answers.chat_round() == 1
+        assert sorted(p.thread_id for p in svc.callsyne_client.posts) == list("123456")
+        by_mode = [(c["mode"], c.get("llm_route")) for c in hub.calls]
+        assert by_mode.count(("agent", "deep.thinker.v1")) == 1 and by_mode.count(("orion", None)) == 5
+    asyncio.run(run())
+
+
+def test_a_message_that_comes_during_the_turn_is_answered_by_the_next_one():
+    async def run():
+        hub = Hub(gate=asyncio.Event())
+        svc = bridge(hub)
+        await svc.accept(said(1, text="Orion, first"))
+        turn = asyncio.create_task(svc.answers.chat_round())
+        await until(lambda: hub.calls)
+        await svc.accept(said(2, text="Orion, second", who="ben"))
+        assert await svc.answers.deep_round() == "nothing"        # the thread has a turn already
+        hub.gate.set()
+        await turn
+        await svc.answers.chat_round()
+        assert [c["external_room"]["answers"] for c in hub.calls] == [["1"], ["2"]]
+        assert [(m["role"], m["content"]) for m in hub.calls[1]["messages"]] == [
+            ("user", "Ana: Orion, first"), ("assistant", "answer 1"), ("user", "Orion, second")]
+        assert [r["metadata"]["answers"] for r in rows(svc, "outbound")] == [["1"], ["2"]]
+    asyncio.run(run())
+
+
+def test_two_owed_messages_in_a_thread_get_one_turn_that_names_both():
+    async def run():
+        svc = bridge()
+        await svc.accept(said(1, text="Orion, one"))
+        await svc.accept(said(2, text="Orion, two", who="ben"))
+        await svc.accept(said(3, thread="9", text="Orion, elsewhere", who="cy"))
+        await svc.answers.chat_round()
+        asked = svc.hub_client.calls[0]
+        assert asked["messages"][-1]["content"] == "Ana: Orion, one\nBen: Orion, two"
+        assert asked["external_room"]["answers"] == ["1", "2"] and len(asked["external_participants"]) == 2
+        assert asked["open_threads"] == ["thread 9, Cy: Orion, elsewhere"]
+        assert svc.callsyne_client.posts[0].reply_to_message_id == "2"
+    asyncio.run(run())
+
+
+def stored(message_id, direction="inbound", **over):
+    return {"platform": "callsyne", "room_id": "world", "thread_id": "1", "transport_message_id": str(message_id),
+            "direction": direction, "sender_id": "ana", "sender_name": "Ana", "sender_kind": "human", "text": f"m{message_id}",
+            "created_at": f"2026-12-31T10:0{len(str(message_id))}:00+00:00", "delivery_ok": None, "answers": None, **over}
+
+
+def test_a_restart_answers_what_is_owed_and_nothing_else():
+    async def run():
+        svc = bridge(Hub(rows=[
+            stored(1), stored("out", "outbound", delivery_ok=True, answers=["1"], text="told you"),
+            stored(2, thread_id="2"), stored(2, "skipped", thread_id="2"),
+            stored(3, thread_id="3"), stored("bad", "outbound", thread_id="3", delivery_ok=False, answers=["3"]),
+            stored(4, thread_id="4"),
+            stored(5, thread_id="5", sender_id="orion-bot"), stored(6, room_id="cellar"),
+        ]))
+        assert await svc.answers.restore()
+        await svc.answers.chat_round()
+        assert sorted(c["external_room"]["answers"][0] for c in svc.hub_client.calls) == ["3", "4"]
+        assert (await svc.accept(said(1)))["status"] == "duplicate"
+        assert (await svc.accept(said(4, thread="4")))["status"] == "duplicate"
+    asyncio.run(run())
+
+
+def test_nothing_is_answered_until_the_ledger_is_rebuilt():
+    async def run():
+        svc = bridge(Hub(rows=refused(404)))
+        await svc.start()
+        assert (await svc.accept(said(1)))["status"] == "accepted"
+        await asyncio.sleep(0.05)
+        assert svc.hub_client.calls == [] and not svc.answers.ready
+        await svc.stop()
+        assert svc.ledger.snapshot()[0]["owed"] == 1
+    asyncio.run(run())
+
+
+def test_a_bridge_that_is_off_starts_no_worker_and_owes_nothing():
+    async def run():
+        svc = bridge(SOCIAL_BRIDGE_ENABLED=False)
+        await svc.start()
+        assert (await svc.accept(said(1)))["reason"] == "bridge_disabled"
+        assert svc.answers._tasks == [] and svc.ledger.snapshot()[0]["owed"] == 0
+        await svc.stop()
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("result, reason, held_for", [
+    ({"text": "unchecked"}, "held", "not_checked"),
+    ({"outgoing": {"verdict": "hold", "reason": "private_life"}, "llm_response": "x"}, "held", "private_life"),
+    ({"outgoing": {"verdict": "post", "text": "  "}}, "held", "blank_reply"),
+    ({"outgoing": {"verdict": "no_reply"}}, "no_reply", None),
+    ({"outgoing": {"verdict": "surprise", "text": "x"}}, "held", "no_reason"),
+])
+def test_only_a_checked_reply_is_posted_and_a_silence_is_not_asked_again(result, reason, held_for):
+    async def run():
+        svc = bridge(Hub(result))
+        await svc.accept(said(1))
+        await svc.accept(said(2))
+        await svc.answers.chat_round()
+        assert svc.callsyne_client.posts == [] and await svc.answers.chat_round() == 0
+        skips = rows(svc, "skipped")
+        assert [(r["transport_message_id"], r["skip_reason"], r["metadata"].get("held_for")) for r in skips] == [
+            ("1", reason, held_for), ("2", reason, held_for)]
+    asyncio.run(run())
+
+
+def test_a_failed_turn_is_tried_twice_then_a_row_says_why():
+    async def run():
+        now = [1000.0]
+        svc = bridge(Hub(httpx.ReadTimeout("slow"), {"type": "turn_error", "error": "boom"}), clock=lambda: now[0])
+        await svc.accept(said(1))
+        await svc.answers.chat_round()
+        assert await svc.answers.chat_round() == 0            # not at once
+        now[0] += 61
+        await svc.answers.chat_round()
+        now[0] += 61
+        assert await svc.answers.chat_round() == 0
+        assert [r["skip_reason"] for r in rows(svc, "skipped")] == ["turn_failed"]
+    asyncio.run(run())
+
+
+def test_a_hub_that_is_away_uses_up_no_try():
+    async def run():
+        now = [1000.0]
+        svc = bridge(Hub(*[httpx.ConnectError("away")] * 5), clock=lambda: now[0])
+        await svc.accept(said(1))
+        for _ in range(6):
+            await svc.answers.chat_round()
+            now[0] += 31
+        assert len(svc.callsyne_client.posts) == 1 and rows(svc, "skipped") == []
+    asyncio.run(run())
+
+
+def test_a_failed_deep_turn_gives_the_thread_back_to_chat():
+    async def run():
+        svc = bridge(Hub(RuntimeError("no lane")))
+        await svc.accept(said(1))
+        svc.answers._chat_busy = True
+        assert await svc.answers.deep_round() == "failed"
+        assert await svc.answers.chat_round() == 1 and len(svc.callsyne_client.posts) == 1
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("errors, sent, reason", [
+    ([refused(422), httpx.ConnectError("x")], 3, None),
+    ([refused(403)] * 3, 3, "post_failed"),
+    ([httpx.ReadTimeout("?")], 1, "post_unconfirmed"),
+    ([refused(502)], 1, "post_unconfirmed"),
+])
+def test_a_refused_post_sends_the_same_text_again_and_an_unclear_one_does_not(errors, sent, reason):
+    async def run():
+        svc = bridge(room=Room(*errors))
+        await svc.accept(said(1))
+        await svc.answers.chat_round()
+        assert await svc.answers.chat_round() == 0 and len(svc.hub_client.calls) == 1
+        assert [p.text for p in svc.callsyne_client.posts] == ["answer 1"] * sent
+        assert [r["skip_reason"] for r in rows(svc, "skipped")] == ([reason] if reason else [])
+        assert [r["delivery_ok"] for r in rows(svc, "outbound")] == [reason is None]
+    asyncio.run(run())
+
+
+def test_a_stop_lets_a_post_that_has_begun_finish_and_write_its_row():
+    async def run():
+        class Slow(Room):
+            async def post_message(self, request):
+                self.posts.append(request)
+                await asyncio.sleep(0.05)
+                return {"message_id": "out-1"}
+        svc = bridge(room=Slow())
+        await svc.start()
+        await svc.accept(said(1))
+        await until(lambda: svc.callsyne_client.posts)
+        bus = svc.bus
+        await svc.stop()
+        assert [e.payload["metadata"]["answers"] for c, e in bus.published if c == svc.settings.room_delivery_channel] == [["1"]]
+    asyncio.run(run())
+
+
+def test_the_row_can_be_found_by_the_turns_id():
+    async def run():
+        svc = bridge()
+        await svc.accept(said(1))
+        await svc.answers.chat_round()
+        [envelope] = [e for c, e in svc.bus.published if c == svc.settings.room_delivery_channel]
+        assert str(envelope.correlation_id) == envelope.payload["correlation_id"] == posts("")["correlation_id"]
+    asyncio.run(run())
+
+
+def test_the_turn_limit_stops_two_ais_and_never_a_person():
+    async def run(kind):
+        svc = bridge(SOCIAL_BRIDGE_MAX_CONSECUTIVE_ORION_TURNS=3)
+        for n in range(1, 6):
+            await svc.accept(said(n, kind=kind))
+            await svc.answers.chat_round()
+        return len(svc.callsyne_client.posts)
+    assert asyncio.run(run("human")) == 5
+    assert asyncio.run(run("peer_ai")) == 4        # the fourth is dropped, which starts the count again
+
+
+def test_a_message_that_could_not_be_recorded_counts_as_new_when_it_is_sent_again():
+    async def run():
+        svc = bridge()
+        publish, svc.bus.publish = svc.bus.publish, None
+        with pytest.raises(TypeError):
+            await svc.accept(said(1))
+        svc.bus.publish = publish
+        assert (await svc.accept(said(1)))["status"] == "accepted"
+    asyncio.run(run())
+
+
+def test_a_refusal_with_checked_words_is_posted_like_any_reply():
+    assert read_outgoing({"type": "turn_deferred", "outgoing": {"verdict": "post", "text": "No, thank you."}})[0] == "post"
+    assert read_outgoing({"type": "turn_deferred", "reason": "busy"}) == ("failed", "", "busy")

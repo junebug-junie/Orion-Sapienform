@@ -100,6 +100,12 @@ async def health() -> Dict[str, Any]:
     }
 
 
+@app.get("/ledger")
+async def ledger() -> Dict[str, Any]:
+    """Each thread, who waits in it, since when, and which lane has it. No message text."""
+    return {"answering": settings.social_bridge_enabled, "rebuilt": service.answers.ready, "threads": service.ledger.snapshot()}
+
+
 @app.post("/webhooks/callsyne/room-message")
 async def callsyne_room_message(
     request: Request,
@@ -117,4 +123,4 @@ async def callsyne_room_message(
         prefix=settings.callsyne_webhook_signature_prefix,
     ):
         raise HTTPException(status_code=401, detail="invalid_callsyne_webhook_signature")
-    return await service.process_callsyne_message(payload)
+    return await service.accept(payload)

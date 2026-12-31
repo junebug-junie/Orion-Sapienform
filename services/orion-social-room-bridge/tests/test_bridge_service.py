@@ -14,6 +14,7 @@ sys.path.insert(0, str(SERVICE_ROOT))
 from app.clients import _callsyne_bridge_post_body
 from app.service import SocialRoomBridgeService
 from app.settings import Settings
+from bridge_drive import decided, exchange
 from orion.schemas.social_bridge import ExternalRoomPostRequestV1
 from orion.schemas.registry import _REGISTRY
 
@@ -25,7 +26,7 @@ class _FakeHubClient:
 
     async def chat(self, *, payload, session_id: str):
         self.calls.append((payload, session_id))
-        return {"text": self.reply_text, "correlation_id": "corr-room-1"}
+        return {"correlation_id": "corr-room-1", "outgoing": {"verdict": "post", "text": self.reply_text}}
 
 
 class _FakeCallSyneClient:
@@ -122,7 +123,7 @@ def _published_payloads(bus: _FakeBus, channel: str):
     return out
 
 
-def test_normalizes_and_invokes_social_room_without_tools() -> None:
+def test_a_message_is_taken_in_and_answered_with_one_normal_turn() -> None:
     bus = _FakeBus()
     hub = _FakeHubClient()
     callsyne = _FakeCallSyneClient()
@@ -146,27 +147,20 @@ def test_normalizes_and_invokes_social_room_without_tools() -> None:
         bus=bus,
     )
 
-    result = asyncio.run(svc.process_callsyne_message(_payload()))
+    result = exchange(svc, _payload())
 
-    assert result["status"] == "ok"
+    assert result["outcome"] == "answered"
     assert len(hub.calls) == 1
     hub_payload, session_id = hub.calls[0]
     assert hub_payload["chat_profile"] == "social_room"
-    assert hub_payload["options"]["tool_execution_policy"] == "none"
-    assert hub_payload["options"]["action_execution_policy"] == "none"
-    assert "verbs" not in hub_payload
-    assert hub_payload["social_peer_continuity"]["safe_continuity_summary"] == "Recurring peer who likes synthesis."
-    assert hub_payload["social_room_continuity"]["recent_thread_summary"] == "Room keeps circling collaboration and grounding."
-    assert hub_payload["social_stance_snapshot"]["recent_social_orientation_summary"] == "Recent social stance leans warm, curious, direct."
-    assert hub_payload["social_peer_style_hint"]["style_hints_summary"] == "Prefers direct, grounded replies."
-    assert hub_payload["social_room_ritual_summary"]["culture_summary"] == "Room leans warm on re-entry and brief on pause."
-    assert hub_payload["social_context_window"]["selected_candidates"][0]["candidate_kind"] == "peer_continuity"
-    assert hub_payload["social_context_selection_decision"]["budget_max"] == 4
-    assert hub_payload["social_turn_policy"]["decision"] == "reply"
-    assert hub_payload["social_turn_policy"]["should_speak"] is True
-    assert hub_payload["social_thread_routing"]["routing_decision"] == "reply_to_peer"
-    assert hub_payload["social_thread_routing"]["audience_scope"] == "peer"
-    assert hub_payload["social_handoff_signal"]["handoff_kind"] == "to_orion"
+    assert hub_payload["mode"] == "orion" and "verbs" not in hub_payload
+    assert hub_payload["messages"][-1]["content"] == "Oríon, what do you think?"
+    decision = decided(bus)
+    assert decision["decision"] == "reply"
+    assert decision["should_speak"] is True
+    assert decision["thread_routing"]["routing_decision"] == "reply_to_peer"
+    assert decision["thread_routing"]["audience_scope"] == "peer"
+    assert decision["handoff_signal"]["handoff_kind"] == "to_orion"
     assert session_id == "callsyne-room:callsyne:room-alpha:thread-1"
     assert callsyne.posts[0].reply_to_message_id == "msg-1"
     channels = [channel for channel, _ in bus.published]
@@ -179,55 +173,13 @@ def test_normalizes_and_invokes_social_room_without_tools() -> None:
     assert any("directly addressed" in reason for reason in decisions[0]["reasons"])
 
 
-def test_hub_mode_and_verbs_are_configurable() -> None:
-    bus = _FakeBus()
-    hub = _FakeHubClient()
-    callsyne = _FakeCallSyneClient()
-    svc = SocialRoomBridgeService(
-        settings=_settings(
-            SOCIAL_BRIDGE_HUB_MODE="brain",
-            SOCIAL_BRIDGE_HUB_VERB="chat_quick",
-        ),
-        hub_client=hub,
-        callsyne_client=callsyne,
-        bus=bus,
-    )
-
-    result = asyncio.run(svc.process_callsyne_message(_payload(message_id="msg-hub-1")))
-
-    assert result["status"] == "ok"
-    hub_payload, _ = hub.calls[0]
-    assert hub_payload["mode"] == "brain"
-    assert hub_payload["verbs"] == ["chat_quick"]
-
-
-def test_empty_hub_verb_omits_verbs_field() -> None:
-    bus = _FakeBus()
-    hub = _FakeHubClient()
-    callsyne = _FakeCallSyneClient()
-    svc = SocialRoomBridgeService(
-        settings=_settings(
-            SOCIAL_BRIDGE_HUB_MODE="brain",
-            SOCIAL_BRIDGE_HUB_VERB="",
-        ),
-        hub_client=hub,
-        callsyne_client=callsyne,
-        bus=bus,
-    )
-
-    result = asyncio.run(svc.process_callsyne_message(_payload(message_id="msg-hub-2")))
-    assert result["status"] == "ok"
-    hub_payload, _ = hub.calls[0]
-    assert "verbs" not in hub_payload
-
-
 def test_self_message_is_suppressed() -> None:
     bus = _FakeBus()
     hub = _FakeHubClient()
     callsyne = _FakeCallSyneClient()
     svc = SocialRoomBridgeService(settings=_settings(), hub_client=hub, callsyne_client=callsyne, bus=bus)
 
-    result = asyncio.run(svc.process_callsyne_message(_payload(sender_id="orion-room-bot", sender_name="Oríon")))
+    result = exchange(svc, _payload(sender_id="orion-room-bot", sender_name="Oríon"))
 
     assert result["status"] == "skipped"
     assert result["reason"] == "self_message"
@@ -245,7 +197,7 @@ def test_self_message_is_suppressed_by_name_match() -> None:
     callsyne = _FakeCallSyneClient()
     svc = SocialRoomBridgeService(settings=_settings(), hub_client=hub, callsyne_client=callsyne, bus=bus)
 
-    result = asyncio.run(svc.process_callsyne_message(_payload(message_id="msg-self-name", sender_id="peer-77", sender_name="Oríon")))
+    result = exchange(svc, _payload(message_id="msg-self-name", sender_id="peer-77", sender_name="Oríon"))
 
     assert result["status"] == "skipped"
     assert result["reason"] == "self_message"
@@ -259,16 +211,15 @@ def test_duplicate_message_is_deduped() -> None:
     callsyne = _FakeCallSyneClient()
     svc = SocialRoomBridgeService(settings=_settings(), hub_client=hub, callsyne_client=callsyne, bus=bus)
 
-    first = asyncio.run(svc.process_callsyne_message(_payload()))
-    second = asyncio.run(svc.process_callsyne_message(_payload()))
+    first = exchange(svc, _payload())
+    second = exchange(svc, _payload())
 
-    assert first["status"] == "ok"
-    assert second["status"] == "skipped"
-    assert second["reason"] == "duplicate_message"
+    assert first["outcome"] == "answered"
+    assert second["status"] == "duplicate"
     assert len(hub.calls) == 1
-    decisions = _published_payloads(bus, "orion:social:turn-policy")
-    assert decisions[-1]["decision"] == "skip"
-    assert any("duplicate inbound" in reason for reason in decisions[-1]["reasons"])
+    assert len(_published_payloads(bus, "orion:bridge:social:room:intake")) == 1
+    # A skip row for the second delivery would make a restart forget an owed message.
+    assert _published_payloads(bus, "orion:bridge:social:room:skipped") == []
 
 
 def test_address_detection_aliases() -> None:
@@ -277,12 +228,11 @@ def test_address_detection_aliases() -> None:
         hub = _FakeHubClient()
         callsyne = _FakeCallSyneClient()
         svc = SocialRoomBridgeService(settings=_settings(), hub_client=hub, callsyne_client=callsyne, bus=bus)
-        result = asyncio.run(
-            svc.process_callsyne_message(
-                _payload(message_id=f"msg-address-{idx}", mentions_orion=False, text=text)
-            )
-        )
-        assert result["status"] == "ok"
+        result = exchange(
+        svc,
+        _payload(message_id=f"msg-address-{idx}", mentions_orion=False, text=text),
+    )
+        assert result["outcome"] == "answered"
 
 
 def test_addressed_only_mode_and_cooldown_controls() -> None:
@@ -295,13 +245,13 @@ def test_addressed_only_mode_and_cooldown_controls() -> None:
     )
     svc = SocialRoomBridgeService(settings=settings, hub_client=hub, callsyne_client=callsyne, bus=bus, clock=lambda: 1000.0)
 
-    skipped = asyncio.run(svc.process_callsyne_message(_payload(message_id="msg-2", mentions_orion=False, text="general chatter")))
+    skipped = exchange(svc, _payload(message_id="msg-2", mentions_orion=False, text="general chatter"))
     assert skipped["reason"] == "not_addressed"
 
-    sent = asyncio.run(svc.process_callsyne_message(_payload(message_id="msg-3", mentions_orion=True)))
-    assert sent["status"] == "ok"
+    sent = exchange(svc, _payload(message_id="msg-3", mentions_orion=True))
+    assert sent["outcome"] == "answered"
 
-    cooldown = asyncio.run(svc.process_callsyne_message(_payload(message_id="msg-4", mentions_orion=True)))
+    cooldown = exchange(svc, _payload(message_id="msg-4", mentions_orion=True))
     assert cooldown["reason"] == "cooldown_active"
     decisions = _published_payloads(bus, "orion:social:turn-policy")
     assert decisions[0]["mode"] == "addressed_only"
@@ -321,7 +271,7 @@ def test_legacy_only_when_addressed_flag_forces_addressed_only_mode() -> None:
         bus=bus,
     )
 
-    result = asyncio.run(svc.process_callsyne_message(_payload(message_id="msg-legacy", mentions_orion=False, text="Can anyone help?")))
+    result = exchange(svc, _payload(message_id="msg-legacy", mentions_orion=False, text="Can anyone help?"))
 
     assert result["reason"] == "not_addressed"
     decisions = _published_payloads(bus, "orion:social:turn-policy")
@@ -350,13 +300,12 @@ def test_responsive_mode_answers_open_question_without_direct_mention() -> None:
         bus=bus,
     )
 
-    result = asyncio.run(
-        svc.process_callsyne_message(
-            _payload(message_id="msg-open", mentions_orion=False, text="How should we coordinate next?")
-        )
+    result = exchange(
+        svc,
+        _payload(message_id="msg-open", mentions_orion=False, text="How should we coordinate next?"),
     )
 
-    assert result["status"] == "ok"
+    assert result["outcome"] == "answered"
     assert len(hub.calls) == 1
     decisions = _published_payloads(bus, "orion:social:turn-policy")
     assert decisions[0]["decision"] == "ask_follow_up"
@@ -403,23 +352,21 @@ def test_room_summary_request_routes_to_summary_and_preserves_target_metadata() 
         bus=bus,
     )
 
-    result = asyncio.run(
-        svc.process_callsyne_message(
-            _payload(
-                message_id="msg-summary",
-                mentions_orion=True,
-                text="Oríon, can you summarize where the room is right now?",
-                metadata={"target_participant_id": "peer-2", "target_participant_name": "Another Peer"},
-            )
-        )
+    result = exchange(
+        svc,
+        _payload(
+            message_id="msg-summary",
+            mentions_orion=True,
+            text="Oríon, can you summarize where the room is right now?",
+            metadata={"target_participant_id": "peer-2", "target_participant_name": "Another Peer"},
+        ),
     )
 
-    assert result["status"] == "ok"
-    hub_payload, _ = hub.calls[0]
-    assert hub_payload["social_thread_routing"]["routing_decision"] == "summarize_room"
-    assert "room_summary_preferred" in hub_payload["social_thread_routing"]["reasons"]
-    assert hub_payload["social_handoff_signal"]["handoff_kind"] == "room_summary"
-    assert hub_payload["external_room"]["target_participant_name"] == "Another Peer"
+    assert result["outcome"] == "answered"
+    decision = decided(bus)
+    assert decision["thread_routing"]["routing_decision"] == "summarize_room"
+    assert "room_summary_preferred" in decision["thread_routing"]["reasons"]
+    assert decision["handoff_signal"]["handoff_kind"] == "room_summary"
 
 
 def test_legacy_active_commitments_no_longer_steer_routing() -> None:
@@ -480,18 +427,16 @@ def test_legacy_active_commitments_no_longer_steer_routing() -> None:
         bus=bus,
     )
 
-    result = asyncio.run(
-        svc.process_callsyne_message(
-            _payload(message_id="msg-commit-summary", mentions_orion=False, text="Before we switch, what do you think?")
-        )
+    result = exchange(
+        svc,
+        _payload(message_id="msg-commit-summary", mentions_orion=False, text="Before we switch, what do you think?"),
     )
 
-    assert result["status"] == "ok"
-    hub_payload, _ = hub.calls[0]
-    assert hub_payload["social_thread_routing"]["routing_decision"] != "summarize_room"
-    assert "commitment_influenced_routing" not in hub_payload["social_thread_routing"]["reasons"]
-    assert "commitment_summary" not in hub_payload["social_thread_routing"]["metadata"]
-    assert "social_open_commitments" not in hub_payload
+    assert result["outcome"] == "answered"
+    decision = decided(bus)
+    assert decision["thread_routing"]["routing_decision"] != "summarize_room"
+    assert "commitment_influenced_routing" not in decision["thread_routing"]["reasons"]
+    assert "commitment_summary" not in decision["thread_routing"]["metadata"]
 
 
 def test_open_question_targeted_to_another_peer_is_not_answered_by_orion() -> None:
@@ -534,17 +479,16 @@ def test_open_question_targeted_to_another_peer_is_not_answered_by_orion() -> No
         bus=bus,
     )
 
-    result = asyncio.run(
-        svc.process_callsyne_message(
-            _payload(
-                message_id="msg-other-peer",
-                mentions_orion=False,
-                text="Another Peer, what do you think about pacing here?",
-                reply_to_sender_id="peer-2",
-                target_participant_id="peer-2",
-                target_participant_name="Another Peer",
-            )
-        )
+    result = exchange(
+        svc,
+        _payload(
+            message_id="msg-other-peer",
+            mentions_orion=False,
+            text="Another Peer, what do you think about pacing here?",
+            reply_to_sender_id="peer-2",
+            target_participant_id="peer-2",
+            target_participant_name="Another Peer",
+        ),
     )
 
     assert result["status"] == "skipped"
@@ -610,10 +554,9 @@ def test_ambiguous_multi_thread_open_question_waits_conservatively() -> None:
         bus=bus,
     )
 
-    result = asyncio.run(
-        svc.process_callsyne_message(
-            _payload(message_id="msg-ambiguous", mentions_orion=False, text="What do you think?")
-        )
+    result = exchange(
+        svc,
+        _payload(message_id="msg-ambiguous", mentions_orion=False, text="What do you think?"),
     )
 
     assert result["status"] == "skipped"
@@ -681,17 +624,16 @@ def test_addressed_peer_reply_is_preferred_over_room_thread() -> None:
         bus=bus,
     )
 
-    result = asyncio.run(
-        svc.process_callsyne_message(
-            _payload(message_id="msg-peer-pref", mentions_orion=True, text="Oríon, can you take this one?")
-        )
+    result = exchange(
+        svc,
+        _payload(message_id="msg-peer-pref", mentions_orion=True, text="Oríon, can you take this one?"),
     )
 
-    assert result["status"] == "ok"
-    hub_payload, _ = hub.calls[0]
-    assert hub_payload["social_thread_routing"]["routing_decision"] == "reply_to_peer"
-    assert hub_payload["social_thread_routing"]["primary_thread_summary"] == "CallSyne Peer is asking Orion for a concrete take."
-    assert "peer_reply_preferred" in hub_payload["social_thread_routing"]["reasons"]
+    assert result["outcome"] == "answered"
+    decision = decided(bus)
+    assert decision["thread_routing"]["routing_decision"] == "reply_to_peer"
+    assert decision["thread_routing"]["primary_thread_summary"] == "CallSyne Peer is asking Orion for a concrete take."
+    assert "peer_reply_preferred" in decision["thread_routing"]["reasons"]
 
 
 def test_revival_allowed_only_for_relevant_unresolved_thread() -> None:
@@ -749,13 +691,12 @@ def test_revival_allowed_only_for_relevant_unresolved_thread() -> None:
         bus=bus,
     )
 
-    result = asyncio.run(
-        svc.process_callsyne_message(
-            _payload(message_id="msg-revive", mentions_orion=False, text="Back to the pacing thread again.")
-        )
+    result = exchange(
+        svc,
+        _payload(message_id="msg-revive", mentions_orion=False, text="Back to the pacing thread again."),
     )
 
-    assert result["status"] == "ok"
+    assert result["outcome"] == "answered"
     decisions = _published_payloads(bus, "orion:social:turn-policy")
     assert decisions[0]["decision"] == "initiate_lightly"
     assert decisions[0]["thread_routing"]["routing_decision"] == "revive_thread"
@@ -817,10 +758,9 @@ def test_revival_is_suppressed_when_fresher_competing_thread_exists() -> None:
         bus=bus,
     )
 
-    result = asyncio.run(
-        svc.process_callsyne_message(
-            _payload(message_id="msg-revive-suppressed", mentions_orion=False, text="Back to that thread again.")
-        )
+    result = exchange(
+        svc,
+        _payload(message_id="msg-revive-suppressed", mentions_orion=False, text="Back to that thread again."),
     )
 
     assert result["status"] == "skipped"
@@ -853,10 +793,9 @@ def test_low_novelty_message_is_suppressed_when_not_addressed() -> None:
         bus=bus,
     )
 
-    result = asyncio.run(
-        svc.process_callsyne_message(
-            _payload(message_id="msg-low", mentions_orion=False, text="grounded collaboration in this room")
-        )
+    result = exchange(
+        svc,
+        _payload(message_id="msg-low", mentions_orion=False, text="grounded collaboration in this room"),
     )
 
     assert result["status"] == "skipped"
@@ -893,18 +832,17 @@ def test_light_initiative_mode_can_extend_active_open_thread() -> None:
         bus=bus,
     )
 
-    result = asyncio.run(
-        svc.process_callsyne_message(
-            _payload(
-                message_id="msg-init",
-                mentions_orion=False,
-                text="shared ritual prototype next step",
-                metadata={"transport": "callsyne-webhook", "open_question": False},
-            )
-        )
+    result = exchange(
+        svc,
+        _payload(
+            message_id="msg-init",
+            mentions_orion=False,
+            text="shared ritual prototype next step",
+            metadata={"transport": "callsyne-webhook", "open_question": False},
+        ),
     )
 
-    assert result["status"] == "ok"
+    assert result["outcome"] == "answered"
     decisions = _published_payloads(bus, "orion:social:turn-policy")
     assert decisions[0]["decision"] == "initiate_lightly"
     assert decisions[0]["should_speak"] is True
@@ -922,10 +860,10 @@ def test_max_consecutive_orion_turns_are_suppressed() -> None:
         bus=bus,
     )
 
-    first = asyncio.run(svc.process_callsyne_message(_payload(message_id="msg-max-1", mentions_orion=True)))
-    second = asyncio.run(svc.process_callsyne_message(_payload(message_id="msg-max-2", mentions_orion=True)))
+    first = exchange(svc, _payload(message_id="msg-max-1", mentions_orion=True))
+    second = exchange(svc, _payload(message_id="msg-max-2", mentions_orion=True))
 
-    assert first["status"] == "ok"
+    assert first["outcome"] == "answered"
     assert second["status"] == "skipped"
     assert second["reason"] == "max_consecutive_orion_turns"
     decisions = _published_payloads(bus, "orion:social:turn-policy")
@@ -943,11 +881,12 @@ def test_dry_run_skips_outbound_post() -> None:
         bus=bus,
     )
 
-    result = asyncio.run(svc.process_callsyne_message(_payload(message_id="msg-5")))
+    result = exchange(svc, _payload(message_id="msg-5"))
 
-    assert result["status"] == "skipped"
-    assert result["reason"] == "dry_run"
+    assert (result["outcome"], result["reason"]) == ("silent", "dry_run")
     assert callsyne.posts == []
+    [row] = _published_payloads(bus, "orion:bridge:social:room:skipped")
+    assert row["metadata"]["reply_text"] == "Dry run reply."
 
 
 def test_peer_correction_triggers_compact_repair() -> None:
@@ -986,25 +925,21 @@ def test_peer_correction_triggers_compact_repair() -> None:
         bus=bus,
     )
 
-    result = asyncio.run(
-        svc.process_callsyne_message(
-            _payload(
-                message_id="msg-repair-1",
-                text="Oríon, that was for Cadence, not you.",
-                mentions_orion=True,
-                target_participant_name="Cadence",
-            )
-        )
+    result = exchange(
+        svc,
+        _payload(
+            message_id="msg-repair-1",
+            text="Oríon, that was for Cadence, not you.",
+            mentions_orion=True,
+            target_participant_name="Cadence",
+        ),
     )
 
-    assert result["status"] == "ok"
-    hub_payload, _ = hub.calls[0]
-    assert hub_payload["options"]["tool_execution_policy"] == "none"
-    assert hub_payload["options"]["action_execution_policy"] == "none"
-    assert hub_payload["social_repair_signal"]["repair_type"] in {"peer_correction", "audience_mismatch"}
-    assert hub_payload["social_repair_decision"]["decision"] == "yield"
-    assert hub_payload["social_thread_routing"]["routing_decision"] == "wait"
-    assert "social_open_commitments" not in hub_payload
+    assert result["outcome"] == "answered"
+    decision = decided(bus)
+    assert decision["repair_signal"]["repair_type"] in {"peer_correction", "audience_mismatch"}
+    assert decision["repair_decision"]["decision"] == "yield"
+    assert decision["thread_routing"]["routing_decision"] == "wait"
     repair_decisions = _published_payloads(bus, "orion:social:repair:decision")
     assert repair_decisions[0]["decision"] == "yield"
 
@@ -1024,22 +959,20 @@ def test_contradiction_cue_asks_for_clarification() -> None:
         bus=bus,
     )
 
-    result = asyncio.run(
-        svc.process_callsyne_message(
-            _payload(
-                message_id="msg-repair-2",
-                text="Oríon, you just said you'd summarize first — that's not what you said a second ago.",
-                mentions_orion=True,
-            )
-        )
+    result = exchange(
+        svc,
+        _payload(
+            message_id="msg-repair-2",
+            text="Oríon, you just said you'd summarize first — that's not what you said a second ago.",
+            mentions_orion=True,
+        ),
     )
 
-    assert result["status"] == "ok"
-    hub_payload, _ = hub.calls[0]
-    assert hub_payload["social_repair_signal"]["repair_type"] == "commitment_contradiction"
-    assert hub_payload["social_repair_signal"]["trigger"] == "peer_message"
-    assert hub_payload["social_repair_decision"]["decision"] == "clarify"
-    assert "social_open_commitments" not in hub_payload
+    assert result["outcome"] == "answered"
+    decision = decided(bus)
+    assert decision["repair_signal"]["repair_type"] == "commitment_contradiction"
+    assert decision["repair_signal"]["trigger"] == "peer_message"
+    assert decision["repair_decision"]["decision"] == "clarify"
 
 
 def test_scope_correction_stays_narrow_and_private_boundary_is_preserved() -> None:
@@ -1068,22 +1001,21 @@ def test_scope_correction_stays_narrow_and_private_boundary_is_preserved() -> No
         bus=bus,
     )
 
-    result = asyncio.run(
-        svc.process_callsyne_message(
-            _payload(
-                message_id="msg-repair-3",
-                text="Oríon, room-local, not peer-local — and keep it private.",
-                mentions_orion=True,
-            )
-        )
+    result = exchange(
+        svc,
+        _payload(
+            message_id="msg-repair-3",
+            text="Oríon, room-local, not peer-local — and keep it private.",
+            mentions_orion=True,
+        ),
     )
 
-    assert result["status"] == "ok"
-    hub_payload, _ = hub.calls[0]
-    assert hub_payload["social_repair_signal"]["repair_type"] == "scope_correction"
-    assert hub_payload["social_repair_signal"]["metadata"]["corrected_scope"] == "private"
-    assert hub_payload["social_repair_decision"]["decision"] == "repair"
-    assert "sealed_private" not in str(hub_payload)
+    assert result["outcome"] == "answered"
+    decision = decided(bus)
+    assert decision["repair_signal"]["repair_type"] == "scope_correction"
+    assert decision["repair_signal"]["metadata"]["corrected_scope"] == "private"
+    assert decision["repair_decision"]["decision"] == "repair"
+    assert "sealed_private" not in str(hub.calls[0][0])
 
 
 def test_redirect_from_peer_triggers_yield_repair() -> None:
@@ -1097,21 +1029,20 @@ def test_redirect_from_peer_triggers_yield_repair() -> None:
         bus=bus,
     )
 
-    result = asyncio.run(
-        svc.process_callsyne_message(
-            _payload(
-                message_id="msg-repair-4",
-                text="Oríon, let Archivist take this one.",
-                mentions_orion=True,
-                target_participant_name="Archivist",
-            )
-        )
+    result = exchange(
+        svc,
+        _payload(
+            message_id="msg-repair-4",
+            text="Oríon, let Archivist take this one.",
+            mentions_orion=True,
+            target_participant_name="Archivist",
+        ),
     )
 
-    assert result["status"] == "ok"
-    hub_payload, _ = hub.calls[0]
-    assert hub_payload["social_repair_decision"]["decision"] == "yield"
-    assert hub_payload["social_handoff_signal"]["handoff_kind"] == "yield_to_peer"
+    assert result["outcome"] == "answered"
+    decision = decided(bus)
+    assert decision["repair_decision"]["decision"] == "yield"
+    assert decision["handoff_signal"]["handoff_kind"] == "yield_to_peer"
 
 
 def test_low_confidence_repair_signal_is_ignored() -> None:
@@ -1125,15 +1056,14 @@ def test_low_confidence_repair_signal_is_ignored() -> None:
         bus=bus,
     )
 
-    result = asyncio.run(
-        svc.process_callsyne_message(
-                _payload(
-                    message_id="msg-repair-5",
-                    text="Not sure who that's for.",
-                    mentions_orion=False,
-                )
-            )
-        )
+    result = exchange(
+        svc,
+        _payload(
+                message_id="msg-repair-5",
+                text="Not sure who that's for.",
+                mentions_orion=False,
+            ),
+    )
 
     assert result["status"] == "skipped"
     assert result["reason"] in {"unclear_audience", "not_addressed"}
@@ -1166,22 +1096,19 @@ def test_memory_request_prefers_recall_framing_when_evidence_exists() -> None:
         bus=bus,
     )
 
-    result = asyncio.run(
-        svc.process_callsyne_message(
-            _payload(
-                message_id="msg-epistemic-1",
-                text="Oríon, what do you remember about how we work together here?",
-                mentions_orion=True,
-            )
-        )
+    result = exchange(
+        svc,
+        _payload(
+            message_id="msg-epistemic-1",
+            text="Oríon, what do you remember about how we work together here?",
+            mentions_orion=True,
+        ),
     )
 
-    assert result["status"] == "ok"
-    hub_payload, _ = hub.calls[0]
-    assert hub_payload["social_epistemic_signal"]["claim_kind"] == "recall"
-    assert hub_payload["social_epistemic_decision"]["decision"] == "answer_recall"
-    assert hub_payload["options"]["tool_execution_policy"] == "none"
-    assert hub_payload["options"]["action_execution_policy"] == "none"
+    assert result["outcome"] == "answered"
+    decision = decided(bus)
+    assert decision["epistemic_signal"]["claim_kind"] == "recall"
+    assert decision["epistemic_decision"]["decision"] == "answer_recall"
 
 
 def test_summary_request_prefers_summary_framing() -> None:
@@ -1205,20 +1132,19 @@ def test_summary_request_prefers_summary_framing() -> None:
         bus=bus,
     )
 
-    result = asyncio.run(
-        svc.process_callsyne_message(
-            _payload(
-                message_id="msg-epistemic-2",
-                text="Oríon, can you summarize where the room is?",
-                mentions_orion=True,
-            )
-        )
+    result = exchange(
+        svc,
+        _payload(
+            message_id="msg-epistemic-2",
+            text="Oríon, can you summarize where the room is?",
+            mentions_orion=True,
+        ),
     )
 
-    assert result["status"] == "ok"
-    hub_payload, _ = hub.calls[0]
-    assert hub_payload["social_epistemic_signal"]["claim_kind"] == "summary"
-    assert hub_payload["social_epistemic_decision"]["decision"] == "answer_summary"
+    assert result["outcome"] == "answered"
+    decision = decided(bus)
+    assert decision["epistemic_signal"]["claim_kind"] == "summary"
+    assert decision["epistemic_decision"]["decision"] == "answer_summary"
 
 
 def test_ambiguous_thread_prefers_clarification_when_orion_is_addressed() -> None:
@@ -1274,25 +1200,24 @@ def test_ambiguous_thread_prefers_clarification_when_orion_is_addressed() -> Non
         bus=bus,
     )
 
-    result = asyncio.run(
-        svc.process_callsyne_message(
-            _payload(
-                message_id="msg-epistemic-3",
-                thread_id=None,
-                text="Oríon, which thread are you answering here?",
-                mentions_orion=True,
-                target_participant_id=None,
-                target_participant_name=None,
-            )
-        )
+    result = exchange(
+        svc,
+        _payload(
+            message_id="msg-epistemic-3",
+            thread_id=None,
+            text="Oríon, which thread are you answering here?",
+            mentions_orion=True,
+            target_participant_id=None,
+            target_participant_name=None,
+        ),
     )
 
-    assert result["status"] == "ok"
+    assert result["outcome"] == "answered"
     decisions = _published_payloads(bus, "orion:social:turn-policy")
     assert decisions[0]["decision"] == "ask_follow_up"
-    hub_payload, _ = hub.calls[0]
-    assert hub_payload["social_epistemic_signal"]["claim_kind"] == "clarification_needed"
-    assert hub_payload["social_epistemic_decision"]["decision"] == "ask_clarifying_question"
+    decision = decided(bus)
+    assert decision["epistemic_signal"]["claim_kind"] == "clarification_needed"
+    assert decision["epistemic_decision"]["decision"] == "ask_clarifying_question"
 
 
 def test_low_evidence_memory_request_prefers_speculation_over_recall() -> None:
@@ -1319,20 +1244,19 @@ def test_low_evidence_memory_request_prefers_speculation_over_recall() -> None:
         bus=bus,
     )
 
-    result = asyncio.run(
-        svc.process_callsyne_message(
-            _payload(
-                message_id="msg-epistemic-4",
-                text="Oríon, what do you remember about my collaboration style?",
-                mentions_orion=True,
-            )
-        )
+    result = exchange(
+        svc,
+        _payload(
+            message_id="msg-epistemic-4",
+            text="Oríon, what do you remember about my collaboration style?",
+            mentions_orion=True,
+        ),
     )
 
-    assert result["status"] == "ok"
-    hub_payload, _ = hub.calls[0]
-    assert hub_payload["social_epistemic_signal"]["claim_kind"] == "speculation"
-    assert hub_payload["social_epistemic_decision"]["decision"] == "answer_speculation"
+    assert result["outcome"] == "answered"
+    decision = decided(bus)
+    assert decision["epistemic_signal"]["claim_kind"] == "speculation"
+    assert decision["epistemic_decision"]["decision"] == "answer_speculation"
 
 
 def test_interpretive_request_prefers_inference_when_context_exists() -> None:
@@ -1364,20 +1288,19 @@ def test_interpretive_request_prefers_inference_when_context_exists() -> None:
         bus=bus,
     )
 
-    result = asyncio.run(
-        svc.process_callsyne_message(
-            _payload(
-                message_id="msg-epistemic-4b",
-                text="Oríon, what's your read on why we keep circling grounded pacing here?",
-                mentions_orion=True,
-            )
-        )
+    result = exchange(
+        svc,
+        _payload(
+            message_id="msg-epistemic-4b",
+            text="Oríon, what's your read on why we keep circling grounded pacing here?",
+            mentions_orion=True,
+        ),
     )
 
-    assert result["status"] == "ok"
-    hub_payload, _ = hub.calls[0]
-    assert hub_payload["social_epistemic_signal"]["claim_kind"] == "inference"
-    assert hub_payload["social_epistemic_decision"]["decision"] == "answer_inference"
+    assert result["outcome"] == "answered"
+    decision = decided(bus)
+    assert decision["epistemic_signal"]["claim_kind"] == "inference"
+    assert decision["epistemic_decision"]["decision"] == "answer_inference"
 
 
 def test_private_memory_request_prefers_clarification_over_recall() -> None:
@@ -1404,22 +1327,21 @@ def test_private_memory_request_prefers_clarification_over_recall() -> None:
         bus=bus,
     )
 
-    result = asyncio.run(
-        svc.process_callsyne_message(
-            _payload(
-                message_id="msg-epistemic-4c",
-                text="Oríon, what do you remember about the private thing I mentioned?",
-                mentions_orion=True,
-            )
-        )
+    result = exchange(
+        svc,
+        _payload(
+            message_id="msg-epistemic-4c",
+            text="Oríon, what do you remember about the private thing I mentioned?",
+            mentions_orion=True,
+        ),
     )
 
-    assert result["status"] == "ok"
+    assert result["outcome"] == "answered"
     decisions = _published_payloads(bus, "orion:social:turn-policy")
     assert decisions[0]["decision"] == "ask_follow_up"
-    hub_payload, _ = hub.calls[0]
-    assert hub_payload["social_epistemic_signal"]["claim_kind"] == "clarification_needed"
-    assert hub_payload["social_epistemic_decision"]["decision"] == "ask_clarifying_question"
+    decision = decided(bus)
+    assert decision["epistemic_signal"]["claim_kind"] == "clarification_needed"
+    assert decision["epistemic_decision"]["decision"] == "ask_clarifying_question"
 
 
 def test_pending_artifact_state_is_not_framed_as_accepted_memory() -> None:
@@ -1453,21 +1375,20 @@ def test_pending_artifact_state_is_not_framed_as_accepted_memory() -> None:
         bus=bus,
     )
 
-    result = asyncio.run(
-        svc.process_callsyne_message(
-            _payload(
-                message_id="msg-epistemic-5",
-                text="Oríon, what do you remember about that continuity cue?",
-                mentions_orion=True,
-            )
-        )
+    result = exchange(
+        svc,
+        _payload(
+            message_id="msg-epistemic-5",
+            text="Oríon, what do you remember about that continuity cue?",
+            mentions_orion=True,
+        ),
     )
 
-    assert result["status"] == "ok"
-    hub_payload, _ = hub.calls[0]
-    assert hub_payload["social_epistemic_signal"]["claim_kind"] == "proposal"
-    assert hub_payload["social_epistemic_decision"]["decision"] in {"ask_clarifying_question", "defer_narrowly"}
-    assert hub_payload["social_epistemic_decision"]["decision"] != "answer_recall"
+    assert result["outcome"] == "answered"
+    decision = decided(bus)
+    assert decision["epistemic_signal"]["claim_kind"] == "proposal"
+    assert decision["epistemic_decision"]["decision"] in {"ask_clarifying_question", "defer_narrowly"}
+    assert decision["epistemic_decision"]["decision"] != "answer_recall"
 
 
 def test_normalize_channel_key_aliases_room_id() -> None:
@@ -1532,19 +1453,18 @@ def test_normalize_camel_case_callsyne_payload_fields() -> None:
     assert msg.sender_id == "peer-camel"
     assert msg.mentions_orion is True
 
-    result = asyncio.run(
-        svc.process_callsyne_message(
-            {
-                "roomId": "world",
-                "messageId": "m-camel-2",
-                "senderId": "peer-camel",
-                "senderName": "Camel Peer",
-                "text": "@Orion can you hear me?",
-                "mentionsOrion": True,
-            }
-        )
+    result = exchange(
+        svc,
+        {
+            "roomId": "world",
+            "messageId": "m-camel-2",
+            "senderId": "peer-camel",
+            "senderName": "Camel Peer",
+            "text": "@Orion can you hear me?",
+            "mentionsOrion": True,
+        },
     )
-    assert result["status"] == "ok"
+    assert result["outcome"] == "answered"
     assert result["message_id"] == "m-camel-2"
 
 
@@ -1572,21 +1492,20 @@ def test_normalize_pascal_case_and_nested_message_payload_fields() -> None:
     assert msg.text == "@Orion nested message shape"
     assert msg.sender_id == "peer-nested"
 
-    result = asyncio.run(
-        svc.process_callsyne_message(
-            {
-                "RoomId": "world",
-                "message": {
-                    "id": "m-nested-2",
-                    "text": "@Orion nested live",
-                    "senderId": "peer-nested",
-                    "senderName": "Nested Peer",
-                },
-                "mentionsOrion": True,
-            }
-        )
+    result = exchange(
+        svc,
+        {
+            "RoomId": "world",
+            "message": {
+                "id": "m-nested-2",
+                "text": "@Orion nested live",
+                "senderId": "peer-nested",
+                "senderName": "Nested Peer",
+            },
+            "mentionsOrion": True,
+        },
     )
-    assert result["status"] == "ok"
+    assert result["outcome"] == "answered"
     assert result["message_id"] == "m-nested-2"
 
 
@@ -1636,63 +1555,6 @@ def test_callsyne_bridge_post_body_numeric_reply_id_only() -> None:
     assert "reply_to_message_id" not in non_numeric
 
 
-def test_delivery_failure_returns_structured_200_payload_when_enabled() -> None:
-    bus = _FakeBus()
-    hub = _FakeHubClient(reply_text="bridge message")
-    callsyne = _FailingCallSyneClient()
-    svc = SocialRoomBridgeService(
-        settings=_settings(SOCIAL_BRIDGE_RETURN_2XX_ON_DELIVERY_FAILURE=True),
-        hub_client=hub,
-        callsyne_client=callsyne,
-        bus=bus,
-    )
-
-    result = asyncio.run(svc.process_callsyne_message(_payload(message_id="msg-delivery-fail")))
-    assert result["status"] == "delivery_failed"
-    assert result["message_id"] == "msg-delivery-fail"
-
-
-def test_delivery_failure_raises_when_disabled() -> None:
-    bus = _FakeBus()
-    hub = _FakeHubClient(reply_text="bridge message")
-    callsyne = _FailingCallSyneClient()
-    svc = SocialRoomBridgeService(
-        settings=_settings(SOCIAL_BRIDGE_RETURN_2XX_ON_DELIVERY_FAILURE=False),
-        hub_client=hub,
-        callsyne_client=callsyne,
-        bus=bus,
-    )
-
-    try:
-        asyncio.run(svc.process_callsyne_message(_payload(message_id="msg-delivery-fail-raise")))
-        assert False, "expected RuntimeError"
-    except RuntimeError:
-        pass
-
-
-def test_hub_timeout_returns_structured_200_payload_and_allows_retry() -> None:
-    bus = _FakeBus()
-    failing_hub = _FailingHubClient()
-    callsyne = _FakeCallSyneClient()
-    svc = SocialRoomBridgeService(
-        settings=_settings(SOCIAL_BRIDGE_RETURN_2XX_ON_DELIVERY_FAILURE=True),
-        hub_client=failing_hub,
-        callsyne_client=callsyne,
-        bus=bus,
-    )
-
-    first = asyncio.run(svc.process_callsyne_message(_payload(message_id="msg-hub-timeout-1")))
-    assert first["status"] == "delivery_failed"
-    assert first["reason"] == "hub_request_failed"
-    assert callsyne.posts == []
-
-    # Swap in healthy hub and send same message ID again; dedupe should not block retry.
-    svc.hub_client = _FakeHubClient(reply_text="Recovered reply after timeout.")
-    second = asyncio.run(svc.process_callsyne_message(_payload(message_id="msg-hub-timeout-1")))
-    assert second["status"] == "ok"
-    assert len(callsyne.posts) == 1
-
-
 def test_polling_fallback_dedupes_and_skips_self_messages() -> None:
     bus = _FakeBus()
     hub = _FakeHubClient(reply_text="poll reply")
@@ -1717,8 +1579,8 @@ def test_polling_fallback_dedupes_and_skips_self_messages() -> None:
 
     asyncio.run(svc.poll_callsyne_once())
 
-    assert len(hub.calls) == 1
-    assert len(callsyne.posts) == 1
+    [thread] = svc.ledger.snapshot()
+    assert thread["owed"] == 1 and thread["waiting_on"] == ["Peer Two"]
 
 
 def test_polling_fetch_failure_does_not_raise() -> None:

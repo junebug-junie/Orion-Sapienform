@@ -93,7 +93,7 @@ class _FakeHubClient:
 
     async def chat(self, *, payload: dict[str, Any], session_id: str):
         self.calls.append((payload, session_id))
-        return {"text": self.reply_text, "correlation_id": f"corr-{len(self.calls)}"}
+        return {"correlation_id": f"corr-{len(self.calls)}", "outgoing": {"verdict": "post", "text": self.reply_text}}
 
 
 class _FakeCallSyneClient:
@@ -196,10 +196,15 @@ class SocialScenarioReplayHarness:
                 social_memory_client=_SocialMemoryAdapter(memory_service),
                 bus=bridge_bus,
             )
-            bridge_result = await bridge_service.process_callsyne_message(self._bridge_message_payload(fixture=fixture, turn=live_message))
+            bridge_result = await bridge_service.accept(self._bridge_message_payload(fixture=fixture, turn=live_message))
             policy_payload = self._latest_published_payload(bridge_bus, "orion:social:turn-policy")
+            for key in bridge_service.ledger.claim(1, "chat", now=bridge_service.now()):
+                policy_payload = policy_payload | self._gif_payload(bridge_service.ledger.take(key).owed[-1].extras)
+                await bridge_service.answers.answer(key, "chat")
             if hub_client.calls:
                 hub_payload = dict(hub_client.calls[-1][0])
+            if callsyne_client.posts:
+                bridge_result = {**bridge_result, "post_metadata": dict(callsyne_client.posts[-1].metadata or {})}
 
         prompt_payload = self._prompt_payload(
             fixture=fixture,
@@ -457,6 +462,11 @@ class SocialScenarioReplayHarness:
             "metadata": {"transport": "scenario-replay"} | dict(turn.metadata),
         }
 
+    @staticmethod
+    def _gif_payload(extras: dict[str, Any]) -> dict[str, Any]:
+        names = ("gif_policy", "gif_observed_signal", "gif_interpretation")
+        return {f"social_{name}": extras[name].model_dump(mode="json") for name in names if extras.get(name) is not None}
+
     def _prompt_payload(
         self,
         *,
@@ -474,13 +484,20 @@ class SocialScenarioReplayHarness:
             }
             payload.update(fixture.prompt_payload_overrides)
             return payload
-        payload = dict(hub_payload)
-        if not payload and live_message is not None:
+        # The bridge asks Hub for a normal turn, which reads none of the social_* fields. They still feed the
+        # chat_social_room prompt that this pack checks, so they are put together here.
+        payload: dict[str, Any] = {}
+        if live_message is not None:
             payload = {
                 "chat_profile": "social_room",
                 "mode": "brain",
                 "messages": [{"role": "user", "content": live_message.text}],
                 "user_id": live_message.participant_id,
+                "social_turn_policy": {k: v for k, v in policy_payload.items() if not k.startswith("social_")} or None,
+                "social_gif_policy": policy_payload.get("social_gif_policy"),
+                "social_gif_observed_signal": policy_payload.get("social_gif_observed_signal"),
+                "social_gif_interpretation": policy_payload.get("social_gif_interpretation"),
+                "social_handoff_signal": policy_payload.get("handoff_signal") or None,
                 "social_thread_routing": (policy_payload.get("thread_routing") or None),
                 "social_repair_signal": policy_payload.get("repair_signal") or None,
                 "social_repair_decision": policy_payload.get("repair_decision") or None,

@@ -143,6 +143,16 @@ class Ledger:
             thread.lines.append(Line(text=reply, at=at, message_id=message_id, by_orion=True))
         thread.claimed_by = None
 
+    def settle_if_claimed(self, key: str, ids: Iterable[str], lane: Lane) -> bool:
+        """After an unexpected error: done with, but only if this lane still has the thread."""
+        if self._threads[key].claimed_by != lane:
+            return False
+        self.settle(key, ids)
+        return True
+
+    def owed_ids(self, key: str) -> List[str]:
+        return list(self._threads[key].owed)
+
     def release(self, key: str, *, not_before: float = 0.0) -> None:
         """Give the thread back unanswered, without counting a try: the lane was at fault, not the message."""
         thread = self._threads[key]

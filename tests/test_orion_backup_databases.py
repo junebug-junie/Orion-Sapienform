@@ -18,6 +18,7 @@ from scripts.backup import orion_backup_databases as backup_mod
 from scripts.backup.orion_backup_databases import (
     DEFAULT_SUBPROCESS_TIMEOUT_SEC,
     BASELINE_COPIES,
+    POSTGRES_DUMP_BASELINE_COPIES,
     POSTGRES_DUMP_COLLAPSE_OK_ENV,
     POSTGRES_DUMP_MIN_BYTES,
     POSTGRES_DUMP_NAME,
@@ -536,8 +537,9 @@ def test_capture_postgres_refuses_a_dump_far_below_its_earlier_copies(tmp_path: 
 def test_capture_postgres_keeps_a_dump_that_shrank_but_still_looks_like_a_cluster(
     tmp_path: Path, monkeypatch
 ) -> None:
-    # A cleanup job that deletes a lot is allowed to shrink the dump: 15000 of 40000 clears
-    # both rules (a quarter of the baseline is 10000, the absolute floor is 4096 bytes).
+    # A cleanup job that deletes a lot is allowed to shrink the dump: 15000 of 40000 clears the
+    # ratio (a quarter of the baseline is 10000), and the absolute floor does not apply to a pool
+    # whose copies never reached it.
     snaps = tmp_path / "snapshots"
     _prior_dump(snaps, "2026-12-28T03-45-01Z-1234", 40000)
     _patch_dump_pipeline(monkeypatch, payload=b"x" * 15000)
@@ -564,48 +566,113 @@ def test_capture_postgres_cannot_judge_a_dump_with_no_earlier_copy(tmp_path: Pat
 def test_a_dump_under_the_floor_is_refused_even_when_its_ratio_looks_fine(
     tmp_path: Path, monkeypatch
 ) -> None:
-    # The ratio alone is blindable: if every earlier copy was itself an empty 13-byte frame,
-    # a quarter of 13 bytes is 3 bytes and nothing ever fails again. The floor does not
-    # depend on the baseline, so a collapsed window cannot excuse the next collapsed dump.
-    # 3500 is above a quarter of the 12000-byte baseline, so the ratio alone would pass it.
+    # The ratio alone is blindable: a window of near-empty dumps makes its own quarter
+    # threshold a few bytes, and the check would never fire again. The floor does not depend
+    # on this night's baseline, so a collapsed window cannot excuse the next collapsed dump --
+    # 12000 clears a quarter of the 40000-byte baseline, so the ratio alone would pass it.
+    # The floor is patched down here to test the rule cheaply;
+    # test_the_floor_is_sized_against_this_cluster_not_an_empty_stream pins its real size.
     snaps = tmp_path / "snapshots"
-    _prior_dump(snaps, "2026-12-28T03-45-01Z-1234", 12000)
-    _patch_dump_pipeline(monkeypatch, payload=b"x" * 3500)
+    _prior_dump(snaps, "2026-12-28T03-45-01Z-1234", 40000)
+    monkeypatch.setattr(backup_mod, "POSTGRES_DUMP_MIN_BYTES", 20000)
+    _patch_dump_pipeline(monkeypatch, payload=b"x" * 12000)
     dest = snaps / ".incomplete-2026-12-31T03-45-01Z-9999"
 
     with pytest.raises(RuntimeError, match="floor") as exc:
         capture_postgres(dest, container="orion-athena-sql-db", pg_user="postgres", log=[])
 
-    assert str(POSTGRES_DUMP_MIN_BYTES) in str(exc.value)
+    assert "20000" in str(exc.value)
+    assert not (dest / POSTGRES_DUMP_NAME).exists()
 
 
-def test_a_dump_above_the_floor_and_the_ratio_is_kept(tmp_path: Path, monkeypatch) -> None:
+def test_a_dump_at_exactly_the_floor_is_kept(tmp_path: Path, monkeypatch) -> None:
+    # The floor is a line, not a wall: exactly on it is kept, so the refusal cannot be
+    # triggered by a size that still clears the threshold it names.
     snaps = tmp_path / "snapshots"
-    _prior_dump(snaps, "2026-12-28T03-45-01Z-1234", 4000)
-    _patch_dump_pipeline(monkeypatch, payload=b"x" * 4096)
+    _prior_dump(snaps, "2026-12-28T03-45-01Z-1234", 40000)
+    monkeypatch.setattr(backup_mod, "POSTGRES_DUMP_MIN_BYTES", 10000)
+    _patch_dump_pipeline(monkeypatch, payload=b"x" * 10000)
     dest = snaps / ".incomplete-2026-12-31T03-45-01Z-9999"
 
     capture_postgres(dest, container="orion-athena-sql-db", pg_user="postgres", log=[])
 
-    assert (dest / POSTGRES_DUMP_NAME).stat().st_size == POSTGRES_DUMP_MIN_BYTES
+    assert (dest / POSTGRES_DUMP_NAME).stat().st_size == 10000
 
 
-def test_the_only_earlier_copies_may_be_under_the_old_artifact_name(tmp_path: Path, monkeypatch) -> None:
+def test_the_floor_does_not_strand_a_node_whose_copies_never_reached_it(
+    tmp_path: Path, monkeypatch
+) -> None:
+    # The floor is gated on some copy in the pool having cleared it. A node whose dumps have
+    # always been a few thousand bytes has lost nothing, and an ungated floor would refuse its
+    # nights forever while never once meaning anything -- so this night is kept, and the reason
+    # is said out loud instead of left as a silent gap in the rules.
+    snaps = tmp_path / "snapshots"
+    _prior_dump(snaps, "2026-12-28T03-45-01Z-1234", 4000)
+    monkeypatch.setattr(backup_mod, "POSTGRES_DUMP_MIN_BYTES", 20000)
+    _patch_dump_pipeline(monkeypatch, payload=b"x" * 3500)
+    dest = snaps / ".incomplete-2026-12-31T03-45-01Z-9999"
+    log: list[str] = []
+
+    capture_postgres(dest, container="orion-athena-sql-db", pg_user="postgres", log=log)
+
+    assert (dest / POSTGRES_DUMP_NAME).stat().st_size == 3500
+    assert any("cannot judge this node's dumps" in line for line in log)
+
+
+def test_the_floor_is_sized_against_this_cluster_not_an_empty_stream() -> None:
+    # The first version of this constant was 4096 bytes, about five million times below what
+    # this cluster's dump weighs, so the only thing it could ever catch was a stream with
+    # nothing in it (zstd writes a 13-byte frame for one and exits 0). Sized instead against
+    # numbers read from my own alert lane on 2026-12-31: three nights ran the dump to its
+    # ceiling after writing 32,248,360,960 / 21,421,039,616 / 20,466,282,496 compressed bytes,
+    # so a completed dump here is at least ~20.4 GB. The floor has to sit far above any dump
+    # this box could write while losing its contents, and far below the dumps it really writes.
+    smallest_measured_dump_bytes = 20_466_282_496
+    assert POSTGRES_DUMP_MIN_BYTES > 1024 * 1024
+    assert POSTGRES_DUMP_MIN_BYTES < smallest_measured_dump_bytes // 4
+
+
+def test_a_rename_night_weighs_against_the_old_name_and_warns_instead_of_refusing(
+    tmp_path: Path, monkeypatch
+) -> None:
     # The night an artifact name changes is the night this check would otherwise have no
-    # baseline: the retained copies are .gz, the new dump is .zst. Fall back to the old name
-    # so the rename does not become the blind spot (issue #6063's history: .sql, .sql.gz, .zst).
+    # baseline: the retained copies are .gz, the new dump is .zst (issue #6063's history:
+    # .sql, .sql.gz, .zst). It still looks, and says what it found -- but on an unmeasured
+    # baseline it warns rather than refuses. No before/after byte counts for those switches
+    # are recorded anywhere I can read, and an uncompressed-to-compressed switch moves SQL
+    # text by more than the 4x this ratio allows, so refusing here could throw away a healthy
+    # dump on the rename night itself.
     snaps = tmp_path / "snapshots"
     old = snaps / "2026-12-28T03-45-01Z-1234"
     old.mkdir(parents=True)
-    (old / "pg_dumpall.sql.gz").write_bytes(b"z" * 4000)
+    (old / "pg_dumpall.sql.gz").write_bytes(b"z" * 40000)
     _patch_dump_pipeline(monkeypatch, payload=b"x" * 100)
+    dest = snaps / ".incomplete-2026-12-31T03-45-01Z-9999"
     log: list[str] = []
 
-    with pytest.raises(RuntimeError, match="lost its contents"):
-        capture_postgres(snaps / ".incomplete-2026-12-31T03-45-01Z-9999", container="orion-athena-sql-db",
-                         pg_user="postgres", log=log)
+    capture_postgres(dest, container="orion-athena-sql-db", pg_user="postgres", log=log)
 
+    assert (dest / POSTGRES_DUMP_NAME).stat().st_size == 100
     assert any("older artifact name" in line for line in log)
+    assert any(line.startswith("WARNING") and "not comparable" in line for line in log)
+
+
+def test_a_rename_night_under_the_floor_is_still_refused(tmp_path: Path, monkeypatch) -> None:
+    # The floor is an absolute number of bytes, so it does not care what format the copies
+    # beside it were written in: a rename night cannot be the hole an empty dump walks
+    # through while every ratio is being excused.
+    snaps = tmp_path / "snapshots"
+    old = snaps / "2026-12-28T03-45-01Z-1234"
+    old.mkdir(parents=True)
+    (old / "pg_dumpall.sql.gz").write_bytes(b"z" * 40000)
+    monkeypatch.setattr(backup_mod, "POSTGRES_DUMP_MIN_BYTES", 20000)
+    _patch_dump_pipeline(monkeypatch, payload=b"x" * 100)
+
+    with pytest.raises(RuntimeError, match="floor") as exc:
+        capture_postgres(snaps / ".incomplete-2026-12-31T03-45-01Z-9999", container="orion-athena-sql-db",
+                         pg_user="postgres", log=[])
+
+    assert "20000" in str(exc.value)
 
 
 def test_unreadable_earlier_copies_say_so_rather_than_claiming_none_exist(
@@ -631,9 +698,9 @@ def test_unreadable_earlier_copies_say_so_rather_than_claiming_none_exist(
 def test_a_refused_night_does_not_advance_the_window_it_is_judged_against(
     tmp_path: Path, monkeypatch
 ) -> None:
-    # Why the escape hatch has to be set for BASELINE_COPIES nights, not one: a refused
-    # night writes nothing, so tomorrow's dump is weighed against the same big copies again.
-    # The message says this; the test keeps it from quietly becoming "for one run".
+    # Why the escape hatch has to be set for POSTGRES_DUMP_BASELINE_COPIES nights, not one: a
+    # refused night writes nothing, so tomorrow's dump is weighed against the same big copies
+    # again. The message says this; the test keeps it from quietly becoming "for one run".
     snaps = tmp_path / "snapshots"
     _prior_dump(snaps, "2026-12-28T03-45-01Z-1234", 40000)
     _patch_dump_pipeline(monkeypatch, payload=b"x" * 100)
@@ -642,7 +709,34 @@ def test_a_refused_night_does_not_advance_the_window_it_is_judged_against(
         with pytest.raises(RuntimeError, match="lost its contents") as exc:
             capture_postgres(snaps / f".incomplete-2026-12-3{0 + attempt}-03-45-01Z-9999",
                              container="orion-athena-sql-db", pg_user="postgres", log=[])
-        assert str(BASELINE_COPIES) in str(exc.value)
+        assert str(POSTGRES_DUMP_BASELINE_COPIES) in str(exc.value)
+
+
+def test_a_slow_bleed_is_caught_against_the_whole_pool_not_the_last_three(
+    tmp_path: Path, monkeypatch
+) -> None:
+    # A store losing about a third of itself every night clears three quarters of the copy it
+    # is compared to each night, so a 3-copy window never sees it at all: 7901 bytes is over a
+    # quarter of the newest three copies (26667) and under a quarter of the pool's largest
+    # (40000). Weighing against the whole retention pool is what makes the bleed visible, and
+    # this pins which copy the night was measured against.
+    assert POSTGRES_DUMP_BASELINE_COPIES > BASELINE_COPIES
+    snaps = tmp_path / "snapshots"
+    for name, size in (
+        ("2026-12-26T03-45-01Z-1111", 40000),
+        ("2026-12-27T03-45-01Z-2222", 26667),
+        ("2026-12-28T03-45-01Z-3333", 17778),
+        ("2026-12-29T03-45-01Z-4444", 11852),
+    ):
+        _prior_dump(snaps, name, size)
+    _patch_dump_pipeline(monkeypatch, payload=b"x" * 7901)
+
+    with pytest.raises(RuntimeError, match="lost its contents") as exc:
+        capture_postgres(snaps / ".incomplete-2026-12-30T03-45-01Z-9999", container="orion-athena-sql-db",
+                         pg_user="postgres", log=[])
+
+    # Named against the pool's largest, not against the newest three.
+    assert "40000 bytes" in str(exc.value) and "26667" not in str(exc.value)
 
 
 def test_collapse_refusal_can_be_cleared_for_one_run_and_leaves_a_mark(
@@ -698,6 +792,141 @@ def test_a_collapsed_dump_does_not_become_the_newest_good_copy(tmp_path: Path, m
     assert older.exists() and (older / POSTGRES_DUMP_NAME).stat().st_size == 4000
     assert latest.resolve() == older.resolve()
     assert list(snaps.iterdir()) == [older]
+
+
+def test_a_refused_night_on_a_tight_disk_keeps_the_pre_collapse_copies(tmp_path: Path, monkeypatch) -> None:
+    # The shape the live record actually has, not a test-local retention policy. My alert lane
+    # for 2026-12-30 and 12-31 shows Postgres failing AND `retention_actions` naming a deleted
+    # copy each night (12-29 deleted none) -- which the code only allows with the disk under
+    # MIN_FREE_FRACTION free space. So this runs the PRODUCTION Postgres target, with its real
+    # keep/max-age/min_keep from default_targets(), and _disk_is_tight stubbed True. A refused
+    # night on a tight disk does still lose one aged copy while writing none; what has to
+    # survive is everything taken before the collapse, down to min_keep, and `latest` has to
+    # keep resolving to a copy that still holds bytes. That floor is what stands between a
+    # refusing guard and amnesia on this box.
+    from scripts.backup import orion_backup_databases as mod
+
+    monkeypatch.setattr(mod, "_disk_is_tight", lambda _path: True)
+    production = next(t for t in default_targets() if t.name == "postgres")
+    assert (production.keep_successful, production.max_age_days, production.min_keep) == (14, 14, 7)
+
+    root = tmp_path / "storage-warm" / "backups" / "node-a" / "db" / "postgres"
+    snaps = root / "snapshots"
+    # Eight copies, every one older than the 14-day window as of 2026-12-31, so age pruning
+    # wants all of them and only min_keep stands between that and no restore point at all.
+    copies = [_prior_dump(snaps, f"2026-12-{day:02d}T03-45-01Z-1234", 4000) for day in range(9, 17)]
+    latest = root / "latest"
+    latest.symlink_to(f"snapshots/{copies[-1].name}")
+    _patch_dump_pipeline(monkeypatch, payload=b"x" * 100)
+
+    outcome, _ = run_target_backup(
+        production, storage_warm=tmp_path / "storage-warm", node_name="node-a",
+        run_id="2026-12-31T03-45-01Z-9999",
+    )
+
+    assert outcome.status == "failure" and "lost its contents" in outcome.error_summary
+    survivors = sorted(p.name for p in snaps.iterdir())
+    assert survivors == sorted(c.name for c in copies[1:])
+    assert len(survivors) == production.min_keep
+    # The oldest went, and nothing took its place -- the cost of refusing on a tight disk, said
+    # plainly rather than argued away.
+    assert outcome.retention_actions == [str(copies[0])]
+    assert latest.resolve() == copies[-1].resolve()
+    assert (copies[-1] / POSTGRES_DUMP_NAME).stat().st_size == 4000
+
+
+def test_the_notification_carries_the_dump_size_and_its_baseline(tmp_path: Path, monkeypatch) -> None:
+    # A night that PASSES has to carry the same two numbers as one that was refused, in the
+    # lane I can read: notify_requests.context.targets is where I read tonight's
+    # retention_actions and error_summary from, while logs/<run_id>.log sits under
+    # /mnt/storage-warm on a disk no container of mine mounts. So they are fields on
+    # TargetOutcome, and they have to survive the asdict into the POST body.
+    import urllib.request
+    from dataclasses import asdict
+
+    snaps = tmp_path / "storage-warm" / "backups" / "node-a" / "db" / "postgres" / "snapshots"
+    _prior_dump(snaps, "2026-12-28T03-45-01Z-1234", 40000)
+    _patch_dump_pipeline(monkeypatch, payload=b"x" * 15000)
+    outcome, _ = run_target_backup(
+        Target("postgres", lambda dest, log: capture_postgres(dest, container="orion-athena-sql-db",
+                                                              pg_user="postgres", log=log)),
+        storage_warm=tmp_path / "storage-warm", node_name="node-a", run_id="2026-12-31T03-45-01Z-9999",
+    )
+    assert outcome.status == "success"
+    assert (outcome.dump_size_bytes, outcome.dump_baseline_bytes) == (15000, 40000)
+
+    sent: list[dict] = []
+
+    class _Response:
+        status = 200
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+    def _fake_urlopen(request, timeout=None):
+        sent.append(json.loads(request.data.decode("utf-8")))
+        return _Response()
+
+    monkeypatch.setattr(urllib.request, "urlopen", _fake_urlopen)
+    run_outcome = RunOutcome(
+        run_id="2026-12-31T03-45-01Z-9999", status="success", node_name="node-a",
+        started_at_utc="2026-12-31T03:45:01Z", finished_at_utc="2026-12-31T03:46:01Z",
+        storage_warm_path=str(tmp_path), targets=[asdict(outcome)], log_path="log", manifest_path="manifest",
+        notification_attempt=None,
+    )
+
+    result = send_backup_notification(run_outcome, notify_url="http://notify.test/x", notify_token=None)
+
+    assert result["ok"] is True
+    row = sent[0]["context"]["targets"][0]
+    assert row["dump_size_bytes"] == 15000
+    assert row["dump_baseline_bytes"] == 40000
+    assert "this artifact name" in row["dump_baseline_note"]
+
+
+def test_a_refused_night_reports_its_sizes_as_fields_not_only_in_its_error_text(
+    tmp_path: Path, monkeypatch
+) -> None:
+    # The refused night is the one where the numbers are worth reading, and a raise cannot
+    # also return them -- so the refusal carries its weighing on the exception and
+    # run_target_backup puts it on the outcome beside the error text.
+    snaps = tmp_path / "storage-warm" / "backups" / "node-a" / "db" / "postgres" / "snapshots"
+    _prior_dump(snaps, "2026-12-28T03-45-01Z-1234", 40000)
+    _patch_dump_pipeline(monkeypatch, payload=b"x" * 100)
+
+    outcome, _ = run_target_backup(
+        Target("postgres", lambda dest, log: capture_postgres(dest, container="orion-athena-sql-db",
+                                                              pg_user="postgres", log=log)),
+        storage_warm=tmp_path / "storage-warm", node_name="node-a", run_id="2026-12-31T03-45-01Z-9999",
+    )
+
+    assert outcome.status == "failure"
+    assert (outcome.dump_size_bytes, outcome.dump_baseline_bytes) == (100, 40000)
+    assert "100 compressed bytes" in (outcome.error_summary or "")
+
+
+def test_the_collapse_knob_is_said_loudly_on_every_run_not_only_on_one_that_needs_it(
+    tmp_path: Path, monkeypatch
+) -> None:
+    # The knob's USE is loud and its presence was invisible: this job reads an EnvironmentFile,
+    # so a line someone `sudo tee`s in during one incident turns the check off quietly on every
+    # night after. A dump that dies at its ceiling never reaches the size check at all, so the
+    # warning has to be said before anything else can fail -- and it rides the same per-target
+    # `warnings` channel that carried tonight's emptied-folder warning into my alert lane.
+    snaps = tmp_path / "snapshots"
+    monkeypatch.setenv(POSTGRES_DUMP_COLLAPSE_OK_ENV, "1")
+    _patch_dump_pipeline(monkeypatch, payload=b"x" * 100)
+    dest = snaps / ".incomplete-2026-12-31T03-45-01Z-9999"
+    log: list[str] = []
+
+    capture_postgres(dest, container="orion-athena-sql-db", pg_user="postgres", log=log)
+
+    marks = [line for line in log if line.startswith("WARNING") and POSTGRES_DUMP_COLLAPSE_OK_ENV in line]
+    assert marks, "the knob being set must be visible without a refusal to reveal it"
+    assert "for this run" in marks[0]
 
 
 def test_run_target_backup_success_updates_latest_and_prunes(tmp_path: Path) -> None:

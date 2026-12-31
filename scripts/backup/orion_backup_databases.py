@@ -191,28 +191,42 @@ def unit_budget_remaining_sec(unit_timeout_sec: int | None = None) -> float:
 
 # The dump's own name, and the line below which a completed dump is refused as a copy of
 # the cluster. Name it once: the artifact has already been pg_dumpall.sql, then
-# pg_dumpall.sql.gz, then zstd, and the collapse check compares sizes only between copies
-# that carry this same name (see _dump_collapse_error).
+# pg_dumpall.sql.gz, then zstd, and the collapse check weighs a night against copies that
+# carry this same name wherever it can (see _dump_collapse_error).
 POSTGRES_DUMP_NAME = "pg_dumpall.sql.zst"
-# A dump under this share of the largest recent copy fails the target instead of being
+# How many earlier copies a night is weighed against. Deliberately NOT BASELINE_COPIES (3),
+# which is the emptied-folder window in capture_orion_files: a 3-copy window cannot see a
+# store that loses about a third of itself every night, because each night still clears
+# three quarters of the copy it is compared to. The whole retention pool is used instead, so
+# a slow bleed stays visible until the copy it started from ages out of retention.
+POSTGRES_DUMP_BASELINE_COPIES = DEFAULT_KEEP_SUCCESSFUL
+# A dump under this share of the largest copy in that pool fails the target instead of being
 # kept. Both pipeline exit codes can be 0 while the cluster holds nothing: a store that
 # lost its tables dumps fast, exits 0 twice, and -- if kept -- moves `latest` onto the
 # near-empty copy while retention ages out the older copies that still held the data.
-# Those cannot be restored, which is why this one check refuses rather than warns: a
-# refused night writes nothing, keeps the older copies (retention prunes on a failed night
-# only when the disk is tight), and asks for an ack. Taking the copy anyway needs
-# POSTGRES_DUMP_COLLAPSE_OK_ENV on each of the next BASELINE_COPIES runs, because the window
-# this compares against turns over only as new copies land.
+# Those cannot be restored, which is why this one check refuses rather than warns: a refused
+# night writes nothing and leaves `latest` where it was. It does not keep the older copies
+# for free on this box -- read from my own alert lane on 2026-12-31, the failed Postgres
+# nights of 12-30 and 12-31 each deleted one aged copy while writing none (0 on 12-29), which
+# is the MIN_FREE_FRACTION branch in run_target_backup firing. min_keep is the floor under it.
 POSTGRES_DUMP_COLLAPSE_RATIO = 0.25
-# And an absolute floor once any earlier copy exists. The ratio alone can be blinded: a
-# window of empty dumps makes its own threshold a few bytes, since zstd writes a 13-byte
-# frame for an empty stream and exits 0. 4096 compressed bytes is far below what this
-# cluster's dump has ever been and far above an empty one; a cluster whose dump really is
-# smaller than this has lost its contents.
-POSTGRES_DUMP_MIN_BYTES = 4096
-# What to weigh against on the night an artifact-name change leaves no same-named copy: the
-# dump was pg_dumpall.sql, then .sql.gz, then .zst, and each switch moved the size by about
-# half, which is inside the 4x the ratio above allows.
+# And an absolute floor, fired only when some copy in that pool has itself cleared the floor.
+# Sized against this cluster from the alert lane, read 2026-12-31: three nights ran the dump
+# to its ceiling after writing 32,248,360,960 / 21,421,039,616 / 20,466,282,496 compressed
+# bytes, so a completed dump here is at least ~20.4 GB and 1 GiB sits ~19x below that. The
+# first version of this constant was 4096 bytes -- about five million times below this
+# cluster's dumps, so it could only ever catch an empty stream (zstd writes a 13-byte frame
+# for one and exits 0). The floor is gated on a baseline that clears it because a node whose
+# dumps have always been smaller than this has lost nothing, and this check must not be the
+# reason such a node can never keep a copy.
+POSTGRES_DUMP_MIN_BYTES = 1024 * 1024 * 1024
+# What to weigh against on the night an artifact-name change leaves no same-named copy. The
+# dump was pg_dumpall.sql, then .sql.gz, then .zst. No before/after byte counts for those
+# switches are recorded anywhere I can read -- no container in reach mounts
+# /mnt/storage-warm/backups -- and an uncompressed-to-compressed switch moves SQL text by
+# well over the 4x this ratio tolerates, so a cross-format baseline warns rather than
+# refuses. The absolute floor still applies on such a night: it does not depend on what
+# format the other copies were written in.
 POSTGRES_DUMP_LEGACY_GLOB = "pg_dumpall.sql*"
 POSTGRES_DUMP_COLLAPSE_OK_ENV = "ORION_BACKUP_ALLOW_DUMP_COLLAPSE"
 
@@ -249,6 +263,16 @@ class TargetOutcome:
     last_good_utc: str | None = None
     # A kept copy can still carry a problem, such as a file that changed mid-read.
     warnings: list[str] | None = None
+    # The dump's own size and the baseline it was weighed against, on every night -- not
+    # only on a refused one. send_backup_notification puts these in `context.targets`, which
+    # is the lane I can actually read (notify_requests); the per-run log at
+    # logs/<run_id>.log sits under /mnt/storage-warm, which no container of mine mounts.
+    dump_size_bytes: int | None = None
+    dump_baseline_bytes: int | None = None
+    # How that baseline was chosen -- same artifact name or an older one, how many copies,
+    # or why there was nothing to weigh against. Without it the number above can be read as
+    # more comparable than it is.
+    dump_baseline_note: str | None = None
 
 
 @dataclass(frozen=True)
@@ -387,8 +411,42 @@ def _require_container_zstd(*, container: str, log: list[str]) -> None:
         )
 
 
-def _dump_collapse_error(dest_file: Path, *, snapshots_dir: Path, log: list[str]) -> str | None:
-    """Why this dump is too small to keep as a copy of the cluster, or None if it looks real.
+@dataclass(frozen=True)
+class DumpWeighing:
+    """What the dump-size guard saw, whether or not it refused.
+
+    Carried out of the capture on every night, so a passed night holds the same two numbers
+    as a refused one and they reach notify_requests as `context.targets` instead of living
+    only in the run log on a disk I cannot read.
+    """
+
+    size_bytes: int
+    baseline_bytes: int | None
+    baseline_note: str
+    error: str | None = None
+
+
+class DumpCollapseError(RuntimeError):
+    """A dump refused for its size. Carries the weighing so the refusal path can put the
+    same two numbers in the notification that a passed night does -- the refused night is
+    the one where they are worth reading, and a raise cannot also return them."""
+
+    def __init__(self, message: str, weighing: DumpWeighing) -> None:
+        super().__init__(message)
+        self.weighing = weighing
+
+
+def _dump_metrics(weighing: DumpWeighing) -> dict[str, Any]:
+    """The dump-size fields this weighing contributes to a TargetOutcome."""
+    return {
+        "dump_size_bytes": weighing.size_bytes,
+        "dump_baseline_bytes": weighing.baseline_bytes,
+        "dump_baseline_note": weighing.baseline_note,
+    }
+
+
+def _dump_collapse_error(dest_file: Path, *, snapshots_dir: Path, log: list[str]) -> DumpWeighing:
+    """Why this dump is too small to keep as a copy of the cluster, if it is.
 
     Checking both exit codes says the dump ran to its end. It does not say the cluster had
     anything in it: a store that lost its tables dumps fast, exits 0 twice, and reads as a
@@ -398,34 +456,42 @@ def _dump_collapse_error(dest_file: Path, *, snapshots_dir: Path, log: list[str]
     rather than warning about it. A failed night stores nothing and leaves `latest` alone,
     and run_target_backup keeps the old copies on a failure, deleting aged-out ones only
     when the disk is tight -- which is the one condition under which a refused night does
-    still lose copies, so no message here claims otherwise.
+    still lose copies, so no message here claims otherwise. That branch was live on this box:
+    read from my alert lane on 2026-12-31, the failed Postgres nights of 12-30 and 12-31 each
+    deleted one aged copy while writing none, and 12-29 deleted none.
 
     Two rules, both against what this node's own dumps have weighed:
 
-    - below POSTGRES_DUMP_MIN_BYTES at all, once any earlier copy exists. Without a floor
-      the ratio can be blinded: a window of empty dumps makes its own quarter threshold a
-      few bytes, and the check would never fire again.
-    - below POSTGRES_DUMP_COLLAPSE_RATIO of the largest of the last BASELINE_COPIES copies,
-      which is the emptied-folder rule in capture_orion_files -- one loss stays visible for
-      that many nights rather than only the first.
+    - below POSTGRES_DUMP_COLLAPSE_RATIO of the largest of the last
+      POSTGRES_DUMP_BASELINE_COPIES copies. That window is the whole retention pool, not the
+      3-copy BASELINE_COPIES window used for folders: a store losing about a third of itself
+      a night clears three quarters of the copy it is compared to every night, so a 3-copy
+      window never sees it and a pool-wide one does.
+    - below POSTGRES_DUMP_MIN_BYTES, but only when some copy in that pool has itself cleared
+      the floor. The gate keeps the floor from stranding a node whose dumps have always been
+      smaller than it; it does not weaken the case the floor exists for, because a refused
+      copy never enters the pool, so a window of collapsed copies cannot quietly become the
+      baseline that excuses the next one.
 
     Copies carrying POSTGRES_DUMP_NAME form the window, because the artifact was
-    uncompressed, then gzip, then zstd and a size compared across a format switch could
-    read a compressor change as data loss. A night with no same-named copy falls back to the
-    largest copy under any pg_dumpall.sql name -- that is the night a format change would
-    otherwise leave blind, and the two switches on this box moved the size by about half,
-    well inside the 4x this ratio allows. With no copy at all, nothing here fails: a size
-    cannot be judged against nothing, and the check must not be the reason a new node never
-    gets its first copy.
+    uncompressed, then gzip, then zstd and a size compared across a format switch could read
+    a compressor change as data loss. A night with no same-named copy falls back to the
+    largest copy under any pg_dumpall.sql name, and on such a night the ratio warns instead of
+    refusing: no before/after byte counts for those switches are recorded anywhere I can read,
+    and an uncompressed-to-compressed switch moves SQL text by more than the 4x this ratio
+    allows, so the rename night could otherwise refuse a healthy dump. The floor is not format
+    dependent and still refuses. With no copy at all, nothing here fails: a size cannot be
+    judged against nothing, and the check must not be the reason a new node never gets its
+    first copy.
 
-    The window turns over only as new copies are written, so a real, intended purge needs
-    the env override on each of the next BASELINE_COPIES runs, not one.
+    The window turns over only as new copies are written, so a real, intended purge needs the
+    env override on each of the next POSTGRES_DUMP_BASELINE_COPIES runs, not one.
     """
     size = dest_file.stat().st_size if dest_file.exists() else 0
-    priors = sorted(snapshots_dir.glob(f"[0-9]*/{POSTGRES_DUMP_NAME}"))[-BASELINE_COPIES:]
+    priors = sorted(snapshots_dir.glob(f"[0-9]*/{POSTGRES_DUMP_NAME}"))[-POSTGRES_DUMP_BASELINE_COPIES:]
     across_formats = False
     if not priors:
-        priors = sorted(snapshots_dir.glob(f"[0-9]*/{POSTGRES_DUMP_LEGACY_GLOB}"))[-BASELINE_COPIES:]
+        priors = sorted(snapshots_dir.glob(f"[0-9]*/{POSTGRES_DUMP_LEGACY_GLOB}"))[-POSTGRES_DUMP_BASELINE_COPIES:]
         across_formats = bool(priors)
     sizes: list[int] = []
     unreadable = 0
@@ -442,21 +508,40 @@ def _dump_collapse_error(dest_file: Path, *, snapshots_dir: Path, log: list[str]
             else "no earlier dump beside this one to weigh it against"
         )
         log.append(f"dump size {size} bytes not compared: {why}, so this night is not judged on size")
-        return None
+        return DumpWeighing(size_bytes=size, baseline_bytes=None, baseline_note=why)
     biggest = max(sizes)
-    log.append(
-        f"dump size: {size} compressed bytes against {biggest} in the largest of {len(sizes)} earlier copies"
-        + (" under an older artifact name" if across_formats else "")
+    note = (
+        f"largest of {len(sizes)} copies in the last {POSTGRES_DUMP_BASELINE_COPIES}"
+        + (" under an older artifact name" if across_formats else " under this artifact name")
     )
-    under_floor = size < POSTGRES_DUMP_MIN_BYTES
+    log.append(f"dump size: {size} compressed bytes against {biggest} in the {note}")
+    # The floor only means something beside a copy that cleared it. A pool of small copies is
+    # not evidence that this cluster lost anything -- it may never have held more.
+    floor_applies = biggest >= POSTGRES_DUMP_MIN_BYTES
+    under_floor = floor_applies and size < POSTGRES_DUMP_MIN_BYTES
     under_ratio = size < biggest * POSTGRES_DUMP_COLLAPSE_RATIO
+    if across_formats and under_ratio and not under_floor:
+        # Only the ratio is uncomparable across a format switch. The floor is an absolute
+        # number of bytes, so a rename night cannot be a hole an empty dump walks through.
+        log.append(
+            f"WARNING: {size} bytes is under {POSTGRES_DUMP_COLLAPSE_RATIO:.0%} of {biggest}, but every copy beside it "
+            "is under an older artifact name, so those two sizes are not comparable; this night is kept on a warning. "
+            "Re-read it against a copy written under the current artifact name before taking either side."
+        )
+        return DumpWeighing(size_bytes=size, baseline_bytes=biggest, baseline_note=note)
     if not (under_floor or under_ratio):
-        return None
-    measured = f"{biggest} bytes in the largest of {len(sizes)} earlier copies"
+        if not floor_applies:
+            log.append(
+                f"WARNING: the largest copy beside this one is {biggest} bytes, under the "
+                f"{POSTGRES_DUMP_MIN_BYTES}-byte floor, so the floor cannot judge this node's dumps and only the "
+                "ratio was checked"
+            )
+        return DumpWeighing(size_bytes=size, baseline_bytes=biggest, baseline_note=note)
+    measured = f"{biggest} bytes in the {note}"
     if under_floor and under_ratio:
         against = f"under the {POSTGRES_DUMP_MIN_BYTES}-byte floor and under {POSTGRES_DUMP_COLLAPSE_RATIO:.0%} of the {measured}"
     elif under_floor:
-        against = f"under the {POSTGRES_DUMP_MIN_BYTES}-byte floor for a cluster dump, whatever it weighed before"
+        against = f"under the {POSTGRES_DUMP_MIN_BYTES}-byte floor, though it clears the ratio against the {measured}"
     else:
         against = f"under {POSTGRES_DUMP_COLLAPSE_RATIO:.0%} of the {measured}"
     reason = (
@@ -466,17 +551,18 @@ def _dump_collapse_error(dest_file: Path, *, snapshots_dir: Path, log: list[str]
         "deletes aged-out copies only below MIN_FREE_FRACTION free space). Before running again, check that this "
         "run names the container holding the databases and that those databases are still there. If the cluster "
         "really did lose that much, take the copy anyway by setting "
-        f"{POSTGRES_DUMP_COLLAPSE_OK_ENV}=1 for as many runs as it takes to write {BASELINE_COPIES} new copies -- "
+        f"{POSTGRES_DUMP_COLLAPSE_OK_ENV}=1 for as many runs as it takes to write "
+        f"{POSTGRES_DUMP_BASELINE_COPIES} new copies -- "
         "the window this compares against turns over only as new copies land -- and unset it afterwards: this "
         "job reads an EnvironmentFile, so leaving it there keeps the check off forever."
     )
     if os.environ.get(POSTGRES_DUMP_COLLAPSE_OK_ENV, "").strip().lower() in {"1", "true", "yes"}:
         log.append(f"WARNING: {POSTGRES_DUMP_COLLAPSE_OK_ENV} is set, so the collapsed dump is kept anyway: {reason}")
-        return None
-    return reason
+        return DumpWeighing(size_bytes=size, baseline_bytes=biggest, baseline_note=note)
+    return DumpWeighing(size_bytes=size, baseline_bytes=biggest, baseline_note=note, error=reason)
 
 
-def capture_postgres(dest_dir: Path, *, container: str, pg_user: str, log: list[str]) -> None:
+def capture_postgres(dest_dir: Path, *, container: str, pg_user: str, log: list[str]) -> dict[str, Any]:
     """pg_dumpall inside the running container -- logical dump, always
     consistent regardless of concurrent writes, unlike a raw data-dir copy.
 
@@ -484,7 +570,21 @@ def capture_postgres(dest_dir: Path, *, container: str, pg_user: str, log: list[
     in memory: a full cluster dump has been observed at 1.2GB+ live and only
     grows, so capturing it as a Python bytes object first would double peak
     memory for no reason.
+
+    Returns the size the dump wrote and the baseline it was weighed against, so a
+    passed night carries those numbers into the notification too, not only a refused one.
     """
+    # The escape hatch's USE is loud and its presence is not. This job reads an
+    # EnvironmentFile, so a knob left set turns the size check off quietly on every night
+    # after. Say it once per run, before anything else can fail: a dump that dies at its
+    # ceiling never reaches _dump_collapse_error, and without this the knob would be
+    # invisible in the one lane I can read.
+    if os.environ.get(POSTGRES_DUMP_COLLAPSE_OK_ENV, "").strip().lower() in {"1", "true", "yes"}:
+        log.append(
+            f"WARNING: {POSTGRES_DUMP_COLLAPSE_OK_ENV} is set for this run, so a collapsed dump would be kept "
+            "without a refusal. Unset it once the runs that need it are done -- this job reads an EnvironmentFile, "
+            "so leaving it there keeps the check off forever."
+        )
     # Say so on the night the coupling breaks, not only in the failure text: a
     # dump ceiling the unit cannot carry does not fail here, it fails later, in
     # whichever store happens to be running when systemd kills the process.
@@ -596,10 +696,11 @@ def capture_postgres(dest_dir: Path, *, container: str, pg_user: str, log: list[
     # Exit codes 0 twice is not evidence the cluster still holds anything -- see
     # _dump_collapse_error. Checked last, so a dump that genuinely failed keeps its own
     # reason instead of being blamed on its size.
-    collapse = _dump_collapse_error(dest_file, snapshots_dir=dest_dir.parent, log=log)
-    if collapse:
+    weighing = _dump_collapse_error(dest_file, snapshots_dir=dest_dir.parent, log=log)
+    if weighing.error:
         dest_file.unlink(missing_ok=True)
-        raise RuntimeError(collapse)
+        raise DumpCollapseError(weighing.error, weighing)
+    return _dump_metrics(weighing)
 
 
 def capture_falkordb(
@@ -848,7 +949,9 @@ def capture_stopped_container_tree(
 @dataclass(frozen=True)
 class Target:
     name: str
-    capture: Callable[[Path, list[str]], None]
+    # A capture may hand back per-target numbers for the notification -- capture_postgres
+    # returns the dump size and the baseline it was weighed against. The others return nothing.
+    capture: Callable[[Path, list[str]], "dict[str, Any] | None"]
     keep_successful: int = DEFAULT_KEEP_SUCCESSFUL
     max_age_days: int | None = DEFAULT_MAX_AGE_DAYS
     min_keep: int = DEFAULT_MIN_KEEP
@@ -1039,12 +1142,13 @@ def run_target_backup(
     final = snapshots_dir / run_id
     latest = root / "latest"
     log: list[str] = []
+    metrics: dict[str, Any] = {}
     try:
         snapshots_dir.mkdir(parents=True, exist_ok=True)
         cleanup_incomplete_snapshots(snapshots_dir)
         if final.exists():
             raise RuntimeError(f"snapshot already exists: {final}")
-        target.capture(incomplete, log)
+        metrics = target.capture(incomplete, log) or {}
         _chmod_tree_owner_only(incomplete)
         incomplete.replace(final)
         _update_latest_symlink(latest, final)
@@ -1055,6 +1159,11 @@ def run_target_backup(
         status = "failure"
         snapshot_path = None
         error_summary = str(exc)
+        # A refusal on dump size carries its weighing on the exception, so the two numbers
+        # land in the notification on the refused night too and not only in its error text.
+        weighing = getattr(exc, "weighing", None)
+        if isinstance(weighing, DumpWeighing):
+            metrics = _dump_metrics(weighing)
         if incomplete.exists():
             shutil.rmtree(incomplete, ignore_errors=True)
     # After a failed capture, old copies are deleted only if the disk is short of
@@ -1092,6 +1201,9 @@ def run_target_backup(
             retention_actions=retention_actions,
             last_good_utc=_last_good_utc(snapshots_dir) if status == "failure" else None,
             warnings=[line for line in log if line.startswith("WARNING")] or None,
+            dump_size_bytes=metrics.get("dump_size_bytes"),
+            dump_baseline_bytes=metrics.get("dump_baseline_bytes"),
+            dump_baseline_note=metrics.get("dump_baseline_note"),
         ),
         log,
     )

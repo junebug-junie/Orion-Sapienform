@@ -351,14 +351,14 @@ arcs, and notes. **It has no command for anything Orion read or concluded.**
 > agent model.
 >
 > - Structured JSON worked: 1,119 calls with 0 retries.
-> - Ogden, el Coco, and Amanda/"my wife" passed.
+> - The names of the places and people it was checked on passed.
 >
 > It failed on what this section said it was for:
 >
 > - **Wrong invalidations.** 7 of the 15 facts it marked no longer true were still true,
->   including "Juniper refers to Amanda as her wife".
+>   including one about a family member.
 > - **Stays left open.** Two Chicago stay facts are still current.
-> - **Duplicates.** 14% duplicate entities ("Juniper's son" vs Teddy).
+> - **Duplicates.** 14% duplicate entities (one person under a name and under a description).
 > - **Misgendering.** 11 entity summaries call Juniper "he".
 > - **Junk entities.** "I", "Speaker", "fact", "people".
 > - **Cost.** About 254 s of held agent seat per episode, about 49 min a day live.

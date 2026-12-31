@@ -29,7 +29,7 @@ No related ticket. I searched the titles of the open issues for "someone", "pers
 - No camera or voice match ever joins two people. Only words do.
 - It does not post to Reddit. A card that asks Juniper to carry a message is left out: no card that exists today fits it.
 - Words Juniper pastes in from somebody else are not read yet. That is the sibling branch, and until it is connected dig says "not there".
-- Hub's People page does not show the people Orion opened.
+- Hub's People page has no card for the people Orion opened. One that Orion joined to somebody with a card is named on that card.
 - Not verified on the running system. Nothing was deployed, and no migration or grant was applied. The live `.env` files have the new keys; they do nothing until this code runs.
 
 ## Summary
@@ -51,13 +51,15 @@ Acceptance checks 5, 6 and 7 of the design pass on a real Postgres with invented
 
 ## Architecture touched
 
-orion-sql-writer (new table, two tables kept in step), orion-durable-runs (the want loop, the event list), orion-mind (Prime's words), dig in harness-governor, and Hub (reads only: people list, sittings, Mind view).
+orion-sql-writer (new table, two tables kept in step), orion-durable-runs (the want loop, the event list), orion-mind (Prime's words), dig in harness-governor, and Hub (the People page's joins; reads only for sittings and Mind view).
 
 Decisions a reviewer should look at:
 
 - **A person Orion opened has status `met` and an empty `display_name`.** The name they were told is in a new column, `said_name`. Camera code joins by display name, so a name typed on a camera card can never join somebody Orion opened. Readers that list everybody now leave `met` out.
 - **An act that can no longer be done is stored with the reason in `refused`** and changes nothing else. Two dig commands can race, and what Orion said is not thrown away.
-- **"These are two people" always wins** over "these are one", in both dig and the writer. Somebody known from a camera is joined only by that person's words or Juniper's.
+- **"These are two people" always wins** over "these are one", in dig, in the writer and on Hub's People page. Juniper reads there that a join of hers was taken apart, why, and which facts went back.
+- **Who is one with whom is worked out, not stored step by step.** Every act, road and name stays on the id Orion named. `person.merged_into` is built again from all that Orion said (`orion_someone_event`) and all that Juniper said (`person_join`), by one function in both services and under one lock (`orion/someone/groups.py`). When two are taken apart that are still joined through a third, every tie between them goes, because nobody can tell which one was wrong. Orion is told who stands alone now.
+- **Somebody known from a camera** is joined to anything only by Juniper's words, or by that person's own from a road that was theirs already. A stranger who writes "I am X" is not X's word.
 - **`orion/someone/` is a new package.** `orion/person_model/` has a test that forbids any person's name in its code, and these files say who said what. The pure resolver is in `orion/person_model/resolve.py`.
 - **Silence** on a day to look again is stored as `looked`, only when Prime was really shown the line and 48 hours passed.
 
@@ -65,20 +67,22 @@ Decisions a reviewer should look at:
 
 - `orion/schemas/orion_someone.py`, `orion/schemas/orion_want.py`: the contract
 - `orion/person_model/resolve.py`: a handle or an id to one person, or nobody
-- `orion/someone/`: what stands about somebody, the tie, joins, sightings, offers, and the seam for carried words (`carried.py`)
+- `orion/someone/`: what stands about somebody, the tie, who is one with whom (`groups.py`, `joins.py`), sightings, offers, and the seam for carried words (`carried.py`)
 - `orion/dig/someone.py`, `orion/dig/wants.py`: the acts, and wants about somebody
 - `services/orion-sql-writer/app/someone_record.py`: the writer
 - `services/orion-durable-runs/app/someone_life.py`, `want_life.py`, `event_wants_menu.py`: the offers
+- `services/orion-hub/scripts/people_routes.py`, `static/js/people.js`: Juniper's joins, Undo, and what Orion took apart
 - `orion/prime/someone.py`, `hunger.py`, `thought.py`, `decide.py`: Prime's side
 - `orion/memory/mesh_edge.py`: a name Orion was told is also kept out of public text
 - `services/orion-sql-db/manual_migration_orion_someone_v1.sql`, `scripts/sql/2026-12-31_grant_orion_readonly_orion_someone.sql`
 
 ## Schema / bus / API changes
 
-- Added: `OrionSomeoneEventV1`, channel `orion:dig:someone`, tables `orion_someone_event` and `orion_someone_offer`, four columns on `person`, link kinds `handle` and `login`, event family `someone.offer`
+- Added: `OrionSomeoneEventV1`, channel `orion:dig:someone`, tables `orion_someone_event`, `orion_someone_offer` and `person_join`, four columns on `person`, link kinds `handle` and `login`, event family `someone.offer`
 - Removed: none
 - Renamed: none
-- Behavior changed: a want's `wait_for` accepts `someone:<person id>`
+- Behavior changed: a want's `wait_for` accepts `someone:<person id>`. `POST /api/people/{id}/same-as` answers 409 `orion_said_two_people` and 422 `is_joined_already`, and its undo takes the facts back. `GET /api/people` gains `orion_says_two` and `joins_read`
+- Needs a grant when a service runs on its own role: Hub and orion-sql-writer get SELECT and INSERT on `person_join` (both role files are updated)
 - Compatibility notes: a want with `someone:` needs the new orion-sql-writer and orion-durable-runs. dig refuses in plain words while the tables are missing, and the want loop goes on without this part.
 
 ## Env/config changes
@@ -123,7 +127,45 @@ Gates passed: check_postgres_table_writers, check_integration_seam (2 new exempt
 
 ## Review findings fixed
 
-The builder reviewed the diff first. A separate review agent is running; its findings and fixes will be added here.
+The builder reviewed the diff first. Then a separate reviewer ran the real migration, writer and dig. Its eleven findings come first. Each new test fails on the code from before the fixes (`17912e81df`).
+
+1. Finding (high): after `apart`, one kept the name, handle and "matters" said of the other.
+   - Fix: acts, roads and names stay on the id Orion named. What was said of the kept id meanwhile is listed at `apart`, and Orion says whose it is. `apart <who> --name` is new, so a name can be taken back.
+   - Evidence: `test_two_that_were_one_by_mistake_have_nothing_of_each_other_afterwards`, `test_what_was_said_of_the_one_kept_can_go_over_to_the_other`
+2. Finding (high): `apart B C` left C joined to A, which Orion never said.
+   - Fix: the groups are worked out again from the ties that stand.
+   - Evidence: `test_nobody_stays_joined_to_somebody_orion_never_said_they_were`
+3. Finding (high): two could be joined when one had a road the other was said not to have.
+   - Fix: refused in dig, in the writer and in Hub.
+   - Evidence: `test_a_road_one_was_said_not_to_have_keeps_the_two_apart`
+4. Finding (high): a greeting used up the line about an answer.
+   - Fix: the line waits until the exchange has ended (30 minutes of silence). I chose this over following the last row that was offered, because one line then holds the whole exchange and the one answer a day is not spent on "hi". It quotes the longest message, not the first. The cost is a delay of at least 30 minutes. A want that waits for somebody waits for the end too.
+   - Evidence: `test_a_greeting_does_not_use_up_the_answer_that_comes_ten_minutes_later`
+5. Finding (medium): a stranger's claim joined them to somebody the cameras know.
+   - Fix: only Juniper's words, or words from a road already on that person.
+   - Evidence: `test_a_stranger_can_not_say_that_they_are_somebody_the_cameras_know`
+6. Finding (medium): `--login unknown` gave one person every unknown speaker's rows.
+   - Fix: the schema refuses unknown, juniper, orion and several as any road.
+   - Evidence: `test_a_word_for_everybody_is_no_road`
+7. Finding (medium): Orion's `apart` silently undid Juniper's own join.
+   - Fix: it stands, and both cards show it with Orion's reason. Facts that her join moved go back and are named.
+   - Evidence: `test_orions_two_people_stands_and_juniper_reads_why`, `test_what_juniper_joined_on_record_comes_apart_and_what_she_said_goes_back`, `test_orion_took_a_join_apart_browser_smoke`
+8. Finding (medium): six people could take all six offers every day.
+   - Fix: at most three a day are about people, and what has waited longest goes first.
+   - Evidence: `test_people_take_three_of_the_six_at_most_and_who_waited_longest_goes_first`
+9. Finding (low): "28 days passed without words from ..." when nobody had looked.
+   - Fix: it keeps waiting, for a week at most, and then says that it could not be read.
+   - Evidence: `test_nobody_says_that_28_days_passed_in_silence_when_nobody_looked`
+10. Finding (suspected, true): Hub joined over Orion's `apart`, hid who Orion had joined to a card, and Undo freed only the one row and left its facts behind.
+    - Fix: all of it. That a join moves everybody joined to that name is right and stays.
+    - Evidence: `test_undo_frees_the_name_with_its_facts_and_whoever_was_joined_to_that_name`, `test_a_road_that_orion_said_is_not_theirs_refuses_the_join_too_and_who_orion_joined_is_seen`
+11. Finding (suspected, true): a ruling counted as told once it was offered.
+    - Fix: the rule a review has, for rulings and for answers.
+    - Evidence: `test_offered_is_not_told_until_prime_was_shown_it`
+
+Points 1 to 3 are one weakness, so `test_in_any_order_two_are_two_and_nothing_of_one_stands_on_the_other` runs 45 random acts for each of 12 seeds through the real dig and writer, and checks after every act that two stay two and that nothing said of one is on the other.
+
+Found by the builder before that:
 
 - Finding: a review that Prime had already been shown could be asked again when storing the silence failed.
   - Fix: a shown review is never offered twice (`orion/someone/offers.py`, `review`).
@@ -151,9 +193,12 @@ python3 scripts/apply_orion_readonly_grant.py scripts/sql/2026-12-31_grant_orion
 
 ## Risks / concerns
 
-- Severity: medium
+- Severity: low
 - Concern: these lines share the six offers a day with the wants, and come before what touched a want. On a busy day a touched want waits a day.
-- Mitigation: at most one answer a day for each person and two exchange lines a day. `GET /health` counts `held_by_day_cap`.
+- Mitigation: at most three of the six are about people. `GET /health` counts `held_by_day_cap`.
+- Severity: low
+- Concern: facts that a join on the People page moved before this is live were not written down, so they stay on the card they moved to.
+- Mitigation: the note on the card says so, and Juniper can move them by hand.
 - Severity: low
 - Concern: the carried words need one constant connected (`SOURCE` in `orion/someone/carried.py`) after the sibling branch merges.
 - Mitigation: until then every reader says that they are not there.

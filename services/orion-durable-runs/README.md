@@ -2168,12 +2168,14 @@ Design: docs/superpowers/specs/2026-12-30-someone-else-is-here-design.md, sectio
 called from the loop above on each pass. One line to Prime's list (family `someone.offer`, one `orion_someone_offer` row each) when:
 
 - `ruling`: Juniper corrected a camera name, and that sighting is all a reason rests on. Once for each ruling. Code lets nobody go.
-- `answer`: somebody who matters said something while something was open between them. At most one a day for each of them.
+- `answer`: an exchange with somebody who matters ended (30 minutes of silence) while something was open between them. At most one a day for each of them.
 - `review`: the day to look again came (28 days, or the day Orion chose). Any act answers it. When Prime was shown it and nothing was said for
   48 hours, one `looked` event goes out on `orion:dig:someone`. A review that was not shown is asked again.
 - `exchange`: an exchange with somebody other than Juniper ended 30 minutes ago. Once for each, at most two a day.
 
-They share the six offers a day with the wants. A want can be about somebody and wait for them (`someone:<person id>`), for at most 28 days; when
+A ruling or an answer that Prime was never shown (`prime_thought_attention`) comes again after 48 hours, as a review does. At most three of the six
+offers a day are about people, and what has waited longest goes first. A want can be about somebody and wait for them (`someone:<person id>`), for at most 28 days. When
+what they said could not be read (the switch is off, or the read failed), it waits a week more and then says exactly that. When
 Orion lets that person go, the want is brought once with the reason.
 
 `GET /health` -> `want_life.someone`: `waiting_for_tables` means `manual_migration_orion_someone_v1.sql` or its grants are missing (the wants go on).

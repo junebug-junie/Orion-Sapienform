@@ -179,7 +179,7 @@ Orion does this through `dig someone`, the same way they hold a want. The log on
 | Act | What it says |
 |---|---|
 | `open` | I met someone |
-| `same` / `apart` | these are one, or two |
+| `same` / `apart` | these are one, or two. Two always wins, also over Juniper's own "same person as", and she reads it on the People page with the reason |
 | `matters` | this one matters to me, because ..., with at least one cite and what kind it is |
 | `changed` / `let_go` | the reason moved, or it is over |
 | `still` | I looked again, and the reason holds |

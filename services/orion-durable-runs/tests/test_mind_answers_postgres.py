@@ -114,12 +114,12 @@ def test_an_answer_that_wants_to_go_after_it_opens_one_pursuit(next_, state, kin
     async def scenario(pool, saver, store, gpu, first, t):
         said = {"nothing_changed": True, "answers": [{"miss": "L1", "why": "It surprised me.", "answer": "not_sure",
                                                        "pursue": {"what": "find out why it stayed off", "next": next_}}]}
-        rt, _, _ = await world(pool, saver, store, gpu, first, t, said, **ON)
+        rt, _, old = await world(pool, saver, store, gpu, first, t, said, **ON)
         detail = await again(rt, store, pool, 3)
         assert detail["answers_back"] == {"asked": 1, "answered": 1, "pursued": 1, "opened": 1} and "find out" not in json.dumps(detail)
         [p] = await rows(pool, "SELECT * FROM orion_pursuit")
         assert (p["words"], p["about_ref"], p["opened_turn_id"], p["state"], p["next_kind"], p["active_turn_id"]) == (
-            "find out why it stayed off", "mind_expectation:exp_left", "mind-understanding-3", state, kind, None)
+            "find out why it stayed off", f"understanding_claim:{old}", "mind-understanding-3", state, kind, None)
         end = [m for m in await rows(pool, "SELECT * FROM orion_pursuit_moment ORDER BY at") if m["verdict"] == "turn_ended"]
         assert len(end) == 1 and end[0]["outside_sources"] is None and end[0]["ran"] is True, "nobody can say what the picture was made from, so it is marked"
         [row] = await rows(pool, "SELECT * FROM mind_answer")
@@ -130,6 +130,12 @@ def test_an_answer_that_wants_to_go_after_it_opens_one_pursuit(next_, state, kin
                    "ask": {"what": p["words"], "next": "now", "hours": None}}]
         await rt._picture_answers(rt.runner)("mind-understanding-3", again_)
         assert len(await rows(pool, "SELECT 1 FROM orion_pursuit")) == 1 and len(await rows(pool, "SELECT 1 FROM mind_answer")) == 1
+
+        # One answer to two guesses opens one pursuit, and both rows name it.
+        two = [{**again_[0], "answer_id": f"ma_two{i}", "source_ref": f"mind_expectation:exp_two{i}", "about_ref": about}
+               for i, about in enumerate((p["about_ref"], "understanding_claim:uc_another"))]
+        assert (await rt._picture_answers(rt.runner)("mind-understanding-3", two))["opened"] == 2
+        assert {r["pursuit_id"] for r in await rows(pool, "SELECT pursuit_id FROM mind_answer")} == {p["pursuit_id"]}
         await rt.close()
     go(scenario)
 

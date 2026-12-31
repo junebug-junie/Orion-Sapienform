@@ -330,6 +330,7 @@ async def gather_run(pool: Any, redis_get: Callable[[str], Awaitable[Any]], brie
         felt = await feeling_part(conn, brief.trigger_ref, since=since, as_of=as_of) if feeling else None
     linked: Optional[dict[str, list[str]]] = None
     about_seats: dict[str, list[str]] = {}
+    in_window = {str(r["event_id"]) for r in rows}
     if links is not None:
         rows, bodies, linked = await _with_links(pool, links, previous, rows, bodies, as_of=as_of)
     # What an earlier claim was told stays with it, in both halves and also after the switch went off. No claim: no words.
@@ -387,7 +388,8 @@ async def gather_run(pool: Any, redis_get: Callable[[str], Awaitable[Any]], brie
             "concerns": {c.concern_id: c.text for c in concerns},
             "events_shown": len(got.events),
             # A claim that ran out of time, or a guess that went wrong, is a question of its own: no new event is needed to ask it.
-            "ask": bool(got.events or shown.due or shown.misses),
+            # An older row that only a link brought in is not new either: while a pursuit is live it would ask in every run.
+            "ask": bool(shown.due or shown.misses or any(linked is None or not linked.get(str(e.event_id)) or str(e.event_id) in in_window for e in got.events)),
             # Shown before with its time already up, so this is the second and last time.
             "time_up": sorted(c.claim_id for c in due if asked_at is not None and asked_at >= c.expect_by),
             "lost_texts": [t for t in lost if t not in spared], "wake_line": line,

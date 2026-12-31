@@ -29,7 +29,7 @@ CORTEX_REPLY_PREFIX = "orion:exec:result:"
 CORTEX_TIMEOUT_SEC = 20.0  # the verb's own wait for this service is 8 s
 
 OPENED_SQL = """
-SELECT pursuit_id, state FROM orion_pursuit WHERE opened_turn_id = %(run)s AND words = %(words)s AND about_ref = %(about)s LIMIT 1
+SELECT pursuit_id, state FROM orion_pursuit WHERE opened_turn_id = %(run)s AND words = %(words)s LIMIT 1
 """
 
 # One past concern of Prime's. Not one the look-back may still draw (it asks about acts of its own window), and none that it did draw or that
@@ -92,14 +92,15 @@ class PictureAnswers:
                  now: Callable[[], datetime] = lambda: datetime.now(timezone.utc)) -> None:
         self.pool, self.send, self.turn_ended, self.now = pool, send, turn_ended, now
 
-    async def _opened(self, run_id: str, words: str, about: str) -> Optional[Mapping[str, Any]]:
+    async def _opened(self, run_id: str, words: str) -> Optional[Mapping[str, Any]]:
+        """By the run and the words, as the store of pursuits does it: one answer to two guesses opens one pursuit, and both rows name it."""
         async with self.pool.connection() as conn:
-            return await (await conn.execute(OPENED_SQL, {"run": run_id, "words": words, "about": about})).fetchone()
+            return await (await conn.execute(OPENED_SQL, {"run": run_id, "words": words})).fetchone()
 
     async def _go_after(self, run_id: str, row: Mapping[str, Any], ask: Mapping[str, Any]) -> dict[str, Any]:
-        """The pursuit about this guess, opened with what is next. A second run of the step finds the first one's pursuit."""
-        words, because, about = ask["what"], row["reason"] or ask["what"], row["source_ref"]
-        found = await self._opened(run_id, words, about)
+        """The pursuit about this guess's claim (the ref that seats in the now go by), opened with what is next. A second run of the step finds the first one's pursuit."""
+        words, because, about = ask["what"], row["reason"] or ask["what"], row["about_ref"]
+        found = await self._opened(run_id, words)
         status, why = STORED, None
         if found is None:
             try:
@@ -107,7 +108,7 @@ class PictureAnswers:
             except ValidationError as exc:
                 return {"pursue": True, "pursue_refused": why_not(REFUSED, "; ".join(str(e["msg"]) for e in exc.errors(include_input=False, include_url=False)))}
             status, why, _ = await self.send(act)
-            found = await self._opened(run_id, words, about)
+            found = await self._opened(run_id, words)
         if found is None:
             return {"pursue": True, "pursue_refused": why_not(status, why)}
         if found["state"] == "open" and ask.get("next"):

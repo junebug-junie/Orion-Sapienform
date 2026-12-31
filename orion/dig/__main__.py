@@ -117,7 +117,7 @@ path of a file with the full result; read only what you need from that file.
   want "<words>" --because "<why>"   keep a want you said (lasting; run it in this turn). Also
                          want change <id> "<words>"|drop <id> --because "<why>"; want <id>; wants [<words>].
   wonder [withdraw <id>|close <id>]  your wonder pages; take one back or close a thread.
-  belief [change prior:<id> "<new words>" [--because "<why>"]]   your changes of mind; change one, and the old words are kept.
+  belief [change prior:<id> "<new words>" [--because "<why>"]]   your changes of mind; change one (when switched on), and the old words are kept.
   body-answers [<run id>]  your "how my body lives as one" answers and look-ups.
   look-back [<date>]     your "was it worth doing?" answers. `look-back choose <act id>`: be asked about one act. `look-back help`: forms.
   fading [<words>]       memories getting hard to reach, and the ones you hold.

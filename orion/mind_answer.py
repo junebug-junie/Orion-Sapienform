@@ -66,7 +66,7 @@ def from_want_event(row: Mapping[str, Any]) -> Optional[dict[str, Any]]:
     """None: that act on a want is not an answer. A want is asked about as often as it is touched, so there is no count: 1."""
     if row["action"] not in _WANT:
         return None
-    source, about, run_id = f"orion_want_event:{row['event_id']}", f"orion_want:{row['want_id']}", row.get("turn_corr") or row["event_id"]
+    source, about, run_id = f"orion_want_event:{row['event_id']}", f"want:{row['want_id']}", row.get("turn_corr") or row["event_id"]
     return {"answer_id": answer_id_for(source, about, run_id), "source_ref": source, "about_ref": about, "run_id": run_id, "shown_count": 1,
             "answer": _WANT[row["action"]], "reason": row.get("because") or "", "pursue": False, "pursuit_id": None, "pursue_refused": None,
             "answered_at": row["at"]}

@@ -41,6 +41,12 @@ def hold(s, wid, *about, minute=1):
     return do(s, "hold", wid, *(["--about", *about] if about else []), "--because", "I carry it", minute=minute)
 
 
+def test_no_read_of_a_mark_needs_the_new_column():
+    """Orion's read of about_ref is granted by hand after the pull. A read of the whole row would be refused until then."""
+    reads = [W.life_sql("want_aaaaaaaaaaaa")["marks"], W.linked_sql("t1"), W.mark_sql("m1")]
+    assert all("row_to_json(m) FROM (SELECT mark_id, " in q and "about_ref" not in q for q in reads)
+
+
 def test_parse_the_new_words():
     wid = "want_0123456789ab"
     assert W.parse_want(["hold", wid, "--about", "project:town", "place:a,place:b", "place:a", "--because", "x"]) == (

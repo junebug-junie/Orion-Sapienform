@@ -35,7 +35,7 @@ async def world(pool):
             await conn.execute((SQL / f"manual_migration_{name}.sql").read_text(), prepare=False)
 
 
-async def two_runs(pool, saver, store, **settings):
+async def two_runs(pool, saver, store, *, quiet_third=False, **settings):
     """The first run makes a claim. Then a result about it comes in, and the second run looks."""
     await world(pool)
     gpu, t0 = await InProcessPool().boot(), now_utc()
@@ -53,8 +53,12 @@ async def two_runs(pool, saver, store, **settings):
                     payload_json={"kind": "onset", "valence": -0.55, "activation": 0.21, "causes": []})
     second = await add_turn(pool, "t2", at=now_utc(), message="Did you hear the fan?", reply="Yes, it rattles.")
     assert await run(rt, store, "mind-understanding-2", second, now_utc()) == "completed"
+    prompt = model.calls[-1].prompt
+    if quiet_third:  # nothing happened since, and the old linked row may still sit
+        assert await run(rt, store, "mind-understanding-3", second, now_utc()) == "completed"
+        assert len(model.calls) == 2, "a row that only a link brought in is no reason to ask the model"
     await rt.close()
-    return ref, model.calls[-1].prompt
+    return ref, prompt
 
 
 def test_off_the_run_reads_and_stores_nothing_of_it(monkeypatch):
@@ -77,4 +81,10 @@ def test_what_happened_to_a_claim_gets_a_seat_and_the_showing_is_stored():
         [shown] = await rows(pool, "SELECT * FROM experience_shown WHERE about_seats IS NOT NULL")
         assert shown["shown_id"] == "understanding:mind-understanding-2" and shown["about_seats"] == {"chat_turn:old": [ref]}
         assert shown["closed_at"] is not None and not shown["advances_cursor"] and "chat_turn:old" in shown["event_ids"]
+    asyncio.run(with_database(scenario))
+
+
+def test_a_linked_row_alone_makes_no_quiet_run_ask():
+    async def scenario(pool, saver, store):
+        await two_runs(pool, saver, store, quiet_third=True, WAY_ROUND_SEATS_ENABLED=True)
     asyncio.run(with_database(scenario))

@@ -468,6 +468,11 @@ def served_events_sql(need: str) -> str:
             f"(SELECT x.want_id FROM orion_want_event x WHERE {_lit(check_need(need))} = ANY (x.serves)) ORDER BY e.stored_at, e.event_id")
 
 
+# The columns a mark had before seats. about_ref is left out: Orion's read of it is granted by hand after the pull, and a read of the whole row
+# would be refused until then. No line here shows it.
+_MARKS = ("(SELECT mark_id, touch_id, about_this, want_id, record_ref, at, turn_corr, stored_at FROM orion_want_touch_mark)")
+
+
 def reach_sql(reach_id: str) -> str:
     return f"SELECT row_to_json(r) FROM orion_need_reach r WHERE r.reach_id = {_lit(reach_id)}"
 
@@ -479,7 +484,7 @@ def life_sql(want_id: str) -> dict[str, str]:
     return {
         "touches": f"SELECT row_to_json(t) FROM orion_want_touch t WHERE t.want_id = {wid} ORDER BY t.touched_at",
         # A link Orion made (want_id on the mark) counts before its touch row exists.
-        "marks": (f"SELECT row_to_json(m) FROM orion_want_touch_mark m WHERE m.want_id = {wid} OR m.touch_id IN "
+        "marks": (f"SELECT row_to_json(m) FROM {_MARKS} m WHERE m.want_id = {wid} OR m.touch_id IN "
                   f"(SELECT t.touch_id FROM orion_want_touch t WHERE t.want_id = {wid}) OR m.touch_id IN "
                   f"(SELECT x.touch_id FROM orion_want_touch_mark x WHERE x.want_id = {wid}) ORDER BY m.stored_at"),
         "offers": f"SELECT row_to_json(o) FROM orion_want_offer o WHERE o.want_id = {wid} ORDER BY o.offered_at",
@@ -560,7 +565,7 @@ def touch_sql(touch_id: str) -> str:
 
 def linked_sql(touch_id: str) -> str:
     """The link Orion made that this touch id comes from, while the touch has no row of its own yet."""
-    return (f"SELECT row_to_json(m) FROM orion_want_touch_mark m WHERE m.touch_id = {_lit(touch_id)} "
+    return (f"SELECT row_to_json(m) FROM {_MARKS} m WHERE m.touch_id = {_lit(touch_id)} "
             "AND m.record_ref IS NOT NULL ORDER BY m.stored_at DESC LIMIT 1")
 
 
@@ -607,7 +612,7 @@ def require_life(runner: PsqlRunner, *parts: str) -> None:
 
 
 def mark_sql(mark_id: str) -> str:
-    return f"SELECT row_to_json(m) FROM orion_want_touch_mark m WHERE m.mark_id = {_lit(mark_id)}"
+    return f"SELECT row_to_json(m) FROM {_MARKS} m WHERE m.mark_id = {_lit(mark_id)}"
 
 
 def psql_rows(runner: PsqlRunner, sql: str) -> list[dict[str, Any]]:

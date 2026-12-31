@@ -217,6 +217,16 @@ def test_an_answer_ends_a_seat_and_silence_does_not(monkeypatch):
     scene(monkeypatch, go)
 
 
+def test_without_the_answers_table_the_seats_go_on(monkeypatch, caplog):
+    async def go(w):
+        await linked_world(w)
+        w.switches(seats=True)
+        await w.sql("DROP TABLE mind_answer")
+        assert {f"curiosity_run:{RUN}", "office_session:o1", "project_step:p1"} <= set(items(await w.now(organ="dream", about=[RAIN])))
+        assert "way_round_answers_unread" in caplog.text
+    scene(monkeypatch, go)
+
+
 def test_a_claim_is_found_by_its_words_family_and_never_for_prime(monkeypatch):
     async def go(w):
         await w.sql("ALTER TABLE understanding_claim DROP CONSTRAINT IF EXISTS understanding_claim_version_id_fkey")

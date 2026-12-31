@@ -183,7 +183,13 @@ class WayRoundStore:
                 for r in await _all(conn, CLAIM_ANSWERS_SQL, {"ids": roots}):
                     abouts[f"{S.CLAIM}{r['root_claim_id']}"].answered(r["at"])
             if asked_back := [r for r in abouts if r.startswith((S.CLAIM, S.PRIOR))]:
-                for r in await _all(conn, MIND_ANSWERS_SQL, {"refs": asked_back}):
+                try:  # a savepoint: without this table or its grant the seats go on, and nobody knows of an answer
+                    async with conn.transaction():
+                        said = await _all(conn, MIND_ANSWERS_SQL, {"refs": asked_back})
+                except Exception as exc:  # noqa: BLE001
+                    logger.warning("way_round_answers_unread reader=%s err=%s: %s", reader, type(exc).__name__, str(exc)[:200])
+                    said = []
+                for r in said:
                     abouts[r["about_ref"]].answered(r["at"])
             if priors := S.ids_of(abouts, S.PRIOR):
                 for r in await _all(conn, RUNS_OF_PRIORS_SQL, {"ids": priors, "lo": lo}):

@@ -32,7 +32,7 @@ Orion's map and ways, under epic issue #5159: Orion's wiki becomes a map they fi
 - It does not deploy anything, and it makes no page, link or way for Orion. They have no way yet.
 - It is not verified on the running system. The first weekly question after a deploy is the live proof.
 - **The question is not a turn of its own.** It rides on a turn Orion already has, so the turn's own work comes first and Orion may pass over it. My recommendation is to keep it so until it is seen to be ignored: a turn of its own costs a model run every week for something nobody has tried yet.
-- Much of what Orion writes in such a turn will wait before it can be shown by itself, because the turn read something from outside. Of 82 promise turns that were judged from 2026-12-27 to 2026-12-31, 27 were clean. Declining, resting and linking to look later all work in any turn.
+- Much of what Orion writes in such a turn will wait before it can be shown by itself, because the turn read something from outside. Of 82 promise turns that were judged from 2026-12-27 to 2026-12-31, 27 were clean. Saying no and resting a way work in any turn. A page, a link or a tie written in the other turns is kept, and waits for a clean turn.
 - In practice only promise turns are asked. Pursuit turns that read nothing from outside are eligible too, but all 7 of the last week had.
 
 ## Summary
@@ -95,7 +95,7 @@ No model was run. How Orion takes the line is not known, and the first live week
 
 ## Docker/build/smoke checks
 
-Nothing was built or restarted. The line was built once from the live wiki, read-only, in 0.4 seconds: 12 pages, 12 with no link, 12 tied to nothing.
+Nothing was built or restarted. `docker compose config` for `orion-durable-runs` renders the mount as read-only, and the clears folder, which is still empty, reads as `ok`. The line was built once from the live wiki, read-only, in 0.4 seconds: 12 pages, 12 with no link, 12 tied to nothing.
 
 ## Review findings fixed
 

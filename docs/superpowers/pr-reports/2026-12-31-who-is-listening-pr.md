@@ -113,13 +113,15 @@ After merging main at dd170c1fc3. "Same on main" was checked by running it there
   orion-thought               802 passed, 1 failed (test_reverie_question_cite_replay; same on main)
   orion-harness-governor      251 passed
   orion-hub                   7905 passed, 2 failed, 1048 skipped (same 2 on main: test_check_async_routes_not_blocking, test_energy_bill_routes)
-  orion-cortex-exec           ; the same tests as on main fail: the folder can not be run whole on this host
+  orion-cortex-exec           the fence file 11 passed, alone, as CI runs it. The whole folder can not be judged on this host, on main either:
+                              188 failed and 16 errors before, 194 failed, 1273 passed, 16 errors in 21.39s. The new failures are 6 tests of the fence file,
+                              which other files disturb when they run first
   embodiment panel page       36 passed, with a page (jsdom)
-  repo gates                  every step of orion-static-gates.yml was run here. All pass but two:
+  repo gates                  every step of orion-static-gates.yml was run here. All pass (three after a fix) but two:
                               "No personal terms" fails on main too, over a design page that is not touched here;
                               the Hub page tests could not install their packages on this host
-Breaking the code on purpose: 60 changes, one at a time. The tests caught all of them in the end. Four got through at first.
-Each of the four has a test now, or the line was not needed and is gone.
+Breaking the code on purpose: 60 changes, one at a time. The tests caught 54 at first.
+Four of the other six showed a missing test, which is there now. One line was not needed and is gone. One change had broken nothing, and was redone.
 For Juniper's turns, the four changed templates render the same text as on main, in 92 renders with values present and missing.
 ```
 

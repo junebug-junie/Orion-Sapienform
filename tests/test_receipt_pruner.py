@@ -70,3 +70,13 @@ def test_refresh_pressure_cache_updates_cached_state():
         disk_critical, table_critical = pruner.get_cached_pressure_state()
         assert disk_critical is False
         assert table_critical is False
+
+
+def test_safe_prune_deletes_in_batches_and_never_asks_for_a_vacuum():
+    """Only the table's owner may VACUUM it. The service is not, so each attempt was skipped by Postgres."""
+    engine = MagicMock()
+    conn = engine.begin.return_value.__enter__.return_value
+    conn.execute.side_effect = [MagicMock(rowcount=10), MagicMock(rowcount=4)]
+    assert pruner.run_safe_prune(engine, batch_size=10) == 14
+    assert conn.execute.call_count == 2
+    engine.connect.assert_not_called()

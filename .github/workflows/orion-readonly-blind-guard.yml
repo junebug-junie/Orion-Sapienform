@@ -36,6 +36,7 @@ on:
       - 'tests/test_play_ledger_pg.py'                  # `dig play` against its own grant (PR #5977)
       - 'orion/dig/play.py'
       - 'tests/test_blind_open_path_pg.py'              # an open arm is left out by its path only (issue #5249)
+      - 'tests/test_blind_bounded_read_pg.py'           # two tables get a read of fixed size
       # The code that writes the durable_run: and orion_ask: refs the want-to-act view joins on (PR #5936).
       - 'services/orion-thought/app/painting_self_start.py'
       - 'services/orion-thought/app/visual_steps.py'
@@ -211,6 +212,12 @@ jobs:
           set -o pipefail
           python -m pytest -q -rs -p no:cacheprovider tests/test_blind_open_path_pg.py | tee open_path.out
           if grep -q "SKIPPED" open_path.out; then exit 1; fi
+      # Two tables get a read of fixed size; it must stay small and still find an arm.
+      - name: Fixed-size reads of the live sweep against real Postgres (must not skip)
+        run: |
+          set -o pipefail
+          python -m pytest -q -rs -p no:cacheprovider tests/test_blind_bounded_read_pg.py | tee bounded_read.out
+          if grep -q "SKIPPED" bounded_read.out; then exit 1; fi
       # What still gave the cooling arm away, four named-column grants, and the row each applied file leaves for Orion
       # (issues #4039, #5627, #5649, #5756, #5870), run as the grant script runs them.
       - name: Read-access files of 2026-12-24 against real Postgres

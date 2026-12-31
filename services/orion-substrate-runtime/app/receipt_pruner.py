@@ -113,9 +113,9 @@ def run_safe_prune(engine: Engine, *, batch_size: int = 10000) -> int:
         if deleted < batch_size:
             break
     if total_deleted:
+        # No VACUUM here: only the table's owner may run one, and this service is not it, so Postgres
+        # skipped every attempt. Autovacuum does it (manual_migration_substrate_receipts_autovacuum_on.sql).
         logger.warning("substrate_receipt_safe_prune deleted=%s", total_deleted)
-        with engine.connect().execution_options(isolation_level="AUTOCOMMIT") as conn:
-            conn.execute(text("VACUUM substrate_reduction_receipts"))
     return total_deleted
 
 

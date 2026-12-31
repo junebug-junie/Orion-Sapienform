@@ -87,7 +87,7 @@
 --
 -- It leaves substrate_reduction_receipts alone, which carries an explicit
 -- autovacuum_enabled=false. That is somebody's deliberate decision and not this file's
--- business to reverse.
+-- business to reverse. (Reversed 2026-12-31: manual_migration_substrate_receipts_autovacuum_on.sql.)
 --
 -- grammar_traces is included for consistency with its siblings, but note it is the weakest
 -- case in the set: at 81,971 rows the absolute threshold dominates and the change is only

@@ -29,34 +29,25 @@ class _Exec:
 
 async def _ack(answer):
     bus = _Exec(answer)
-    line = await quick_ack.ack_line(user_message="thanks", before="", doing="", message_id="m-1", bus=bus, settings=SETTINGS)
-    return line, bus
+    said = await quick_ack.ack_line(user_message="thanks", before="", doing="", message_id="m-1", bus=bus, settings=SETTINGS)
+    return said, bus
 
 
 @pytest.mark.asyncio
 async def test_the_ack_is_one_line_from_the_small_model_under_its_own_id():
-    line, bus = await _ack(json.dumps({"line": " Mm,\n sure. "}))
+    (line, why), bus = await _ack(json.dumps({"line": " Mm,\n sure. "}))
     channel, envelope, wait = bus.asked[0]
-    assert line == "Mm, sure." and channel == "orion:cortex:exec:request:chat" and wait == quick_ack.WAIT_SEC
+    assert (line, why) == ("Mm, sure.", None) and channel == "orion:cortex:exec:request:chat" and wait == quick_ack.WAIT_SEC
     assert envelope.payload["plan"]["verb_name"] == "quick_ack" and envelope.payload["context"]["llm_route"] == "quick_turn"
     assert str(envelope.correlation_id) != "m-1"
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("answer", [TimeoutError(), "", "not json", json.dumps({"line": "  "}),
-                                    "[Error: llamacpp timed out after waiting]"])
-async def test_anything_else_is_no_line(answer):
-    assert (await _ack(answer))[0] is None
-
-
-@pytest.mark.asyncio
-async def test_the_saved_row_says_that_it_was_autopilot():
-    bus = _Exec("")
-    assert await quick_ack.quick_ack_meta(bus, "m-1") == {}
-    await quick_ack.keep_ack(bus, "m-1", "Mm, sure.")
-    await quick_ack.keep_mutter(bus, "m-1", "Still in the logs.")
-    kept = (await quick_ack.quick_ack_meta(bus, "m-1"))["quick_ack"]
-    assert kept["autopilot"] is True and kept["line"] == "Mm, sure." and [m["line"] for m in kept["mutters"]] == ["Still in the logs."]
+@pytest.mark.parametrize("answer, why", [
+    (TimeoutError(), "too_slow"), ("", "empty"), (json.dumps({"line": "  "}), "empty"), ("not json", "failed"),
+    ("[Error: llamacpp timed out after waiting]", "failed")])
+async def test_anything_else_is_no_line_and_says_why(answer, why):
+    assert (await _ack(answer))[0] == (None, why)
 
 
 def test_only_work_is_muttered_about():

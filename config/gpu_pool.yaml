@@ -179,8 +179,11 @@ classes:   # roles that may serve a class, in preference order; nothing big spil
   # seat (a different model may load there) and never the lent chat card. Backlog, not wait: a
   # distill run waits for the hold under durable-runs admission anyway.
   memory_distill: {roles: [agent], on_unavailable: backlog}
-  # Wonder sittings (2026-12-26): gpu1 only, same card as the distiller, never chat's card.
-  wonder: {roles: [agent], on_unavailable: backlog}
+  # Wonder sittings: gpu1, then chat's card only while Juniper lends it (rule 9), as curiosity's runs may (Juniper 2026-12-30;
+  # gpu1 only until then: sittings waited 96 min, 254 min and 175 min for that one seat). Never the gpu2 seat or hecate: chat's
+  # card runs the model gpu1 runs, those need not, and pages from two models would spoil wonders tests 2 and 4.
+  # Rollback: roles: [agent].
+  wonder: {roles: [agent, chat], on_unavailable: backlog}
   # The finalize 5b judge (harness_finalize_reflect) of a durable run whose hold is on a role this
   # list does not name (2026-11-12; orion/harness/finalize.py FINALIZE_JUDGE_HOLD_ROLES must equal
   # this list -- orion/harness/tests/test_finalize_judge_placement.py). Under a hold every call runs

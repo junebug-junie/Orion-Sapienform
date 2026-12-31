@@ -21,16 +21,24 @@ logger = logging.getLogger("sql-writer.grammar_truth")
 def _batch_delete_sql(table: str, id_column: str) -> Any:
     # Table/column names are hardcoded call-site constants below, never caller
     # input -- an f-string here is not a SQL-injection surface.
+    #
+    # Rows are deleted by their address (ctid), not by looking each id up again. The ids are
+    # random, so a second lookup reads about one cold page of the id index per row. Timed live
+    # 2026-12-30 as SELECTs, never as a delete, on 1,000 rows of grammar_events whose own pages
+    # were already in memory: finding them by created_at took 5 ms; finding the same rows again
+    # by id took 6.3 s and 12.4 s, against a 10 s statement timeout. A row page that is not in
+    # memory still has to be read either way. An address is safe here because it is read and
+    # used in one statement.
     return text(
         f"""
         DELETE FROM {table}
-        WHERE {id_column} IN (
-            SELECT {id_column}
+        WHERE ctid = ANY(ARRAY(
+            SELECT ctid
             FROM {table}
             WHERE created_at < :cutoff
             ORDER BY created_at ASC, {id_column} ASC
             LIMIT :batch_size
-        )
+        ))
         """
     )
 
@@ -378,17 +386,20 @@ def _apply_bounded_table_retention(
                     batches,
                 )
                 break
+            batch_started = time.monotonic()
             with engine.begin() as conn:
                 result = conn.execute(delete_sql, {"cutoff": cutoff, "batch_size": batch_size})
                 deleted = int(result.rowcount or 0)
+            batch_sec = time.monotonic() - batch_started
             total_deleted += deleted
             batches += 1
             logger.info(
-                "%s_retention_batch batch=%s deleted=%s cutoff=%s",
+                "%s_retention_batch batch=%s deleted=%s cutoff=%s batch_sec=%.2f",
                 table,
                 batches,
                 deleted,
                 cutoff.isoformat(),
+                batch_sec,
             )
             if deleted < batch_size:
                 break

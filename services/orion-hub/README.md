@@ -2851,16 +2851,28 @@ every clip, and `{"kind": "tts_finished"}` when no more clips will come, also af
 - Every message of hers that Orion's full turn answers gets one line at once from the 9B (route `quick_turn`, verb
   `quick_ack`). It runs beside the full turn, never in front of it. It has no stance, recall or tools, so it can be wrong,
   and nothing checks it. The full turn is told what was said and corrects it. No line within 5 s means no ack.
+- A promise in it is not free. The reply has to do it, take it on in Orion's own words, or take it back (design
+  `docs/superpowers/specs/2026-12-30-quick-ack-repair-design.md`). The judge says if anything still stands
+  (`settles_first_reply`). Nothing goes into the promise ledger from the ack alone.
+- Every line is one row in `chat_autopilot_line`, written when it is said (`scripts/autopilot_lines.py`, the only writer): the
+  words, how its turn ended (`end_inferred`: nobody saw it, Hub concluded it), and if it was settled. An ack that did not come is a row with `miss_reason`. It is the only copy:
+  `client_meta.quick_ack` is only on rows from before this table.
+- When its turn was stopped, put off, failed or never started, when the judge said that something still stands, or when the
+  reply was written before the line came (`unseen`), the next turn in that
+  thread is told of the line (`HarnessRunRequestV1.earlier_lines`, at most 5). It comes back one more time when that reply
+  is not known to have settled it (`told_open`, `told_unknown`), and once when no judge checked its own reply (`unknown`); then never
+  (`tellings`, at most 2). A no of Orion's is an answer, so nothing comes back after it. `UnansweredChatLoop` closes the rows of turns that died with
+  a Hub. The page says under the line that no real answer came (`turn_closed.unanswered`).
 - The page shows it under her message, marked "on autopilot". It is spoken when she spoke. Hub adds it to no chat
-  history; the saved row carries it in `client_meta.quick_ack` with `autopilot: true`. A reader must not take it for
-  something Orion weighed.
+  history. A reader of `chat_autopilot_line` must not take it for something Orion weighed.
 - While the turn runs, every `HUB_QUICK_MUTTER_EVERY_SEC` one line (verb `quick_mutter`) about the step Orion is on. Only
   when there are new steps.
 - When the judge says that the reply adds nothing to the ack (`adds_to_first_reply: false`), the page folds it into a small
-  note and does not speak it.
+  note and does not speak it. The saved row then has `client_meta.note_only: true`.
 - A message she sends in the same thread while her turn runs is offered to that turn (`HUB_INTERJECT_ENABLED`). The final
   frame names the ones Orion read, in `interjections`; those get no turn of their own and end with `answered_in`. Any other
   runs as its own turn. Both messages are saved in one row, under each other, and as two lines in the message log.
+  `client_meta.interjections` says where each later one stands in `prompt`: `prompt_start` (characters, from 0) and `prompt_chars`.
   A message with pictures, over 8000 characters, from another connection or in another mode waits for its own turn. So does
   one sent after Orion wrote something unprompted during the turn.
 - When the page drops, Hub takes offered messages back. One it could not take back is reported on reconnect in `maybe_read`
@@ -2869,7 +2881,7 @@ every clip, and `{"kind": "tts_finished"}` when no more clips will come, also af
 - Off switches: `HUB_QUICK_ACK_ENABLED` (also ends the mutters) and `HUB_INTERJECT_ENABLED`.
 
   ```bash
-  docker logs orion-athena-hub 2>&1 | grep -E "quick_line_failed|quick_ack_failed|interject_"
+  docker logs orion-athena-hub 2>&1 | grep -E "quick_line_failed|quick_ack_failed|autopilot_lines_|interject_"
   ```
 
 ### Runtime activity marquee ("Running right now")

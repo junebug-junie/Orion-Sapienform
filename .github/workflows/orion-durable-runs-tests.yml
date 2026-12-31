@@ -89,6 +89,7 @@ on:
       - "orion/situational/**"   # the brief keeps which names it said (tests/test_name_moments_postgres.py)
       - "services/orion-sql-db/manual_migration_vision_visit_belief_v1.sql"   # the same test applies it
       - "services/orion-sql-db/manual_migration_sitting_pictures_v1.sql"      # and this one
+      - "services/orion-sql-db/manual_migration_chat_autopilot_line_v1.sql"   # tests/test_autopilot_turn_postgres.py applies it
       - "orion/working_context/**"   # links and the working context (issue #5155)
       - "orion/schemas/working_context.py"
       - "orion/refs.py"
@@ -427,6 +428,7 @@ on:
       - "orion/situational/**"   # the brief keeps which names it said (tests/test_name_moments_postgres.py)
       - "services/orion-sql-db/manual_migration_vision_visit_belief_v1.sql"   # the same test applies it
       - "services/orion-sql-db/manual_migration_sitting_pictures_v1.sql"      # and this one
+      - "services/orion-sql-db/manual_migration_chat_autopilot_line_v1.sql"   # tests/test_autopilot_turn_postgres.py applies it
       - "orion/working_context/**"   # links and the working context (issue #5155)
       - "orion/schemas/working_context.py"
       - "orion/refs.py"

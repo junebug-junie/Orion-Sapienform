@@ -47,8 +47,6 @@ FACT_CONVERSATION_PHASE = "conversation_phase"
 FACT_SHOWN_PICTURES = "shown_pictures"
 # What Orion said first to a message, kept under that message's own id for the turn that answers it.
 FACT_FIRST_REPLY = "first_reply"
-# What Orion muttered while the turn ran (orion/hub/quick_ack.py).
-FACT_MUTTERS = "mutters"
 
 _LOCAL_BY_OWNER: WeakKeyDictionary[Any, OrderedDict[tuple[str, str], float]] = WeakKeyDictionary()
 

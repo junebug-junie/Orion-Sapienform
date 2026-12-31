@@ -696,7 +696,7 @@ def test_a_new_attempt_ends_the_old_one_before_it_starts():
 
 
 def test_a_rival_is_asked_like_every_other_wonder_call_and_a_cut_one_is_no_rival():
-    """The verb the traces redact, the wonder route, and the sitting's own seat: never chat's card."""
+    """The verb the traces redact, the wonder route, and the sitting's own seat."""
     import asyncio
 
     from orion.schemas.gpu_pool import GpuLeaseRefV1

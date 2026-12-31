@@ -83,6 +83,12 @@ class LaneMessage:
     refused_stamp: Optional[Dict[str, Any]] = None
     # True once Orion's reply is there.
     answered: bool = False
+    # Orion said no to it, with or without words. That is an answer.
+    declined: bool = False
+    # Orion put it off: no answer yet.
+    deferred: bool = False
+    # The page went away before it got a turn.
+    dropped: bool = False
     # A first reply is on its way to the page: nothing may confirm hearing after it.
     replied: bool = False
     # When it came off the socket (submit), before any wait for its lane: the saved row's send time.
@@ -106,6 +112,15 @@ class LaneMessage:
     asked_to: Optional[str] = None
     offered_to: Optional[str] = None
     answered_in: Optional[str] = None
+
+    @property
+    def ended_without_reply(self) -> Optional[str]:
+        """How it ended when Orion gave no real answer to it, as chat_autopilot_line.turn_end. None: it was answered."""
+        if self.declined:
+            return "declined"
+        if self.answered or self.answered_in:
+            return None
+        return "dropped" if self.dropped else "stopped" if self.stopped else "deferred" if self.deferred else "failed"
 
 
 @dataclass(eq=False)
@@ -142,6 +157,7 @@ class ConnectionLanes:
         on_crash: Callable[[Lane, Exception], Awaitable[None]],
         on_idle: Callable[[], None],
         on_drop: Optional[Callable[[LaneMessage], None]] = None,
+        on_end: Optional[Callable[[LaneMessage], None]] = None,
         take_back: Optional[Callable[[LaneMessage], Awaitable[bool]]] = None,
     ) -> None:
         self._run_lane = run_lane
@@ -149,6 +165,8 @@ class ConnectionLanes:
         self._on_crash = on_crash
         self._on_idle = on_idle
         self._on_drop = on_drop
+        # Called for every message that is over, before its page is told, also for one that was dropped.
+        self._on_end = on_end
         # Takes a message out of the running turn's mailbox. True: that turn did not read it, and will not.
         self._take_back = take_back
         self._unfinished = 0
@@ -328,7 +346,17 @@ class ConnectionLanes:
             lane.gone.remove(message)
             self._tell_dropped(message)
 
+    def _ended(self, message: LaneMessage) -> None:
+        if self._on_end is None:
+            return
+        try:
+            self._on_end(message)
+        except Exception:  # noqa: BLE001
+            logger.warning("hub_lane_end_not_noted corr=%s", message.correlation_id, exc_info=True)
+
     def _tell_dropped(self, message: LaneMessage) -> None:
+        message.dropped = True
+        self._ended(message)
         if self._on_drop is not None:
             self._on_drop(message)
 
@@ -382,6 +410,7 @@ class ConnectionLanes:
         self._unfinished -= 1
         if self.idle:
             self._on_idle()
+        self._ended(message)
         try:
             await self._send(
                 {
@@ -391,6 +420,9 @@ class ConnectionLanes:
                     "stopped": message.stopped,
                     # Another turn read it while it ran and answered it too: this one had no turn.
                     **({"answered_in": message.answered_in} if message.answered_in else {}),
+                    # No real answer came to it: the page says so under what was said on autopilot.
+                    **({"unanswered": message.ended_without_reply, "message_id": message.correlation_id or message.turn_id}
+                       if message.ended_without_reply in ("stopped", "failed", "deferred") else {}),
                 }
             )
         except Exception:  # noqa: BLE001 -- a page that left does not need telling

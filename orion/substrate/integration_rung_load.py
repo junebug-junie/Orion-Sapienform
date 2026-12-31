@@ -119,6 +119,7 @@ ADDED_LATER: dict[str, str] = {
     "name_told": "added 2026-12-25, after the parts were frozen; left out for having no history yet",
     "name_correction": "added 2026-12-25, after the parts were frozen; left out for having no history yet",
     "who_told": "added 2026-12-29, after the parts were frozen; left out for having no history yet",
+    "autopilot_turn": "added 2026-12-30, after the parts were frozen; left out because the chat turn it stands beside already counts",
     "embodied_roam": "added 2026-12-25, after the parts were frozen; left out on 2026-12-25 for having no history yet",
     "pursuit_moment": "added 2026-12-26, after the parts were frozen; left out on 2026-12-26 for having no history yet",
     "way_moment": "added 2026-12-29, after the parts were frozen; left out on 2026-12-29 for having no history yet",

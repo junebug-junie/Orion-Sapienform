@@ -30,7 +30,7 @@ Someone deep in a coding session is asked something and mumbles that they will b
 ## Shape
 
 - The ack hangs where the chime hangs (`_acknowledge` in `services/orion-hub/scripts/websocket_handler.py`), for typed messages too. No turn of its own, no parent id, no deep turn.
-- Its words are kept with `keep_chat_turn_fact(FACT_FIRST_REPLY)` under the message's own id, so the full turn, also a durable one after a restart, reads them. The chat row keeps them in `client_meta`, marked as said on autopilot, so that no reader takes them for a weighed statement of Orion's.
+- Its words are kept with `keep_chat_turn_fact(FACT_FIRST_REPLY)` under the message's own id, so the full turn, also a durable one after a restart, reads them. They are kept in the table `chat_autopilot_line`, away from the chat row, so that no reader takes them for a weighed statement of Orion's (changed by `2026-12-30-quick-ack-repair-design.md`; before that the chat row had them in `client_meta`).
 - Failure or 5 s without an answer: no ack. The chime and the full turn go on.
 - Both small calls go through cortex, as two verbs.
 - **Interrupts:** Hub hands the message to the governor; a PostToolUse hook in the motor gives it to the running turn, and the Stop hook catches one that came late. Taking it is one atomic step with a receipt back to Hub. The motor has no bus credentials, so the governor puts it where the hook can read it.

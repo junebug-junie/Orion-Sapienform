@@ -398,8 +398,9 @@ class Settings(BaseSettings):
     grammar_events_retention_days: int = Field(3, alias="GRAMMAR_EVENTS_RETENTION_DAYS")
     # batch_size 5000->1000, max_batches 20->100 (2026-08-19, live-verified): with the
     # new created_at index, the SELECT half of the batched DELETE is fast (~13ms for
-    # 5000 rows), but the DELETE itself still needs one primary-key-index lookup per
-    # matched row to actually remove it -- on grammar_events (8 indexes, 16GB, poorly
+    # 5000 rows), but the DELETE itself then needed one primary-key-index lookup per
+    # matched row to actually remove it (gone since 2026-12-30: rows are deleted by address,
+    # and the new cost per row is not measured yet) -- on grammar_events (8 indexes, 16GB, poorly
     # cached at this scale) that's real random I/O, observed at ~4.1ms/row under load
     # (EXPLAIN ANALYZE: a real 5000-row DELETE took 20.6s, well past the 10s grammar
     # statement timeout). 1000 rows/batch leaves real margin under that timeout; 100
@@ -911,7 +912,8 @@ class Settings(BaseSettings):
     )
     # Per-cycle caps, deliberately much smaller than the startup caps above. Sized from the
     # measured cost of a delete on these tables (~4.1 ms/row on grammar_events: one
-    # primary-key lookup per row across 8 indexes, poorly cached at this scale).
+    # primary-key lookup per row across 8 indexes, poorly cached at this scale). That lookup
+    # is gone since 2026-12-30, so the sums below are from before; measure before retuning.
     #
     #   12,000 rows/cycle (3 batches x 1000 x 4 tables)
     #   effective period ~109s, NOT 60s: the loop sleeps `interval` and THEN works, so the

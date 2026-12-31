@@ -374,7 +374,9 @@ def test_new_table_retention_deletes_and_records_extra_state(
     assert result.failure_reason is None
     sql_texts = [str(c.args[0]) for c in expected_engine.begin.return_value.execute.call_args_list]
     assert all(f"DELETE FROM {table}" in sql for sql in sql_texts)
-    assert all(f"{id_column} IN" in sql for sql in sql_texts)
+    assert all(f"ORDER BY created_at ASC, {id_column} ASC" in sql for sql in sql_texts)
+    # By address, never by a second lookup of random ids (test_retention_delete_pg.py says why).
+    assert all("ctid = ANY(ARRAY(" in sql and f"{id_column} IN" not in sql for sql in sql_texts)
 
     # The un-expected engine must never have been touched.
     other_engine.connect.assert_not_called()

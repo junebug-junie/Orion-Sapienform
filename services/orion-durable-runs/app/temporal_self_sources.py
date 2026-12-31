@@ -183,6 +183,18 @@ SELECT id, correlation_id, session_id, source, created_at,
 FROM chat_history_log
 WHERE created_at >= (%(lo)s::timestamptz AT TIME ZONE 'UTC') AND created_at < (%(hi)s::timestamptz AT TIME ZONE 'UTC')
 """),
+    # What Orion said on autopilot beside a chat turn, and how that turn ended (2026-12-30-quick-ack-repair-design.md, part 7). Counts
+    # only, never a line. Not a column of chat_turn above: a turn that died has no chat row.
+    SourceQuery("autopilot_turn", """
+SELECT message_id, max(session_id) AS session_id, max(ended_at) AS ended_at, max(turn_end) AS turn_end,
+  bool_or(end_inferred) AS end_inferred, count(*) FILTER (WHERE kind = 'ack' AND line IS NOT NULL) AS acks, count(*) FILTER (WHERE kind = 'mutter') AS mutters,
+  max(settled) FILTER (WHERE kind = 'ack') AS settled
+FROM chat_autopilot_line l
+WHERE l.message_id IN (SELECT e.message_id FROM chat_autopilot_line e WHERE e.ended_at >= %(lo)s AND e.ended_at < %(hi)s)
+GROUP BY message_id
+HAVING bool_and(turn_end IS NOT NULL) AND max(ended_at) >= %(lo)s AND max(ended_at) < %(hi)s
+  AND bool_or(line IS NOT NULL)
+""", optional_table="chat_autopilot_line", waits_for_grant=True),
     SourceQuery("curiosity_run", """
 SELECT d.run_id, d.turn_started_at, d.decided_at, d.arm, d.offered, o.completed_at, o.turn_ok,
   o.n_tested, o.n_moved, o.n_formed

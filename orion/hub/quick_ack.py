@@ -2,7 +2,8 @@
 
 Design: docs/superpowers/specs/2026-12-29-quick-ack-design.md. The words come from the small model (route quick_turn) with
 no stance, no recall and no tools. They can be wrong. Nothing here checks them: the full turn reads what was said and
-corrects it. Every failure is None and a log line, never a failed or a later turn.
+corrects it. Every failure is no line and a log line, never a failed or a later turn. What was said is kept in a table of its own
+(services/orion-hub/scripts/autopilot_lines.py); only the ack's hand-over to its running turn goes through Redis here.
 """
 from __future__ import annotations
 
@@ -10,11 +11,10 @@ import asyncio
 import json
 import logging
 import uuid
-from datetime import datetime, timezone
 from typing import Any, Mapping, Optional, Sequence
 
 from orion.cognition.autopilot import QUICK_ACK_VERB, QUICK_MUTTER_VERB
-from orion.hub.chat_turn_idempotency import FACT_FIRST_REPLY, FACT_MUTTERS, chat_turn_fact, keep_chat_turn_fact
+from orion.hub.chat_turn_idempotency import FACT_FIRST_REPLY, keep_chat_turn_fact
 
 logger = logging.getLogger("orion.hub.quick_ack")
 
@@ -27,7 +27,6 @@ MAX_TOKENS = 80
 LINE_MAX_CHARS = 300
 BEFORE_MESSAGES, BEFORE_MAX_CHARS = 4, 240
 MESSAGE_MAX_CHARS = 2000
-MUTTERS_KEPT = 40
 # The id its speech runs under. A report about it is never a report about the reply.
 SPEECH_ID_PREFIX = "quick-"
 
@@ -51,14 +50,15 @@ def before_lines(history: Sequence[Mapping[str, Any]]) -> str:
                      for role, text in said[-BEFORE_MESSAGES:] if text)
 
 
-async def _line(verb: str, context: Mapping[str, Any], *, message_id: str, bus: Any, settings: Any) -> Optional[str]:
+async def _line(verb: str, context: Mapping[str, Any], *, message_id: str, bus: Any, settings: Any) -> tuple[Optional[str], Optional[str]]:
+    """The line, or None and why there is none (chat_autopilot_line.miss_reason)."""
     from orion.cognition.cortex_payload_extract import extract_cortex_answer_text, looks_like_error_text
     from orion.cognition.plan_loader import build_plan_for_verb
     from orion.core.bus.bus_schemas import BaseEnvelope, ServiceRef
     from orion.schemas.cortex.schemas import PlanExecutionArgs, PlanExecutionRequest
 
     if bus is None:
-        return None
+        return None, "no_bus"
     # Its own id: cortex-exec keeps what it prepared for a turn by correlation id, and the full turn runs under the message's.
     rpc_id = str(uuid.uuid4())
     try:
@@ -84,44 +84,34 @@ async def _line(verb: str, context: Mapping[str, Any], *, message_id: str, bus: 
         payload = decoded.envelope.payload if isinstance(decoded.envelope.payload, dict) else {}
         result = payload.get("result")
         text = str(extract_cortex_answer_text(result if isinstance(result, dict) else payload) or "").strip()
-        if not text or looks_like_error_text(text):
-            raise ValueError("empty")
+        if not text:
+            return None, "empty"
+        if looks_like_error_text(text):
+            raise ValueError("error_text")
         line = " ".join(str(json.loads(text)["line"]).split())[:LINE_MAX_CHARS]
-        if not line or looks_like_error_text(line):
-            raise ValueError("empty_line")
-        return line
+        if not line:
+            return None, "empty"
+        if looks_like_error_text(line):
+            raise ValueError("error_text")
+        return line, None
     except Exception as exc:  # noqa: BLE001 -- no line; the turn goes on
         logger.warning("quick_line_failed verb=%s corr=%s err=%s", verb, message_id, type(exc).__name__)
-        return None
+        return None, "too_slow" if isinstance(exc, TimeoutError) else "failed"
 
 
-async def ack_line(*, user_message: str, before: str, doing: str, message_id: str, bus: Any, settings: Any) -> Optional[str]:
+async def ack_line(*, user_message: str, before: str, doing: str, message_id: str, bus: Any,
+                   settings: Any) -> tuple[Optional[str], Optional[str]]:
     return await _line(ACK_VERB, {"user_message": user_message[:MESSAGE_MAX_CHARS], "before": before, "doing": doing},
                        message_id=message_id, bus=bus, settings=settings)
 
 
 async def mutter_line(*, user_message: str, steps: Sequence[str], said: Sequence[str], message_id: str, bus: Any,
                       settings: Any) -> Optional[str]:
-    return await _line(MUTTER_VERB, {"user_message": user_message[:MESSAGE_MAX_CHARS], "steps": "\n".join(steps),
-                                     "said": "\n".join(said)}, message_id=message_id, bus=bus, settings=settings)
+    line, _why = await _line(MUTTER_VERB, {"user_message": user_message[:MESSAGE_MAX_CHARS], "steps": "\n".join(steps),
+                                           "said": "\n".join(said)}, message_id=message_id, bus=bus, settings=settings)
+    return line
 
 
 async def keep_ack(bus: Any, message_id: str, line: str) -> None:
     """Under the message's own id: the full turn reads it just before its motor starts, in every attempt."""
     await keep_chat_turn_fact(bus, fact=FACT_FIRST_REPLY, chat_correlation_id=message_id, value=line)
-
-
-async def keep_mutter(bus: Any, message_id: str, line: str) -> None:
-    kept = await chat_turn_fact(bus, fact=FACT_MUTTERS, chat_correlation_id=message_id)
-    kept = list(kept) if isinstance(kept, list) else []
-    kept.append({"line": line, "at": datetime.now(timezone.utc).isoformat()})
-    await keep_chat_turn_fact(bus, fact=FACT_MUTTERS, chat_correlation_id=message_id, value=kept[-MUTTERS_KEPT:])
-
-
-async def quick_ack_meta(bus: Any, message_id: str) -> dict[str, Any]:
-    """For the saved row: what was said on autopilot, marked so that nobody reads it as something Orion weighed."""
-    ack = await chat_turn_fact(bus, fact=FACT_FIRST_REPLY, chat_correlation_id=message_id)
-    mutters = await chat_turn_fact(bus, fact=FACT_MUTTERS, chat_correlation_id=message_id)
-    ack = ack if isinstance(ack, str) and ack.strip() else None
-    mutters = mutters if isinstance(mutters, list) else []
-    return {"quick_ack": {"autopilot": True, "line": ack, "mutters": mutters}} if ack or mutters else {}

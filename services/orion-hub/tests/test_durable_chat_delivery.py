@@ -685,6 +685,25 @@ def test_a_run_that_ends_with_an_unfinished_reply_saves_it_and_shows_it_as_one(d
     durable(scenario)
 
 
+@pytest.mark.parametrize("fails", [True, False])
+def test_when_its_reply_can_not_be_saved_the_quick_ack_is_not_checked(durable, monkeypatch, fails):
+    """The lane's end alone would say that the reply was written without knowing of it."""
+    from orion.hub import turn_orchestrator as orch
+    said = []
+    monkeypatch.setattr(delivery.autopilot_lines, "answered", lambda ids, **kw: said.append((ids, kw)) if kw.get("seen") else None)
+
+    async def scenario(page, world):
+        if fails:
+            monkeypatch.setattr(orch, "settle_saved_reply", AsyncMock(side_effect=RuntimeError("no database")))
+        chat_id = await _sent(page, world)
+        world.run = {"status": "completed", "harness_steps": {"turn": {
+            "text": "I got this far", "cut_short": True, "attempts": 3, "turn_correlation_id": "attempt-3"}}}
+        await _over(page)
+        assert [f["llm_response"] for f in _finals(page)] == ["I got this far"]
+        assert [(ids, kw["seen"], kw.get("settled")) for ids, kw in said] == ([([chat_id], [chat_id], None)] if fails else [])
+    durable(scenario)
+
+
 def test_a_saved_reply_wins_over_the_runs_unfinished_text(durable):
     async def scenario(page, world):
         await _sent(page, world)

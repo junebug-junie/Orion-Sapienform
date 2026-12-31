@@ -3403,6 +3403,9 @@ document.addEventListener("DOMContentLoaded", () => {
     turns.forEach((turn) => {
       if (turn.node) turnsOnPage.add(turn.id);
       if (turn.node && !turn.stopped) turnsLost.set(turn.id, turn);
+      ackedTurns.forEach((acked, corr) => {
+        if (acked === turn) window.OrionQuickAck.noAnswer(conversationDiv, corr, turn.stopped ? 'stopped' : 'lost');
+      });
       if (turn.stopped) {    // Hub took her Stop: its closing frame went to the socket that is gone
         finishTurn(turn, { note: 'stopped', repaint: false });
         return;
@@ -3441,7 +3444,10 @@ document.addEventListener("DOMContentLoaded", () => {
       if (!turn) return;
       const back = (items || []).some((other) => other.correlation_id === item.running);
       ackedTurns.set(item.correlation_id, turn);
-      if (back) turnsMaybeRead.set(turn, item);
+      if (back) {
+        turnsMaybeRead.set(turn, item);
+        window.OrionQuickAck.mayStillCome(conversationDiv, item.correlation_id);
+      }
       noteOnClock(turn, back ? 'maybe read' : 'connection lost', back
         ? 'The connection dropped while this waited. Orion may have read it while working on your message before it. The reply to that one tells: wait for it before you send this again.'
         : 'The connection dropped. Orion may have read this while working on your message before it. That reply is saved, but it will not show up here.');
@@ -12358,7 +12364,10 @@ document.addEventListener("DOMContentLoaded", () => {
               window.OrionQuickAck.foldReply(conversationDiv, finalNode, d.correlation_id);
               place.settle();
             }
-            (d.interjections || []).forEach((item) => noteAnsweredBelow(ackedTurns.get(item.id)));
+            (d.interjections || []).forEach((item) => {
+              noteAnsweredBelow(ackedTurns.get(item.id));
+              window.OrionQuickAck.mayStillCome(conversationDiv, item.id);
+            });
             updateMemoryPanelFromResponse(d);
             syncSocialInspectionFromRouteDebug(d.routing_debug);
           }
@@ -12395,6 +12404,7 @@ document.addEventListener("DOMContentLoaded", () => {
             if (closing && closing.hushed) speechGate.hush([d.correlation_id]);
             finishTurn(closing, { note: d.stopped ? 'stopped' : (closing && closing.problem) || '' });
             if (d.answered_in) noteAnsweredBelow(closing);
+            if (d.unanswered) window.OrionQuickAck.noAnswer(conversationDiv, d.message_id, d.unanswered);
             noteNotRead(d.correlation_id);
             return;
           }

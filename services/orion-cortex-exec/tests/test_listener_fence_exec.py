@@ -58,7 +58,7 @@ def run(monkeypatch, listener):
         bus=object(), source=ServiceRef(name="x", version="0", node="n"), correlation_id="c-1", ctx=ctx,
         req=PlanExecutionRequest(plan=plan, args=PlanExecutionArgs(request_id="r1", extra={"mode": "brain", "recall": {"enabled": True}}),
                                  context=ctx)))
-    return seen["ctx"] + str(result.model_dump(mode="json"))
+    return seen["ctx"] + " CAME BACK: " + str(result.model_dump(mode="json"))
 
 
 EXECS = {"brain_context", "recall", "grounding_capsule", "mind_reading"}
@@ -74,7 +74,7 @@ def test_for_juniper_every_marker_arrives(monkeypatch, listener):
 def test_for_anybody_else_none_does(monkeypatch, listener):
     text = run(monkeypatch, listener)
     assert not {n for n in EXECS if mark(n) in text} and "how are you?" in text
-    assert f"'listener_applied': '{listener.kind}'" in text, "orion-thought ends the turn without it"
+    assert f"'listener_applied': '{listener.kind}'" in text.split(" CAME BACK: ")[1], "orion-thought ends the turn without it"
 
 
 def test_for_juniper_it_says_nothing_about_a_fence(monkeypatch):

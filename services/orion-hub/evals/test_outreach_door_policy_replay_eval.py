@@ -34,7 +34,7 @@ def test_the_11_09_triple_and_every_door():
         {"decided_at": T0, "source": "reading_finding_outreach"},
         {"decided_at": T0, "source": "office_reach_out"},
     ]
-    focus = {"i2": {"origin": "juniper", "chat_correlation_id": "chat-1"},
+    focus = {"i2": {"origin": "juniper", "chat_correlation_id": "chat-1", "question": "why does the fan spike?"},
              "i1": {"origin": "self", "chat_correlation_id": "prime:x"}}
     out = mod.decide(sends, focus)
     assert [r["verdict"] for r in out] == [
@@ -42,6 +42,9 @@ def test_the_11_09_triple_and_every_door():
         "kept", "not_for_juniper", "kept", "retired", "kept", "kept",
     ]
     assert out[7]["why"] == "asked_by_juniper"
+    [(run_id, prompt)] = mod.asked_prompts(out)
+    assert run_id == "i2"
+    assert "why does the fan spike?" in prompt and "you marked that question as hers" in prompt
     assert mod.per_day(out, kept_only=False, days=1)["tick"] == 5
     assert mod.per_day(out, kept_only=True, days=1)["tick"] == 2
 

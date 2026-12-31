@@ -3,6 +3,7 @@
 
     PYTHONPATH=.:services/orion-hub .venv/bin/python -P \
         services/orion-hub/evals/run_outreach_door_policy_replay.py [--days 7] [--inventory-days 14] [--dsn ...]
+        [--show-prompts]   # the composing prompt of each kept run marked as Juniper's, instead of the replay
 
 For every ``sent`` row in ``endogenous_outreach_decisions``:
 
@@ -40,6 +41,7 @@ for p in (str(_HUB.parents[1]), str(_HUB)):
         sys.path.remove(p)
     sys.path.insert(0, p)
 
+from orion.curiosity.outreach_prompt import build_outreach_composition_prompt  # noqa: E402
 from scripts.outreach_door_policy import curiosity_reaches_juniper  # noqa: E402
 
 TICK = "tick"
@@ -58,7 +60,7 @@ ORDER BY d.decided_at
 """
 
 FOCUS_SQL = """
-SELECT offered_run_id, origin, chat_correlation_id
+SELECT offered_run_id, origin, chat_correlation_id, question
 FROM curiosity_focus_request WHERE offered_run_id = ANY($1::text[])
 """
 
@@ -108,6 +110,8 @@ def decide(
             else:
                 why = f"daydream {did}"
                 used[did] = at
+        if why == "asked_by_juniper":
+            row["question"] = str(focus.get("question") or "")
         row["verdict"], row["why"] = verdict, why
         out.append(row)
     return out
@@ -135,6 +139,15 @@ async def _daydream_id(conn: Any, at: datetime, age: Optional[float]) -> str:
     return daydream_content_id(_clean_daydream(row["description"]) or "")
 
 
+def asked_prompts(rows: Iterable[Mapping[str, Any]]) -> list[tuple[str, str]]:
+    """(run id, composing prompt) of each run marked as Juniper's, built by the live builder from the stored
+    question. The finding and the reason are stand-ins: no table keeps the text that was composed from."""
+    return [(str(r["run_id"]), build_outreach_composition_prompt(
+        finding_text="[the finding is not stored]", reach_out_why="[the reason is not stored]",
+        from_juniper=True, asked_question=r.get("question") or "",
+    )) for r in rows if r.get("why") == "asked_by_juniper"]
+
+
 async def replay(conn: Any, *, days: int, now: datetime) -> list[dict[str, Any]]:
     rows = [dict(r) for r in await conn.fetch(SENDS_SQL, now - timedelta(days=days))]
     for r in rows:
@@ -152,6 +165,8 @@ async def _main() -> int:
     ap.add_argument("--dsn", default=os.environ.get(
         "RECALL_PG_DSN", "postgresql://postgres:postgres@127.0.0.1:55432/conjourney"))
     ap.add_argument("--json", action="store_true")
+    ap.add_argument("--show-prompts", action="store_true",
+                    help="print the composing prompt of each run marked as Juniper's in --inventory-days; private words, never post it")
     a = ap.parse_args()
     try:
         import asyncpg
@@ -167,6 +182,12 @@ async def _main() -> int:
         inventory = await replay(conn, days=a.inventory_days, now=now)
     finally:
         await conn.close()
+    if a.show_prompts:
+        prompts = asked_prompts(inventory)
+        for run_id, prompt in prompts:
+            print(f"===== run {run_id}\n{prompt}\n")
+        print(f"{len(prompts)} prompt(s), last {a.inventory_days} days")
+        return 0
     out = {
         "days": a.days,
         "before_per_day": per_day(week, kept_only=False, days=a.days),

@@ -8281,7 +8281,7 @@ class CuriosityInvestigation:
         )
 
     async def _asked_question(self, run_id: str) -> str:
-        """The question Juniper asked for this run, as Orion queued it. "" when it cannot be read: the
+        """The question of a run marked as Juniper's, in the words Orion queued. "" when it cannot be read: the
         message is still composed, and the prompt then does not refer to a question it lacks."""
         try:
             pool = self._pool_provider()
@@ -8453,7 +8453,7 @@ class CuriosityInvestigation:
             finding_text=finding_text,
             reach_out_why=outcome.reach_out_why,
             hop_notes=notes,
-            juniper_asked=asked,
+            from_juniper=asked,
             asked_question=await self._asked_question(run_id) if asked else "",
         )
         # Recall searches the finding Orion is composing about, not the

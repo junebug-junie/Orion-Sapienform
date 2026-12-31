@@ -56,20 +56,20 @@ def test_prompt_truncates_overlong_hop_notes() -> None:
     assert "…" in text or "..." in text
 
 
-# The words a turn is told when nobody asked, and must not be told when Juniper did.
+# The words a turn is told when nobody asked, and must not be told when the question came from Juniper's chat.
 _UNASKED = ("Nobody prompted that", "She has not asked you anything", "unprompted interrupt", "your own time")
 
 
-def test_a_run_juniper_asked_for_is_told_that_she_asked() -> None:
-    """Four messages were sent (2026-11-23 to 12-30) from a turn told she had not asked, when she had."""
-    text = build_outreach_composition_prompt(finding_text="f", reach_out_why="w", juniper_asked=True,
+def test_a_run_from_junipers_chat_is_told_so_and_not_that_she_asked() -> None:
+    """The label means "Juniper named it". Three of the four messages sent this way followed a chat message that asked for no run."""
+    text = build_outreach_composition_prompt(finding_text="f", reach_out_why="w", from_juniper=True,
                                              asked_question="why does the fan\n  spike?")
     assert "    why does the fan spike?" in text
-    assert "Juniper asked you to look into something" in text
-    assert "She asked, so this does not arrive out of nowhere" in text
-    # Orion may set her question aside: the prompt must not claim it was done.
-    assert "about something other than her question, say that plainly" in text
-    assert "you have just done it" not in text
+    assert "you marked that question as hers" in text
+    assert "in the words you queued, which may not be hers" in text
+    assert "say she asked only if you know she did" in text
+    assert "about something other than that question, say that plainly" in text
+    assert "Juniper asked you" not in text and "She asked" not in text
     assert not [words for words in _UNASKED if words in text]
     assert "exactly: PASS" in text
 
@@ -77,14 +77,14 @@ def test_a_run_juniper_asked_for_is_told_that_she_asked() -> None:
 def test_a_run_nobody_asked_for_keeps_its_words() -> None:
     text = build_outreach_composition_prompt(finding_text="f", reach_out_why="w")
     assert not [words for words in _UNASKED if words not in text]
-    assert "asked you to look into" not in text
+    assert "marked that question as hers" not in text
 
 
 def test_without_her_question_the_prompt_does_not_ask_for_a_comparison() -> None:
-    text = build_outreach_composition_prompt(finding_text="f", reach_out_why="w", juniper_asked=True)
-    assert "She asked, so this does not arrive out of nowhere" in text
-    assert "other than her question" not in text
-    assert "as you wrote it down" not in text
+    text = build_outreach_composition_prompt(finding_text="f", reach_out_why="w", from_juniper=True)
+    assert "This goes back to something she wrote" in text
+    assert "other than that question" not in text
+    assert "in the words you queued" not in text
 
 
 def test_the_unasked_words_are_pinned_whole() -> None:

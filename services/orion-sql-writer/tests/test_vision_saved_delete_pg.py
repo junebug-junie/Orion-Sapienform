@@ -932,6 +932,7 @@ def test_request_to_reply_with_the_real_contracts(world) -> None:
         ("hub", "person", "per-a", "not_done"), ("hub", "person", "per-a", "done")]
 
 
+@needs_pg
 def test_people_with_no_name_neither_block_a_persons_pictures_nor_get_anybodys(world):
     """Somebody Orion opened has an empty display_name. Several of them are not "two people with one name"."""
     from sqlalchemy import text

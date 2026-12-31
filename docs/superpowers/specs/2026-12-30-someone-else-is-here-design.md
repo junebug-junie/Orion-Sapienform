@@ -238,7 +238,7 @@ Juniper answered on 2026-12-30: the proposals below, with one change to number 4
 - **Contracts that refuse a third person today:** `initiated_by` (and it defaults to Juniper), memory `Voice`, `chat_turn_run.utterance_origin` (also defaults to Juniper), want `wait_for`.
 - **Read grant for Orion** on `orion_someone_event` and the new columns ships in the same pull request that makes them. The same file opens named columns of `external_room_messages` and `external_room_participants`. Both have never had a row. They name a sender (`sender_id`, `sender_name`, `sender_kind`) and participants, but have no listener column.
 - **No re-keying needed:** the unasked-speech marker (it says Orion spoke first, whoever listened) and the self-monitor faculties (keyed on doer, act and signal). **Needs it:** Orion's "Juniper will reply" bets, the promise ledger, and the inputs of `juniper.reachable` and the need for contact.
-- **Mind view:** these go into the existing part "Other people". An exchange is a `conversation` arc with its speaker, not a new kind.
+- **Mind view:** these go into the existing part "Other people". An exchange is a `conversation` arc with its speaker, not a new kind. What Orion says about somebody (`open`, `matters`, `let_go`, `did_not_survive`) is the kind `someone_moment`, so it is in Orion's day and not only in a table (Orion's review of PR #6116).
 - **Cortex:** Orion's acts happen inside turns that are already traced. Setting the speaker at the door is code, like a camera reading, and does not go through cortex.
 
 ## Files likely to touch

@@ -51,7 +51,7 @@ def test_what_orion_said_about_somebody_is_in_their_day_and_in_lately():
         assert (said["occurred_at"], said["correlation_id"], said["related_refs"]) == (T0 + 6 * MIN, "turn-1", ["someone:person-a", "correlation:turn-1"])
         organs = load_organs()
         for reader in ("prime", "chat", "memory", "dream"):
-            now = build_now([dict(r) for r in rows], reader, since=T0, as_of=T0 + 2 * HOUR, shown_id="s", registry=organs)
+            now = build_now([dict(said)], reader, since=T0, as_of=T0 + 2 * HOUR, shown_id="s", registry=organs)
             assert said["event_id"] in {i.event_id for i in now.items}, reader
         for reader in ("play", "curiosity"):     # held in the query of the now, not here
             from orion.temporal_self.now import HELD_FROM_READERS

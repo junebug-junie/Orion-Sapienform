@@ -172,6 +172,9 @@ def test_a_part_lists_what_it_can_and_names_the_table_it_could_not_read(client, 
     def rows(sql, params, *_a):
         if "FROM person_link" in sql:
             raise mr.HTTPException(503, "x")
+        if "FROM temporal_self_event" in sql:
+            assert params["kinds"] == ["someone_moment"]      # what Orion said about somebody they opened
+            return []
         return [{"t": T, "label": "a fact"}]
     monkeypatch.setattr(mr, "_rows", rows)
     got = client.get("/api/mind-view/part/people").json()

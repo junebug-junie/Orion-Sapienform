@@ -45,7 +45,7 @@ The new test fails on the old prompt. It reads the limits out of the prompt, sav
 
 ## Evals run
 
-None. No eval harness covers this prompt. The live measure is how many tries a save takes, from Orion's session records.
+`python services/orion-durable-runs/evals/look_back_daily_replay.py`: exit 0, 14 planted faults caught. It runs the daily flow with made-up replies, so it does not judge the wording. The live measure is how many tries a save takes, from Orion's session records.
 
 ## Review findings fixed
 

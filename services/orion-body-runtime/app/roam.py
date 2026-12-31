@@ -311,7 +311,7 @@ def reflex(state: Reflex, seen: Seen, paces: Paces) -> tuple[Reflex, Drive]:
     slow = paces.speed("slow")
     ahead = min(free[3:6])
     left_free, right_free = _mean(free[:4]), _mean(free[5:])
-    freer = -1 if left_free > right_free else 1
+    freer = -1 if left_free >= right_free else 1   # a tie goes left, as it does for the heading below
 
     if state.phase == "escaping" and state.escape_started is not None:
         t = now - state.escape_started
@@ -583,6 +583,7 @@ class Run:
     # Pace floors raised in this roam and not yet proven: used while it runs, stored only once the
     # camera saw the car move at them. A car held off the floor proves nothing, so nothing is stored.
     trial: dict[str, int] = field(default_factory=dict)
+    trial_pinned: bool = False                 # the last raise came with a thing at the nose: never stored
     moving_ticks: int = 0
     unmeasured_since: Optional[float] = None
     close_up: bool = False                     # the last tick's frame was one blurred surface at the nose
@@ -1159,6 +1160,8 @@ class RoamDriver:
                 r.escapes += 1
                 r.seg.escapes += 1
         if drive.learned is not None:
+            near = range_free(range_cm)
+            r.trial_pinned = close_up or (near is not None and near < STOP_LINE)
             self._learn(r, *drive.learned, ceiling)
         changed = changed or drive.phase != r.phase
         r.phase = drive.phase
@@ -1239,6 +1242,8 @@ class RoamDriver:
         Kept in the SQLite store, so the next roam starts from it. A roam that ends first stores nothing."""
         if not r.trial or shift_px is None:
             return   # a shift that was not measured is no evidence either way
+        if r.trial_pinned:
+            return   # the thing at the nose held the car, not a low speed: good for this roam only
         told = max(abs(r.left), abs(r.right))
         if shift_px < STALL_SHIFT_PX or told < min(r.trial.values()):
             r.moving_ticks = 0

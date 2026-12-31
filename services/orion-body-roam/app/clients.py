@@ -75,13 +75,14 @@ def parse_ts(value: Any) -> Optional[datetime]:
 
 
 def parse_nav(body: Any) -> Nav:
-    """The Pi's GET /nav answer: {ts, frame_age_ms, free: [9 floats], shift_px, floor_seen}."""
+    """The Pi's GET /nav answer: {ts, frame_age_ms, free: [9 floats], shift_px, floor_seen, close_up}.
+    close_up (a blurred surface at the nose) means the way is known to be shut: its nine zeros are kept."""
     if not isinstance(body, dict):
         raise StageError("nav: answer is not an object")
     floor_seen = body.get("floor_seen") is True
     free_raw = body.get("free")
     free: Optional[list[float]] = None
-    if floor_seen:
+    if floor_seen or body.get("close_up") is True:
         if not isinstance(free_raw, list) or len(free_raw) != ROAM_FREE_SECTORS:
             raise StageError(f"nav: free is not {ROAM_FREE_SECTORS} numbers")
         try:

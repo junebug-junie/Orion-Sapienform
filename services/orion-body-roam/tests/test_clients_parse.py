@@ -24,6 +24,12 @@ def test_no_floor_seen_means_free_is_not_known():
     assert nav.free is None and nav.ts == datetime(2026, 12, 25, 12, 0, tzinfo=timezone.utc)
 
 
+def test_a_close_up_is_a_shut_way_and_not_an_unknown_one():
+    nav = c.parse_nav({"ts": 1798200000.5, "frame_age_ms": 90, "free": [0.0] * 9, "shift_px": None,
+                       "floor_seen": False, "close_up": True})
+    assert nav.free == [0.0] * 9 and nav.floor_seen is False
+
+
 @pytest.mark.parametrize("body", [None, [], {"floor_seen": True, "free": [0.5] * 3},
                                   {"floor_seen": True, "free": [1.5] * 9},
                                   {"floor_seen": True, "free": ["x"] * 9}])

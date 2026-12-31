@@ -39,6 +39,10 @@ def events(rig, word) -> list:
     return [e[2] for s in rig.segments() for e in s["events"] if e[1] == word]
 
 
+def events_now(rig) -> list:
+    return [e for e in rig.rt.roam.run.seg.events if e[1] == "learned"]
+
+
 # ------------------------------------------------------------------ the scale
 def test_a_distance_reads_on_the_camera_scale():
     assert range_free(None) is None and range_free(DIST_FAR) == 1.0
@@ -167,6 +171,27 @@ def test_firmware_without_the_sensors_drives_at_the_slow_pace(sim_exe):
         assert speeds(r)[-1] == (110, 110)
     finally:
         r.kill()
+
+
+@pytest.mark.parametrize("cm, stored", [(20, {}), (-1, {"slow": 125})])
+def test_a_raise_made_against_a_thing_is_never_stored(rig, cm, stored):
+    """Held by a box the car shows no motion at any speed. Coming free at 125 does not prove 110 was too slow."""
+    rig.start_roam()
+    rig.run(1.0)
+    rig.see(cm)
+    rig.fake.nav_free = [0.1] * 9
+    rig.fake.nav_shift = 0.0
+    rig.run(2.0)
+    assert events_now(rig) and rig.rt.roam.run.trial.get("slow") == 125
+    rig.fake.nav_shift = 3.0
+    rig.run(2.0)
+    assert rig.rt.store.roam_floors() == stored
+
+
+def test_slowing_down_and_turning_in_place_go_to_the_same_side():
+    _, near_wall = tick(range_cm=60)
+    _, at_wall = tick(range_cm=20)
+    assert near_wall.left < near_wall.right and at_wall.left < at_wall.right
 
 
 # ------------------------------------------------------------------ a wall the camera does not see

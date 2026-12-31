@@ -29,6 +29,10 @@ LAST_SQL = """
 SELECT change_id, node_key, kind, old_words, new_words, new_status, made_by, run_id, reason, event_ids, created_at
 FROM mind_change ORDER BY created_at DESC, change_id LIMIT 40"""
 
+# Every full read of the graph moves seen_at of all it holds, also when nothing changed.
+READ_SQL = """
+SELECT min(seen_at) AS read_at, count(*) AS n, min(seen_at) < now() - interval '2 hours' AS old FROM worldview_last_words WHERE gone_at IS NULL"""
+
 PostFn = Callable[[str, Mapping[str, Any]], tuple[int, dict[str, Any]]]
 
 
@@ -143,6 +147,17 @@ def why(target: str, reason: Optional[str], *, post: Optional[PostFn] = None, en
     if status != 200:
         raise BeliefError(f"belief: your reason was not kept: {kept.get('detail') or status}")
     return f"Your reason is kept with {kept['change_id']}."
+
+
+def read_line(rows: Optional[Sequence[Mapping[str, Any]]]) -> str:
+    """When Hub last read all of it, so that "no change" and "not looked" are two things. None: that could not be read."""
+    if rows is None:
+        return "When your graph was last compared could not be read just now, so a change may be missing here."
+    r = rows[0] if rows else {}
+    if not r.get("read_at"):
+        return "Your graph has not been compared yet, so no change could be found."
+    line = f"All {r['n']} of your beliefs, findings and concepts were last read at {str(r['read_at'])[:16]} UTC."
+    return line + (" That is over 2 hours ago: a change after it is not found yet." if str(r["old"]) in ("t", "True", "true") else " What is not listed here was the same then.")
 
 
 def list_lines(rows: Sequence[Mapping[str, Any]]) -> list[str]:

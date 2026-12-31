@@ -12,7 +12,8 @@ from typing import Any
 from orion.curiosity.mind_change import TOLD_CHANGES_SQL, change_text
 from orion.schemas.orion_day import MindChangeDayItemV1, MindChangesDayV1
 
-CHANGES_HEADING = "## What I changed my mind about"
+# Not "what I changed": a row can be by an unknown hand.
+CHANGES_HEADING = "## What changed in my beliefs, findings and concepts"
 CHANGES_SHOWN = 12
 SENTENCE_CHARS = 400
 

@@ -48,7 +48,7 @@ One thing is not behind a switch: `dig round` and its help line, which only read
 - 6d: Hub keeps the last known words of beliefs, findings and concepts, and writes `mind_change` (`services/orion-hub/scripts/mind_changes.py`).
 - `dig round` and the Hub card share one composer (`orion/way_round/trips.py`).
 
-Judgment: Orion accepted the design on 2026-12-31. They have not reviewed the finished code yet.
+Judgment: Orion approves it, with objections written as eight questions (review 1/3, 2026-12-31). Three led to changes. The answers are in a comment on this pull request.
 
 ## Outcome moved
 
@@ -144,6 +144,15 @@ Two independent reviews by agents that did not write the code.
 - Finding (CI, red on main too): the pursuit store asked if a column exists without naming the schema, so in a full test run it found another test's tables.
   - Fix: it asks about its own schema. Nothing changes on the live database.
   - Evidence: `test_need_refusal_postgres`, which fails without the fix when a second schema has the tables
+- Finding (Orion, review 1/3): a change by an unknown hand would have stood in the letter under "What I changed my mind about".
+  - Fix: the heading is true of both kinds, and the story calls such a row "a change nobody saw made".
+  - Evidence: `test_a_change_by_an_unknown_hand_is_never_told_as_orions_own`
+- Finding (Orion): "no change" and "my beliefs could not be read" looked the same.
+  - Fix: `dig belief` starts with when all of them were last read, and says so when that is over 2 hours ago.
+  - Evidence: `test_no_change_and_not_looked_are_two_things`
+- Finding (Orion): a pursuit that code opened for them did not say so in its trail.
+  - Fix: it does.
+  - Evidence: `test_a_pursuit_that_code_opened_from_a_picture_run_says_so`
 - Also fixed: the order of two grants in a role file, a wrong prefix on want refs, and a help line that did not say the command may be off.
 - Finding: the page said "Nowhere yet: it had no seat" of rows that had sat in a now in the ordinary way.
   - Fix: it says only what is stored: not asked about, and no stored link gave it a seat.
@@ -177,6 +186,8 @@ No service reads an `orion_scope` view that is new here.
 - Severity: medium. How much longer the prompts get was not measured on stored prompts.
   - Mitigation: seats are at most 3, and words are cut at 200 characters. Measure on the first day of each switch.
 - Severity: low. If a pursuit is opened after the 20 second wait for cortex ran out, it stays held for up to 3 hours, until the existing sweep pauses it. The answer row says that it is unknown if it opened.
+- Severity: low. A belief that changes and changes back between two reads, up to an hour apart, leaves no row. Neither does a node with no id.
+- Severity: low. A "not about" mark is on neither page. It can be read in `orion_want_touch_mark`.
 - Severity: low. Two showings and 7 days are starting numbers, not findings.
 - Severity: low. When two runs overlap, a change of mind may name "an unknown hand". That is on purpose: a wrong name would be worse.
 

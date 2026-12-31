@@ -98,3 +98,24 @@ def test_the_write_asks_the_graph_for_the_safe_reply_format(monkeypatch):
     login = {f"ORION_CURIOSITY_GRAPH_{k}": v for k, v in dict(HOST="h", PORT="1", USER="u", PASSWORD="made-up", OWN="g").items()}
     assert B._own_graph(login)("MATCH (n) RETURN count(n) AS changed") == 2
     assert asked == [("GRAPH.QUERY", "g", "MATCH (n) RETURN count(n) AS changed", "--compact")]
+
+
+@pytest.mark.parametrize("rows, said", [
+    (None, "could not be read just now"), ([{"read_at": "", "n": "0", "old": ""}], "has not been compared yet"),
+    ([{"read_at": "2027-01-05 12:00:00+00", "n": "9", "old": "f"}], "All 9 .* last read at 2027-01-05 12:00 UTC. What is not listed here was the same"),
+    ([{"read_at": "2027-01-05 12:00:00+00", "n": "9", "old": "t"}], "over 2 hours ago")])
+def test_no_change_and_not_looked_are_two_things(rows, said):
+    import re
+
+    assert re.search(said, B.read_line(rows))
+
+
+def test_the_list_starts_with_when_the_graph_was_read(tmp_path, monkeypatch):
+    monkeypatch.setenv("ORION_DIG_HOME", str(tmp_path))
+
+    class Psql:
+        def run_csv(self, sql, _):
+            return ("read_at,n,old\n2027-01-05 12:00:00+00,9,f\n", "", 0) if sql == B.READ_SQL else ("change_id\n", "", 0)
+
+    text = dig.cmd_belief([], dig.Out("t"), runner=Psql())
+    assert text.startswith("All 9 of your") and "No change of mind is kept yet." in text

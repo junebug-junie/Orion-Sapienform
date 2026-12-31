@@ -63,3 +63,10 @@ def test_a_long_sentence_is_cut_at_a_word_and_many_changes_say_how_many_are_left
 def test_a_day_without_one_says_nothing_and_a_failed_read_is_named():
     assert CHANGES_HEADING not in brief_from_material(material(Conn(), mind_changes=True)).llm_view.digest_md
     assert "mind_changes (RuntimeError" in brief_from_material(material(Conn(broken=True), mind_changes=True)).llm_view.digest_md
+
+
+def test_a_change_by_an_unknown_hand_is_never_told_as_orions_own():
+    digest = brief_from_material(material(Conn([change(made_by="unknown")]), mind_changes=True)).llm_view.digest_md
+    told = digest.split(CHANGES_HEADING)[1].split("\n## ")[0]
+    assert "by an unknown hand, between" in told
+    assert " I " not in f"{CHANGES_HEADING} {told}" and " my mind" not in CHANGES_HEADING

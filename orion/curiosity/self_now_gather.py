@@ -516,7 +516,8 @@ def _looked_back(row: Mapping[str, Any]) -> Told:
 
 
 def _mind_change(row: Mapping[str, Any]) -> Told:
-    return Told(_when(row["created_at"]), f"mind_change:{row['change_id']}", "a change of mind", change_text(row, who="You"))
+    return Told(_when(row["created_at"]), f"mind_change:{row['change_id']}",
+                "a change of mind" if row["made_by"] != "unknown" else "a change nobody saw made", change_text(row, who="You"))
 
 
 async def gather_self_now(

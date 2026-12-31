@@ -3314,7 +3314,9 @@ def cmd_belief(args: list[str], out: Out, runner=None, post=None, environ=None, 
             if code != 0:
                 raise DigError(f"belief: {err or text or 'could not read your changes of mind'}")
             rows = list(csv.DictReader(io.StringIO(text)))
-            lines, full = B.list_lines(rows), {"changes": rows}
+            seen, _, unread = (runner or _project_psql()).run_csv(B.READ_SQL, ["--csv"])
+            read = B.read_line(None if unread else list(csv.DictReader(io.StringIO(seen))))
+            lines, full = [read, *B.list_lines(rows)], {"changes": rows}
         elif words[0] == "change" and len(words) == 3:
             lines, full = B.change(words[1], words[2], reason, post=post, environ=environ, graph=graph)
         elif words[0] == "why" and len(words) == 2:

@@ -160,7 +160,8 @@ def sensors(run: Callable[[list[str]], str] = _run) -> list[Line]:
     except (RuntimeError, OSError, ValueError, KeyError, subprocess.SubprocessError) as exc:
         lines = [(None, f"database not read: {exc}")]
     ask = ("import orion.schemas.physical_body_roam as m; "
-           "print('stuck_decision_ids' in m.PhysicalBodyRoamStatusV1.model_fields and hasattr(m, 'ROAM_SENSE_COLUMNS'))")
+           "print('stuck_decision_ids' in m.PhysicalBodyRoamStatusV1.model_fields and hasattr(m, 'ROAM_SENSE_COLUMNS') "
+           "and 'eyes_lost' in m.RoamEndReason.__args__)")
     for name in SENSOR_READERS:
         try:
             new = run(["docker", "exec", name, "python3", "-c", ask]).split()[-1:] == ["True"]

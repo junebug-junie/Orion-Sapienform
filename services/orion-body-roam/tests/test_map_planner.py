@@ -552,3 +552,60 @@ def test_a_stretch_that_comes_late_while_a_place_goes_makes_no_route():
 
     rig, done = run(go())
     assert done.done and len(rig.segments) == 1 and rig.saved == [] and rig.keeper.routes.rows == {}
+
+
+def blur(rig, on=True):
+    n = rig.world.nav
+    rig.world.nav = n.__class__(**{**n.__dict__, "free": [0.0] * 9 if on else [1.0] * 9, "floor_seen": not on, "close_up": on})
+
+
+@pytest.mark.parametrize("minutes", [30.0, 0])
+@pytest.mark.parametrize("vector", [A, C])
+def test_a_blurred_close_up_makes_no_place_and_joins_none(vector, minutes):
+    """2026-12-30: six of seven blurred looks joined a real place and one made its own."""
+    async def go():
+        rig = MapRig(minutes=minutes)
+        first = await rig.look(A)
+        blur(rig)
+        d = await rig.look(vector)
+        await rig.done()
+        return rig, first, d
+
+    rig, first, d = run(go())
+    assert [(p.place_id, p.visits) for p in rig.places.places()] == [(first.place_id, 1)]
+    assert (d.place_id, d.place_is_new, d.look_embedding, d.belief, d.place_sure, d.route_guess) == (None,) * 6
+    assert d.outcome == "chose" and d.look_sha256 and d.caption and "blurred" in d.options[0].summary
+    assert d.place_refused is None and len(rig.kept) == (1 if minutes else 0) and len(rig.bets) == (1 if minutes else 0)
+
+
+def test_no_route_is_learned_into_or_out_of_a_blurred_close_up_and_the_restart_agrees():
+    async def go():
+        rig = MapRig()
+        first = await rig.look(A)
+        blur(rig)
+        await rig.look(A)
+        blur(rig, False)
+        await rig.look(C)
+        await rig.look(A)
+        for _ in range(3):
+            await rig.drive(60, 160)
+        await rig.done()
+        return rig, first
+
+    rig, first = run(go())
+    again = rebuild(rig.rows(), [s.model_dump(mode="json") for s in rig.segments])
+    assert rig.keeper.routes.rows == again.rows and len(again.rows) == 1
+    assert next(iter(again.rows))[2] == first.place_id, "only the step between the two clear looks"
+    assert [s[1:3] for s in rig.settled][0] == ("void", "not_measured")
+
+
+def test_a_blurred_close_up_is_not_described_while_something_is_refused():
+    async def go():
+        rig = MapRig()
+        rig.keeper.refusals["r"] = Refusal("r", tuple(C), MODEL)
+        blur(rig)
+        return rig, await rig.look(A), await rig.look(C)
+
+    rig, d, refused = run(go())
+    assert (d.look_sha256, d.caption, d.place_id, d.place_refused) == (None,) * 4 and not any(o.things for o in d.options)
+    assert refused.place_refused is True and rig.places.places() == []

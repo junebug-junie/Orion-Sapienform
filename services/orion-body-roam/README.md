@@ -59,6 +59,10 @@ counting), `app/map_keeper.py` (its live state), `app/map_store.py` (its SQL).
 - Each look keeps its embedding, the belief, whether the car was sure (0.6 or more) and a guess for each way, on its
   decision row. The guess is made before Kev is asked. Kev reads plain history only: "driven this way from here 3 times,
   trouble 1".
+- A blurred close-up (`close_up` on `/nav`: something is at the nose) makes no place and joins none. Its row says so in
+  the options ("the picture is blurred") and has no place, embedding or guess. No route is learned into it or out of it, and
+  the bet on the step before it is void. While Orion refuses any place, the row also has no caption, things or picture
+  address, because a blur cannot be compared with what they refused.
 - A route is learned when a stored segment covers the whole step. After each roam and at each start, all routes are
   worked out again from the stored rows and replace `body_place_route`.
 - One bet a look goes to orion-prediction, on the way Kev chose. It is void when the car went another way.

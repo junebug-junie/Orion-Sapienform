@@ -339,7 +339,8 @@ class MapKeeper:
         return where.seen, where
 
     def no_place(self, decision_id: str, taken_at: Optional[datetime]) -> None:
-        """A look that names no place: vision failed, or Orion refused it. It stands between its neighbours."""
+        """A look that names no place: vision failed, Orion refused it, or it was one blurred surface at the nose. It
+        stands between its neighbours, so no route is learned into it or out of it."""
         trip, at = self.trip, _seconds(taken_at)
         if trip is None or trip.state != "writing":
             return

@@ -378,7 +378,7 @@ class Planner:
         where = None
         try:
             refused = self.keeper.refused(vector, model)
-            if refused is False:
+            if refused is False and not nav.close_up:
                 seen, where = self.keeper.look(vector, decision_id=decision_id, model=model, taken_at=frame.taken_at,
                                                caption=caption, look_sha256=sha)
         except ValueError as exc:
@@ -401,6 +401,22 @@ class Planner:
                                       timings=timings, age_ms=age_ms, fetched_at=fetched_at, caption=None, place=None,
                                       place_is_new=None, row=dict(look_taken_at=frame.taken_at,
                                                                   place_refused=True if refused else None))
+        if nav.close_up:
+            # One blurred surface at the nose is a view of no place: it makes none and joins none. What it was of cannot
+            # be compared with the refusals either, so it is described only while nothing is refused.
+            self.keeper.no_place(decision_id, frame.taken_at)
+            clear = self.keeper.unchecked_look_may_be_named
+            options = nav_only
+            if clear:
+                options = mark_targets(build_options(
+                    free=nav.free, detections=look.detections, image_width=look.image_width, novelty=None, place_visits=None,
+                    intent=intent, blocked_free=self.cfg.blocked_free, close_up=True), look.detections, look.image_width,
+                    target_term)
+            return await self._choose(roam, current=current, decision_id=decision_id, intent=intent, options=options,
+                                      timings=timings, age_ms=age_ms, fetched_at=fetched_at, caption=caption if clear else None,
+                                      place=None, place_is_new=None,
+                                      row=dict(look_taken_at=frame.taken_at, look_sha=sha if clear else None,
+                                               caption=caption if clear else None))
         if self.deps.save_place is not None:
             try:
                 save_from = self._mono()

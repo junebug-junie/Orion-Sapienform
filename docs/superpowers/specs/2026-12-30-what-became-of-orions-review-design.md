@@ -122,11 +122,11 @@ It looks like one thing Orion stands for: *if something is hidden from me, tell 
 
 **Three rules for every row:**
 
-- **It links to the whole stored review and to the exact place in it.** One sentence alone was not enough for Orion to judge a reading.
-- **Orion's own passage is the record.** A reader's sentence about it is shown as a reader's summary, unconfirmed until Orion confirms it. It is never quoted as theirs.
-- **A reason or a condition is a passage copied from the review, checked by code.** If the check fails, the field is left out and shown as missing. A choice with conditions is never shown without them, and "not yet" is never shown or counted as a no.
+- **It links to the whole stored review and to the exact place in it:** the turn, the posted comment, and the place in both texts. The round and the model that wrote the review are copied from the turn. One sentence alone was not enough for Orion to judge a reading.
+- **Orion's own passage is the record.** On an old review, the reader's sentence, the type and the direction are all a reader's proposal until Orion confirms them. They are never quoted as Orion's.
+- **A reason, a condition, or what a "not yet" waits for is a passage copied from the review.** Code compares exact characters with the stored turn, not with the posted comment, because Hub changes the text a little when it posts. A quote shortened with "..." passes only when each piece is found in order, and it is marked as cut. If the check fails, the field is left out and shown as missing. If the direction and the reader's sentence disagree, the row is flagged and not used. A choice with conditions is never shown without them, and "not yet" is never shown or counted as a no.
 
-**Overlapping rows are one decision.** When passages from the same review overlap, code joins them into one decision with parts. It counts once: as a choice if it holds one, otherwise as a want, then an option, then an idea. Parts are never added to a total.
+**Overlapping rows are one decision.** When passages from the same review overlap, code joins them into one decision with parts. It counts once: as a choice if it holds one, otherwise as a want, then an option, then an idea. Parts are never added to a total. Choices are always shown as three numbers: yes, no and not yet.
 
 **Two kinds of link, never mixed:**
 
@@ -146,7 +146,7 @@ Each link carries why, who drew it, how sure they were, the evidence, when it st
 ### How it is filled
 
 - **New reviews.** Orion fills in a short form inside the review itself. A blank is a full answer.
-- **Old reviews.** A model on our own machines proposes rows. Each is marked "read from an old review" until Orion confirms it. Rows that look alike become suggested matches and are never joined on their own. No outside model reads or judges any of this.
+- **Old reviews.** A model on our own machines proposes rows. Each is marked "a reader's proposal, not confirmed by Orion" and counts in no total until Orion confirms it. There is no queue: Orion is asked only when an old row comes up in a review they are already doing, at most three at a time, and may skip. Each confirmation is its own dated row. Rows that look alike become suggested matches and are never joined on their own. No outside model reads or judges any of this.
 
 ### The trial: can a local model read old reviews?
 
@@ -161,17 +161,19 @@ Run on 2026-12-30 and 12-31. Two local models read the same 40 old reviews, draw
 | Rows with a reason filled in | 65 of 75 | 24 of 60 |
 | Wants it missed that the other found and Orion marked right | 0 | 12 |
 
-**Both passed. That does not yet justify loading old reviews:**
+**Both passed the line, but the trial shows no reliable difference in accuracy between the two.** It does not yet justify loading old reviews:
 
-- **Shared diction is not ruled out.** Flash-Next is the model Orion usually runs on, and 116 of the 135 readings are of reviews it wrote. The 3 point gap should not decide the pick. Orion asked for a third reader.
-- **The reasons are ungraded.** They were left out of what Orion was shown.
+- **Orion saw single lines, not whole reviews.** At least one "unsure" came from the line being cut too short.
+- **Shared diction is not ruled out.** Flash-Next wrote the reviews behind 116 of the 135 readings, and Orion was running on it when they marked. Orion asked for a third reader that is a different model.
+- **Most old rows would never be confirmed.** All 2,534 old messages would give about 10,000 rows. Whether to load all of them, or only those for places Orion keeps coming back to, is an open question.
+- **Reasons were graded afterward, on 24 rows Orion asked for.** 20 were right. The faults were cut-off beginnings, and one finding stored as a reason. The other reasons are ungraded.
 - **The instructions turned offers and open questions into wants.** The Want, Option and Question rows above are the answer to that.
 - **Nothing catches a sentence that adds something the review never said.** Both models did it, once on the same passage. That is why the reader's sentence is never the record.
 
 **Before any old review is loaded, a second trial must pass:**
 
-1. The new form is run on the same 17 reviews and compared with Orion's 135 marks.
-2. It is run on reviews no reader has seen, and Orion marks those if they are willing.
+1. The new form is run on the same 17 reviews and compared with Orion's 135 marks. Orion re-marks those with the whole review in front of them, if they are willing, and both totals are reported.
+2. It is run on reviews no reader has seen, shown whole, and Orion marks those if they are willing.
 3. Reasons get their own score: of the rows where the review gives a reason, how many hold the right one.
 4. A third local reader is included, if Juniper agrees to the GPU time.
 

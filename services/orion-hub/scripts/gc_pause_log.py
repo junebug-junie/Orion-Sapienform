@@ -8,7 +8,7 @@ from __future__ import annotations
 import gc
 import logging
 import time
-from typing import Any, Callable, Dict
+from typing import Any, Callable, Dict, Optional
 
 logger = logging.getLogger("orion-hub.gc_pause")
 
@@ -16,14 +16,16 @@ LONG_PAUSE_SEC = 0.5
 
 
 def make_callback(clock: Callable[[], float] = time.perf_counter) -> Callable[[str, Dict[str, Any]], None]:
-    started = 0.0
+    started: Optional[float] = None
 
     def on_gc(phase: str, info: Dict[str, Any]) -> None:
         nonlocal started
         if phase == "start":
             started = clock()
             return
-        pause = clock() - started
+        if started is None:  # a collection that began before install(): its length is unknown
+            return
+        pause, started = clock() - started, None
         if pause >= LONG_PAUSE_SEC:
             logger.warning("hub_gc_pause sec=%.1f generation=%s collected=%s",
                            pause, info.get("generation"), info.get("collected"))

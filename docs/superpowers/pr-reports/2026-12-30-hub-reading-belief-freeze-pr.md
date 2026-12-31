@@ -19,13 +19,15 @@ Reading resonance: what Orion reads can bear on what they believe, and a real co
 ## What this changes
 
 - Hub pages no longer wait about 2.5 seconds each time this check runs. It runs about every 5 minutes, and also each time Orion considers sending a message.
+- Each run of the check leaves one log line, `reading_belief_check`, also when it finds nothing. A check that stopped can no longer pass for a fast one.
+- Beliefs past the first 200 are now checked too. Before, the check would have skipped them. The live window held 149, so nothing had been skipped at that size.
 - If Python's memory cleanup (garbage collection) stops Hub for half a second or more, the log now says so and for how long.
 
 ## What this does not do
 
 - It does not explain or fix the long freezes. One of 12.2 seconds was measured at 19:44 UTC on 2026-12-30, and its cause is not known. Garbage collection is a guess, not a finding.
 - It does not shorten Hub's start, which took about 4.5 minutes that day.
-- It does not change which findings Orion gets, or when Orion sends a message.
+- It does not change which findings Orion gets while the window holds 200 beliefs or fewer, or the rules for when Orion sends a message.
 - It is not verified on the running system. That needs a merge and a Hub deploy.
 
 ## Summary
@@ -33,7 +35,9 @@ Reading resonance: what Orion reads can bear on what they believe, and a real co
 - `belief_findings` normalizes each read's tokens and each belief move's text once, not once per pair.
 - `_names` does a plain substring test before it builds a pattern.
 - New `gc_pause_log.py` logs `hub_gc_pause sec=<n> generation=<g> collected=<n>` for pauses of 0.5 s or more. Hub installs it at startup.
-- Three new tests, and two README notes.
+- `read_prior_texts` asks the graph in batches of 200. It used to keep the first 200 ids in alphabetical order.
+- `findings_for_reads` logs reads, moves, moves with text, findings and seconds for each run.
+- Six new tests, and two README notes.
 
 ## Outcome moved
 
@@ -58,11 +62,11 @@ Hub is one process with one event loop. `ReadingFindingOutreach._pending` calls 
 
 ## Files changed
 
-- `orion/world_pulse_read/findings.py`: normalize once, and the cheap test first.
-- `orion/world_pulse_read/tests/test_findings.py`: a limit on the number of normalize calls.
+- `orion/world_pulse_read/findings.py`: normalize once, the cheap test first, batches, and the log line.
+- `orion/world_pulse_read/tests/test_findings.py`: a limit on the number of normalize calls, every belief read past 200, and the log line.
 - `services/orion-hub/scripts/gc_pause_log.py`: the pause log line.
 - `services/orion-hub/scripts/main.py`: installs it at startup.
-- `services/orion-hub/tests/test_gc_pause_log.py`: its two tests.
+- `services/orion-hub/tests/test_gc_pause_log.py`: its three tests.
 - `services/orion-hub/README.md`: the speed rule, and what the log line means.
 
 ## Schema / bus / API changes
@@ -77,8 +81,9 @@ None.
 
 ```text
 After merging main at the time of this report:
-pytest orion/world_pulse_read/tests                                             259 passed, 1 skipped
-services/orion-hub: pytest test_gc_pause_log.py test_reading_finding_outreach.py  37 passed
+pytest orion/world_pulse_read/tests                                             261 passed, 1 skipped
+services/orion-hub: pytest test_gc_pause_log.py test_reading_finding_outreach.py  38 passed
+pytest orion/orion_day/tests                                                    273 passed
 scripts/check_async_routes_not_blocking.py                                      clean
 ```
 
@@ -97,6 +102,13 @@ Not built. `main.py` compiles.
 - Finding: no material issue, from a review by a subagent. It worked by hand, because the code review skill was not available to it.
   - Fix: none needed.
   - Evidence: the 40,000 random comparisons above.
+- Finding (Orion, round 2): `gc_pause_log` could log a pause of days when a collection was already running at startup.
+  - Fix: a stop with no start is skipped, and a start is used once.
+  - Evidence: `test_a_stop_without_a_start_is_not_a_pause`.
+- Finding (Orion, round 2): "no freeze" also passes when the check does not run, and beliefs past 200 were skipped.
+  - Fix: the `reading_belief_check` line, and batches.
+  - Evidence: `test_each_belief_check_logs_what_it_compared`, `test_every_prior_is_read_past_one_query`.
+- A second subagent review of these fixes found no material issue. It corrected one README sentence.
 - Two minor notes, left as they are: `install()` has no guard against a second call, and no test checks that Hub's startup calls it.
 
 ## Restart required

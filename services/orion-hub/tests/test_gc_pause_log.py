@@ -15,6 +15,20 @@ def test_only_a_long_pause_is_logged(caplog):
     assert [r.getMessage() for r in caplog.records] == ["hub_gc_pause sec=12.2 generation=2 collected=7"]
 
 
+def test_a_stop_without_a_start_is_not_a_pause(caplog):
+    """A collection already running at install() sends only its stop. The clock counts from boot, so
+    measuring from zero would log a pause of days."""
+    ticks = iter([900_000.0, 900_000.1, 900_050.0])
+    on_gc = gc_pause_log.make_callback(clock=lambda: next(ticks))
+    stop = {"generation": 2, "collected": 7}
+    with caplog.at_level(logging.WARNING, logger="orion-hub.gc_pause"):
+        on_gc("stop", stop)
+        on_gc("start", {"generation": 2})
+        on_gc("stop", stop)
+        on_gc("stop", stop)  # an old start is never measured twice
+    assert caplog.records == []
+
+
 def test_install_is_called_by_a_real_collection(monkeypatch, caplog):
     monkeypatch.setattr(gc_pause_log, "LONG_PAUSE_SEC", 0.0)
     before = list(gc.callbacks)

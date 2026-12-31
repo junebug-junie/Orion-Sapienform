@@ -174,3 +174,31 @@ def test_a_week_of_reads_normalizes_each_text_once(monkeypatch):
         (f"reading:seed-number-{i}", f"self:p{i}") for i in range(40))
     # Per read: its url (once in tokens(), once as a needle), seed id, request id. Per move: its one text.
     assert len(calls) <= 50 * 4 + 40
+
+
+def test_every_prior_is_read_past_one_query(caplog):
+    """The graph read used to keep the first 200 ids in alphabetical order and skip the rest."""
+    asked = []
+
+    class Reader:
+        def query(self, cypher):
+            ids = json.loads(cypher.split("ids=", 1)[1].split(" MATCH", 1)[0])
+            asked.append(len(ids))
+            return [{"prior_id": i, "why": "w"} for i in ids]
+
+    texts = wf.read_prior_texts(Reader(), [f"self:p{i:04d}" for i in range(450)])
+    assert len(texts) == 450
+    assert asked == [200, 200, 50]
+
+
+def test_each_belief_check_logs_what_it_compared(caplog):
+    async def lookup(ids):
+        return _texts()
+
+    with caplog.at_level("INFO", logger=wf.logger.name):
+        for rows in ([MOVE_ROW], []):
+            asyncio.run(wf.findings_for_reads(_Conn([], rows), [_read()], until=T0 + timedelta(days=1), prior_lookup=lookup))
+    lines = [r.getMessage() for r in caplog.records if r.getMessage().startswith("reading_belief_check")]
+    assert len(lines) == 2
+    assert "moves=2 moves_with_text=2 findings=1" in lines[0]
+    assert "moves=0" in lines[1]

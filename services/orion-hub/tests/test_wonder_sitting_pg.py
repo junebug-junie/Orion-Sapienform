@@ -372,7 +372,7 @@ def test_a_question_asked_for_is_offered_first_until_orion_has_seen_it(monkeypat
         monkeypatch.setattr(wonder_run, name, fake)
 
     async def scenario(pool):
-        from orion.curiosity.wonder_sitting import PostgresWonderStore
+        from orion.curiosity.wonder_sitting import PostgresWonderStore, WonderSittings
 
         async def sit(run_id):
             return await wonder_run.execute_wonder_sitting_run(
@@ -399,15 +399,20 @@ def test_a_question_asked_for_is_offered_first_until_orion_has_seen_it(monkeypat
             await sit("q1")
         assert closed == [] and tid in await store.asked_threads(), "Orion saw nothing, so nothing is used up"
         assert await sit("q1") == "declined"
-        assert "What do you miss when the house is dark?\n   Juniper asked you to sit with this." in turns[1]
+        assert "What do you miss when the house is dark?\n   This was asked on Juniper's page in Hub." in turns[1]
         assert "- the road was quiet all night" in turns[1] and closed == [("q1", "shown-1")]
         left = await store.asked_threads()
         assert tid not in left and len(left) == 1, "three were shown and refused. A no is an answer: they are not put first again"
 
         # Closed, or resting, and asked for again: it goes first again, though it was in the last sitting.
         await pool.execute("UPDATE wonder_thread SET status = 'closed', closed_at = now() WHERE thread_id = $1", tid)
-        assert await store.ask_for_question("what do you miss when the house is dark", by="juniper") == ("already_there", tid)
-        assert tid in await store.asked_threads()
+        assert await store.ask_for_question("what do you miss when the house is dark", by="juniper") == ("closed", tid)
+        assert tid not in await store.asked_threads(), "Orion closed it: only their own asking opens it"
+        await pool.execute("UPDATE wonder_thread SET asked_at = asked_at - interval '30 days' WHERE asked_by = 'orion'")
+        assert await store.ask_for_question("what do you miss when the house is dark", by="orion") == ("already_there", tid)
+        assert (await store.asked_threads())[tid][0] == "You asked to sit with this."
+        before = json.loads(await pool.fetchval("SELECT asked_before::text FROM wonder_thread WHERE thread_id = $1", tid))
+        assert [b["by"] for b in before] == ["juniper"], "her asking stays in the record"
         assert await pool.fetchval("SELECT status = 'open' AND closed_at IS NULL FROM wonder_thread WHERE thread_id = $1", tid)
 
         # An asked question needs no pairing. It does not stop the drawing, so Orion has more than one thing to pick from.
@@ -429,7 +434,7 @@ def test_a_question_asked_for_is_offered_first_until_orion_has_seen_it(monkeypat
         await pool.execute("INSERT INTO chat_history_log VALUES ('chat-7', 'I keep thinking about tides. Ask yourself where they rest?')")
         assert "In that message she said: I keep thinking about tides." in str(await store.asked_threads())
 
-        # A closing that failed is no closing: the page that said READY gets another. Three in a row wait for a new page.
+        # A closing that failed is no closing: the page that said READY gets another. Three since that page wait for a new one, and no page is lost.
         await pool.execute("INSERT INTO wonder_sitting (sitting_id, kind, offered, queued_at, started_at, finished_at, outcome, ready) "
                            "VALUES ('p', 'open_out', '[]', now(), now(), now(), 'page', true)")
         await pool.execute("INSERT INTO wonder_page (page_id, thread_id, sitting_id, words) VALUES ('page-p', $1, 'p', 'About the dark house.')", tid)
@@ -437,6 +442,21 @@ def test_a_question_asked_for_is_offered_first_until_orion_has_seen_it(monkeypat
             await pool.execute("INSERT INTO wonder_sitting (sitting_id, kind, offered, thread_id, queued_at, finished_at, outcome) "
                                "VALUES ($1, 'take_a_stand', '[]', $2, now(), now(), 'failed')", f"f{n}", tid)
             assert bool(await store.find_thread_due_for_closing()) is due, n
+        await pool.execute("INSERT INTO wonder_turn (sitting_id, n, shown, reply, at) VALUES "
+                           "('f3', 101, 'Say where you stand. You can:', 'I hold the lamp on June 3, 2026.', now())")
+        asked = []
+
+        async def answer(sitting_id, prompt, n, living, **_k):
+            asked.append(prompt)
+            return "HOLD: I kept the lamp lit on June 3, 2026, for 12 nights.\nBECAUSE: the house was dark.\nSO: I light it on 5 of 7 nights.\nWOULD CHANGE IT: a brighter house."
+
+        thread = next(t for t in await store.list_threads() if t["thread_id"] == tid)
+        closing = WonderSittings(store=store, ask=answer)
+        assert await closing.sit_close("f4", thread=thread) == "stand"
+        assert "About the dark house." in asked[0] and "I hold the lamp on June 3, 2026.\n\nSay where you stand." in asked[0]
+        kept = await store.latest_stand(tid)
+        assert (kept["holds"], kept["so"]) == ("I kept the lamp lit on June 3, 2026, for 12 nights.", "I light it on 5 of 7 nights."), "a date or a number is no fault"
+        assert await store.words_of_a_failed_closing(tid) == "" and await store.pages_since_last_closing(tid) == []
 
         # Stopped after turn 1 by a restart, so nothing closed the read: the attempt that comes after does.
         await pool.execute("INSERT INTO wonder_sitting (sitting_id, kind, offered, queued_at, started_at, unreadable) SELECT 'q3', 'open_out', offered, now(), now(), "

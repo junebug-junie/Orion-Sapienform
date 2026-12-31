@@ -280,10 +280,11 @@ def test_whose_question_it_is_comes_from_where_it_was_asked(monkeypatch):
     monkeypatch.setattr(PostgresWonderStore, "ask_for_question", ask)
     url, q = "/api/wonder/threads", "What is a house at night?"
     her, orion = _client(), _client(host="172.18.0.5")
-    her.headers["origin"] = "http://hub"
+    her.headers["origin"] = "http://testserver"
     assert her.post(url, json={"words": f" {q}\n", "kind": "experiment"}).json()["asked_by"] == "juniper"
     assert asked == [(q, "juniper", "experiment", "")]
     assert _client().post(url, json={"words": q}, headers={"origin": ""}).status_code == 403, "a script on the host is not her page"
+    assert _client().post(url, json={"words": q}, headers={"origin": "http://elsewhere.invalid"}).status_code == 403, "nor is another site"
     assert orion.post(url, json={"words": q}).status_code == 400, "no turn"
     assert orion.post(url, json={"words": q, "turn_id": "gone"}).status_code == 403
     for bad in ({"words": "short"}, {"words": "x" * 401}, {"words": q, "kind": "order"}, [q]):
@@ -299,21 +300,21 @@ def test_whose_question_it_is_comes_from_where_it_was_asked(monkeypatch):
 
 def test_the_now_is_read_under_wonders_own_key_and_only_life_is_shown(monkeypatch):
     import httpx
+    from orion.temporal_self.now import now_label  # the function the route itself makes its labels with
     from scripts import wonder_run
 
     calls = []
 
     def answer(request):
         calls.append(request)
-        return httpx.Response(200, json={"shown_id": "abc", "items": [
-            {"source_kind": "prediction_surprise", "label": "prediction surprise: teapot.lid_temp_c steam > 90.0: forecast 0%"},
-            {"source_kind": "orion_want", "label": "orion want: I want: a teapot that never whistles [spoke]"},
-            {"source_kind": "street_day", "label": "revised: street day: the road was quiet all night [quiet]"},
-            {"source_kind": "street_day", "label": "street day: and then in the morning somebody came by with a…"}]})
+        rows = [("prediction_surprise", "teapot.lid_temp_c steam > 90.0: forecast 0%", None, {}), ("orion_want", "I want: a teapot that never whistles", "spoke", {}),
+                ("street_day", "the road was quiet all night", "quiet", {"supersedes": [{"label": "x"}]}), ("street_day", "and then in the morning " + "somebody came by " * 20, None, {}),
+                ("rest_transition", "", None, {"host": "a", "from": "up", "to": "down"})]  # no words of its own: code's template
+        return httpx.Response(200, json={"shown_id": "abc", "items": [{"source_kind": k, "label": now_label(k, l, v, p)} for k, l, v, p in rows]})
 
     real = httpx.AsyncClient
     monkeypatch.setattr(wonder_run.httpx, "AsyncClient", lambda **kw: real(transport=httpx.MockTransport(answer)))
-    assert asyncio.run(wonder_run.read_wonder_now("http://d", run_id="w1")) == (["the road was quiet all night"], "abc", "1 of 4")
+    assert asyncio.run(wonder_run.read_wonder_now("http://d", run_id="w1")) == (["the road was quiet all night"], "abc", "1 of 3")
     asyncio.run(wonder_run.close_wonder_now("http://d", run_id="w1", shown_id="abc"))
     assert calls[0].url.params["organ"] == "wonder" and calls[1].url.path == "/temporal-self/now/use"
     from orion.schemas.temporal_self import ExperienceCitesV1

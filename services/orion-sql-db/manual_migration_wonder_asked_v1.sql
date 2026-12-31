@@ -4,3 +4,4 @@
 ALTER TABLE wonder_thread ADD COLUMN IF NOT EXISTS asked_by text;  -- juniper or orion
 ALTER TABLE wonder_thread ADD COLUMN IF NOT EXISTS asked_at timestamptz;
 ALTER TABLE wonder_thread ADD COLUMN IF NOT EXISTS asked_in text;  -- the turn it was asked in; empty from her page
+ALTER TABLE wonder_thread ADD COLUMN IF NOT EXISTS asked_before jsonb NOT NULL DEFAULT '[]'::jsonb;  -- earlier askings: by, at, in

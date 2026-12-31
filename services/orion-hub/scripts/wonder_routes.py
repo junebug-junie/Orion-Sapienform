@@ -18,6 +18,7 @@ import json
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, HTTPException, Request
@@ -263,9 +264,10 @@ async def wonder_ask_for_question(request: Request):
         raise HTTPException(400, "send one JSON object")
     turn_id = str(body.get("turn_id") or "").strip()
     by = "juniper"
-    if not (turn_id or _from_docker(request) or request.headers.get("origin")):
-        # Every browser names the page a post comes from. This is no login (Hub has none): it keeps a script or a coding session on
-        # the host from asking in her name by accident.
+    page = urlsplit(request.headers.get("origin") or "").netloc
+    if not (turn_id or _from_docker(request) or (page and page in (request.headers.get("host"), request.headers.get("x-forwarded-host")))):
+        # Every browser names the page a post comes from, and it has to be this Hub's. This is no login (Hub has none): it keeps
+        # another site, or a script on the host, from asking in her name by accident. The sitting says only where it was asked.
         raise HTTPException(403, "a question of Juniper's comes from her page; in a turn, use dig wonder ask")
     if turn_id or _from_docker(request):
         turn = _require_live_orion_turn(request, turn_id)
@@ -281,6 +283,8 @@ async def wonder_ask_for_question(request: Request):
     if kind not in ("question", "experiment"):
         raise HTTPException(400, "kind is question or experiment")
     what, thread_id = await PostgresWonderStore(_pool(request)).ask_for_question(words, by=by, kind=kind, turn_id=turn_id)
+    if what == "closed":
+        raise HTTPException(409, f"Orion closed this question ({thread_id}). Only Orion can open it again")
     if what == "enough_this_week":
         raise HTTPException(409, "you already asked for two in the last 7 days")
     return {"ok": True, "added": what == "added", "thread_id": thread_id, "asked_by": by}

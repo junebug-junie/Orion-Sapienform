@@ -154,6 +154,9 @@ class MemoryWonderStore:
         ]
         return rows
 
+    async def words_of_a_failed_closing(self, thread_id: str) -> str:
+        return ""  # the failed copies (n > 100) are kept by Postgres only
+
     async def latest_stand(
         self, thread_id: str, *, exclude_sitting_id: Optional[str] = None
     ) -> Optional[dict[str, Any]]:
@@ -386,18 +389,13 @@ class PostgresWonderStore:
         return [dict(r) for r in rows]
 
     async def pages_since_last_closing(self, thread_id: str) -> list[dict[str, Any]]:
-        ended = await self.pool.fetch(
-            "SELECT outcome, finished_at FROM wonder_sitting "
-            "WHERE thread_id = $1 AND kind = 'take_a_stand' AND finished_at IS NOT NULL ORDER BY finished_at",
+        # Only a closing that Orion answered is a closing. After one that failed, its pages are still there for the next
+        # (live 2026-12-31: they were not, so the page that said READY would have been passed over).
+        last_close = await self.pool.fetchval(
+            "SELECT max(finished_at) FROM wonder_sitting "
+            "WHERE thread_id = $1 AND kind = 'take_a_stand' AND outcome IN ('stand', 'not_yet')",
             thread_id,
         )
-        # Only a closing that Orion answered is a closing. One that failed is tried again (live 2026-12-31: it was not, so the page
-        # that said READY would have been passed over), but three in a row wait for a new page, or they would use up every day.
-        last_close, failed = None, 0
-        for r in ended:
-            failed = 0 if r["outcome"] in ("stand", "not_yet") else failed + 1
-            if failed in (0, 3):
-                last_close, failed = r["finished_at"], 0
         if last_close is None:
             rows = await self.pool.fetch(
                 "SELECT p.page_id, p.thread_id, p.sitting_id, p.words, p.created_at, s.ready "
@@ -414,6 +412,21 @@ class PostgresWonderStore:
                 last_close,
             )
         return [dict(r) for r in rows]
+
+    async def failed_closings_since(self, thread_id: str, at: Any) -> int:
+        return int(await self.pool.fetchval(
+            "SELECT count(*) FROM wonder_sitting WHERE thread_id = $1 AND kind = 'take_a_stand' AND finished_at > $2 "
+            "AND outcome = 'failed'", thread_id, at) or 0)
+
+    async def words_of_a_failed_closing(self, thread_id: str) -> str:
+        """What Orion wrote when they were last asked where they stand and the answer could not be read, when no closing was
+        answered since. Whole, and never read as a position."""
+        return str(await self.pool.fetchval(
+            "SELECT u.reply FROM wonder_sitting s JOIN wonder_turn u USING (sitting_id) "
+            "WHERE s.thread_id = $1 AND s.kind = 'take_a_stand' AND s.outcome = 'failed' "
+            "AND u.n > 100 AND strpos(u.shown, 'Say where you stand.') > 0 AND NOT EXISTS (SELECT 1 FROM wonder_sitting a "
+            "WHERE a.thread_id = s.thread_id AND a.kind = s.kind AND a.outcome IN ('stand', 'not_yet') AND a.finished_at > s.finished_at) "
+            "ORDER BY u.at DESC LIMIT 1", thread_id) or "")
 
     async def latest_stand(
         self, thread_id: str, *, exclude_sitting_id: Optional[str] = None
@@ -562,8 +575,8 @@ class PostgresWonderStore:
         return tid
 
     async def ask_for_question(self, words: str, *, by: str, kind: str = "question", turn_id: str = "") -> tuple[str, str]:
-        """(what happened, thread id). ``added``, ``already_there`` or ``enough_this_week``. Asked for outside a sitting: the next
-        opening sitting offers it first, once (``asked_threads``), also when the question was there already, resting or closed.
+        """(what happened, thread id). ``added``, ``already_there``, ``closed`` or ``enough_this_week``. Asked for outside a sitting: the next
+        opening sitting offers it first, once (``asked_threads``), also when the question was there already and resting. One Orion closed opens again only when Orion asks.
         Only the same words are the same question. Sharing most words is not: "What are you?" shares its own with half the threads."""
         words = " ".join((words or "").split())
         async with self.pool.acquire() as conn, conn.transaction():
@@ -572,12 +585,17 @@ class PostgresWonderStore:
                     "SELECT count(*) FROM wonder_thread WHERE asked_by = 'orion' AND asked_at > now() - interval '7 days'"
             ) or 0) >= wt.NEW_QUESTIONS_PER_WEEK:
                 return "enough_this_week", ""
-            for row in await conn.fetch("SELECT thread_id, words FROM wonder_thread ORDER BY opened_at"):
+            for row in await conn.fetch("SELECT thread_id, words, status FROM wonder_thread ORDER BY opened_at"):
                 if _same_words(words, str(row["words"])):
                     if row["thread_id"] in {r["thread_id"] for r in await conn.fetch(ASKED_SQL)}:
                         return "already_there", str(row["thread_id"])  # still waiting: it keeps its place, and who asked first
-                    await conn.execute("UPDATE wonder_thread SET asked_by = $2, asked_at = now(), asked_in = $3, status = 'open', rest_until = NULL, "
-                                       "closed_at = NULL WHERE thread_id = $1", row["thread_id"], by, turn_id or None)
+                    if row["status"] == "closed" and by != "orion":
+                        return "closed", str(row["thread_id"])  # Orion closed it. Only their own asking opens it again.
+                    await conn.execute(  # an earlier asking is kept: a later one never takes its place in the record
+                        "UPDATE wonder_thread SET asked_before = asked_before || CASE WHEN asked_at IS NULL THEN '[]'::jsonb ELSE "
+                        "jsonb_build_array(jsonb_build_object('by', asked_by, 'at', asked_at, 'in', asked_in)) END, asked_by = $2, "
+                        "asked_at = now(), asked_in = $3, status = 'open', rest_until = NULL, closed_at = NULL WHERE thread_id = $1",
+                        row["thread_id"], by, turn_id or None)
                     return "already_there", str(row["thread_id"])
             tid = f"{by}-" + hashlib.sha256(words.encode("utf-8")).hexdigest()[:10]
             await conn.execute("INSERT INTO wonder_thread (thread_id, kind, words, words_by, status, asked_by, asked_at, asked_in) "
@@ -594,7 +612,7 @@ class PostgresWonderStore:
         if row["asked_by"] != "juniper":
             return "You asked to sit with this."
         if not row["asked_in"]:
-            return "Juniper asked you to sit with this."
+            return "This was asked on Juniper's page in Hub."
         try:
             said = await self.pool.fetchval("SELECT prompt FROM chat_history_log WHERE correlation_id = $1 LIMIT 1", row["asked_in"])
         except Exception as exc:  # noqa: BLE001 -- the question is still offered
@@ -780,6 +798,8 @@ class PostgresWonderStore:
             pages = await self.pages_since_last_closing(str(t["thread_id"]))
             if not pages:
                 continue
+            if await self.failed_closings_since(str(t["thread_id"]), pages[-1]["created_at"]) >= 3:
+                continue  # three that failed since the newest page: wait for a new one, or they would use up every day. No page is lost.
             newest_ready = bool(pages[-1].get("ready"))
             if w.should_close_thread(pages_since_last_closing=len(pages), newest_page_ready=newest_ready):
                 return t
@@ -1298,6 +1318,8 @@ class WonderSittings:
             pages=page_texts,
             prior=prior if (prior and prior.get("move") != "let_go") else None,
         )
+        if lost := w.last_message(await self.store.words_of_a_failed_closing(tid)):
+            s_prompt = s_prompt.replace(f"\n\n{w.SAY_WHERE}", f"\n\n{w.LOST_WORDS}\n{lost}\n\n{w.SAY_WHERE}", 1)
         has_prior = bool(prior and prior.get("move") != "let_go")
         s_reply = await self._turn(sitting_id, turn_n, s_prompt, read=lambda r: w.read_stand(r, has_prior=has_prior))
         turn_n += 1

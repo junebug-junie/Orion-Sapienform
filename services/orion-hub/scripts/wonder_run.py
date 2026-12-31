@@ -114,8 +114,10 @@ async def read_wonder_now(durable_runs_url: str, *, run_id: str) -> tuple[list[s
         said = [re.sub(r" \[\w+\]$", "", str(i.get("label") or "").removeprefix("revised: ").partition(": ")[2])
                 for i in data.get("items") or () if i.get("source_kind") != "orion_want"]
         # "revised: " stands before the kind's name, and a label cut short ends in an ellipsis.
+        # A label with no kind before it is code's template over the row, not the row's words. It is not counted as a line.
+        said = [s for s in said if s]
         kept = [s for s in said if wt.reads_as_life(s) and not s.endswith("…")]
-        return kept[:NOW_LINES], str(data.get("shown_id") or ""), f"{len(kept)} of {len(data.get('items') or ())}"
+        return kept[:NOW_LINES], str(data.get("shown_id") or ""), f"{len(kept)} of {len(said)}"
     except Exception as exc:  # noqa: BLE001 -- the sitting goes on without it
         logger.warning("wonder_now_unread run=%s err=%s", run_id, exc)
         return [], "", "not read"

@@ -25,7 +25,7 @@ Orion wonders is a place where Orion can think about hard questions, take a posi
 - A position is read when Orion says beside the label which one it is, as in "HOLD (this is a KEEP, sharpened): ...". On 2026-12-31 the first closing sitting ended as failed over that, and Orion's position was not kept.
 - A sitting gets a second try when the seat came late. It was given curiosity's limit of 2 hours 27 minutes for one attempt, so no retry fitted after 3.5 hours of waiting. It is now one hour.
 - Remembering can work with a whole sentence. One word that is in no memory made the search find nothing: 4 of 4 asks in that sitting. Now three shared words are enough, if two of them are uncommon. It is still weak: of four fair long asks tried on the live memories, one found something. Better search needs meaning, not words, and is not built here.
-- A closing sitting that failed is tried again. Before, it counted as a closing, so the page that said READY was passed over for good. After three failures in a row it waits for a new page.
+- A closing sitting that failed is tried again. Before, it counted as a closing, so the page that said READY was passed over for good. The next one shows Orion the same pages, and what they wrote in the failed one, marked as words that are not a position. After three failures since the newest page it waits for a new page. No page is lost.
 - A push from a coding session is held when a test or a document in it repeats eight words in a row from Orion's letters, dreams, wants or wonder pages. The first commit of this pull request held such a line. Run on that commit the check refuses it, and it passes the branch as it is now.
 - Juniper can ask for a question on the wonder page. Orion can ask for one with `dig wonder ask`, or pass on one she asked for in chat. The next opening sitting offers it first, once, and says who asked. Orion can still pick another, or none.
 
@@ -47,17 +47,17 @@ Orion wonders is a place where Orion can think about hard questions, take a posi
 
 ## Schema / bus / API changes
 
-- Three columns: `wonder_thread.asked_by`, `asked_at` and `asked_in` (`manual_migration_wonder_asked_v1.sql`). Additive, and on the list that applies itself after a pull. If they are missing, sittings go on and asking fails.
-- `POST /api/wonder/threads`. From Juniper's page it is hers: the post must carry the `Origin` header that every browser sends. That is no login. Hub has none. From Orion's container it needs a live turn and is Orion's, unless it is a turn she is in and Orion says she asked.
+- Four columns: `wonder_thread.asked_by`, `asked_at`, `asked_in` and `asked_before` (`manual_migration_wonder_asked_v1.sql`). Additive, and on the list that applies itself after a pull. If they are missing, sittings go on and asking fails.
+- `POST /api/wonder/threads`. From Juniper's page it is hers: the `Origin` header that every browser sends must name this Hub. That is no login. Hub has none, so the sitting says only that it was asked on Juniper's page. A question Orion closed opens again only when Orion asks, and an earlier asking stays in the record. From Orion's container it needs a live turn and is Orion's, unless it is a turn she is in and Orion says she asked.
 - No bus channel, grant or env key.
 
 ## Evidence from the live system
 
 - The first finished sitting, `wonder-20261230T224431`: turns 2 and 3 held neither the question nor Orion's words.
 - `GET /temporal-self/now?organ=wonder` on the running service: 422, unknown organ.
-- A read-only run of the new code on the live database gave letters, dreams, choices, wants and memories that read as life. Of 1,179 recent choices, 29 can be read whole, so choices are rare.
+- A read-only run of the new code on the live database gave letters, dreams, choices, wants and memories that read as life. Choices as a moment are rare: over 60 days, 31 of 3,723 can be read whole and hold no log words. Choices that can be set against a position are not rare: 2,184 readable ones in 30 days.
 
-**What will show this worked.** The first three opening sittings after the deploy: turn 3 as shown holds the question, the page stays with it, and `unreadable.now_lines` names more than 0 kept lines in at least one. `alive_today` alone proves only that the wants were read: there was a recent want at every one of 57 moments checked over 14 days. Over 7 days of what curiosity was shown, 114 of 1,414 lines with words of their own pass the filter, and 63 of 225 reads hold one or more. So most sittings will open with wants alone. Then one question Juniper asks for is offered first in the next opening sitting. UNVERIFIED until then.
+**What will show this worked.** The first three opening sittings after the deploy: turn 3 as shown holds the question, the page stays with it, and `unreadable.now_lines` is a count in all three, not "not read". That shows the plumbing. How many lines were kept is reported beside it and is not a pass mark, because one kept line is mostly luck. `alive_today` alone proves only that the wants were read: there was a recent want at every one of 57 moments checked over 14 days. Over 7 days of what curiosity was shown, 114 of 1,414 lines with words of their own pass the filter, and 63 of 225 reads hold one or more. So most sittings will open with wants alone. Then one question Juniper asks for is offered first in the next opening sitting. UNVERIFIED until then.
 
 The new reader was run on the reply that failed, and reads all four parts of it.
 

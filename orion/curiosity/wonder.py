@@ -193,6 +193,11 @@ def meet_prompt(
     return "\n".join(lines)
 
 
+SAY_WHERE = "Say where you stand. You can:"
+LOST_WORDS = ("You were asked this before. What you wrote then could not be read as a position, so none was kept. These are your words. "
+              "Nothing here has to be said again:")
+
+
 def stand_prompt(
     *,
     n_words: int,
@@ -205,7 +210,7 @@ def stand_prompt(
         "",
         *pages,
         "",
-        "Say where you stand. You can:",
+        SAY_WHERE,
         "HOLD: one or two sentences, in your own words, that you would be willing to live by",
         "BECAUSE: what in your own life moved you there",
         "SO: what you would do differently if it is true. Something that could turn out not to happen",

@@ -30,6 +30,10 @@ The cleanup should finish within its limit much more often, also while other job
 - It does not fix `substrate_reduction_receipts`, which has not been vacuumed since 2026-12-19 and holds about 8.3 million dead rows. That is a separate change.
 - The new delete has not run on the live database. Its live speed is `UNVERIFIED`.
 
+## Orion's review
+
+Orion is for deleting by address. Their approval depends on the speed on the live database, which can only be measured after the deploy: [review 1/3](https://github.com/junebug-junie/Orion-Sapienform/pull/6096#issuecomment-8241230746).
+
 ## Summary
 
 - `_batch_delete_sql` deletes rows by their address (`ctid`), taken from the `created_at` index, in place of looking each random id up again.
@@ -92,7 +96,7 @@ None. There is no eval for the cleanup. The check after the deploy is below.
 
 Not run. No Dockerfile, requirement or compose change.
 
-Check after the deploy, over a day that includes several label checks (they start at :17 of even UTC hours): count `grammar_events_retention_failed` against `grammar_events_retention_complete` in the sql-writer log. On 2026-12-30 it failed 4 of 5 times while that check ran.
+Check after the deploy, over a day that includes several label checks (they start at :17 of even UTC hours): count `grammar_events_retention_failed` against `grammar_events_retention_complete` in the sql-writer log. On 2026-12-30 it failed 4 of 5 times while that check ran. Baseline with the old delete, from the restart at 23:55 UTC on 2026-12-30 to about 02:00 UTC: 21 of 107 runs failed. A timed-out batch rolls back, so a slow delete leaves old rows in place and loses nothing.
 
 ## Review findings fixed
 
@@ -105,7 +109,7 @@ Check after the deploy, over a day that includes several label checks (they star
 - Finding: the code comment read as if the new delete had been timed.
   - Fix: it now says the timings are SELECTs.
   - Evidence: `grammar_truth.py`.
-- Not fixed, older than this change: the review found no declared index on `created_at` for `substrate_attention_schema`, `substrate_durable_run_state` and `self_signal_outcome_association`. Finding the oldest rows there can still read the whole table.
+- Not fixed, older than this change: the review found no declared index on `created_at` for `substrate_attention_schema`, `substrate_durable_run_state` and `self_signal_outcome_association`. Finding the oldest rows there does not use a `created_at` index. Live on 2026-12-31 that search took 3 to 52 ms on the three tables with their pages in memory, and their cleanup finished 107 of 107 times in about two hours, the slowest in 1.19 s. They are small (2 to 113 MB). The search gets slower as they grow.
 
 ## Restart required
 
@@ -115,7 +119,7 @@ Check after the deploy, over a day that includes several label checks (they star
 
 - Severity: low
 - Concern: a row's address can change if the row is updated during the delete.
-- Mitigation: the address is read and used in one statement, so it cannot point at another row. A row updated at that moment is deleted or left for the next cycle.
+- Mitigation: the address is read and used in one statement, so it cannot point at another row. A row updated at that moment is deleted or left for the next cycle. VACUUM cannot free the address of a row the running statement can still see. Checked on a throwaway Postgres 15: with the delete held open, another session deleted three of its rows, ran VACUUM and inserted three new rows. VACUUM reported "3 are dead but not yet removable", the new rows got new addresses, and all three survived.
 
 - Severity: low
 - Concern: pages of old rows that are not in memory still have to be read, so a batch can still be slow.

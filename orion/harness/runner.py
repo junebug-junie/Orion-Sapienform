@@ -666,6 +666,17 @@ class HarnessRunner:
                 )
             except Exception:  # noqa: BLE001 -- chat-start reminder is fail-open
                 logger.warning("chat_start_map_reminder_failed corr=%s", request.correlation_id, exc_info=True)
+        sitting_offered = False
+        if map_reminder_block is None and wonder_binding is None:
+            try:
+                from orion.ways.sitting import build_sitting_offer
+                map_reminder_block = build_sitting_offer(
+                    Path(os.environ.get("ORION_DIG_HOME") or "/mnt/orion-fcc") / "wiki",
+                    workflow=turn_workflow_label(request), turn_id=str(request.correlation_id or ""),
+                )
+                sitting_offered = map_reminder_block is not None
+            except Exception:  # noqa: BLE001 -- the weekly offer is fail-open
+                logger.warning("map_sitting_offer_failed corr=%s", request.correlation_id, exc_info=True)
         prompt = build_harness_prompt(
             thought=thought,
             user_message=request.user_message,
@@ -824,6 +835,13 @@ class HarnessRunner:
                     record_held_offers(held_way_offers)
                 except Exception:  # noqa: BLE001 -- the record is fail-open
                     logger.warning("chat_start_way_offer_not_recorded corr=%s", request.correlation_id, exc_info=True)
+            if sitting_offered:
+                try:
+                    from orion.ways.sitting import record_sitting_offer
+                    record_sitting_offer(Path(os.environ.get("ORION_DIG_HOME") or "/mnt/orion-fcc") / "wiki",
+                                         turn_id=str(request.correlation_id or ""))
+                except Exception:  # noqa: BLE001 -- the record is fail-open
+                    logger.warning("map_sitting_offer_not_recorded corr=%s", request.correlation_id, exc_info=True)
             async for event in self.fcc_runner(
                 **({"gpu_lease": request.gpu_lease.model_dump(mode="json")}
                    if getattr(request, "gpu_lease", None) is not None else {}),
@@ -1093,15 +1111,19 @@ class HarnessRunner:
                         closed = len(finalize_turn_offers(
                             wiki_dir, turn_id=str(request.correlation_id or ""), completed=could_answer,
                         ))
+                sitting = "not_offered"
+                if sitting_offered:
+                    from orion.ways.sitting import settle_sitting_offer
+                    sitting = settle_sitting_offer(wiki_dir, turn_id=str(request.correlation_id or ""), could_answer=could_answer)
                 reminder = "on" if map_reminder_enabled() else "off"
                 if reminder == "on" and lane == "read" and is_map_quiet(wiki_dir):
                     reminder = "quiet"  # Orion's own `wiki map quiet`, not a switch
                 # One line per turn, so "nothing to close" and "never ran" do not look the same.
                 # `checked` is how many tool calls the reminder hook looked at; a kind off its list has 0.
                 from orion.fcc.map_reminder_hook import take_turn_checks
-                logger.info("ways_turn_end corr=%s lane=%s reminder=%s could_answer=%s closed=%s kind=%s checked=%s",
+                logger.info("ways_turn_end corr=%s lane=%s reminder=%s could_answer=%s closed=%s kind=%s checked=%s sitting=%s",
                             request.correlation_id, lane, reminder, str(could_answer).lower(), closed,
-                            turn_workflow_label(request) or "none", take_turn_checks(str(request.correlation_id or "")))
+                            turn_workflow_label(request) or "none", take_turn_checks(str(request.correlation_id or "")), sitting)
             except Exception:  # noqa: BLE001 -- never break turn finalization
                 logger.warning("ways_finalize_turn_offers_failed corr=%s", request.correlation_id, exc_info=True)
             if notes_on:

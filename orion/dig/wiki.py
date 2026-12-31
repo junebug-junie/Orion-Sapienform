@@ -2423,7 +2423,7 @@ def _run_map(args: list[str], environ: dict | None = None, marks: Optional[Marks
         if not ways_enabled(environ):
             raise WikiError("ways are turned off (ORION_WAYS_ENABLED=0)")
         if args == ["sitting", "decline"]:
-            st = decline_sitting(root)
+            st = decline_sitting(root, turn_id=tid)
             msg = (
                 "weekly map sitting declined (paused after 2 declines in a row; run `wiki map sitting ask` to resume)"
                 if st["paused_until_asked"]
@@ -2433,11 +2433,11 @@ def _run_map(args: list[str], environ: dict | None = None, marks: Optional[Marks
         if args == ["sitting", "ask"]:
             st = ask_sitting(root)
             pages, clean = load_map_index(root, current_turn_id=tid, environ=environ, marks=marks)
-            res = build_weekly_sitting(root, pages_by_slug=pages, clean_slugs=clean, environ=environ)
+            res = build_weekly_sitting(root, pages_by_slug=pages, clean_slugs=clean, turn_id=tid, environ=environ)
             return "wiki-map-sitting", res["lines"], {**res, "sitting": st}
         if args == ["sitting"]:
             pages, clean = load_map_index(root, current_turn_id=tid, environ=environ, marks=marks)
-            res = build_weekly_sitting(root, pages_by_slug=pages, clean_slugs=clean, environ=environ)
+            res = build_weekly_sitting(root, pages_by_slug=pages, clean_slugs=clean, turn_id=tid, environ=environ)
             return "wiki-map-sitting", res["lines"], res
         raise WikiError("usage: wiki map sitting [decline | ask]")
 

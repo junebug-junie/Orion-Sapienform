@@ -396,3 +396,6 @@ def test_compose_mounts_the_wiki_read_only_and_an_empty_dir_stays_empty() -> Non
     text = (SERVICE_DIR / "docker-compose.yml").read_text(encoding="utf-8")
     assert "${ORION_EMERGENCE_WIKI_HOST:-/mnt/orion-fcc/wiki}:${ORION_EMERGENCE_WIKI_DIR:-/mnt/orion-fcc/wiki}:ro" in text
     assert "ORION_EMERGENCE_WIKI_DIR=${ORION_EMERGENCE_WIKI_DIR-/mnt/orion-fcc/wiki}" in text
+    # Juniper's hand clears for the way moments: read-only here, because only Hub writes them.
+    assert "${HUB_WIKI_CLEARS_HOST:-/mnt/storage-warm/orion-wiki-clears}:/var/lib/orion/wiki-clears:ro" in text
+    assert "ORION_WIKI_CLEARS_FILE=${ORION_WIKI_CLEARS_FILE:-/var/lib/orion/wiki-clears/clears.jsonl}" in text

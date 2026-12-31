@@ -40,8 +40,9 @@ def wiki(tmp_path, monkeypatch):
 
 async def _run(motor, turn_id: str = "turn-1", **request_fields) -> None:
     request_fields.setdefault("thought_event", make_thought())
+    request_fields.setdefault("utterance_origin", "juniper")
     request = HarnessRunRequestV1(
-        correlation_id=turn_id, user_message="hello", utterance_origin="juniper",
+        correlation_id=turn_id, user_message="hello",
         permissions=ContextExecPermissionV1(), answer_contract=AnswerContract(),
         **request_fields,
     )
@@ -253,6 +254,7 @@ async def test_silence_in_a_finished_review_turn_is_no_answer(wiki):
         ("intention_carry:c1", None, "intention_carry", True),
         ("endogenous_outreach", None, "endogenous_outreach", True),
         ("consult_orion_turn:t1", None, "consult_orion_turn", True),
+        ("orion_pr_fix:orion-pr-fix-pr1-r1", None, "orion_pr_fix", True),
         ("world_pulse_read", None, "world_pulse_read", False),
         ("curiosity_investigation", "orion", "curiosity_investigation", False),
         (None, None, None, False),

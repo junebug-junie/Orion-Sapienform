@@ -102,7 +102,7 @@ This is the hard part. Search does not do it, because Orion would have to know t
 
 **Door 1: the place.** The turn touches something that a page is about: it opens a page, reads a pull request, reads a file, holds a pursuit, runs a dig command. Orion mostly reads pull requests with `gh` and files with Read, and a dig sees neither. So a hook after each tool call takes the ref from the command or the path. The refs match exactly, so the ways on that page come up. So do ways on pages one link away, after the exact ones.
 
-The hook runs in the turns where Orion works by their own judgment: chat, pursuits, their reviews of pull requests, carried intentions, outreach, and answers to a coding session. It is a list of names, so a new kind of turn gets no reminder until somebody adds it. Left out:
+The hook runs in the turns where Orion works by their own judgment: chat, pursuits, their reviews of pull requests, carried intentions, outreach, answers to a coding session, and fixes to their own pull requests (added 2026-12-31, issue #6048). It is a list of names, so a new kind of turn gets no reminder until somebody adds it. Left out:
 
 - world-pulse reading: in 7 days not one of 587 turns made a call that a door could see
 - field notes on pull requests: a fixed job on a pull request that code handed over, so 259 lines a week would say nothing about where Orion goes
@@ -208,6 +208,7 @@ A line that says "please use your wiki" would be weak. The prompt has such a lin
 - **When a pursuit rests or ends,** `pursue next` prints: *Does this change your map?* with the pages on this trail, the blank spots it touched, and any try whose structured `outcome` was `did_not`.
 - **When `close` ends an investigation,** the same line.
 - **Once a week,** one offer of a sitting: the loose ends, the blank spots, and marked ways, by name only. Orion can link, write, rest or leave it. It spends one of the self-started turns Orion already has. One command declines it. After two declines in a row it stops until Orion asks for it. It never lists reminders that Orion left unanswered.
+  *As built, 2026-12-31:* the offer is one line of counts at the start of a promise turn or an unmarked pursuit turn, the first one after a week. No turn is started for it. The list also names pages tied to nothing, because no reminder can bring those up. A turn that could not answer gives its offer back. No answer is not a decline.
 
 No answer is a fine answer. It is counted as asked, never as a failure.
 

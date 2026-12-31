@@ -98,7 +98,7 @@ STEP_COLS = ("step_id, pursuit_id, turn_no, turn_id, kind, words, because, expec
              "act_id, closes_step_id, closed_as, at")
 STEP_WAYS_COLS_SQL = """
 SELECT count(*) AS n FROM information_schema.columns
-WHERE table_name = 'orion_pursuit_step' AND column_name IN ('way_ref', 'outcome')
+WHERE table_schema = current_schema() AND table_name = 'orion_pursuit_step' AND column_name IN ('way_ref', 'outcome')
 """
 MISSING_ACTS_SQL_BASE = f"""
 SELECT {MOMENT_COLS_BASE_M}, p.want_id AS p_want_id, p.parent_act_id AS p_parent_act_id FROM orion_pursuit_moment m JOIN orion_pursuit p USING (pursuit_id)
@@ -122,7 +122,7 @@ ON CONFLICT (turn_id, pursuit_id) DO UPDATE SET
 """
 SECOND_HAND_COLS_SQL = """
 SELECT count(*) AS n FROM information_schema.columns
-WHERE table_name IN ('orion_pursuit_moment', 'orion_pursuit_trail_read') AND column_name = 'second_hand'
+WHERE table_schema = current_schema() AND table_name IN ('orion_pursuit_moment', 'orion_pursuit_trail_read') AND column_name = 'second_hand'
 """
 STALE_SQL = """
 SELECT p.active_turn_id FROM orion_pursuit p WHERE p.active_turn_id IS NOT NULL AND p.active_since < %(before)s

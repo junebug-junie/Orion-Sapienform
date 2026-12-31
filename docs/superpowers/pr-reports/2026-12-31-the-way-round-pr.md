@@ -140,7 +140,10 @@ Two independent reviews by agents that did not write the code.
   - Fix: it asks for the safe format.
   - Evidence: `test_the_write_asks_the_graph_for_the_safe_reply_format`
 - Finding (CI): the new table, schema, commands and message routes were missing from four lists that must name them.
-  - Fix: added. `test_need_refusal_postgres` lacked a newer migration and was red on main too; it has it now.
+  - Fix: added.
+- Finding (CI, red on main too): the pursuit store asked if a column exists without naming the schema, so in a full test run it found another test's tables.
+  - Fix: it asks about its own schema. Nothing changes on the live database.
+  - Evidence: `test_need_refusal_postgres`, which fails without the fix when a second schema has the tables
 - Also fixed: the order of two grants in a role file, a wrong prefix on want refs, and a help line that did not say the command may be off.
 - Finding: the page said "Nowhere yet: it had no seat" of rows that had sat in a now in the ordinary way.
   - Fix: it says only what is stored: not asked about, and no stored link gave it a seat.

@@ -93,7 +93,7 @@ ALLOW: dict[str, str] = {
         "hers, and the run takes it through GPU admission at interactive priority "
         "(docs/superpowers/specs/2026-11-25-durable-chat-turns-design.md)"
     ),
-    "services/orion-hub/scripts/callsyne_turn.py:answer_callsyne": (
+    "services/orion-hub/scripts/callsyne_turn.py:_answer": (
         "the last step of an Orion chat turn that Juniper put on this lane (2026-12-31, the CallSyne spec "
         "docs/superpowers/specs/2026-12-31-callsyne-threads-design.md): the lane that wrote the reply looks at it before it is "
         "posted. Two short calls at most, right after the turn; a turn on another lane is looked at on that lane"

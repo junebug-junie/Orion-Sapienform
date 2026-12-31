@@ -134,6 +134,17 @@ def _chat_lock(root: Path, session: str) -> Iterator[Path]:
         yield folder / f"{session}.json"
 
 
+@contextmanager
+def _words_lock(root: Path) -> Iterator[None]:
+    """Words and a take-back of them come one after the other, so the later one stands. Opened to read only: another service may own the file."""
+    fd = os.open(root / ".words.lock", os.O_RDONLY | os.O_CREAT, 0o644)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(fd)
+
+
 # --- the governor's side ---------------------------------------------------------------------------
 
 def run_label(workflow: Optional[str]) -> Optional[str]:
@@ -416,30 +427,61 @@ def keep_words(turn_id: str, text: str, *, now: Optional[datetime] = None, root:
     before = read_json(path)
     if before and before.get("turn_id") != str(turn_id):
         raise ValueError("you already put this one in words, in another turn. Nothing was changed")
-    write_json(path, {"text": text, "turn_id": str(turn_id), "at": (now or datetime.now(timezone.utc)).isoformat()})
-    # Said again: these words stand. The words come first, so that a stop in between loses no take-back.
-    (root / "taken_back" / f"{path.parent.name}.json").unlink(missing_ok=True)
+    with _words_lock(root):
+        write_json(path, {"text": text, "turn_id": str(turn_id), "at": (now or datetime.now(timezone.utc)).isoformat()})
+        # Said again: these words stand. After a stop right here the older take-back is still on file: drop_said_again removes it.
+        (root / "taken_back" / f"{path.parent.name}.json").unlink(missing_ok=True)
 
 
 def words_of(transition_id: str, root: Path = DEFAULT_ROOT) -> dict[str, Any]:
-    """What Orion wrote for this change, while its offer is still there (a day): {"text", "turn_id", "at"}, or {}."""
-    return read_json(root / "offers" / safe_id(transition_id) / "words.json")
+    """What Orion wrote for this change, while its offer is still there (a day): {"text", "turn_id", "at"}, or {}. Only for its real id: the
+    folder's name is another one, and a take-back under that name would reach no row."""
+    folder = root / "offers" / safe_id(transition_id)
+    if read_json(folder / "offer.json").get("transition_id", transition_id) != transition_id:
+        return {}
+    return read_json(folder / "words.json")
 
 
 def take_back(transition_id: str, turn_id: str, *, now: Optional[datetime] = None, root: Path = DEFAULT_ROOT) -> str:
     """Orion takes their words for this change back. orion-durable-runs marks the row at its next step. Returns when."""
-    at = (now or datetime.now(timezone.utc)).isoformat()
     (root / "taken_back").mkdir(parents=True, exist_ok=True)
-    write_json(root / "taken_back" / f"{safe_id(transition_id)}.json", {"transition_id": str(transition_id), "at": at, "turn_id": str(turn_id)})
+    with _words_lock(root):
+        at = (now or datetime.now(timezone.utc)).isoformat()
+        write_json(root / "taken_back" / f"{safe_id(transition_id)}.json", {"transition_id": str(transition_id), "at": at, "turn_id": str(turn_id)})
     return at
 
 
+def _said_again(record: Mapping[str, Any], root: Path) -> bool:
+    """The words on file are newer than this take-back."""
+    back = parse_at(record.get("at"))
+    said = parse_at(words_of(str(record["transition_id"]), root).get("at")) if record.get("transition_id") else None
+    return back is not None and said is not None and said > back
+
+
+def drop_said_again(root: Path = DEFAULT_ROOT) -> set[str]:
+    """Remove each take-back that Orion's later words ended, and that a stop left on file. Once the offer's folder is gone nothing else says
+    that it ended. Returns the folder names whose take-back could not be removed: those folders have to stay."""
+    left = set()
+    for path in (root / "taken_back").glob("[!.]*.json"):
+        if not _said_again(read_json(path), root):
+            continue
+        try:
+            with _words_lock(root):     # looked at again: Orion may have taken them back once more just now
+                if _said_again(read_json(path), root):
+                    path.unlink(missing_ok=True)
+        except OSError:
+            left.add(path.stem)
+    return left
+
+
 def taken_back(root: Path = DEFAULT_ROOT) -> tuple[dict[str, str], list[str]]:
-    """(transition id -> when Orion took its words back, the files that could not be read)."""
+    """(transition id -> when Orion took its words back, the files that could not be read). Not one that later words ended."""
     out, unread = {}, []
     for path in sorted((root / "taken_back").glob("[!.]*.json")):
         record = read_json(path)
         if record.get("transition_id") and parse_at(record.get("at")) is not None:
+            if _said_again(record, root):
+                continue
             out[str(record["transition_id"])] = str(record["at"])
         elif path.exists():     # else Orion said it again just now
             unread.append(path.name)

@@ -103,5 +103,7 @@ def test_words_the_row_does_not_have_yet_can_be_taken_back_and_said_again(kit):
     hook.keep_words("r1", "invented two", root=root)
     out = run("feelings")[1]
     assert "invented two" in out and "you took these words back" not in out and hook.taken_back(root) == ({}, [])
+    code, _, err = run("take-back", hook.safe_id(TID))         # the folder's name is no id of a row: it would say yes and reach nothing
+    assert code == 1 and "no words of yours" in err and hook.taken_back(root) == ({}, [])
     (root / "taken_back" / "x.json").write_text("{cut")
     assert "UNREAD: 1 take-back file" in run("feelings")[1]

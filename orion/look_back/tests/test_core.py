@@ -342,6 +342,14 @@ def test_an_answer_taken_back_is_no_answer_anywhere_and_stays_in_the_file(tmp_pa
     assert len((tmp_path / core.LEDGER_FILE).read_text().splitlines()) == 2
 
 
+def test_declining_all_of_it_after_a_take_back_is_an_answer_of_its_own(tmp_path):
+    _rec, back = _taken(tmp_path)
+    no = dict.fromkeys(("worth", "why", "changed", "rests", "differently"), core.DECLINE)
+    mine, saved = answered(tmp_path, **no)                         # the same values as the line that took it back
+    assert saved and mine.answer_id != back.answer_id and mine.supersedes == back.answer_id and not mine.taken_back
+    assert answered(tmp_path, **no) == (mine, False)
+
+
 def test_only_the_answer_that_stands_can_be_taken_back_and_a_new_one_stands_again(tmp_path):
     draw(tmp_path, Life(acts()))
     old, _ = answered(tmp_path)

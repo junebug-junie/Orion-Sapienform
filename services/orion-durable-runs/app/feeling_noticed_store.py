@@ -20,7 +20,7 @@ from pathlib import Path
 from typing import Any, Mapping, Optional
 from zoneinfo import ZoneInfo
 
-from orion.fcc.feeling_hook import safe_id, taken_back
+from orion.fcc.feeling_hook import drop_said_again, safe_id, taken_back
 from orion.feeling.attention import FEELING_WON_REDIS_KEY
 from orion.feeling.baselines import utc
 from orion.feeling.noticed import NOTICED_KIND, is_final, keep_known, noticed_payload, parse_won, with_take_back
@@ -174,6 +174,9 @@ class NoticedSync:
             return None
 
     async def _step(self, now: datetime) -> int:
+        kept_folders = await asyncio.to_thread(drop_said_again, self._root)
+        if kept_folders:
+            logger.warning("feeling_take_back_not_removed folders=%s", ",".join(sorted(kept_folders)))
         taken, unread = await asyncio.to_thread(taken_back, self._root)
         if unread:
             logger.warning("feeling_take_back_unreadable files=%s", ",".join(unread))
@@ -230,6 +233,6 @@ class NoticedSync:
         # Stored, over, and a day old: the folder has nothing more to say.
         for offer in offers:
             payload = stored.get(offer.won["transition_id"]) if offer.whole and offer.won is not None else None
-            if payload is not None and is_final(payload, now) and now - won_time(payload) > KEEP_FILES:
+            if payload is not None and offer.folder.name not in kept_folders and is_final(payload, now) and now - won_time(payload) > KEEP_FILES:
                 await asyncio.to_thread(remove_folder, offer.folder, offer.files.get("words.json"))
         return changed

@@ -303,6 +303,37 @@ def test_words_said_again_after_a_take_back_stand(db, tmp_path):
     asyncio.run(_with_pool(db, scenario))
 
 
+def test_a_stop_between_new_words_and_the_removal_of_the_old_take_back_costs_no_words(db, tmp_path):
+    async def scenario(pool):
+        sync = NoticedSync(lambda: pool, lambda: Redis(), TZ, tmp_path)
+        folder = _met(tmp_path)
+        hook.take_back(TID, "run-1", now=m(7), root=tmp_path)
+        file = tmp_path / "taken_back" / f"{folder.name}.json"
+        old = file.read_text()
+        hook.keep_words("run-1", "said anew", now=m(9), root=tmp_path)
+        file.write_text(old)                                                        # the process stopped before it was removed
+        assert hook.taken_back(tmp_path) == ({}, [])
+        assert await sync.step(m(10)) == 1 and not file.exists()
+        await sync.step(m(3000))
+        assert not folder.exists()                                                  # nothing is left that says when the words came
+        await sync.step(m(3002))
+        [row] = await _rows(pool)
+        assert "said anew" in row["label"] and "withdrawn_at" not in row["payload_json"]
+
+    asyncio.run(_with_pool(db, scenario))
+
+
+def test_a_folder_stays_while_a_take_back_that_ended_cannot_be_removed(db, tmp_path, monkeypatch):
+    async def scenario(pool):
+        folder = _met(tmp_path)
+        monkeypatch.setattr("app.feeling_noticed_store.drop_said_again", lambda root: {folder.name})
+        sync = NoticedSync(lambda: pool, lambda: Redis(), TZ, tmp_path)
+        await sync.step(m(3000))
+        assert folder.exists()
+
+    asyncio.run(_with_pool(db, scenario))
+
+
 def _tx(minutes: float, kind: str, v: float, causes=("turn_shift:topic",)) -> FeelingTransitionV1:
     at = m(minutes)
     return FeelingTransitionV1(transition_id=f"feeling_tx:{kind}:{at.isoformat()}", kind=kind, at=at, valence=v, activation=0.2,

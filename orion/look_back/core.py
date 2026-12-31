@@ -483,7 +483,8 @@ def on_older_pages(days: Iterable[LookBackDayV1]) -> set[tuple[str, int]]:
 
 
 def stopped(self_dir: str | Path) -> bool:
-    """The stop rule has fired."""
+    """The stop rule has fired. It is counted anew each time: an answer Orion took back no longer counts, so at exactly ``ENOUGH`` of them
+    the question can come back for a day."""
     older = on_older_pages(load_days(self_dir))
     _top, n, graded = one_grade_share(a for a in load_counted(self_dir)[0] if a.counts and (a.day, a.n) not in older)
     return graded >= ENOUGH and n / graded >= SAME_GRADE_LIMIT
@@ -704,7 +705,7 @@ def write_answer(self_dir: str | Path, today: date, n: int, *, worth: str, why: 
             changed=_words("CHANGED", changed, CHANGED_MAX), rests_on=rests_refs(rests, item.sheet),
             differently=_words("DIFFERENTLY", differently, DIFFERENTLY_MAX))
         old = newest_lines(self_dir)[0].get((day.day, n))
-        if old is not None and not said_no(item, old):        # after a no, the same words are a new answer
+        if old is not None and not old.taken_back and not said_no(item, old):   # after a no or a take-back, the same words are a new answer
             if all(getattr(old, k) == v for k, v in body.items()):
                 return old, False
         replaces = old.answer_id if old else None

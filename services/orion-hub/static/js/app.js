@@ -3857,7 +3857,10 @@ document.addEventListener("DOMContentLoaded", () => {
   async function sendExpandedChatMessage() {
     if (!chatInputExpandTextarea) return;
     const value = String(chatInputExpandTextarea.value || '').trim();
-    if (!value) return;
+    if (!value) {
+      if (carriedWords && !carriedWords.ready('')) closeChatInputExpandModal({ focusInput: true });    // the reason stands behind this box
+      return;
+    }
     syncChatInputFromExpandTextarea();
     closeChatInputExpandModal({ applyToInput: false, focusInput: false });
     if (routeComposerToClaude(value)) return;
@@ -12876,7 +12879,10 @@ document.addEventListener("DOMContentLoaded", () => {
 
   async function sendTextMessage() {
     const text = chatInput.value.trim();
-    if (!text) return;
+    if (!text) {
+      if (carriedWords) carriedWords.ready('');    // says that a line of her own is missing, when she brought words
+      return;
+    }
     if (routeComposerToClaude(text)) return;
     if (carriedWords && !carriedWords.ready(text)) return;
     await submitExplicitChatText(text, { carried: carriedWords });

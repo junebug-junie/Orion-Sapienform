@@ -108,9 +108,17 @@ def _one(browser, name: str) -> list:
     beside = [page.locator(sel).bounding_box()["y"] for sel in ("#attachButton", "#carriedButton")]
     check(abs(beside[0] - beside[1]) < 2, "the button stands beside the paper clip")
 
-    # Without a line of hers it stays.
+    # Without a line of hers it stays, and the page says why, from both boxes.
+    note = panel.locator(".cw-status")
     box.fill("")
     page.locator("#sendButton").click()
+    page.wait_for_timeout(200)
+    check(len(sent) == 1 and "line of your own" in note.inner_text() and note.is_visible(), f"Send on an empty box says what is missing ({note.inner_text()!r})")
+    page.locator("#chatInputExpandButton").click()
+    page.locator("#chatInputExpandModalSend").click()
+    page.wait_for_timeout(200)
+    check(len(sent) == 1 and "line of your own" in note.inner_text() and note.is_visible()
+          and not page.locator("#chatInputExpandModalRoot").is_visible(), "and so does Send in the big box, which steps aside")
     box.fill("@claude look at this")
     box.press("Enter")
     page.wait_for_timeout(300)

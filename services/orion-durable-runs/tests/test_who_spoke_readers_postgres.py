@@ -217,3 +217,24 @@ def test_the_day_letter_keeps_a_talk_at_the_car_and_leaves_out_somebody_else_at_
         asker[kind] = [(t.asker, t.prompt) for t in asyncio.run(gather_juniper_chat(Reader(), LO, HI))]
     assert asker == {"not recorded": [("Juniper", WORDS)], "juniper": [("Juniper", WORDS)], "unknown": [("Someone at the car", WORDS)],
                      "car, assumed": [("Someone at the car", WORDS)], "car clock": [("Orion", "")], "unknown, at the hub": []}
+
+
+def test_a_reply_to_a_message_that_brought_other_peoples_words_says_it_may_repeat_them(conn):
+    """The day letter and the dream night show Orion's reply beside "Juniper:", without the parts."""
+    from orion.memory.dream_day import RESOLVE_SQL
+
+    note = "What this reply repeats from them is theirs, not hers."
+    parts = ('{"carried": {"carrier": "juniper", "parts": [{"n": 1, "speaker": "unknown", "speaker_basis": "none", "words": "own", '
+             '"text": "Pears rot."}]}}')
+
+    class Reader:
+        async def fetch(self, sql, start, end, sources):
+            return conn.execute(_marks(sql), {"p1": start, "p2": end, "p3": list(sources)}).fetchall()
+
+    put(conn, "juniper")
+    for meta, noted in (("{}", False), (parts, True)):
+        conn.execute("UPDATE chat_history_log SET client_meta = %s", (meta,))
+        [turn] = asyncio.run(gather_juniper_chat(Reader(), LO, HI))
+        [night, _by_correlation] = conn.execute(RESOLVE_SQL["chat_turn"], (["chat-" + TURN], [])).fetchall()
+        for text in (turn.response, night["text"], night["detail"]):
+            assert (note in text) is noted and text.endswith("Slowly.")

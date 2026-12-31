@@ -16,7 +16,7 @@ from orion.cognition.workflows import (
     workflow_registry_payload,
 )
 from orion.core.bus.bus_schemas import AttachmentRefV1
-from orion.schemas.carried import CARRIED_HISTORY_MAX_CHARS, carried_block, carried_of
+from orion.schemas.carried import CARRIED_HISTORY_MAX_CHARS, carried_block, carried_of, cut_history
 from orion.schemas.cortex.contracts import CortexChatRequest
 from scripts.settings import settings
 from orion.cognition.answer_contract_normalize import build_answer_contract_draft_for_hub
@@ -319,8 +319,8 @@ def build_continuity_messages(
             if brought:
                 normalized.append({**{k: entry[k] for k in ("ts", "other_chat") if k in entry}, "role": "system", "content": brought})
 
-    if max_msgs > 0 and len(normalized) > max_msgs:
-        normalized = normalized[-max_msgs:]
+    if max_msgs > 0:
+        normalized = cut_history(normalized, max_msgs)
 
     if not normalized:
         prompt = str(latest_user_prompt or "").strip()

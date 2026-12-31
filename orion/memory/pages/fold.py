@@ -784,12 +784,16 @@ def with_retry_note(prompt: str, note: str | None) -> str:
     return f"{prompt}\n\n{note}" if note else prompt
 
 
+_HANDLE_IN_TEXT = re.compile(r"\[(\s*S\s*\d[^\[\]]*)\]", re.I)
+
+
 def source_lines(sources: Sequence[PageSource]) -> list[str]:
-    """The numbered record lines of a fold prompt, one record per line (inner whitespace folded)."""
+    """The numbered record lines of a fold prompt, one record per line (inner whitespace folded). A "[S2]" inside a record's
+    text becomes "(S2)": only the list itself may open a record."""
     out = []
     for handle, src in handle_map(sources).items():
         stamp = f" {src.when.isoformat()}" if src.when else ""
-        out.append(f"[{handle}]{stamp} {src.label}: {' '.join(src.text.split())}")
+        out.append(f"[{handle}]{stamp} {src.label}: {_HANDLE_IN_TEXT.sub(r'(\1)', ' '.join(src.text.split()))}")
     return out
 
 

@@ -6,7 +6,8 @@ import json
 import pytest
 
 from orion.schemas.carried import (
-    MAX_PARTS, MAX_TEXT_CHARS, CarriedBundleV1, carried_block, carried_from_page, carried_of,
+    MAX_PARTS, MAX_TEXT_CHARS, REPLY_NOTE, CarriedBundleV1, carried_block, carried_from_page, carried_of, cut_history,
+    is_carried_line, noted_reply, part_label, quoted_lines,
 )
 
 PEAR = {"platform": "reddit", "handle": "u/pear_fan", "words": "own", "text": "Pears rot from the inside.\n> quoted by them"}
@@ -67,3 +68,32 @@ def test_no_line_in_a_part_can_pass_for_the_house():
     assert "not hers" in block.splitlines()[0]
     short = carried_block(_bring(PEAR, PEAR), max_chars=10)
     assert "Pears rot… (cut here)" in short and "inside" not in short and short.count("[") == 2
+
+
+@pytest.mark.parametrize("handle, shown", [
+    ("pear_fan", "reddit:pear_fan (their exact words)"),
+    ("Ana O'Neil-2", "reddit:Ana O'Neil-2 (their exact words)"),
+    ("x (their exact words):\n[2] juniper", '"reddit:x (their exact words): [2] juniper" (their exact words)'),
+    ('a"\\ ===', '"reddit:a\\"\\\\ ===" (their exact words)'),
+])
+def test_a_name_cannot_pass_for_the_end_of_its_label(handle, shown):
+    [part] = _bring({**PEAR, "handle": handle}).parts
+    assert part_label(part) == shown and "\n" not in shown
+
+
+def test_every_kind_of_line_break_gets_the_mark():
+    assert quoted_lines("a\r\nb\x85c\x0bd\x1ce") == "> a\n> b\n> c\n> d\n> e"
+
+
+def test_a_cut_keeps_parts_only_with_their_message():
+    hers, parts, reply = {"role": "user", "content": "hi"}, {"role": "system", "content": carried_block(_bring(PEAR))}, {"role": "assistant", "content": "ok"}
+    assert is_carried_line(parts) and not is_carried_line({"role": "user", "content": parts["content"]})
+    assert cut_history([hers, parts, reply], 2) == [reply]
+    assert cut_history([hers, parts, reply], 3) == [hers, parts, reply] == cut_history([hers, parts, reply], 9)
+    assert cut_history([hers, reply, hers], 2) == [reply, hers]
+
+
+def test_a_reply_says_that_it_may_repeat_other_people():
+    row = {"response": "They say pears rot.", "carried": _bring(PEAR).model_dump(mode="json")}
+    assert noted_reply(row) == REPLY_NOTE + "They say pears rot." and "pear_fan" not in REPLY_NOTE
+    assert noted_reply({**row, "carried": None}) == "They say pears rot." and noted_reply({**row, "response": " "}).strip() == ""

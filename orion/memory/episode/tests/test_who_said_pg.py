@@ -57,12 +57,15 @@ async def _all(pool, sql, *args):
 
 
 async def _verdict(pool):
+    """``check`` reads one value at a time, so each query is run first and handed over."""
+    seen = {}
     async with pool.connection() as conn:
-        sql = []
-        check(SINCE, lambda s: sql.append(s) or dict.fromkeys(
-            ("checked", "wrong", "wrong_part", "brought", "parts", "not_one_row", "no_speaker", "somebody_else", "kept", "refused", "lost"), 0))
-        row = await (await conn.execute(sql[0])).fetchone()
-        return check(SINCE, lambda _s: row["counts"])
+        while True:
+            missing = []
+            try:
+                return check(SINCE, lambda sql: seen[sql] if sql in seen else missing.append(sql) or seen[sql])
+            except KeyError:
+                seen[missing[0]] = next(iter((await (await conn.execute(missing[0])).fetchone()).values()))
 
 
 async def _tables(conn, *, said_by=True):
@@ -294,6 +297,7 @@ def test_a_thread_juniper_brought_is_remembered_as_its_speakers_and_the_live_che
     async def body(pool):
         async with pool.connection() as conn:
             await _tables(conn)
+            await conn.execute("CREATE TABLE memory_episode_shadow (episode_id text, turns jsonb, last_turn_at timestamptz)")
             await _chat(conn, "a", HERS, "juniper")
             await conn.execute("UPDATE chat_history_log SET client_meta = %s::jsonb", (json.dumps({"carried": brought.model_dump(mode="json")}),))
         code, text = await _verdict(pool)
@@ -314,6 +318,38 @@ def test_a_thread_juniper_brought_is_remembered_as_its_speakers_and_the_live_che
         await _all(pool, "UPDATE episode_memory SET voice = 'juniper_said' RETURNING 1")
         code, text = await _verdict(pool)
         assert code == FAILED and "in her voice resting on words she brought 1" in text
+
+    asyncio.run(_with_db(body))
+
+
+def test_the_live_check_sees_a_claim_of_the_thread_that_cites_only_her_own_line():
+    from orion.memory import lived_memory
+    from orion.schemas.carried import carried_from_page
+
+    brought = carried_from_page({"parts": [{"platform": "reddit", "handle": "boat_seller", "words": "own", "text": THEIRS}]}, own_words=HERS)
+
+    async def body(pool):
+        async with pool.connection() as conn:
+            await _tables(conn)
+            await conn.execute("CREATE TABLE memory_episode_shadow (episode_id text, turns jsonb, last_turn_at timestamptz)")
+            await _chat(conn, "a", HERS, "juniper")
+            await conn.execute("UPDATE chat_history_log SET client_meta = %s::jsonb", (json.dumps({"carried": brought.model_dump(mode="json")}),))
+            await conn.execute("INSERT INTO memory_episode_shadow VALUES ('thread', '[{\"correlation_id\": \"a\"}]', now())")
+        hers = quote("t1", "I am painting the garden shed")
+        await _distill(pool, "thread", ["a"], mem(hers, statement="Juniper told me she is painting the garden shed."),
+                       mem(hers, statement="Juniper told me her sister is selling a boat in Marlow."),
+                       mem(quote("t1.1", "My sister is selling her boat"), statement="Juniper showed me a post about a boat for sale.", voice="someone_said"))
+        assert await _all(pool, "SELECT statement FROM episode_memory ORDER BY 1") == [
+            ("Juniper showed me a post about a boat for sale.",), ("Juniper told me she is painting the garden shed.",)]
+        [(who, voice, said)] = await _all(pool, "SELECT to_jsonb(m)->>'said_by', voice, statement FROM episode_memory m WHERE voice = 'someone_said'")
+        read = lived_memory.record_from_row(lived_memory.KIND_EPISODE, {"record_id": "m", "said_by": who, "voice": voice, "text": said})
+        assert read.text.startswith("Somebody else said this, not Juniper: ")
+        code, text = await _verdict(pool)
+        assert code == PASSED and "with a claim made of them 0" in text
+        # A row from before the rule: it cites her own line, so no other number can see it.
+        await _all(pool, "UPDATE episode_memory SET statement = 'Juniper told me her sister is selling a boat in Marlow.' WHERE voice = 'juniper_said' RETURNING 1")
+        code, text = await _verdict(pool)
+        assert code == FAILED and "wrong 0" in text and "words she brought 0, with a claim made of them 1" in text
 
     asyncio.run(_with_db(body))
 

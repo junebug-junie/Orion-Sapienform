@@ -7,6 +7,9 @@ after --since (give the time the first pull request went live):
   checked     memories in Juniper's voices whose quoted chat message has a recorded speaker
   wrong       of those, the ones that quote somebody else's message, or none of hers. Must be 0
   wrong part  memories in Juniper's voices that rest on words she brought from somebody else (client_meta.carried). Must be 0
+  crossed     memories in Juniper's voices, or thoughts that say she said it, whose claim is made of words she brought and not
+              of her own (orion/memory/episode/brought.py, the validator's own rule, asked again over the stored rows). They
+              can cite her own line, so "wrong part" cannot see them. Must be 0. A paraphrase mixed into her words is not seen
   brought     her messages that brought other people's words, and how many parts
   not one row chat messages quoted in Juniper's voices whose id matches no chat row, or several. Must be 0: with none
               there is nobody to check, and with several another row can hide whose words they are
@@ -61,6 +64,7 @@ def _use_a_python_with_the_packages() -> None:
 if __name__ == "__main__":
     _use_a_python_with_the_packages()
 
+from orion.memory.episode.brought import puts_their_words_in_her_mouth  # noqa: E402
 from orion.memory.episode.validate import JUNIPER_VOICES, SOMEONE_VOICE  # noqa: E402
 from orion.schemas.said import SPEAKER_ORION, words_are_junipers_sql  # noqa: E402
 
@@ -109,6 +113,37 @@ SELECT json_build_object(
 """
 
 
+# Every memory that could put a brought claim in her mouth, with all that was said in its episode.
+CROSSED_SQL = f"""
+WITH ep AS (
+  SELECT s.episode_id, json_agg(json_build_object(
+           'id', c.correlation_id, 'prompt', c.prompt, 'response', c.response, 'hers', {words_are_junipers_sql('c')},
+           'command', t ->> 'is_command' = 'true', 'parts', c.client_meta->'carried'->'parts')) AS turns
+  FROM memory_episode_shadow s CROSS JOIN LATERAL jsonb_array_elements(s.turns) t
+  JOIN chat_history_log c ON c.correlation_id = t ->> 'correlation_id'
+  WHERE s.last_turn_at >= '{{since}}'::timestamptz
+  GROUP BY s.episode_id HAVING bool_or(jsonb_typeof(c.client_meta->'carried'->'parts') = 'array'))
+SELECT coalesce(json_agg(json_build_object('voice', m.voice, 'statement', m.statement, 'turns', ep.turns, 'quotes', (
+         SELECT coalesce(json_agg(json_build_object('kind', e.source_kind, 'id', e.source_id, 'quote', e.quote, 'verified', e.verified)), '[]')
+         FROM episode_memory_evidence e WHERE e.memory_id = m.memory_id))), '[]')
+FROM episode_memory m JOIN ep ON ep.episode_id = m.episode_id
+WHERE m.voice <> '{SOMEONE_VOICE}' AND m.created_at >= '{{since}}'::timestamptz
+"""
+
+
+def crossed(rows: list[dict[str, Any]]) -> int:
+    def is_crossed(m: dict[str, Any]) -> bool:
+        replied = {q["id"] for q in m["quotes"] if q["kind"] == "chat_response" and q["verified"]}
+        return puts_their_words_in_her_mouth(
+            m["statement"], voice=m["voice"],
+            her_prompts=[t["prompt"] or "" for t in m["turns"] if t["hers"] and not t["command"]],
+            parts=[str(p.get("text") or "") for t in m["turns"] for p in t["parts"] or []],
+            reply_quotes=[q["quote"] for q in m["quotes"] if q["kind"] == "chat_response" and q["verified"]],
+            replies=[t["response"] or "" for t in m["turns"] if t["id"] in replied],
+            cites_the_message=any(t["parts"] and t["id"] in {q["id"] for q in m["quotes"]} for t in m["turns"]))
+    return sum(map(is_crossed, rows))
+
+
 # Not before this pull request's own day: a row restored later can carry an old time.
 FIRST_DAY = "2026-12-30"
 HAS_COLUMN_SQL = ("SELECT to_json(count(*)) FROM information_schema.columns "
@@ -132,8 +167,9 @@ def judge(counts: dict[str, int]) -> tuple[int, str]:
                f"messages from somebody else {counts['somebody_else']}, memories kept as someone said {counts['kept']}, "
                f"refused over who spoke {counts['refused']}, lost for the missing column {counts['lost']}, "
                f"messages that brought words {counts['brought']} ({counts['parts']} parts), "
-               f"memories in her voice resting on words she brought {counts['wrong_part']}")
-    if counts["wrong"] or counts["wrong_part"] or counts["not_one_row"] or counts["no_speaker"] or counts["lost"]:
+               f"memories in her voice resting on words she brought {counts['wrong_part']}, "
+               f"with a claim made of them {counts['crossed']}")
+    if counts["wrong"] or counts["wrong_part"] or counts["crossed"] or counts["not_one_row"] or counts["no_speaker"] or counts["lost"]:
         return FAILED, f"FAILED: {numbers}"
     if not counts["somebody_else"] and not counts["brought"]:
         return NOTHING_YET, f"nothing to judge yet, nobody else has spoken: {numbers}"
@@ -146,7 +182,10 @@ def check(since: datetime, fetch: Callable[[str], Any]) -> tuple[int, str]:
     """``fetch`` runs one SELECT and gives back its single json value."""
     if since.tzinfo is None:
         raise ValueError("--since needs its offset, such as 2027-01-02T09:00:00-07:00")
-    return judge(fetch(COUNTS_SQL.format(since=since.astimezone(timezone.utc).isoformat())))
+    at = since.astimezone(timezone.utc).isoformat()
+    counts = fetch(COUNTS_SQL.format(since=at))
+    # Only when she brought words at all: until then there is nothing to read.
+    return judge({**counts, "crossed": crossed(fetch(CROSSED_SQL.format(since=at))) if counts["brought"] else 0})
 
 
 def live_since(fetch: Callable[[str], Any]) -> Optional[datetime]:

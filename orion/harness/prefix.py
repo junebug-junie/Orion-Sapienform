@@ -5,6 +5,7 @@ import os
 from collections.abc import Sequence
 from datetime import datetime, timezone, tzinfo
 
+from orion.schemas.carried import is_carried_line
 from orion.fcc.self_index_brief import append_self_index_harness_brief
 from orion.gpu_pool.placement import ServingPlacement
 from orion.harness.operator_brief import (
@@ -251,6 +252,7 @@ _RECENT_TURN_ROLE_LABELS: dict[str, str] = {
     "assistant": "Orion (you, prior turn)",
     "system": "System",
 }
+_BROUGHT_LABEL = "Other people's words, brought by Juniper"
 
 
 # Juniper's wall clock. Hosts run UTC; a bare UTC time reads wrong to both
@@ -411,7 +413,7 @@ def format_recent_turns(
         gap = _gap_line(prev_at, msg.at)
         if gap:
             lines.append(gap)
-        label = _RECENT_TURN_ROLE_LABELS.get(msg.role, msg.role)
+        label = _BROUGHT_LABEL if is_carried_line(msg) else _RECENT_TURN_ROLE_LABELS.get(msg.role, msg.role)
         if msg.at is not None:
             when = _format_local_time(msg.at, tz)
             label = f"{label[:-1]}, {when})" if label.endswith(")") else f"{label} ({when})"

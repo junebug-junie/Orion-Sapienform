@@ -203,3 +203,61 @@ _THOUGHT = dict(event_id="th-1", correlation_id="t-1", session_id="s-1", created
                 disposition_reasons=[], boundary_register=False, stance_harness_slice={
                     "task_mode": "direct_response", "conversation_frame": "mixed", "answer_strategy": "direct",
                     "response_priorities": [], "response_hazards": []})
+
+
+# ── Later turns (review of PR #6115, finding 7) ─────────────────────────────────────────────────────────────────────────
+
+def test_a_later_turn_never_reads_the_parts_as_the_house_or_without_her_message():
+    from orion.harness.prefix import format_recent_turns
+    from orion.schemas.pre_turn_appraisal import TurnWindowMessageV1
+    from orion.substrate.appraisal.turn_window import build_turn_window
+
+    history = [{"role": "user", "content": ASK, "ts": "2026-12-31T09:00:00+00:00", "carried": STORED},
+               {"role": "assistant", "content": "I like pears.", "ts": "2026-12-31T09:01:00+00:00"}]
+    build = _SCRIPTS["scripts.cortex_request_builder"].build_continuity_messages
+    whole = build(history=history, latest_user_prompt="", keep_timestamps=True)
+    assert [m["role"] for m in whole] == ["user", "system", "assistant"]
+    text = "\n".join(format_recent_turns([TurnWindowMessageV1(role=m["role"], content=m["content"]) for m in whole]))
+    assert "Other people's words, brought by Juniper" in text and "System" not in text
+    # A cut takes the parts with her message.
+    assert [m.role for m in build_turn_window(whole, max_turns=1)] == ["assistant"]
+
+
+@pytest.mark.asyncio
+async def test_a_quarrel_in_the_thread_is_not_the_mood_between_the_two(monkeypatch):
+    seen = {}
+
+    def _window(messages, **_kw):
+        seen["window"] = messages
+        raise _Stop
+
+    monkeypatch.setattr(turn_orchestrator, "build_turn_window", _window)
+    build = _SCRIPTS["scripts.cortex_request_builder"].build_continuity_messages
+    whole = build(history=[{"role": "user", "content": ASK, "carried": STORED}, {"role": "assistant", "content": "I like pears."}],
+                  latest_user_prompt="", keep_timestamps=True)
+    try:
+        await turn_orchestrator._run_pre_turn_appraisal(
+            bus=SimpleNamespace(enabled=True), correlation_id="c", session_id="s", user_message="hi", continuity_messages=whole,
+            settings=SimpleNamespace(ENABLE_PRE_TURN_APPRAISAL=True), gpu_lease=None)
+    except _Stop:
+        pass
+    assert [m["content"] for m in seen["window"]] == [ASK, "I like pears."] and len(whole) == 3
+
+
+def test_a_reply_shown_without_the_parts_says_it_may_repeat_them():
+    """The readers that show Orion's reply beside "Juniper:". Each selects client_meta->'carried'."""
+    from orion.discussion_window import sql_fetch
+    from orion.memory import dream_day
+    from orion.memory_graph import consolidation_draft_hydrate as hydrate
+    from orion.orion_day.juniper_chat import JUNIPER_CHAT_SQL
+    from orion.prime.intention_sources.turn_promise import FETCH_SQL
+    from orion.understanding.evidence import evidence_text
+    from orion.understanding.sql import BODY_SQL
+    import inspect
+
+    note = "What this reply repeats from them is theirs, not hers."
+    assert all("AS carried" in sql for sql in (JUNIPER_CHAT_SQL, FETCH_SQL, BODY_SQL["chat_turn"][1], inspect.getsource(sql_fetch), inspect.getsource(hydrate)))
+    assert dream_day.RESOLVE_SQL["chat_turn"].count(note) == 2 and note in dream_day.RESOLVE_SQL["experience"]
+    row = {"prompt": ASK, "response": "They say pears rot.", "carried": STORED}
+    event = {"source_kind": "chat_turn", "label": ""}
+    assert note in evidence_text(event, row).text and note not in evidence_text(event, {**row, "carried": None}).text

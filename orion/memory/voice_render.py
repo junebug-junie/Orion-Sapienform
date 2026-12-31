@@ -17,7 +17,7 @@ than what the writer would have kept:
 * Anything on an internal channel (reverie, curiosity, dream, journal,
   topic_model) renders as Orion's own private thought, whatever its voice
   says: an informed prior, never something Juniper said or discussed.
-* ``someone_said`` renders as somebody not known to be Juniper, and is never put to her to check.
+* ``someone_said`` renders as somebody not known to be Juniper, or as somebody known not to be her, and is never put to her to check.
 * Everything else falls back to "My own note…, not Juniper's words".
 * A memory Juniper rejected or corrected never renders as current truth.
 * An ``own_thought`` memory (Orion's own thought, never put to Juniper: issue #3840) renders as
@@ -34,6 +34,7 @@ from dataclasses import dataclass
 from datetime import date, datetime
 
 from orion.memory.episode.validate import INTERNAL_CHANNELS, SOMEONE_VOICE, _supported_voice
+from orion.schemas.carried import known_not_juniper
 
 
 @dataclass(frozen=True)
@@ -53,6 +54,8 @@ class VoicedMemory:
     # July-September backfill, #3537) | own_thought (Orion's own thought, never asked: issue
     # #3840) | confirmed | corrected | rejected
     confirmation_state: str = "auto"
+    # episode_memory.said_by, for voice someone_said.
+    said_by: str | None = None
 
 
 def _day(value: date | datetime | None) -> str:
@@ -101,6 +104,8 @@ def render_memory(item: VoicedMemory) -> str:
         line = f"Juniper told me ({when}): {statement}"
     elif who == "together":
         line = f"Juniper and I worked out ({when}): {statement}"
+    elif who == "someone" and known_not_juniper(item.said_by):
+        return f"Somebody else said this ({when}), not Juniper: {statement}"
     elif who == "someone":
         return f"Someone told me ({when}), and I do not know that it was Juniper: {statement}"
     elif who == "orion_to_juniper":

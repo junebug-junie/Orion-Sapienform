@@ -30,6 +30,7 @@ so a "lately" page can never be about only old things.
 """
 from __future__ import annotations
 
+import json
 from datetime import date, datetime, timedelta, timezone
 from typing import Any, Iterable, Mapping, Sequence
 from zoneinfo import ZoneInfo
@@ -41,7 +42,7 @@ from orion.memory.pages.fold import (
     CHAT_KIND, CORRECTION_RE, EPISODE_MEMORY_KIND, MAX_WIKI_LINKS, CurrentPage, FoldSpec, PageCheck, PageSource,
     _as_date, check_page, juniper_words, length_rule, render_text, source_lines, wiki_link_rule,
 )
-from orion.schemas.carried import carried_block, carried_of
+from orion.schemas.carried import carried_of, noted_reply, part_label
 from orion.schemas.said import SPEAKER_ORION, words_are_junipers
 
 PAGE_LATELY = "page:lately"
@@ -164,6 +165,16 @@ def _clip(text: str, limit: int) -> str:
     return text if len(text) <= limit else text[:limit].rsplit(" ", 1)[0] + " ..."
 
 
+def _brought(row: Mapping[str, Any]) -> str:
+    """The parts of her message for a record that is one line: each part a JSON string, because folding would lose a line mark."""
+    bundle, left, out = carried_of(row), CHAT_PROMPT_CHARS, []
+    for part in bundle.parts if bundle else ():
+        words = _clip(part.text, left) if left > 0 else "(cut here)"
+        left -= len(words)
+        out.append(f"{part_label(part)} wrote {json.dumps(' '.join(words.split()), ensure_ascii=False)}")
+    return f" With it she brought words of other people. They are theirs, not hers: {'; '.join(out)}." if out else ""
+
+
 def sources_from_rows(episode_rows: Iterable[Mapping[str, Any]], chat_rows: Iterable[Mapping[str, Any]],
                       *, max_episodes: int = MAX_EPISODE_ROWS) -> list[PageSource]:
     """Rows from EPISODE_SQL and CHAT_SQL -> sources in time order (undated last)."""
@@ -180,7 +191,7 @@ def sources_from_rows(episode_rows: Iterable[Mapping[str, Any]], chat_rows: Iter
         if row.get("confirmation_state") == "own_thought":
             bits.append("my own thought, not checked with Juniper")  # issue #3840
         if row.get("voice") == SOMEONE_VOICE:
-            bits.append(lived_memory.SOMEONE_SAID_LABEL)
+            bits.append(lived_memory.someone_label(row))
         if _is_correction(row):
             bits.append("a correction")
         out.append(PageSource(
@@ -191,7 +202,7 @@ def sources_from_rows(episode_rows: Iterable[Mapping[str, Any]], chat_rows: Iter
         said = _clip(row.get("prompt") or "", CHAT_PROMPT_CHARS)
         if not said:
             continue
-        answer = _clip(row.get("response") or "", CHAT_RESPONSE_CHARS)
+        answer = _clip(noted_reply(row), CHAT_RESPONSE_CHARS)
         hers = words_are_junipers(speaker=row.get("speaker"), speaker_basis=row.get("speaker_basis"), door=row.get("door"))
         if row.get("speaker") == SPEAKER_ORION:   # a timer woke me: its text is nobody's words
             if not answer:
@@ -199,8 +210,7 @@ def sources_from_rows(episode_rows: Iterable[Mapping[str, Any]], chat_rows: Iter
             text = f"I spoke first: {answer}"
         else:
             who = "Juniper said" if hers else "Someone said, and I do not know that it was Juniper"
-            brought = carried_block(carried_of(row), max_chars=CHAT_PROMPT_CHARS)   # not hers, so never in juniper_words
-            text = f"{who}: {said}" + (f"\n{brought}\n" if brought else "") + (f" I answered: {answer}" if answer else "")
+            text = f"{who}: {said}" + _brought(row) + (f" I answered: {answer}" if answer else "")
         out.append(PageSource(
             ref=f"{CHAT_KIND}:{row['record_id']}", kind=CHAT_KIND, text=text,
             label="Hub chat, not yet distilled into a memory", when=_local_date(row.get("created_at")),

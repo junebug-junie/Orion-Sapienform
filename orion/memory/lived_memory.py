@@ -27,6 +27,7 @@ from datetime import datetime, timezone
 from typing import Any, Iterable, Mapping
 
 from orion.memory.episode.validate import SOMEONE_VOICE
+from orion.schemas.carried import known_not_juniper
 
 KIND_EPISODE = "episode_memory"
 KIND_STANCE = "stance"
@@ -37,12 +38,13 @@ COLLECTION = "orion_lived_memory"
 
 # Rows that may be served. Each query returns the same column shape:
 # record_id, purpose, text, occurred_at, importance, is_correction, confirmed, label, created_at
-# (an episode row also has voice).
+# (an episode row also has voice, and said_by: read through to_jsonb, so a database without the column yet gives NULL).
 EPISODE_SQL = """
 SELECT m.memory_id::text AS record_id,
        m.purpose AS purpose,
        m.statement AS text,
        m.voice AS voice,
+       to_jsonb(m)->>'said_by' AS said_by,
        coalesce(m.occurred_at, m.created_at) AS occurred_at,
        m.strength::float8 AS importance,
        (m.supersedes_memory_id IS NOT NULL) AS is_correction,
@@ -72,6 +74,7 @@ SELECT m.memory_id::text AS record_id,
        m.purpose AS purpose,
        m.statement AS text,
        m.voice AS voice,
+       to_jsonb(m)->>'said_by' AS said_by,
        coalesce(m.occurred_at, m.created_at) AS occurred_at,
        m.strength::float8 AS importance,
        (m.supersedes_memory_id IS NOT NULL) AS is_correction,
@@ -101,6 +104,7 @@ SELECT m.memory_id::text AS record_id,
        m.purpose AS purpose,
        m.statement AS text,
        m.voice AS voice,
+       to_jsonb(m)->>'said_by' AS said_by,
        coalesce(m.occurred_at, m.created_at) AS occurred_at,
        m.strength::float8 AS importance,
        (m.supersedes_memory_id IS NOT NULL) AS is_correction,
@@ -137,6 +141,7 @@ SELECT m.memory_id::text AS record_id,
        m.purpose AS purpose,
        m.statement AS text,
        m.voice AS voice,
+       to_jsonb(m)->>'said_by' AS said_by,
        coalesce(m.occurred_at, m.created_at) AS occurred_at,
        m.strength::float8 AS importance,
        (m.supersedes_memory_id IS NOT NULL) AS is_correction,
@@ -310,6 +315,14 @@ def person_fact_line(name: str, category: str, value: str, *, role: str = "", so
 # Before the words of a someone_said memory (as a record), and in its label on a page.
 SOMEONE_SAID_LABEL = "somebody else said it, not known to be Juniper"
 SOMEONE_SAID_LINE = "Someone told me this, and I do not know that it was Juniper: "
+# The same when it is known not to be her (episode_memory.said_by), such as words she brought from somebody else.
+NOT_HERS_LABEL = "somebody else said it, not Juniper"
+NOT_HERS_LINE = "Somebody else said this, not Juniper: "
+
+
+def someone_label(row: Mapping[str, Any]) -> str:
+    return NOT_HERS_LABEL if known_not_juniper(row.get("said_by")) else SOMEONE_SAID_LABEL
+
 
 
 def record_from_row(kind: str, row: Mapping[str, Any]) -> LivedRecord | None:
@@ -326,7 +339,7 @@ def record_from_row(kind: str, row: Mapping[str, Any]) -> LivedRecord | None:
             source_ref=" ".join(str(row.get("source_ref") or "").split()),
         )
     if row.get("voice") == SOMEONE_VOICE:
-        text = SOMEONE_SAID_LINE + text
+        text = (NOT_HERS_LINE if known_not_juniper(row.get("said_by")) else SOMEONE_SAID_LINE) + text
     return LivedRecord(
         kind=kind,
         record_id=str(row.get("record_id") or ""),

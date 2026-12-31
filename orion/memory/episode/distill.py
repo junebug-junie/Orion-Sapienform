@@ -15,7 +15,7 @@ from typing import Any, Iterable, Optional
 from zoneinfo import ZoneInfo
 
 from orion.memory.episode.validate import DEFAULT_TZ, EpisodeTurn
-from orion.schemas.carried import carried_of, part_label
+from orion.schemas.carried import carried_of, part_label, quoted_lines
 from orion.schemas.memory_episode import EpisodeDistillationV1
 from orion.schemas.said import SPEAKER_ORION, SPEAKER_UNKNOWN
 
@@ -90,7 +90,8 @@ def turns_from_rows(rows: Iterable[dict[str, Any]]) -> list[EpisodeTurn]:
             out.append(EpisodeTurn(
                 label=f"{turn.label}.{part.n}", correlation_id=turn.correlation_id, prompt=part.text, response="",
                 created_at=turn.created_at, speaker=who, speaker_basis="carrier_said" if who != SPEAKER_UNKNOWN else "none",
-                door=turn.door, carried=part_label(part)))
+                door=turn.door, carried=part_label(part),
+                carried_from=part.speaker if part.speaker != SPEAKER_UNKNOWN else f"{turn.correlation_id}#{part.n}"))
     return out
 
 
@@ -106,7 +107,7 @@ def turns_to_state(turns: list[EpisodeTurn]) -> list[dict[str, Any]]:
             "speaker": t.speaker,
             "speaker_basis": t.speaker_basis,
             "door": t.door,
-            **({"carried": t.carried} if t.carried else {}),
+            **({"carried": t.carried, "carried_from": t.carried_from} if t.carried else {}),
         }
         for t in turns
     ]
@@ -122,6 +123,7 @@ def turns_from_state(items: list[dict[str, Any]]) -> list[EpisodeTurn]:
             created_at=_utc(i.get("created_at")),
             is_command=bool(i.get("is_command")),
             speaker=i.get("speaker"), speaker_basis=i.get("speaker_basis"), door=i.get("door"), carried=i.get("carried"),
+            carried_from=i.get("carried_from"),
         )
         for i in items
     ]
@@ -154,6 +156,7 @@ def render_prompt(
 
     env = Environment(undefined=StrictUndefined, autoescape=False, keep_trailing_newline=True)
     template = env.from_string(PROMPT_PATH.read_text(encoding="utf-8"))
+    brought = {t.correlation_id for t in turns if t.carried}
     times = [t.created_at for t in turns if t.created_at]
     return template.render(
         episode_id=episode_id,
@@ -167,10 +170,11 @@ def render_prompt(
                 "local_time": local(t.created_at),
                 "is_command": t.is_command,
                 # A prompt nobody spoke (the car's timer) is not shown: the turn reads as Orion speaking first.
-                "prompt": "" if t.said_by == SPEAKER_ORION else t.prompt,
+                "prompt": "" if t.said_by == SPEAKER_ORION else quoted_lines(t.prompt) if t.carried else t.prompt,
                 "speaker_label": _speaker_label(t),
                 "carried": bool(t.carried),
-                "response": t.response,
+                # A reply to such a message can repeat a part word for word, so it is marked the same way.
+                "response": quoted_lines(t.response) if t.correlation_id in brought else t.response,
             }
             for t in turns
         ],

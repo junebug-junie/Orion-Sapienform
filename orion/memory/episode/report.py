@@ -41,7 +41,7 @@ CONFIRMATION_FLAG = {
     "rejected": " (rejected by Juniper; never recalled)",
 }
 NEW_ROWS_SQL = f"""
-SELECT m.memory_id::text AS id, m.purpose, m.voice, m.channel, m.statement, m.stakes, m.stakes_reason,
+SELECT m.memory_id::text AS id, m.purpose, m.voice, to_jsonb(m)->>'said_by' AS said_by, m.channel, m.statement, m.stakes, m.stakes_reason,
        m.confirmation_state, coalesce(m.occurred_at, m.created_at) AS remembered_at,
        EXISTS (SELECT 1 FROM episode_memory_evidence e WHERE e.memory_id = m.memory_id
                AND e.source_kind = 'chat_prompt' AND e.verified
@@ -100,7 +100,7 @@ def _voiced(m: dict[str, Any], tz: ZoneInfo) -> VoicedMemory:
         when=remembered.astimezone(tz) if isinstance(remembered, datetime) else None,
         has_verified_juniper_quote=bool(m.get("has_verified_juniper_quote")),
         has_verified_orion_quote=bool(m.get("has_verified_orion_quote")),
-        confirmation_state=str(m.get("confirmation_state") or "auto"),
+        confirmation_state=str(m.get("confirmation_state") or "auto"), said_by=m.get("said_by"),
     )
 
 

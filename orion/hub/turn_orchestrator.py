@@ -57,7 +57,7 @@ from orion.schemas.harness_finalize import (
 )
 from orion.prime.handback import PLAY_GUEST_SOURCE, PLAY_LINE_SOURCE
 from orion.schemas.look_back_run import is_look_back_turn
-from orion.schemas.carried import carried_block, carried_of
+from orion.schemas.carried import carried_block, carried_of, is_carried_line
 from orion.schemas.said import said_at_door, speaker_is_juniper
 from orion.schemas.self_sense import SELF_SENSE_SESSION_ID
 from orion.schemas.pre_turn_appraisal import (
@@ -775,9 +775,9 @@ async def _run_pre_turn_appraisal(
         return None, texture
     from scripts.pre_turn_appraisal_client import PreTurnAppraisalClient
 
-    turn_window = build_turn_window(
-        continuity_messages or [{"role": "user", "content": user_message}]
-    )
+    # How things are between the two of them. A quarrel in a thread she brought is not one of theirs.
+    theirs = [m for m in continuity_messages or [] if not is_carried_line(m)]
+    turn_window = build_turn_window(theirs or [{"role": "user", "content": user_message}])
     paradigms = str(getattr(settings, "PRE_TURN_APPRAISAL_PARADIGMS", "repair_pressure"))
     timeout_ms = int(getattr(settings, "PRE_TURN_APPRAISAL_TIMEOUT_MS", 180000))
     started = asyncio.get_running_loop().time()

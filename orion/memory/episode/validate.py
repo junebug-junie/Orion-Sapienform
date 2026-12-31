@@ -57,6 +57,8 @@ from orion.schemas.memory_episode import (
     DistillEvidenceV1,
     EpisodeDistillationV1,
 )
+from orion.memory.episode.brought import puts_their_words_in_her_mouth
+from orion.schemas.carried import BROUGHT_UNKNOWN
 from orion.schemas.said import SPEAKER_ORION, SPEAKER_UNKNOWN, speaker_is_juniper, words_are_junipers, words_are_junipers_sql
 
 # Juniper's timezone: the prompt asks for datetimes "in her timezone", so a value the model
@@ -129,6 +131,8 @@ class EpisodeTurn:
     # Other people's words that Juniper brought with a message (orion/schemas/carried.py): each part is a turn of its own here,
     # with the message's correlation_id and no response. How the part is described; None = an ordinary turn.
     carried: Optional[str] = None
+    # Whom the part is from, also when its words may not be kept as theirs: the name she gave, or the part itself without one.
+    carried_from: Optional[str] = None
 
     @property
     def said_by(self) -> Optional[str]:
@@ -268,6 +272,14 @@ def quote_in_text(quote: str, text: str) -> bool:
     return bool(q) and quote_long_enough(q) and fold_text(q) in fold_text(text)
 
 
+# The "> " before each line of a part (distill.py shows it so). A quote over several lines brings it along.
+_LINE_MARK = re.compile(r"(?:(?<=\s)|^)(?:>\s?)+")
+
+
+def _without_line_marks(text: str) -> str:
+    return normalize_ws(_LINE_MARK.sub("", str(text or "")))
+
+
 def normalize_referent_key(raw: str) -> Optional[str]:
     """``kind:slug`` with a known kind, or None. "Service: orion durable runs" -> "service:orion-durable-runs"."""
     if ":" not in str(raw or ""):
@@ -349,16 +361,20 @@ def memory_id_for(episode_id: str, purpose: str, statement: str) -> str:
 
 def _verify(evidence: list[DistillEvidenceV1], by_label: dict[str, EpisodeTurn]) -> list[tuple[VerifiedEvidence, Optional[EpisodeTurn], str]]:
     out = []
+    marked = {t.correlation_id for t in by_label.values() if t.carried}
     for ev in evidence:
         turn = by_label.get(str(ev.turn).strip())
         text = "" if turn is None else (turn.prompt if ev.field == "prompt" else turn.response)
-        verified = turn is not None and quote_in_text(ev.quote, text)
+        said = ev.quote
+        if turn is not None and turn.correlation_id in marked and not quote_in_text(said, text):
+            said, text = _without_line_marks(said), _without_line_marks(text)
+        verified = turn is not None and quote_in_text(said, text)
         out.append(
             (
                 VerifiedEvidence(
                     source_kind="chat_carried" if turn is not None and turn.carried else f"chat_{ev.field}",
                     source_id=turn.correlation_id if turn else f"unknown:{ev.turn}",
-                    quote=_clean_quote(ev.quote),
+                    quote=_clean_quote(said),
                     verified=verified,
                     said_by=turn.said_by if turn is not None and ev.field == "prompt" else None,
                 ),
@@ -491,6 +507,7 @@ def validate_distillation(
         known_keys.update(k for k in (normalize_referent_key(r.key) for r in c.referents) if k)
     juniper_prompts = [t.prompt for t in turns if not t.is_command and t.said_by is None]
     with_carried = {t.correlation_id for t in turns if t.carried}
+    parts = [t.prompt for t in turns if t.carried]
     episode_start = min((t.created_at for t in turns if t.created_at), default=None)
     category_required = stakes_category_required(prompt_version)
     memories: list[ValidatedMemory] = []
@@ -535,6 +552,16 @@ def validate_distillation(
         brought = any(turn is not None and fld == "response" and turn.correlation_id in with_carried for _, turn, fld in verified)
         voice, said_by, why_not = _voice_and_speaker(cand.voice, speakers, has_response, replied_to=replied_to, cited=cited,
                                                      names_juniper=_contains_word(fold_text(statement), "juniper"), brought=brought)
+        # Two people whose words are not marked exact are both "unknown", and still two people.
+        people = {turn.carried_from for _, turn, _ in verified if turn is not None and turn.carried_from}
+        if voice in HEARD_VOICES and len(people) > 1:
+            voice, why_not = None, "quotes_from_two_speakers"
+        elif voice is not None and voice != SOMEONE_VOICE and puts_their_words_in_her_mouth(
+                statement, voice=voice, her_prompts=juniper_prompts, parts=parts,
+                reply_quotes=[ev.quote for ev, _, fld in verified if fld == "response"],
+                replies=[turn.response for _, turn, fld in verified if turn is not None and fld == "response"],
+                cites_the_message=any(turn is not None and turn.correlation_id in with_carried for _, turn, _ in checked)):
+            voice, why_not = None, "somebody_elses_words_labelled_as_junipers"
         if voice is None:
             rejections.append(Rejection("memory", idx, why_not, raw))
             continue
@@ -627,7 +654,7 @@ def validate_distillation(
                 events=events,
                 referent_aliases={k: v for k, v in referent_aliases.items() if v},
                 referent_name_kinds=referent_name_kinds,
-                said_by=said_by,
+                said_by=BROUGHT_UNKNOWN if people and said_by == SPEAKER_UNKNOWN else said_by,
             )
         )
 

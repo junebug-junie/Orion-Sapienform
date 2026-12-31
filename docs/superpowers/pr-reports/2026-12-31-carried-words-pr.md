@@ -24,6 +24,7 @@ No issue asks for this, and it closes none. I searched the issue list and the de
 - "Juniper told me" about what the thread says is refused, also when the memory cites only her own line. In a conversation where she brought words, a memory in her voice needs her own words behind it.
 - What she did not say stays unsaid. A part without a name is `unknown`. A part she did not describe is `not_said`. No code reads the text to guess either.
 - An ordinary message takes no extra step and is stored as before.
+- **It ships switched off.** Orion asked for that in their first review, and it stays off until one real thread has given one real memory that is kept as somebody else's. Turning it on is Juniper's decision.
 
 ## What this does not do
 
@@ -34,7 +35,8 @@ No issue asks for this, and it closes none. I searched the issue list and the de
 - **It costs some true memories.** On 876 real memories, with an unrelated thread added, about 6 in 100 true "Juniper told me" memories would be refused, and 8 in 100 "worked out together". That happens only in conversations where she brought words. The refusal is stored with its reason. A thread on her own subject was not measured, and may cost more.
 - It does not link a handle to a person record. The stored id stays `reddit:name`, and the "someone Orion opens" branch resolves it.
 - Old rows are not rewritten. Parts cannot go to Claude or into the game page.
-- **Nothing is live.** No real model has read the changed memory prompt yet: UNVERIFIED.
+- When Orion quotes a brought part word for word in a GitHub post, the post is held, also when the words are public on Reddit. Orion can say it in other words, or link the post.
+- **Nothing is live.** No real model has read the changed memory prompt yet, and no real thread has been brought: UNVERIFIED.
 
 ## Summary
 
@@ -42,7 +44,8 @@ No issue asks for this, and it closes none. I searched the issue list and the de
 - The row's `prompt` is her own line alone, so every reader of `prompt` stays right without a change. `source` stays `hub_orion`, and the clocks still count the message as Juniper speaking.
 - The distiller makes each part a turn of its own (t3.1, t3.2). The validator, the "lately" page, the outbound privacy guard, dig, the experience graph and wants know the new evidence kind `chat_carried`.
 - `scripts/check_who_said_memories.py` counts the parts and fails on a memory in her voice that rests on one, or whose claim is made of one.
-- Switch: `HUB_CARRIED_WORDS_ENABLED`, on.
+- A stored quote of a part carries the part's own id, `<message id>#<n>`. `PARTS_SQL` in `carried.py` gives the parts as rows under that id.
+- Switch: `HUB_CARRIED_WORDS_ENABLED`, off.
 
 ### Why a field on the row and not columns or a parts table
 
@@ -79,15 +82,16 @@ Hub page, socket and `/api/chat`; the unified turn; the harness motor's task anc
 ## Schema / bus / API changes
 
 - Added: `CarriedBundleV1`; `carried` on the chat socket message and `/api/chat`; `carried_words` on `connection_ready`; evidence kind `chat_carried`; stance input `words_juniper_brought`.
-- Removed, renamed: none. No bus channel changed.
+- Added on the harness messages: `HarnessRunV1.heard_message_read` (did this governor tell her line from the thread). `HarnessRunRequestV1.recent_turns` still takes 12 messages, and now also the parts brought with them.
+- Renamed: `mesh_edge.strip_carried_text` is `strip_markdown_headings`. It never had to do with brought words. No bus channel changed.
 - Behavior changed: the task anchor uses `heard_message` when it is set. That is also so when a chat turn is tried again after a cut: the anchor then quotes her message without Orion's own cut text.
-- Compatibility: no migration. A new value in `episode_memory.said_by`: `unknown:brought`. A page shows the button only when Hub says it can keep the words. An older distiller sees only her line.
+- Compatibility: no migration. A new value in `episode_memory.said_by`: `unknown:brought`. A page shows the button only when Hub says it can keep the words. An older distiller sees only her line. An older governor would refuse a turn whose history holds 12 messages and parts, so the governor goes first. No stored evidence row changes or becomes invalid: none of kind `chat_carried` exists yet, and the other kinds keep their ids.
 
 ## Env/config changes
 
-- Added keys: `HUB_CARRIED_WORDS_ENABLED=true` (orion-hub)
+- Added keys: `HUB_CARRIED_WORDS_ENABLED=false` (orion-hub)
 - `.env_example` updated: yes
-- local `.env` synced with `python3 scripts/sync_local_env_from_example.py --all-keys orion-hub`, and `--check` exits 0: yes, one key added, with a backup
+- local `.env` synced with `python3 scripts/sync_local_env_from_example.py --force-keys HUB_CARRIED_WORDS_ENABLED orion-hub`, and `--check` exits 0: yes, set to false, with a backup. The running Hub does not know this key yet
 - skipped keys requiring operator action: none
 
 ## Tests run
@@ -112,7 +116,25 @@ page logic (node + jsdom)                      8 passed
 
 The first run of the Hub Postgres files also gave 59 errors. They came back only when two runs shared one database, so that is probably the cause.
 
-SECOND_ROUND
+After the second and third round, all suites again:
+
+```text
+orion/{memory,schemas,memory_graph,discussion_window,evals}  4558 passed, 11 skipped, with Postgres
+orion/{hub,harness,privacy,dig,cognition,...}         6198 passed, with Postgres
+who-spoke and hydrate tests in tests/                 21 passed
+Hub, whole suite                                      7814 passed, 1050 skipped, 2 failed: the same two as above
+Hub, Postgres files                                   1110 passed, 1 skipped, 10 failed: 5 in test_office_reach_out_pg, on main too;
+                                                      5 in test_ask_routes and test_biometrics_preview_api need tables that an
+                                                      empty database does not have
+durable-runs, whole suite with Postgres               2815 passed, 4 failed: a column in the wrong place in one test table, fixed;
+                                                      that file and the who-spoke readers: 26 passed
+harness-governor                                      237 passed, 1 failed: a test that read the schema's length; it now sends
+                                                      12 and 13 messages, and passes
+memory-consolidation 688 passed, 3 skipped; recall 841 passed, 16 skipped
+the browser eval passed in the second round; the page did not change after it
+```
+
+Fifteen mutations in the second round and ten in the third: every one makes a test fail.
 
 Eight mutations in the first round, each undoing one rule (whose name a part gets, the reply rule, the evidence kind, the outbound guard, the live check, the stance input, what counts as heard, joining a running turn): every one made a test fail.
 
@@ -132,6 +154,26 @@ The memory prompt's evals on a real model were not run. They need GPU time on th
 No image was built and nothing was restarted. A read-only look at the live database: `client_meta` is `jsonb`, every login that can read `chat_history_log` can read it, and no row has parts yet.
 
 ## Review findings fixed
+
+### Third round: Orion's first review
+
+Orion approved the direction, "not as shipped, not yet". What changed (commit 7353113007). Ten mutations, each undoing one of these, all make a test fail.
+
+- **Switched off** by default.
+- **Her line could stand twice in the prompt.** It did not today, because Hub's copy of the history leaves the parts out, but the comparison relied on that. Now her line and its parts leave the history together (`carried.py`, `drop_last_message`).
+  - Evidence: `test_the_prompt_of_the_turn_holds_her_line_and_the_parts_once` renders the real prompt, with the parts in the history and without.
+- **The stance read a fragment.** Of an earlier brought message it saw 400 characters, some 200 of them the introduction. It now sees 2,000, and is told how much was cut (`prefix.py`).
+  - Evidence: `test_the_stance_reads_enough_of_a_brought_thread_and_is_told_where_it_is_cut`
+- **Parts pushed the conversation out.** Four brought threads left four exchanges of six. Parts now take no place of their own (`carried.py`, `cut_history`).
+  - Evidence: `test_harness_run_request_recent_turns.py`, `test_carried.py`
+- **One quote that was not found could have failed the check in every session.** The live check now reads only quotes that were found.
+- **A quote of a part had only the message's id.** It now has the part's.
+  - Evidence: `test_who_said_pg.py`, `test_who_spoke_readers_postgres.py`, `orion/dig/tests/test_memories_pg.py`
+- **The final judge's logs called the whole thread the request** (`finalize.py`, `raw_user_text`). Now her line alone.
+- **A new Hub with an old governor said nothing.** Hub now logs an error, and the live check fails and tells the next coding session.
+- **The button was not counted.** The live check prints messages with parts next to messages of 3,000 characters or more without. That is a count, never a failure, and says nothing about who wrote the text.
+- **No test read brought words back from a real Postgres row for the chat history.** One does now (`test_chat_history_other_chats_pg.py`), for this chat and for another one.
+- The planted eval has a fourth invented episode, a brought thread. It was not run: it would take a seat in the live GPU pool.
 
 ### Second round: an independent review
 
@@ -178,6 +220,7 @@ The normal pull rebuilds Hub, orion-harness-governor, orion-durable-runs, orion-
 
 ## Risks / concerns
 
+- Severity: low. An earlier brought message can put up to 6,000 characters in the motor's prompt, and up to six of them can be in view.
 - Severity: medium. A stranger's text reaches Orion's motor, as it does today with a paste. It is now labelled as not hers and stays out of the system prompt.
 - Severity: low. PR #6102 also edits `turn_orchestrator.py`. PR #6036 and PR #6037 read the chat prompt for conversation threads, so they will see her line without the parts.
 - After the deploy: bring one real thread, wait for its episode to be distilled, then run `scripts/check_who_said_memories.py`.

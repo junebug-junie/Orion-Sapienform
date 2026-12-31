@@ -8353,6 +8353,7 @@ class CuriosityInvestigation:
             finding_text=finding_text,
             reach_out_why=outcome.reach_out_why,
             hop_notes=notes,
+            juniper_asked=asked,
         )
         # Recall searches the finding Orion is composing about, not the
         # composition prompt (recall retrieval design phase 3, PR #2423 review).

@@ -54,3 +54,22 @@ def test_prompt_truncates_overlong_hop_notes() -> None:
     )
     assert huge not in text
     assert "…" in text or "..." in text
+
+
+# The words a turn is told when nobody asked, and must not be told when Juniper did.
+_UNASKED = ("Nobody prompted that", "She has not asked you anything", "unprompted interrupt", "your own time")
+
+
+def test_a_run_juniper_asked_for_is_told_that_she_asked() -> None:
+    """Four messages were sent (2026-11-23 to 12-30) from a turn told she had not asked, when she had."""
+    text = build_outreach_composition_prompt(finding_text="f", reach_out_why="w", juniper_asked=True)
+    assert "Juniper asked you to look into something" in text
+    assert "She asked you to look into this" in text
+    assert not [words for words in _UNASKED if words in text]
+    assert "exactly: PASS" in text
+
+
+def test_a_run_nobody_asked_for_keeps_its_words() -> None:
+    text = build_outreach_composition_prompt(finding_text="f", reach_out_why="w")
+    assert not [words for words in _UNASKED if words not in text]
+    assert "asked you to look into" not in text

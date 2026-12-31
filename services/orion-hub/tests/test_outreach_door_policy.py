@@ -179,6 +179,24 @@ def test_juniper_asked_investigate_and_self_inquiry_are_offered_with_why_and_key
         assert offered["meta"]["door_policy"] in ("asked_by_juniper", "line:self_inquiry")
 
 
+def test_the_composing_turn_is_told_whether_juniper_asked(monkeypatch):
+    for line, focus, asked in (
+        ("investigate", SimpleNamespace(origin="juniper", chat_correlation_id="chat-1"), True),
+        ("self_inquiry", None, False),
+    ):
+        loop = _loop(monkeypatch, _Outreach(), focus=focus)
+        prompts = []
+
+        async def generate(prompt, *a, **kw):
+            prompts.append(prompt)
+            return "Text.\nWhy Juniper: because.", {}
+
+        loop._generate = generate
+        assert _reach(loop, line) is None
+        assert ("She asked you to look into this" in prompts[0]) is asked
+        assert ("She has not asked you anything" in prompts[0]) is not asked
+
+
 def test_already_told_run_is_not_composed_again(monkeypatch):
     outreach = _Outreach(told=True)
     loop = _loop(monkeypatch, outreach)

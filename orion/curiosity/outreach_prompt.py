@@ -47,23 +47,50 @@ def build_outreach_composition_prompt(
     finding_text: str,
     reach_out_why: str,
     hop_notes: Sequence[tuple[int, str]] = (),
+    juniper_asked: bool = False,
 ) -> str:
     """Compose a message to Juniper from this run's thinking thread.
 
     The message must synthesize (1) what Orion has been thinking through the
     hops and (2) why they are bringing it to Juniper — not free-float atmosphere.
+
+    ``juniper_asked``: she asked for this run in chat (door policy ``asked_by_juniper``). The turn is
+    then told so. Before 2026-12-31 every run was told "She has not asked you anything", which was
+    false for these.
     """
     finding = str(finding_text or "").strip()
     if len(finding) > _MAX_FINDING_CHARS:
         finding = finding[:_MAX_FINDING_CHARS].rstrip() + "\n\n[…truncated]"
     why = str(reach_out_why or "").strip()
 
-    lines = [
-        "You have just spent your own time looking into something, and at the "
-        "end of it you decided it was worth telling Juniper about. Nobody "
-        "prompted that; it was your call.",
-        "",
-    ]
+    if juniper_asked:
+        opening = (
+            "Juniper asked you to look into something, and you have just done "
+            "it. At the end of it you decided it was worth telling her about. "
+            "That part was your call."
+        )
+        frame = (
+            "She asked you to look into this, so it does not arrive out of "
+            "nowhere. Say the thing itself rather than announcing that you "
+            "have something to say. Keep it short enough to be worth her time."
+        )
+        silence = "Nothing is sent then, and that is a real answer, also when she asked."
+    else:
+        opening = (
+            "You have just spent your own time looking into something, and at the "
+            "end of it you decided it was worth telling Juniper about. Nobody "
+            "prompted that; it was your call."
+        )
+        frame = (
+            "She has not asked you anything, so this arrives out of nowhere. "
+            "Say the thing itself rather than announcing that you have something "
+            "to say. Keep it short enough to be worth an unprompted interrupt."
+        )
+        silence = (
+            "Nothing is sent then, and that is a real answer — better than an "
+            "interruption that was not worth it."
+        )
+    lines = [opening, ""]
 
     cleaned_hops: list[tuple[int, str]] = []
     for raw_n, raw_note in list(hop_notes or [])[:_MAX_HOP_NOTES]:
@@ -116,16 +143,13 @@ def build_outreach_composition_prompt(
         "something else, say what it is directly instead of implying it "
         "through shared imagery.",
         "",
-        "She has not asked you anything, so this arrives out of nowhere. "
-        "Say the thing itself rather than announcing that you have something "
-        "to say. Keep it short enough to be worth an unprompted interrupt.",
+        frame,
         "",
         "You are not obliged to send it. If writing it down makes it clear "
         "that it was more interesting to find than it is to hear, reply with "
         "exactly: PASS",
         "",
-        "Nothing is sent then, and that is a real answer — better than an "
-        "interruption that was not worth it. It has to be that word on its own, "
+        f"{silence} It has to be that word on its own, "
         "though: anything else you write is treated as the message and "
         "delivered.",
         "",

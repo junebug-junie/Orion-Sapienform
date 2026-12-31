@@ -35,7 +35,7 @@ no_frames|2
 
 Sittings|play minutes in the same 7 days: `5|120`.
 
-The sitting of 2026-12-29 03:26 to 03:59 UTC had 2 looks, no bid and no line. The cause was not found: Hub's log from before the rebuild is gone.
+The sitting of 2026-12-29 (33 minutes) had 2 looks, no bid and no line. The cause was not found: Hub's log from before the rebuild is gone.
 
 ## What each door tells the turn (prompts read, not counted)
 

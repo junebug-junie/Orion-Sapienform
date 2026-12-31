@@ -160,6 +160,20 @@ def read_line(rows: Optional[Sequence[Mapping[str, Any]]]) -> str:
     return line + (" That is over 2 hours ago: a change after it is not found yet." if str(r["old"]) in ("t", "True", "true") else " What is not listed here was the same then, apart from confidence.")
 
 
+def without_id_cypher() -> str:
+    each = " OR ".join(f"(n:{label} AND trim(toString(coalesce(n.{id_prop}, n.id, ''))) = '')" for label, (id_prop, _) in LABELS.items())
+    return f"MATCH (n) WHERE {each} RETURN count(n) AS changed"
+
+
+def without_id_line(environ: Optional[Mapping[str, str]] = None, graph: Optional[Callable[[str], int]] = None) -> Optional[str]:
+    """How many nodes no change can be seen in, counted now with Orion's own login."""
+    try:
+        n = (graph or _own_graph(os.environ if environ is None else environ))(without_id_cypher())
+    except Exception:  # noqa: BLE001 -- the list is still good
+        return "How many of your nodes have no id could not be read just now."
+    return f"{n} of your beliefs, findings and concepts have no id: a change in those is not seen. Give one an id and it is." if n else None
+
+
 def list_lines(rows: Sequence[Mapping[str, Any]]) -> list[str]:
     """Newest first. A reason added later stands with its change."""
     added = {ref: r["reason"] for r in reversed(rows) if r["kind"] == "reason_added" for ref in str(r["event_ids"]).strip("{}").split(",")}

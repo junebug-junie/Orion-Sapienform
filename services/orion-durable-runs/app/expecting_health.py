@@ -173,11 +173,13 @@ def bad_signs(got: Mapping[str, Any]) -> list[str]:
 
 def answers_back(rows: Iterable[Mapping[str, Any]]) -> dict[str, Any]:
     """How the questions about what came back do, by what came back. A silence is counted as a question that did not work, never as an answer."""
-    by = {str(r["source"]): {k: int(r[k]) for k in ("asked", "answered", "not_sure", "closed_unanswered")} for r in rows}
+    by: dict[str, dict[str, Any]] = {str(r["source"]): {k: int(r[k]) for k in ("asked", "answered", "not_sure", "closed_unanswered")} for r in rows}
     signs = []
     for source, n in by.items():
-        ended = n["answered"] + n["closed_unanswered"]
-        if ended >= ENOUGH_ANSWERS and n["closed_unanswered"] / ended >= SHRUGGED_MAX:
+        n["ended"] = ended = n["answered"] + n["closed_unanswered"]
+        silent = ended >= ENOUGH_ANSWERS and n["closed_unanswered"] / ended >= SHRUGGED_MAX
+        n["verdict"] = f"not enough yet: {ended} of {ENOUGH_ANSWERS} ended" if ended < ENOUGH_ANSWERS else "asked badly" if silent else "asked well enough"
+        if silent:
             signs.append(f"{source}: nearly every question ends with no answer after two showings. Look at how it is asked, then at how often.")
     return {"by_source": by, "bad_signs": signs}
 

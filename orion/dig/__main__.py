@@ -3323,7 +3323,8 @@ def cmd_belief(args: list[str], out: Out, runner=None, post=None, environ=None, 
             rows = list(csv.DictReader(io.StringIO(text)))
             seen, _, unread = (runner or _project_psql()).run_csv(B.READ_SQL, ["--csv"])
             read = B.read_line(None if unread else list(csv.DictReader(io.StringIO(seen))))
-            lines, full = [read, *B.list_lines(rows)], {"changes": rows}
+            without = B.without_id_line(environ, graph)
+            lines, full = [read, *([without] if without else []), *B.list_lines(rows)], {"changes": rows}
         elif words[0] == "change" and len(words) == 3:
             lines, full = B.change(words[1], words[2], reason, post=post, environ=environ, graph=graph)
         elif words[0] == "why" and len(words) == 2:

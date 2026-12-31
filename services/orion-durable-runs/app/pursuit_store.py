@@ -63,6 +63,9 @@ OWN_RECORDS = {"step": ("orion_pursuit_step", "step_id"), "pursuit": ("orion_pur
                "understanding_claim": ("understanding_claim", "claim_id"), "mind_expectation": ("mind_expectation", "expectation_id")}
 
 # The word of the caller is not enough: a picture run is a run of this service, and its own row says that it is going on now.
+# What picture runs are opening at this moment: run id -> (what it is about, its words). Only the step answer_back fills it, from what the run was
+# asked and answered (app/mind_answers.py), in this same process. So nobody outside can open one in a run's name, about a thing it was never shown.
+PICTURE_ASKS: dict[str, set[tuple[Optional[str], str]]] = {}
 PICTURE_RUN_SQL = "SELECT 1 AS y FROM durable_admission_runs WHERE run_id = %(r)s AND terminal IS NULL"
 
 LOCK_SQL = "SELECT pg_advisory_xact_lock(hashtext('orion_pursuit'))"
@@ -220,6 +223,8 @@ class Pursuits:
             return self._stored(p, f"This turn already opened it: {p.pursuit_id}.", act_id=p.opening_act_id)
         if turn.startswith(UNDERSTANDING_RUN_PREFIX) and not await self._rows_or_none(conn, PICTURE_RUN_SQL, r=turn):
             raise Refused(f"no picture run {turn} is going on")
+        if turn.startswith(UNDERSTANDING_RUN_PREFIX) and (req.about_ref, req.words) not in PICTURE_ASKS.get(turn, ()):
+            raise Refused(f"the picture run {turn} did not ask for this")
         await self._refuse_from_a_marked_trail(conn, turn)
         await self._refuse_when_full(conn)
         if req.about_ref:

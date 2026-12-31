@@ -106,7 +106,17 @@ class PictureAnswers:
                 act = PursuitActRequestV1(op="open", turn_id=run_id, words=words, about="question", about_ref=about, because=because)
             except ValidationError as exc:
                 return {"pursue": True, "pursue_refused": why_not(REFUSED, "; ".join(str(e["msg"]) for e in exc.errors(include_input=False, include_url=False)))}
-            status, why, _ = await self.send(act)
+            from app.pursuit_store import PICTURE_ASKS
+
+            # ``back`` holds only what stood in the prompt the model answered. The store opens this one thing and nothing else in the run's name.
+            asks, one = PICTURE_ASKS.setdefault(run_id, set()), (act.about_ref, act.words)
+            asks.add(one)
+            try:
+                status, why, _ = await self.send(act)
+            finally:
+                asks.discard(one)
+                if not asks:
+                    PICTURE_ASKS.pop(run_id, None)
             found = await self._opened(run_id, words)
         if found is None:
             return {"pursue": True, "pursue_refused": why_not(status, why)}

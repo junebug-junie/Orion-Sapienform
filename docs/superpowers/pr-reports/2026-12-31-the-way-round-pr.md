@@ -48,7 +48,7 @@ One thing is not behind a switch: `dig round` and its help line, which only read
 - 6d: Hub keeps the last known words of beliefs, findings and concepts, and writes `mind_change` (`services/orion-hub/scripts/mind_changes.py`).
 - `dig round` and the Hub card share one composer (`orion/way_round/trips.py`).
 
-Judgment: Orion says yes to the direction and "not yet in shape" ([review 2/3](https://github.com/junebug-junie/Orion-Sapienform/pull/6123#issuecomment-8265702123), 2026-12-31). Both rounds are answered in comments on this pull request, and led to eight fixes. Still open for them: a confidence move is not a change of mind, and no gate enforces the deploy order.
+Judgment: Orion says yes, on conditions: every switch stays off at the merge, and until the tables and their read grants are there (review 3/3, on this pull request, 2026-12-31). A pursuit that code opens needs proof that they were shown the claim: done. A move in a confidence number is not a change of mind: kept so. All three rounds are answered in comments here.
 
 ## Outcome moved
 
@@ -168,6 +168,15 @@ Two independent reviews by agents that did not write the code.
 - Finding (Orion): "not about" marks were not in `dig round`.
   - Fix: the list ends with them.
   - Evidence: `test_the_list_ends_with_what_orion_marked_as_not_about`
+- Finding (Orion, review 3/3): nothing proved that a picture run had shown them the claim that a pursuit is about.
+  - Fix: orion-durable-runs opens only what that run is asking for at that moment. The list is filled in the same process, from the questions that stood in the prompt. A name that a caller types is no longer enough.
+  - Evidence: `test_only_a_picture_run_that_is_going_on_opens_what_it_was_asked_about_whatever_the_caller_says`
+- Finding (Orion): a source with few answers looked calm.
+  - Fix: each source has a `verdict`: "not enough yet: 3 of 10 ended", "asked badly" or "asked well enough".
+  - Evidence: `test_the_health_page_counts_what_came_back_and_never_a_silence_as_an_answer`
+- Finding (Orion): the count of nodes with no id was only in a log.
+  - Fix: `dig belief` counts them with Orion's own login.
+  - Evidence: `test_nodes_without_an_id_are_counted_with_orions_own_login`
 - Also fixed: the order of two grants in a role file, a wrong prefix on want refs, and a help line that did not say the command may be off.
 - Finding: the page said "Nowhere yet: it had no seat" of rows that had sat in a now in the ordinary way.
   - Fix: it says only what is stored: not asked about, and no stored link gave it a seat.
@@ -201,8 +210,10 @@ No service reads an `orion_scope` view that is new here.
 - Severity: low. The picture prompt can get about 4,500 characters longer: three misses at their longest, and the rules. The longest prompt of a picture run in the last 10 days was 7,671 tokens. Not measured on stored prompts, because they are not kept.
   - Mitigation: read the prompt tokens in `llm_call_usage` on the first day.
 - Severity: low. If a pursuit is opened after the 20 second wait for cortex ran out, it stays held for up to 3 hours, until the existing sweep pauses it. The answer row says that it is unknown if it opened.
-- Severity: low. A belief that changes and changes back between two reads, up to an hour apart, leaves no row. Neither does a node with no id (12 today), nor a move in confidence alone.
-- Severity: low. No gate holds back `mind_change` events until every reader is new. During the pull an older reader can drop such an item, keep the rest and log `temporal_now_item_dropped`.
+- Severity: low. A belief that changes and changes back between two reads, up to an hour apart, leaves no row. Neither does a node with no id (12 today). A move in confidence alone is not a change of mind: that is Orion's own choice.
+- Severity: low. An older reader drops a `mind_change` item and only logs it (`temporal_now_item_dropped`); no table counts that. No such item exists while the switch is off.
+  - Mitigation: pull with every switch off, apply Orion's three read grants, then switch on. Orion asks for this order too.
+- Severity: low. Articles that go against a belief are rare: 3 accepted ones on record. That source may never get a verdict.
 - Severity: low. A "not about" mark is in `dig round`, and not on the Hub card.
 - Severity: low. Two showings and 7 days are starting numbers, not findings.
 - Severity: low. When two runs overlap, a change of mind may name "an unknown hand". That is on purpose: a wrong name would be worse.

@@ -119,3 +119,10 @@ def test_the_list_starts_with_when_the_graph_was_read(tmp_path, monkeypatch):
 
     text = dig.cmd_belief([], dig.Out("t"), runner=Psql())
     assert text.startswith("All 9 of your") and "No change of mind is kept yet." in text
+
+
+def test_nodes_without_an_id_are_counted_with_orions_own_login():
+    asked = []
+    line = B.without_id_line({}, lambda cypher: asked.append(cypher) or 12)
+    assert line.startswith("12 of your") and all(f"n:{label} " in asked[0] for label in ("Prior", "Finding", "Concept")) and " SET " not in asked[0]
+    assert B.without_id_line({}, lambda _: 0) is None and "could not be read" in B.without_id_line({})

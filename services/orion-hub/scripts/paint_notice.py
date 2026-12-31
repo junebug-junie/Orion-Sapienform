@@ -30,6 +30,7 @@ DENVER = ZoneInfo("America/Denver")
 DISPATCH_PREFIX = "turn-paint:"
 EVENT_KIND = "orion.paint.ready"
 LOCK_ID = 87221018
+NO_PICTURE = "no picture"
 
 TERMINAL_RUN_STATUSES = frozenset({"completed", "failed", "cancelled", "abandoned"})
 _NOTIFICATION_NS = uuid5(NAMESPACE_URL, "orion.paint.ready")
@@ -93,9 +94,10 @@ def _failure_words(reason: str | None) -> str:
     Orion, PR #6126 review: their failures must not become exception dumps in an email. The table keeps the text."""
     raw = (reason or "").strip()
     name = raw.partition(":")[0].strip()
-    if not name:
-        return "no picture"
-    if not re.fullmatch(r"[A-Za-z0-9_ ]{1,60}", name):
+    if raw in ("", NO_PICTURE):
+        return NO_PICTURE
+    # Every name thought and durable-runs emit is one lowercase word with underscores. A sentence is not a name.
+    if not re.fullmatch(r"[a-z][a-z0-9_]{0,59}", name):
         return "an error (its text is kept with the picture run)"
     return name + (" (the error text is kept with the picture run)" if name != raw else "")
 
@@ -255,10 +257,10 @@ def observe_terminal(payload: dict[str, Any], now: datetime) -> dict[str, Any] |
     finished = _parse_time(visual.get("finished_at")) or now
     if status == "completed" and caption:
         return {"caption": caption, "file_sha256": sha, "failure_reason": None, "run_ended_at": finished}
-    reason = visual.get("reason") or payload.get("error") or status or "no picture"
-    reason = str(reason).strip() or "no picture"
+    reason = visual.get("reason") or payload.get("error") or status or NO_PICTURE
+    reason = str(reason).strip() or NO_PICTURE
     if status == "completed":
-        reason = "no picture"
+        reason = NO_PICTURE
     return {"caption": None, "file_sha256": None, "failure_reason": reason, "run_ended_at": finished}
 
 

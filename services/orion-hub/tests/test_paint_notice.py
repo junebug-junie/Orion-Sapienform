@@ -34,6 +34,7 @@ from scripts.paint_notice import (
 from scripts.paint_routes import MemoryPaintStore, PaintNoticeLoop, accept_paint
 
 UTC = timezone.utc
+PAGE_FIXTURE = Path(__file__).parent / "fixtures" / "painting_notice_chat.md"
 # 06:00 UTC is still the previous Denver date. 08:00 UTC is the next Denver morning.
 PREV_DENVER = datetime(2026, 12, 18, 6, 0, tzinfo=UTC)
 TODAY = datetime(2026, 12, 18, 8, 0, tzinfo=UTC)
@@ -113,7 +114,8 @@ def test_a_failure_gives_its_name_and_never_the_raw_error():
     assert failed[0] == "The painting failed: generation_failed (the error text is kept with the picture run)"
     assert failed[1] == "a blue stair" and "Seen in" not in "\n".join(failed)
     assert _lines(caption=None, failure_reason="retry_window_expired")[0] == "The painting failed: retry_window_expired"
-    assert "/mnt" not in _lines(caption=None, failure_reason="/mnt/x is gone")[0]
+    for prose in ("/mnt/x is gone", "disk is full on the big server", "Connection refused"):
+        assert _lines(caption=None, failure_reason=prose)[0] == "The painting failed: an error (its text is kept with the picture run)"
     assert _lines(caption=None)[0] == "The painting failed: no picture"
     assert _lines(file_found=False)[0] == "The painting was made, but its file is missing."
     assert observe_terminal({"status": "failed", "error": raw}, NOW)["failure_reason"] == raw
@@ -142,6 +144,12 @@ def test_the_chat_renderer_shows_every_word_and_the_picture():
     reader.close()
     assert ("img", f"/api/chat/attachments/{SHA}") in tags and {tag for tag, _ in tags} <= {"p", "img", "br"}
     assert "".join(shown).split() == words.split()
+
+
+def test_the_page_test_renders_the_real_message():
+    """static/js/chat-markdown.test.js renders this file through marked and DOMPurify. It must stay what chat_body makes."""
+    text = "\n\n".join(_lines(prompt="a sign <open> & *bright* [door] `tick", caption="a [red] sign `open <x>"))
+    assert chat_body(text, SHA, "a [red] sign `open <x>") == PAGE_FIXTURE.read_text(encoding="utf-8")
 
 
 def test_an_ordinary_sentence_is_stored_without_escapes():

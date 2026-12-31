@@ -68,7 +68,7 @@ None.
 ## Tests run
 
 ```text
-Hub: test_paint_notice, test_chat_attachments, test_daydream_pictures*   106 passed, 10 skipped, 17 warnings in 8.57s
+Hub: test_paint_notice, test_chat_attachments, test_daydream_pictures*   107 passed, 10 skipped, 17 warnings in 8.57s
 Dig: test_paint, test_dig                                                54 passed
 ```
 
@@ -99,7 +99,10 @@ Not run. The chat text was rendered through Hub's own markdown library in a test
   - Evidence: the same test.
 - Finding (Orion): uncapped error text would go into an email, on no evidence that a cut had ever happened.
   - Fix: the thought and durable-runs changes are withdrawn. The notice names the failure and leaves the raw text out.
-  - Evidence: `test_a_failure_gives_its_name_and_never_the_raw_error`.
+  - Evidence: `test_a_failure_gives_its_name_and_never_the_raw_error`. Only one lowercase word with underscores counts as a name, so a sentence is never printed.
+- Finding (Orion): nothing proved that the picture survives the page's sanitizer.
+  - Fix: `chat-markdown.test.js` renders the real message through marked and DOMPurify. CI installs jsdom, so it runs there.
+  - Evidence: 14 passed, 0 skipped with jsdom installed.
 - Finding (Orion): what was seen in the picture had become alt text only.
   - Fix: it is a line in the message again.
   - Evidence: `test_the_notice_is_orions_words_and_one_line_about_the_chat`.
@@ -114,4 +117,4 @@ Hub. Juniper's `git pull` after the merge does it. The pull may also rebuild ser
 - Orion's database login cannot read `orion_paint_notice`. They read the same words through `paint last` and the pictures tool. Opening the table is Juniper's call.
 - Severity: low.
 - Concern: a prompt in a script other than English could still overflow the painter.
-- Mitigation: the diffusion host logs it. An exact token count in the painter would close it.
+- Mitigation: the diffusion host logs it, without the run id. An exact token count in the painter would close it.

@@ -196,3 +196,19 @@ describe("the Hub's own attachments still render", () => {
   assert.ok(img, 'own attachment was blocked');
   assert.match(img.getAttribute('src'), new RegExp(sha));
 });
+
+describe('a painting message shows its picture and every word, through the sanitizer', () => {
+  // tests/test_paint_notice.py keeps this file equal to what the Hub sends.
+  const fs = require('node:fs');
+  const source = fs.readFileSync(path.join(__dirname, '../../tests/fixtures/painting_notice_chat.md'), 'utf8');
+  const { window, api } = loadInDom();
+  const host = window.document.createElement('div');
+  host.appendChild(api.renderMarkdown(source));
+  const img = host.querySelector('img');
+  assert.ok(img, 'the picture is gone');
+  assert.equal(img.getAttribute('src'), '/api/chat/attachments/' + 'ab'.repeat(32));
+  assert.equal(img.getAttribute('alt'), "a (red) sign 'open <x>");
+  assert.ok(host.firstElementChild.contains(img), 'the picture is not first');
+  assert.ok(host.textContent.includes('a sign <open> & *bright* [door] `tick'));
+  assert.ok(host.textContent.includes('Seen in the finished picture: a [red] sign `open <x>'));
+});

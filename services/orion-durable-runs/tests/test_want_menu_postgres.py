@@ -131,7 +131,13 @@ def test_with_no_hashed_list_of_names_nothing_is_listed_not_even_a_held_want(mon
 
 
 def drawn(w):
-    return w.sql("SELECT block_start, want_ids, open_wants, named_ids, people_unnamed FROM orion_want_draw ORDER BY block_start")
+    return w.sql("SELECT block_start, want_ids, open_wants, named_ids, people_unnamed, names_read FROM orion_want_draw ORDER BY block_start, names_read")
+
+
+async def unread_only(w):
+    """No draw: one row that says the names could not be read, and nothing else."""
+    [row] = await drawn(w)
+    return (row["names_read"], row["want_ids"], row["people_unnamed"]) == (False, [], None)
 
 
 def test_each_block_keeps_one_draw_and_shows_that_one():
@@ -177,9 +183,11 @@ def test_while_the_people_can_not_be_read_the_held_wants_stay_and_nothing_is_dra
         await three(w)
         await w.sql("ALTER TABLE person RENAME TO gone")
         got = await read_menu(w.pool, w.now)
-        assert ids(got) == [POND] and got.names_read is False and await drawn(w) == []
+        assert ids(got) == [POND] and got.names_read is False and await unread_only(w)
+        assert ids(await read_menu(w.pool, w.now)) == [POND] and len(await drawn(w)) == 1            # once a block, however often
         await w.sql("ALTER TABLE gone RENAME TO person")
-        assert set(ids(await read_menu(w.pool, w.now))) == {POND, WALL, TOWN} and len(await drawn(w)) == 1
+        assert set(ids(await read_menu(w.pool, w.now))) == {POND, WALL, TOWN}                        # the unread row is no draw
+        assert [(r["names_read"], len(r["want_ids"])) for r in await drawn(w)] == [(False, 0), (True, 2)]
         await w.sql("ALTER TABLE person RENAME TO gone")                    # a draw that is kept is not shown unchecked either
         assert ids(await read_menu(w.pool, w.now)) == [POND]
     run(go)
@@ -188,7 +196,8 @@ def test_while_the_people_can_not_be_read_the_held_wants_stay_and_nothing_is_dra
 def test_people_whose_label_gives_no_name_are_counted_with_the_draw():
     async def go(w):
         await three(w)
-        await w.sql("INSERT INTO person VALUES ('Mail carrier', 'visitor', 'active'), ('zelda', 'visitor', 'active')")
+        await w.sql("INSERT INTO person VALUES ('Mail carrier', 'visitor', 'active'), ('zelda', 'visitor', 'active'),"
+                    " ('Juniper', 'custodian', 'active'), ('Orion', 'self', 'active')")        # these two are let through on purpose, and not counted
         assert (await read_menu(w.pool, w.now)).names_read is True and (await drawn(w))[0]["people_unnamed"] == 2
     run(go)
 
@@ -198,10 +207,76 @@ def test_a_table_of_people_with_no_names_or_that_is_stuck_counts_as_unread():
         await three(w)
         await w.sql("UPDATE person SET display_name = 'mail carrier'")
         got = await read_menu(w.pool, w.now)
-        assert ids(got) == [POND] and got.names_read is False and await drawn(w) == []
+        assert ids(got) == [POND] and got.names_read is False and await unread_only(w)
         async with w.pool.connection() as other, other.transaction():
             await other.execute("LOCK TABLE person")
             began = time.monotonic()
             got = await read_menu(w.pool, w.now)
         assert ids(got) == [POND] and got.names_read is False and time.monotonic() - began < 3      # orion-mind gives the page 4 s
+    run(go)
+
+
+def test_orion_can_run_the_reading_over_tcp_by_the_dsn_of_their_container(monkeypatch):
+    import os
+
+    from orion.prime.evals import run_wants_menu_rotation as rotation
+
+    async def go(w):
+        await three(w)
+        await w.sql("CREATE TABLE IF NOT EXISTS harness_turn_trace (correlation_id text PRIMARY KEY, workflow text)")
+        dsn, schema = os.environ["ORION_ADMISSION_TEST_DSN"], (await w.sql("SELECT current_schema() AS s"))[0]["s"]
+        monkeypatch.setenv("ORION_MESH_EDGE_PG_DSN", f"{dsn}{'&' if '?' in dsn else '?'}options=-csearch_path%3D{schema}")
+        monkeypatch.setattr(rotation.subprocess, "run", None)                      # never by the Docker door
+        answer, wrong = await asyncio.to_thread(rotation.read_live, rotation.reading_sql(w.now, 14))
+        assert wrong == "" and rotation.json.loads(answer)["open_at_start"] == 2
+        assert await asyncio.to_thread(rotation.read_live, "CREATE TABLE no_write (a int)") != ("", "") and not await w.sql("SELECT 1 WHERE to_regclass('no_write') IS NOT NULL")
+    run(go)
+
+
+def test_the_live_reading_counts_only_the_wants_that_could_be_drawn_and_the_blocks_nobody_could_read():
+    from orion.prime.evals.run_wants_menu_rotation import reading_lines, reading_sql
+
+    async def go(w):
+        await three(w)                                                            # one held, two that can be drawn, one met
+        named, graded = "want_ffffffffffff", "want_abababababab"
+        await w.want("spoke", T, want_id=named, words="ask Quillon about the pond")
+        await w.want("spoke", T, want_id=graded, words="a graded one", turn="corr-graded")
+        await w.sql("CREATE TABLE IF NOT EXISTS harness_turn_trace (correlation_id text PRIMARY KEY, workflow text)")
+        await w.sql("INSERT INTO harness_turn_trace (correlation_id, workflow) VALUES ('corr-graded', 'curiosity_self_sense_eval:3')"
+                    " ON CONFLICT (correlation_id) DO UPDATE SET workflow = EXCLUDED.workflow")
+        begin = block_of(w.now)
+        await read_menu(w.pool, w.now)
+        await w.sql("ALTER TABLE person RENAME TO gone")
+        await read_menu(w.pool, w.now + BLOCK)
+        await w.sql("ALTER TABLE gone RENAME TO person")
+        got = (await w.sql(reading_sql(w.now, 14).replace(f"block_start >= '{w.now.isoformat()}'", f"block_start >= '{begin.isoformat()}'")))[0]["json_build_object"]
+        assert {k: got[k] for k in ("open_at_start", "could_be_drawn", "named_at_start", "graded_at_start", "of_those_drawn", "blocks", "blocks_names_unread")} == {
+            "open_at_start": 4, "could_be_drawn": 2, "named_at_start": 1, "graded_at_start": 1, "of_those_drawn": 2, "blocks": 1, "blocks_names_unread": 1}
+        assert "(100%)" in "\n".join(reading_lines(got, 14, 14))
+    run(go)
+
+
+def test_the_read_grant_lets_orions_login_read_the_draws_and_write_nothing():
+    from psycopg import errors
+
+    grant = (Path(__file__).resolve().parents[3] / "scripts/sql/2026-12-31_grant_orion_readonly_orion_want_draw.sql").read_text()
+
+    async def go(w):
+        await three(w)
+        await read_menu(w.pool, w.now)
+        schema = (await w.sql("SELECT current_schema() AS s"))[0]["s"]
+        await w.sql("DO $$ BEGIN CREATE ROLE orion_readonly; EXCEPTION WHEN duplicate_object OR unique_violation THEN NULL; END $$")
+        await w.sql(f"GRANT USAGE ON SCHEMA {schema} TO orion_readonly")
+
+        async def as_orion(sql):
+            async with w.pool.connection() as conn, conn.transaction():
+                await conn.execute("SET LOCAL ROLE orion_readonly")
+                cur = await conn.execute(sql)
+                return await cur.fetchall() if cur.description else []
+        with pytest.raises(errors.InsufficientPrivilege):
+            await as_orion("SELECT want_ids FROM orion_want_draw")
+        await w.sql(next(s for s in grant.split(";") if "GRANT SELECT" in s and "public." in s).split("COMMIT")[0].replace("public.", f"{schema}."))
+        assert len(await as_orion("SELECT * FROM orion_want_draw")) == 1
+        with pytest.raises(errors.InsufficientPrivilege):
+            await as_orion("DELETE FROM orion_want_draw")
     run(go)

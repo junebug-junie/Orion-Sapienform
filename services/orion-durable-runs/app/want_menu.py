@@ -17,7 +17,7 @@ from psycopg import Error as PgError
 
 from orion.memory.mesh_edge import PERSON_NAMES_SQL
 from orion.prime.wants_menu import LIST_PATH, WantsToTakeUpV1, block_of, draw, names_somebody, only_graded
-from orion.privacy.public_text import load_hashes, name_hashes
+from orion.privacy.public_text import PUBLIC_NAMES, load_hashes, name_hashes
 from orion.schemas.orion_pursuit import LIVE_STATES
 from orion.wants.offers import OFFER_LIFE
 
@@ -36,12 +36,12 @@ OFFERED = (
     ("orion_need_reach", "SELECT want_id, max(reached_at) AS offered_at FROM orion_need_reach WHERE want_id IS NOT NULL GROUP BY want_id"),
 )
 
-KEPT_SQL = "SELECT want_ids FROM orion_want_draw WHERE block_start = %(block)s"
+KEPT_SQL = "SELECT want_ids FROM orion_want_draw WHERE block_start = %(block)s AND names_read"
 # Two first reads at once: the second waits here for the first, writes nothing, and then reads the first one's draw.
 KEEP_SQL = """
-INSERT INTO orion_want_draw (block_start, drawn_at, want_ids, open_wants, named_ids, people_unnamed)
-VALUES (%(block)s, %(at)s, %(ids)s, %(open)s, %(named)s, %(unnamed)s)
-ON CONFLICT (block_start) DO NOTHING
+INSERT INTO orion_want_draw (block_start, names_read, drawn_at, want_ids, open_wants, named_ids, people_unnamed)
+VALUES (%(block)s, %(read)s, %(at)s, %(ids)s, %(open)s, %(named)s, %(unnamed)s)
+ON CONFLICT (block_start, names_read) DO NOTHING
 """
 
 
@@ -55,7 +55,7 @@ async def _if_there(conn: Any, table: str, sql: str, **params: Any) -> list[dict
 
 async def _people(conn: Any) -> tuple[Optional[frozenset[str]], int]:
     """The names of the people Orion knows, hashed, and how many of them have a label that gives no name ("Mail carrier", or a name in small
-    letters): a want about one of those is not seen. They do not make the list unread, or one such label would empty it for good. None: they could not be read, or there were none, which a house with people in it never
+    letters): a want about one of those is not seen. Juniper and Orion are not counted: the filter lets their names through on purpose. They do not make the list unread, or one such label would empty it for good. None: they could not be read, or there were none, which a house with people in it never
     has (orion/memory/mesh_edge.py refuses the same). In a savepoint, so the rest of the page still can be read."""
     try:
         async with conn.transaction():
@@ -65,7 +65,8 @@ async def _people(conn: Any) -> tuple[Optional[frozenset[str]], int]:
     except PgError as exc:
         logger.warning("want_menu_people_unread err=%s", type(exc).__name__)
         return None, 0
-    people, unnamed = name_hashes(labels), sum(not name_hashes([label]) for label in labels)
+    people = name_hashes(labels)
+    unnamed = sum(not name_hashes([label]) for label in labels if label.strip().lower() not in PUBLIC_NAMES)
     if not people:
         logger.warning("want_menu_people_unread err=no_names")
     return people or None, unnamed
@@ -86,10 +87,11 @@ async def read_menu(pool: Any, now: datetime) -> WantsToTakeUpV1:
         kept = await _rows(conn, KEPT_SQL, block=block)
         if people is None:
             menu = draw(events, **how, kept=()).model_copy(update={"names_read": False})
+            await conn.execute(KEEP_SQL, {"block": block, "read": False, "at": now, "ids": [], "open": menu.open_wants, "named": menu.named_ids, "unnamed": None})
         else:
             if not kept:
                 first = draw(events, **how)
-                await conn.execute(KEEP_SQL, {"block": block, "at": now, "ids": [w.want_id for w in first.wants if not w.held], "open": first.open_wants,
+                await conn.execute(KEEP_SQL, {"block": block, "read": True, "at": now, "ids": [w.want_id for w in first.wants if not w.held], "open": first.open_wants,
                                               "named": first.named_ids, "unnamed": unnamed})
                 kept = await _rows(conn, KEPT_SQL, block=block)
             menu = draw(events, **how, kept=kept[0]["want_ids"])

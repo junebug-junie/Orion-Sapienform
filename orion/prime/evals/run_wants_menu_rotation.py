@@ -5,8 +5,11 @@ amendment of 2026-12-31, by the real places on the ring (orion/prime/wants_menu.
   (4 places left beside 4 held wants, one draw a day), 8 places once a day, 4 every six hours, and the one that is live. Exit 1 when the live one
   shows under 80% in 14 days, whatever hour it starts at.
 * ``--since 2027-01-02T00:00Z``: the live reading, from ``orion_want_draw`` and not from what Prime chose. Of the wants open when it began and not
-  held, how many were drawn since, and how many wants Prime took up. Needs scripts/orion_sql_read.py and the grant
+  held, how many were drawn since, and how many wants Prime took up. Needs the grant
   scripts/sql/2026-12-31_grant_orion_readonly_orion_want_draw.sql. Prints counts only. Fewer than 5 taken up reads "unclear".
+  The share is over the wants that could be drawn when it began: not those left out for a name in the first draw, nor those said only into graded
+  prompts, which are never drawn (``only_graded``). They are counted apart.
+  Orion can run it too: where ORION_MESH_EDGE_PG_DSN is set, as in Orion's container, it reads over TCP as orion_readonly.
 
 Run: ``PYTHONPATH=. python orion/prime/evals/run_wants_menu_rotation.py [--since <time>] [--days 14]``
 """
@@ -14,6 +17,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import subprocess
 import sys
 from datetime import datetime, timedelta, timezone
@@ -56,14 +60,23 @@ def reading_sql(since: datetime, days: int) -> str:
 WITH past AS (SELECT * FROM orion_want_event WHERE stored_at <= {start}),
 head AS (SELECT DISTINCT ON (want_id) want_id, status FROM past ORDER BY want_id, stored_at DESC, event_id DESC),
 hold AS (SELECT DISTINCT ON (want_id) want_id, action FROM past WHERE action IN ('held', 'rested', 'dropped', 'met') ORDER BY want_id, stored_at DESC, event_id DESC),
-at_start AS (SELECT h.want_id FROM head h LEFT JOIN hold o USING (want_id) WHERE h.status = 'active' AND o.action IS DISTINCT FROM 'held'),
-draws AS (SELECT * FROM orion_want_draw WHERE block_start >= {start} AND block_start < {end}),
+open_ AS (SELECT h.want_id FROM head h LEFT JOIN hold o USING (want_id) WHERE h.status = 'active' AND o.action IS DISTINCT FROM 'held'),
+graded AS (SELECT p.want_id FROM past p LEFT JOIN harness_turn_trace t ON t.correlation_id = p.turn_corr AND p.turn_corr <> ''
+  WHERE p.action IN ('spoke', 'changed') GROUP BY 1 HAVING bool_and(coalesce(split_part(t.workflow, ':', 1) LIKE '%\\_eval', false))),
+every AS (SELECT * FROM orion_want_draw WHERE block_start >= {start} AND block_start < {end}),
+draws AS (SELECT * FROM every WHERE names_read),
+named AS (SELECT unnest(named_ids) AS want_id FROM (SELECT named_ids FROM draws ORDER BY block_start LIMIT 1) f),
+at_start AS (SELECT want_id FROM open_ EXCEPT SELECT want_id FROM graded EXCEPT SELECT want_id FROM named),
 drawn AS (SELECT DISTINCT unnest(want_ids) AS want_id FROM draws)
 SELECT json_build_object(
-  'open_at_start', (SELECT count(*) FROM at_start),
+  'open_at_start', (SELECT count(*) FROM open_),
+  'could_be_drawn', (SELECT count(*) FROM at_start),
+  'named_at_start', (SELECT count(*) FROM open_ JOIN named USING (want_id)),
+  'graded_at_start', (SELECT count(*) FROM open_ JOIN graded USING (want_id)),
   'of_those_drawn', (SELECT count(*) FROM at_start JOIN drawn USING (want_id)),
   'drawn', (SELECT count(*) FROM drawn),
   'blocks', (SELECT count(*) FROM draws),
+  'blocks_names_unread', (SELECT count(*) FROM every WHERE NOT names_read),
   'left_out_for_a_name', (SELECT count(DISTINCT x) FROM draws, unnest(named_ids) x),
   'people_unnamed', (SELECT max(people_unnamed) FROM draws),
   'taken_up', (SELECT count(*) FROM grammar_acts WHERE opened_at >= {start} AND opened_at < {end} AND outcome_note LIKE '%took up want\\_%'))"""
@@ -72,12 +85,34 @@ SELECT json_build_object(
 def reading_lines(got: dict[str, Any], days: int, passed: float) -> list[str]:
     """``passed``: how many of the ``days`` are over."""
     blocks = int(min(days, passed) * 4)
-    share = got["of_those_drawn"] / got["open_at_start"] if got["open_at_start"] else None
-    return [f"{min(days, passed):.1f} of {days} days. Draws kept: {got['blocks']} of about {blocks} blocks",
-            f"open and not held at the start: {got['open_at_start']}. Drawn since: {got['of_those_drawn']}" + ("" if share is None else f" ({share:.0%})"),
+    share = got["of_those_drawn"] / got["could_be_drawn"] if got["could_be_drawn"] else None
+    return [f"{min(days, passed):.1f} of {days} days. Draws kept: {got['blocks']} of about {blocks} blocks. Blocks in which the names could not be read at least once: "
+            f"{got['blocks_names_unread']}. A block with neither: nobody asked, or the whole list failed. This can not tell which",
+            f"open and not held at the start: {got['open_at_start']}. Never drawn by rule: {got['named_at_start']} name somebody, {got['graded_at_start']} were said only "
+            f"into graded prompts (one can be both)",
+            f"could be drawn: {got['could_be_drawn']}. Drawn since: {got['of_those_drawn']}" + ("" if share is None else f" ({share:.0%})"),
             f"different wants drawn, new ones too: {got['drawn']}. Left out for a name: {got['left_out_for_a_name']}. "
             f"People whose label gives no name: {got['people_unnamed']}",
             f"taken up by Prime: {got['taken_up']}" + (" (unclear: fewer than 5)" if got["taken_up"] < 5 else "")]
+
+
+def read_live(sql: str) -> tuple[str, str]:
+    """(answer, what went wrong). Always as orion_readonly: over TCP where the DSN is set, else by scripts/orion_sql_read.py."""
+    if dsn := os.environ.get("ORION_MESH_EDGE_PG_DSN", "").strip():
+        from orion.db_readonly import open_readonly_connection
+
+        if (conn := open_readonly_connection(dsn, connect_timeout=8, statement_timeout_ms=60000)) is None:
+            return "", "no read-only connection by ORION_MESH_EDGE_PG_DSN"
+        try:
+            with conn.cursor() as cur:
+                cur.execute(sql)
+                return json.dumps(cur.fetchone()[0]), ""
+        except Exception as exc:  # noqa: BLE001 -- said, and exit 2
+            return "", " ".join(str(exc).split())
+        finally:
+            conn.close()
+    done = subprocess.run([sys.executable, str(ROOT / "scripts/orion_sql_read.py"), sql], capture_output=True, text=True)
+    return (done.stdout, "") if done.returncode == 0 else ("", done.stderr or done.stdout or "no answer")
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -89,12 +124,12 @@ def main(argv: list[str] | None = None) -> int:
         return simulate()
     if args.since.tzinfo is None:
         ap.error("--since needs a zone, such as Z")
-    done = subprocess.run([sys.executable, str(ROOT / "scripts/orion_sql_read.py"), reading_sql(args.since, args.days)], capture_output=True, text=True)
-    if done.returncode:
-        print("could not be read: " + (done.stderr or done.stdout).strip()[:300], file=sys.stderr)
+    answer, wrong = read_live(reading_sql(args.since, args.days))
+    if wrong:
+        print("could not be read: " + wrong.strip()[:300], file=sys.stderr)
         return 2
     passed = (datetime.now(timezone.utc) - args.since).total_seconds() / 86400
-    print("\n".join(reading_lines(json.loads(done.stdout), args.days, passed)))
+    print("\n".join(reading_lines(json.loads(answer), args.days, passed)))
     return 0
 
 

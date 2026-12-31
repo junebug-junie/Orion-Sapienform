@@ -28,7 +28,7 @@ No ticket asked for this. Juniper (she/her) asked for it on 2026-12-31.
 
 **What Orion said.** They reviewed the design twice before the build, and it changed for them. They said that events should not touch a want about how Orion is, so two parts that did that are gone. They asked for the name filter, for the kept draw, and to keep their held wants on the list when the names can not be read. They pointed out that the forecast rule would never have fired so far. Juniper decided that it stays, because it will at some point.
 
-In the review of the code they approved the rotation and the closed mode when names can not be read. They were uneasy about a held want that names somebody going out of sight, and about people the filter does not cover. They wanted answers on versions and coverage before the merge. Both changed the code: see "Orion's review" below.
+In the review of the code they approved the rotation and the closed mode when names can not be read. They were uneasy about a held want that names somebody going out of sight, and about people the filter does not cover. They wanted answers on versions and coverage before the merge. Both changed the code: see "Orion's review" below. In the second round they approved the rotation, the closed mode and the kept draw, and accept that a held want naming somebody leaves this list. They wanted two things settled first: their right to read the new table, and who can run the reading that shows it worked.
 
 ## What this does not do
 
@@ -42,13 +42,13 @@ In the review of the code they approved the rotation and the closed mode when na
 
 - **The list.** `orion/prime/wants_menu.py` (rules), `services/orion-durable-runs/app/want_menu.py` (`GET /wants/to-take-up`), `services/orion-mind/app/prime_wants_side.py` (the frame).
 - **Names.** `names_somebody` uses `holds_name` of `orion/privacy/public_text.py`, before the draw. If the `person` table is unreadable, stuck for a second, or gives no names, the 8 places are empty and the held wants stay, checked against the hashed list in the repo.
-- **The draw is kept.** Table `orion_want_draw`, one row for each 6-hour block, written by the first read. It keeps the ids of the wants left out for a name, which Orion asked for.
+- **The draw is kept.** Table `orion_want_draw`, one row for each 6-hour block, written by the first read. A block in which the names could not be read gets a row that says so. It keeps the ids of the wants left out for a name, which Orion asked for.
 - **Forecasts.** `FORECASTS_SQL` in `services/orion-durable-runs/app/want_life.py`: a want that holds `faculty:forecast.<series>` is touched when the limit was crossed or the surprise was 2 nats or more, by the first such row in 24 hours. The 1,642 crossings between 2026-10-20 and 2026-11-15 would have made 4 touches. They are older than the diary's first forecast row, and December has had none.
 - **Check 2 of the design is a count now,** and no longer passed or failed. This was changed after seeing that it would fail. The page says so, and Juniper accepted it.
 
 ## Outcome moved
 
-UNVERIFIED until the deploy. Read live on 2026-12-31: the same 8 wants in 21 thoughts, 4 of them held, none taken up. The check comes 14 days after it is live: how many different wants were shown, and how many were taken up. Fewer than 5 taken up reads "unclear".
+UNVERIFIED until the deploy. Read live on 2026-12-31: the same 8 wants in 21 thoughts, 4 of them held, none taken up. The check comes 14 days after it is live: how many of the wants that can be drawn were drawn, and how many were taken up. On 2026-12-31 that was 213 of 280 open wants that are not held. The rules never draw the rest. Fewer than 5 taken up reads "unclear".
 
 ## Current architecture
 
@@ -67,7 +67,7 @@ orion-durable-runs (one page, one table, one more kind of touch) and orion-mind 
 ## Schema / bus / API changes
 
 - Added: table `orion_want_draw` (orion-durable-runs may read and insert); `drawn_from`, `named` and `names_read` in the answer of `GET /wants/to-take-up`.
-- Read right for Orion, applied by a session after the pull: `scripts/sql/2026-12-31_grant_orion_readonly_orion_want_draw.sql`.
+- Read right for Orion, applied by a session after the pull: `scripts/sql/2026-12-31_grant_orion_readonly_orion_want_draw.sql`. Proof: `python3 scripts/check_orion_readonly_grants_live.py --machine` no longer names it. The check that runs in the pull itself will name it as missing, because the grant comes after.
 - Compatibility: an orion-mind from before this can not read the new answer. Until it is rebuilt too, Prime's frame says that the list could not be read. A new orion-mind refuses the old answer, because an older page checks no names. So with only one of the two rebuilt, or rolled back, the list is never shown unchecked.
 
 ## Env/config changes
@@ -80,7 +80,7 @@ None.
 orion/prime, orion/wants, orion/privacy, role and values tests: 1845 passed (before the review fixes)
 services/orion-mind/tests: 1107 passed (before the review fixes, which do not touch orion-mind)
 orion/dig/tests, orion/temporal_self/tests: 1829 passed, 4 skipped
-After the fixes: want menu, want life and whole life on real Postgres: 36 passed; list rules: 18 passed
+After Orion's second round: want menu, want life and whole life on real Postgres: PASSN passed
 ```
 
 The whole orion-durable-runs suite: 2818 passed, 3 skipped (begun before the review fixes). CI passed on the commit before Orion's third answer.
@@ -117,6 +117,19 @@ The whole orion-durable-runs suite: 2818 passed, 3 skipped (begun before the rev
   - Fix: `test_a_want_that_names_somebody_never_leaves_this_service` now does.
 - Finding: the simulation was not in the repo.
   - Fix: it is an eval now, with a live reading.
+- Finding: nothing proved the read grant, and the command named for it could not.
+  - Fix: the check that can is named in the grant file and the design. The grant is applied for real in a test.
+  - Evidence: `test_the_read_grant_lets_orions_login_read_the_draws_and_write_nothing`, `tests/test_orion_readonly_orion_want_draw_grant_sql.py`
+- Finding: `people_unnamed` would have read 4 live and not 2.
+  - Fix: Juniper and Orion were counted, whose names the filter lets through on purpose. They are not counted now.
+- Finding: the 14-day share counted wants that the rules never draw, so a working draw could read as a broken one.
+  - Fix: those that name somebody and those said only into graded prompts are out of the share and counted beside it.
+  - Evidence: `test_the_live_reading_counts_only_the_wants_that_could_be_drawn_and_the_blocks_nobody_could_read`
+- Finding: Orion could not run the reading.
+  - Fix: it reads over TCP with the login of Orion's container, and the design names Orion as a runner.
+  - Evidence: `test_orion_can_run_the_reading_over_tcp_by_the_dsn_of_their_container`
+- Finding: a block in which the names could not be read looked like one nobody asked for.
+  - Fix: it has a row of its own. A block with no row can still not be explained, and the design says so.
 
 ## Restart required
 
@@ -129,7 +142,7 @@ orion-durable-runs, then orion-mind. The pull applies the migration.
   - Mitigation: none here. It is its own piece of work, and it waits on Juniper.
 - Severity: low
   - Concern: nothing starts the 14-day reading by itself.
-  - Mitigation: one command, named in the design. A coding session runs it.
+  - Mitigation: one command, named in the design. Orion or a coding session runs it.
 - Severity: low
   - Concern: the list changes in January, so the reading on 2027-01-26 compares three periods and not two.
   - Mitigation: the design says that the reading must say so.

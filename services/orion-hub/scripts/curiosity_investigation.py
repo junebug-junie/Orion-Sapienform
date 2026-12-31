@@ -135,6 +135,7 @@ from .curiosity_finding_register import (
     score_and_record,
 )
 from .curiosity_answer_checks import read_answer_checks, store_answer_checks
+from . import curiosity_answers
 from .curiosity_finding_bets import (
     load_belief_bets, mark_returned, place_finding_bet, read_prior_bets, read_readable_tables,
 )
@@ -153,7 +154,9 @@ from .curiosity_offer_decisions import (
     record_turn_snapshot,
 )
 from orion.harness.task_anchor import split_task_header
+from orion.curiosity import asked_back
 from orion.curiosity.acl import assert_orion_acl, ensure_graph_exists
+from orion.mind_answer import showings
 from orion.curiosity.investigation_subject import build_investigation_subject
 from orion.curiosity.temporal_fact import curiosity_today_fact, thread_run_ids_from_view
 from orion.curiosity.kickoff_prompt import (
@@ -1846,6 +1849,8 @@ class CuriosityInvestigation:
         except Exception:
             logger.warning("curiosity_reading_strain_unavailable", exc_info=True)
         bets = await load_belief_bets(self._pool_provider(), datetime.now(timezone.utc))
+        if curiosity_answers.enabled() and (shown_before := await curiosity_answers.read_showings(self._pool_provider())) is not None:
+            strained, bets = asked_back.still_open(strained, bets, showings(shown_before))
 
         def _read() -> WorldviewSnapshot:
             view = read_snapshot(
@@ -1989,6 +1994,24 @@ class CuriosityInvestigation:
     def finding_bet_health(self) -> dict[str, int]:
         """Placement counts since boot, for the hub /health block ``curiosity_finding_bets``."""
         return dict(self.__dict__.get("_finding_bet_counts") or {"scheduled": 0, "skipped_no_pool": 0})
+
+    async def _ask_back(self, view: WorldviewSnapshot) -> WorldviewSnapshot:
+        """The list with a question under each belief that something came back to (orion/curiosity/asked_back.py). Off, or while nobody can say
+        how often it was asked: the list as it is."""
+        if not curiosity_answers.enabled() or await curiosity_answers.read_showings(self._pool_provider()) is None:
+            return view
+        return asked_back.with_questions(view)
+
+    def _schedule_answers(self, run_id: str, source_tag: str, text: Optional[str], prompt: str, turn_id: str) -> None:
+        """Keep what the run said about each question its prompt asked, in the background. Only a turn that ran counts as a showing."""
+        if not text or source_tag not in (SELF_INQUIRY_TAG, INVESTIGATION_TAG) or not curiosity_answers.enabled():
+            return
+        provider = getattr(self, "_pool_provider", None)
+        task = asyncio.create_task(curiosity_answers.store_answers(
+            provider() if callable(provider) else None, getattr(self, "_reader", None), run_id, turn_id, prompt))
+        tasks = self.__dict__.setdefault("_answer_tasks", set())
+        tasks.add(task)
+        task.add_done_callback(tasks.discard)
 
     def _schedule_finding_bet(self, run_id: str, source_tag: str) -> None:
         """Place the bet the run stated on its :TurnOutcome, or record no_bet, in the background (swing A,
@@ -3723,6 +3746,7 @@ class CuriosityInvestigation:
             model=yield_model,
         )
         await mark_returned(self._pool_provider(), run_id, view)
+        view = await self._ask_back(view)
         if view.is_unavailable and self.graph_enabled:
             # The ACL assert above succeeded, so this is a query-level failure
             # rather than a missing grant. Reported and NOT fatal: Orion can
@@ -3959,6 +3983,7 @@ class CuriosityInvestigation:
                 await self._spend_turn_ended(run_id, turn_ok=bool(text))
                 self._schedule_finding_register(run_id, INVESTIGATION_TAG, text, turn_started_at)
                 self._schedule_finding_bet(run_id, INVESTIGATION_TAG)
+                self._schedule_answers(run_id, INVESTIGATION_TAG, text, prompt, correlation_id)
                 self._schedule_now_cites(run_id, INVESTIGATION_TAG, text)
                 self._note_self_test_turn(run_id, INVESTIGATION_TAG, text, correlation_id)
                 await self._stamp_corrections(run_id)
@@ -5898,6 +5923,7 @@ class CuriosityInvestigation:
         now_read = await now_task
         shown = self._shown_after_now(shown, now_read)
         await mark_returned(self._pool_provider(), run_id, view)
+        view = await self._ask_back(view)
         prompt = build_self_inquiry_prompt(
             view=view,
             latest=latest,
@@ -6092,6 +6118,7 @@ class CuriosityInvestigation:
                     await self._spend_turn_ended(run_id, turn_ok=bool(text))
                 self._schedule_finding_register(run_id, SELF_INQUIRY_TAG, text, turn_started_at)
                 self._schedule_finding_bet(run_id, SELF_INQUIRY_TAG)
+                self._schedule_answers(run_id, SELF_INQUIRY_TAG, text, prompt, correlation_id)
                 self._schedule_now_cites(run_id, SELF_INQUIRY_TAG, text)
                 self._note_self_test_turn(run_id, SELF_INQUIRY_TAG, text, correlation_id)
         except asyncio.CancelledError:
@@ -9142,6 +9169,7 @@ class CuriosityInvestigation:
                     # After the fit hop, in the background: the turn result never waits on the judge.
                     self._schedule_finding_register(request.run_id, request.source_tag, text, turn_started_at)
                     self._schedule_finding_bet(request.run_id, request.source_tag)
+                    self._schedule_answers(request.run_id, request.source_tag, text, request.prompt, request.correlation_id)
                     self._schedule_now_cites(request.run_id, request.source_tag, text)
                     self._note_self_test_turn(request.run_id, request.source_tag, text, request.correlation_id)
                 return CuriosityTurnResultV1(

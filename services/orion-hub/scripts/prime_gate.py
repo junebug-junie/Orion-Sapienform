@@ -287,10 +287,9 @@ class PrimeGate:
             return PrimeGateAnswerV1(stored=False, detail=f"{type(exc).__name__}: {exc}"[:300])
         logger.info("prime_gate_take_on gate=%s run=%s order=%s state=%s to_juniper_chars=%d", order.prime_act_id, order.run_id,
                     result.status, state, chars)
-        self._later("send", self.send_due())
+        # "exists": it may have ended while nobody listened
+        self._later("send", self._check_then_send(order.run_id) if result.status == "exists" else self.send_due())
         self._later("names", self.show_names())
-        if result.status == "exists":  # it may have ended while nobody listened
-            self._later("check", self.check_run(order.run_id))
         return PrimeGateAnswerV1(stored=True, state=state, to_juniper_chars=chars)
 
     async def _record_take_on(self, order: IntentionOrderV1, result: IntentionOrderResultV1, waiting: Optional[str]) -> tuple[str, int]:
@@ -342,7 +341,8 @@ class PrimeGate:
             logger.warning("prime_gate_ask_failed gate=%s what=%s err=%s: %s", req.gate_id, req.what, type(exc).__name__, exc)
             return PrimeGateResultV1(gate_id=req.gate_id, status="unavailable", detail=f"{type(exc).__name__}: {exc}"[:300])
         logger.info("prime_gate_ask gate=%s what=%s kind=%s state=%s to_juniper_chars=%d", req.gate_id, req.what, req.kind, state, chars)
-        self._later("send", self.send_due())
+        late_start = req.what == "started" and req.kind == TAKE_ON and req.run_id  # it may have ended already
+        self._later("send", self._check_then_send(str(req.run_id)) if late_start else self.send_due())
         return PrimeGateResultV1(gate_id=req.gate_id, status="stored", state=state, to_juniper_chars=chars)
 
     async def _ask(self, req: PrimeGateRequestV1) -> tuple[Optional[str], int]:
@@ -393,8 +393,6 @@ class PrimeGate:
             if step is not None and (message or left or row["ended_at"] is None) and not (step == "waiting" and row["started_at"] is not None):
                 await conn.execute(EMAIL_SQL, req.gate_id, step, email, now, None)
             row = await conn.fetchrow(LOCK_SQL, req.gate_id)
-        if step == "starting":  # it may have ended already
-            self._later("check", self.check_run(str(req.run_id)))
         return str(row["state"]), len(row["to_juniper"] or "")
 
     # --- ends ---------------------------------------------------------------------------------------------------------
@@ -448,6 +446,11 @@ class PrimeGate:
         except Exception as exc:  # noqa: BLE001
             logger.warning("prime_gate_delivery_unrecorded run=%s err=%s: %s", run_id, type(exc).__name__, exc)
         self._later("check", self.check_run(run_id, delivered=answer))
+
+    async def _check_then_send(self, run_id: str) -> None:
+        """A start whose run may have ended already. The check comes first, so that one email says both. A failed check holds nothing back."""
+        await self._quietly("check", self.check_run(run_id))
+        await self.send_due()
 
     async def check_run(self, run_id: str, *, delivered: Optional[tuple[str, str]] = None, detail: Optional[Mapping[str, Any]] = None) -> None:
         async with self._pool().acquire() as conn:

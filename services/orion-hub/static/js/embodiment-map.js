@@ -285,7 +285,7 @@
       if (noRoutes) say.push(noRoutes);
       else if (places.length && !map.routes.routes.length) say.push('No route has been learned yet.');
       if (places.length) {
-        say.push('Not to scale: the car measures no distances. A dot is a place, bigger when seen more. A line is a route, thicker when driven more; dotted: seen once; red with "!": trouble on the way. The glow is where the car thinks it is, yellow with a dotted ring when it is not sure. Tap a dot for its ways out.');
+        say.push('Not to scale: the car measures no distances. A dot is a place, bigger when seen more. A line is a route, thicker when driven more; dotted: seen once; red with "!": trouble on the way. The glow is where the car thinks it is, yellow with a dotted ring when it is not sure. Tap a dot for its ways out. A try that ended with something at the car\'s nose led to no place, so it is not counted here. The count Orion is told has it, so that one can be higher.');
         if (num(map.places.count) && map.places.count > places.length) say.push('Only the ' + places.length + ' most seen of ' + map.places.count + ' places are drawn.');
       }
       const refused = map.refused;

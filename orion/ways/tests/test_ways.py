@@ -122,12 +122,13 @@ def test_outcome_refusals_hook_allowlist_and_prediction_gate(tmp_path: Path):
     assert is_hook_turn_allowed("pursuit:pursuit_0123456789ab")
     assert not is_hook_turn_allowed("world_pulse:1")
     # The tags and the durable names of the same turns, from the schemas that own them.
-    from orion.schemas import consult_turn_run, intention, orion_pursuit, session_roundup_run
+    from orion.schemas import consult_turn_run, intention, orion_pr_fix_run, orion_pursuit, session_roundup_run
     for name in (
         orion_pursuit.PURSUIT_TURN_TAG, orion_pursuit.PURSUIT_TURN_MARKED_TAG, orion_pursuit.PURSUIT_TURN_WORKFLOW,
         intention.INTENTION_CARRY_TAG, intention.INTENTION_CARRY_WORKFLOW,
         consult_turn_run.CONSULT_ORION_TURN_TAG, consult_turn_run.CONSULT_ORION_TURN_WORKFLOW,
         session_roundup_run.SESSION_ROUNDUP_TAG, session_roundup_run.SESSION_ROUNDUP_WORKFLOW,
+        orion_pr_fix_run.ORION_PR_FIX_TAG, orion_pr_fix_run.ORION_PR_FIX_WORKFLOW,
     ):
         assert is_hook_turn_allowed(name) and is_hook_turn_allowed(f"{name}:x1"), name
     assert not is_hook_turn_allowed("field_notes:pr-6010")

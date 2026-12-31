@@ -1216,6 +1216,7 @@ services:
     - public.experience_shown
     - public.experience_use
     - public.exploration_finding
+    - public.external_room_messages
     - public.field_dominance_run
     - public.field_goal_episode
     - public.gpu_pool_events

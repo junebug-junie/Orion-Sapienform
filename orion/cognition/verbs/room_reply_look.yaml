@@ -1,0 +1,41 @@
+name: room_reply_look
+label: A second look at a reply for an outside room
+description: >
+  Orion wrote a reply for a room of strangers (CallSyne). Before Hub lets it go, this verb asks once more whether it gives
+  away something private: post, rewrite or hold. Hub sends the whole prompt as the user message
+  (options.caller_messages_verbatim), so nothing is added to it. The prompt is orion/social/reply_look.py look_prompt.
+  Anything but one clear answer means that nothing is posted.
+
+category: Generative
+priority: low
+
+requires_gpu: true
+requires_memory: false
+recall_enabled: false
+
+timeout_ms: 600000
+max_recursion_depth: 0
+
+services:
+  - LLMGatewayService
+
+prompt_template: room_reply_look.j2
+
+plan:
+  - name: llm_room_reply_look
+    description: One JSON answer. The message comes from orion/social/reply_look.py.
+    order: 0
+    prompt_template: room_reply_look.j2
+    services:
+      - LLMGatewayService
+    requires_gpu: true
+    requires_memory: false
+
+safety_rules: []
+
+# Runs on the lane that wrote the reply, once or twice for each reply. Somebody waits for it.
+physiology:
+  tier: 1
+  family: social.room
+  lanes: [chat, agent-deep]
+  deferrable_window_s: 0

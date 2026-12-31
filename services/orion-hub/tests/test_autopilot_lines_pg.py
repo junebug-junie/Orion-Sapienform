@@ -73,6 +73,7 @@ class World:
 def world(engine, caplog):
     world = World(engine)
     yield world
+    assert all(n <= 2 for n, in world.rows("tellings - cardinality(told_late)")), "Juniper: one more time, then never"
     world.lines._thread.shutdown(wait=True)
     said = [r.getMessage() for r in caplog.get_records("call")]  # caplog.text is only the teardown's here
     assert not [m for m in said if m.startswith("autopilot_lines_")]
@@ -242,6 +243,32 @@ def test_a_late_no_does_not_take_the_line_from_the_turn_that_has_it(world):
     assert world.rows("settled, told_in, told_answered, tellings") == [("told_later", "m3", ["m2", "m3"], 2)]
 
 
+def test_the_row_names_the_replies_that_took_it_over_two(world):
+    """Orion's review: a third telling must not read as a rule that broke. The next turn was told before the late replies landed."""
+    world.ack("m1")
+    world.lines.ended("m1", "failed")
+    for message_id in ("m2", "m3"):
+        assert len(world.tell(message_id)) == 1
+        world.lines.ended(message_id, "failed")
+    assert len(world.tell("m4")) == 1
+    for message_id in ("m2", "m3", "m4"):
+        world.lines.answered([message_id], answered_in=message_id, session_id=S, told=1, told_settled=False)
+    assert world.rows("tellings, told_answered, told_late") == [(3, ["m2", "m3", "m4"], ["m2", "m3"])] and world.tell("m5") == []
+
+
+def test_a_reply_that_could_not_be_saved_is_told_as_not_checked(world):
+    """Orion's review: not as written without knowing of the line. That is not known."""
+    from orion.harness.prefix import earlier_lines_text
+    world.ack("m1")
+    world.lines.answered(["m1"], answered_in="m1", session_id=S, seen=["m1"])    # the save failed (_end_with_run)
+    world.lines.answered(["m1"], answered_in="m1", session_id=S)    # the lane's end
+    world.lines.answered(["m1"], answered_in="m1", session_id=S, seen=["m1"])    # saved after all, and no judge answered
+    told = earlier_lines_text(world.tell("m2"))
+    assert told.endswith('you said: "I will remind you at four." You answered. Whether that answer settled this line was not checked.')
+    world.lines.answered(["m2"], answered_in="m2", session_id=S, told=1, told_settled=None)
+    assert world.rows("tellings, told_late") == [(2, [])] and world.tell("m3") == []
+
+
 def test_a_message_tried_again_does_not_settle_a_line_that_another_turn_has_now(world):
     world.ack("a", line="A")
     world.lines.ended("a", "failed")
@@ -267,7 +294,7 @@ def test_its_own_late_reply_that_nobody_checked_counts_as_one_that_knew_of_it(wo
     for step in late if own_first else late[::-1]:
         step()
         step()    # a repeat counts nothing
-    assert world.rows("settled, tellings") == [("told_open", 2)] and world.tell("m3") == []
+    assert world.rows("settled, tellings, told_late") == [("told_open", 2, ["m1"])] and world.tell("m3") == []
 
 
 @pytest.mark.parametrize("told_between", [False, True])
@@ -506,7 +533,7 @@ def test_hub_writes_it_with_its_own_login_and_orion_reads_it(engine, caplog):
         with as_orion.connect() as conn:
             named = [c[0] for c in conn.exec_driver_sql("select column_name from information_schema.columns "
                                                         "where table_name = 'chat_autopilot_line'")]
-            assert len(named) == 18, "every column is in the grant"
+            assert len(named) == 19, "every column is in the grant"
             assert conn.exec_driver_sql("select settled from chat_autopilot_line").scalars().all() == ["told_later"]
         with pytest.raises(sqlalchemy.exc.ProgrammingError, match="permission denied"), as_orion.begin() as conn:
             conn.exec_driver_sql("update chat_autopilot_line set line = 'x'")

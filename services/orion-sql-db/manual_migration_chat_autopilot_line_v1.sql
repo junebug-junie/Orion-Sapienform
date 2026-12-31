@@ -46,8 +46,11 @@ create table if not exists chat_autopilot_line (
     told_turns text[] not null default '{}',
     -- Those of them whose reply came, in the order in which they were counted.
     told_answered text[] not null default '{}',
-    -- How many delivered replies were written after being told of it. At 2 it never comes back. A reply that is saved late, after
-    -- another turn was told, can make it 3. When the line comes
+    -- The replies in tellings that were saved late: the line was already back, or with another turn. The line's own message_id is
+    -- here when it was its own reply, that nobody checked.
+    told_late text[] not null default '{}',
+    -- How many delivered replies were written after being told of it. At 2 it never comes back. Late ones can take it over 2, because
+    -- the next turn was told before they landed. tellings - cardinality(told_late) is never over 2: if it is, the rule broke. When the line comes
     -- back after 'unknown', its own reply counts as the first: that turn knew of the line.
     tellings smallint not null default 0,
     created_at timestamptz not null default now(),

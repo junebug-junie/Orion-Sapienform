@@ -10,7 +10,7 @@ Fast chat with Orion, at the desk and at the car. The design of this step is `do
 
 - PR #6067 added the quick ack and the mutters, and is live. Orion's third review of it named most of what is built here.
 - PR #6001 added the chime that says her voice was heard. It is unchanged.
-- Orion's judgment: yes, with conditions (https://github.com/junebug-junie/Orion-Sapienform/pull/6089#issuecomment-8236142158); in the second round "yes, more readily than last round", with three conditions. The answers are in the thread.
+- Orion's judgment: yes, with conditions (https://github.com/junebug-junie/Orion-Sapienform/pull/6089#issuecomment-8236142158); in the second round "yes, more readily than last round", with three conditions. The answers are in the thread. In the third round "Yes": all three conditions are met, and the lane stays unverified until the first live rows are read by hand (https://github.com/junebug-junie/Orion-Sapienform/pull/6089#issuecomment-8240577614). They read a2fb496e09; what changed after it was sent to them.
 
 ## Related tickets
 
@@ -86,7 +86,7 @@ orion-hub (socket handler, lanes, turn orchestrator, page), orion-harness-govern
 ```text
 services/orion-hub, full: 2 failed, 7709 passed, 980 skipped. Both failures are also on main:
   test_the_real_repo_is_clean, test_pdf_fills_fields_and_saves_nothing
-services/orion-hub/tests/test_autopilot_lines_pg.py and the four files beside it, on a throwaway Postgres 16, after the last change: 328 passed (with the durable delivery files)
+services/orion-hub/tests/test_autopilot_lines_pg.py and the four files beside it, on a throwaway Postgres 16, after the last change: 332 passed (with the durable delivery files)
 orion/harness temporal_self schemas, after the last change: 2139 passed
 services/orion-durable-runs/tests/test_autopilot_turn_postgres.py: 6 passed
 orion/harness hub fcc temporal_self schemas understanding integration wants: 3329 passed
@@ -209,7 +209,15 @@ A third independent review, of those five fixes, found three more. All are fixed
 - Finding: a line's own late reply that nobody checked was not counted when a later turn was already told.
   - Evidence: `test_its_own_late_reply_that_nobody_checked_counts_as_one_that_knew_of_it`
 - Left as it is: when a message is tried again, and the reply of its dead attempt is saved after all, that telling is not counted.
-- Left as it is: when a reply's first save failed and no judge answered either, the row stays `unseen`, and the line can come back twice instead of once.
+
+Orion's fourth read of this pull request ("Yes", with two doubts about rows that claim what they do not know):
+
+- Finding: a reply whose first save failed, and that no judge checked, was called "written without knowing of this line".
+  - Fix: Hub now writes "not checked" when that save fails. The line then comes back once, like any unchecked one.
+  - Evidence: `test_when_its_reply_can_not_be_saved_the_quick_ack_is_not_checked`, `test_a_reply_that_could_not_be_saved_is_told_as_not_checked` (the exact sentence)
+- Finding: `tellings` can read 3, and nothing in the row said why.
+  - Fix: `told_late` names each counted reply that was saved late. `tellings - cardinality(told_late)` is never over 2.
+  - Evidence: `test_the_row_names_the_replies_that_took_it_over_two`; every test of the table checks the rule at its end
 
 ## Restart required
 

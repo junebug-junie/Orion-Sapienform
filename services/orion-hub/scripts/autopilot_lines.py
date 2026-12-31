@@ -47,6 +47,8 @@ _ANSWERED_SQL = """
 UPDATE chat_autopilot_line SET turn_end = 'answered', ended_at = CASE WHEN turn_end = 'answered' THEN ended_at ELSE now() END, end_inferred = false, answered_in = :answered_in,
   tellings = tellings + CASE WHEN turn_end IS DISTINCT FROM 'answered' AND kind = 'ack' AND line IS NOT NULL AND cardinality(told_turns) > 0
     AND message_id = ANY(CAST(:seen AS text[])) AND :settled = 'unknown' THEN 1 ELSE 0 END,
+  told_late = CASE WHEN turn_end IS DISTINCT FROM 'answered' AND kind = 'ack' AND line IS NOT NULL AND cardinality(told_turns) > 0
+    AND message_id = ANY(CAST(:seen AS text[])) AND :settled = 'unknown' THEN array_append(told_late, message_id) ELSE told_late END,
   session_id = coalesce(session_id, :session_id),
   settled = CASE WHEN kind = 'ack' AND line IS NOT NULL
     THEN CASE WHEN message_id = ANY(CAST(:seen AS text[])) AND :settled = 'reply' AND settled IS DISTINCT FROM 'told_later' THEN 'reply'
@@ -66,6 +68,7 @@ def _told(by: str) -> str:
     return f"""settled = CASE WHEN :told <> 'told_later' AND settled IN ('told_open', 'told_unknown') AND told_turns[cardinality(told_turns)] <> {by}
     THEN settled ELSE :told END,
   tellings = tellings + 1, told_answered = array_append(told_answered, {by}),
+  told_late = CASE WHEN told_in IS DISTINCT FROM {by} THEN array_append(told_late, {by}) ELSE told_late END,
   told_in = CASE WHEN :told <> 'told_later' AND told_in <> {by} THEN told_in WHEN {keep} THEN {by} END,
   told_at = CASE WHEN told_in = {by} THEN CASE WHEN {keep} THEN told_at END WHEN :told <> 'told_later' THEN told_at END"""
 

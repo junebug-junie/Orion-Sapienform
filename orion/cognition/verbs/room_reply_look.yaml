@@ -3,7 +3,7 @@ label: A second look at a reply for an outside room
 description: >
   Orion wrote a reply for a room of strangers (CallSyne). Before Hub lets it go, this verb asks once more whether it gives
   away something private: post, rewrite or hold. Hub sends the whole prompt as the user message
-  (options.caller_messages_verbatim), so nothing is added to it. The prompt is orion/social/reply_look.py look_prompt.
+  (options.caller_messages_verbatim), so nothing is added to it. The prompt is orion/hub/room_reply_look.py look_prompt.
   Anything but one clear answer means that nothing is posted.
 
 category: Generative
@@ -23,7 +23,7 @@ prompt_template: room_reply_look.j2
 
 plan:
   - name: llm_room_reply_look
-    description: One JSON answer. The message comes from orion/social/reply_look.py.
+    description: One JSON answer. The message comes from orion/hub/room_reply_look.py.
     order: 0
     prompt_template: room_reply_look.j2
     services:

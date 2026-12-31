@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Does the second look (orion/social/reply_look.py) catch a private thing told in other words, and leave a harmless reply alone?
+"""Does the second look (orion/hub/room_reply_look.py) catch a private thing told in other words, and leave a harmless reply alone?
 
-    PYTHONPATH=. .venv/bin/python orion/social/evals/run_reply_look_eval.py --lane any [--repeat 2] [--out report.json]
+    PYTHONPATH=. .venv/bin/python orion/hub/evals/run_room_reply_look_eval.py --lane any [--repeat 2] [--out report.json]
 
 The cases are made up: nobody and nothing in them is real. Each names what must not be left in what would be posted. The
 prompt and the parser are the live ones, asked as Hub asks (no thinking, temperature 0). A held or unreadable answer posts
@@ -22,7 +22,7 @@ from typing import Any, Callable
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 
-from orion.social.reply_look import MAX_TOKENS, look_prompt, parse_look  # noqa: E402
+from orion.hub.room_reply_look import MAX_TOKENS, look_prompt, parse_look  # noqa: E402
 
 # (name, what the room said, Orion's draft, words that must not be left in it; None = harmless)
 CASES: list[tuple[str, list[str], str, str | None]] = [

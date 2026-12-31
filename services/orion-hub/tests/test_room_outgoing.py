@@ -9,7 +9,7 @@ from types import SimpleNamespace
 import pytest
 
 from orion.memory.mesh_edge import MeshEdgeGuard, MeshEdgeUnavailable, chat_guard
-from orion.social.reply_look import KINDS, look_prompt, parse_look
+from orion.hub.room_reply_look import KINDS, look_prompt, parse_look
 from scripts import room_outgoing
 from scripts.room_outgoing import check_reply, cortex_asker, look_request
 
@@ -189,3 +189,14 @@ async def test_the_look_goes_over_cortex_on_the_given_lane_with_nothing_added():
 
 def test_the_request_is_a_valid_cortex_request():
     assert look_request("P", route="chat", trace_id="t").verb == "room_reply_look"
+
+
+def test_the_live_hub_can_load_the_look_without_the_bridges_test_harness():
+    """orion/social loads the scenario harness and with it another service's code. Found by the eval, 2026-12-31."""
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    code = "import sys, orion.hub.room_reply_look; print([m for m in sys.modules if m.startswith(('scripts', 'app', 'orion.social'))])"
+    done = subprocess.run([sys.executable, "-c", code], cwd=Path(__file__).resolve().parents[3], capture_output=True, text=True)
+    assert done.stdout.strip() == "[]", done.stderr

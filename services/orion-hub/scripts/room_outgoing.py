@@ -20,7 +20,7 @@ from orion.core.bus.bus_schemas import BaseEnvelope, LLMMessage
 from orion.fcc.context_budget import is_context_overflow_text
 from orion.memory.mesh_edge import load_guard
 from orion.schemas.cortex.contracts import CortexClientContext, CortexClientRequest, RecallDirective
-from orion.social.reply_look import MAX_TOKENS, VERB, Look, look_prompt, parse_look
+from orion.hub.room_reply_look import MAX_TOKENS, VERB, Look, look_prompt, parse_look
 
 logger = logging.getLogger("orion-hub.room-outgoing")
 

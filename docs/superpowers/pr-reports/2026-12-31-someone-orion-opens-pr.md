@@ -87,7 +87,7 @@ Decisions a reviewer should look at:
 - Changed lists: orion-sql-writer's channel list and route map each gain one entry
 - `.env_example` updated: yes
 - local `.env` synced: **no**. This worktree has no `.env`, and I did not touch the live ones.
-- needs an operator: both live `.env` files before the merge, see below
+- needs an operator: both live `.env` files before the push and the merge, see below. The pre-push hook refuses this branch until then: `ORION_SOMEONE_ENABLED` is missing, and orion-sql-writer's channel list and route map lack `orion:dig:someone` and `orion.someone.v1`.
 
 ## Tests run
 
@@ -169,4 +169,4 @@ python3 scripts/apply_orion_readonly_grant.py scripts/sql/2026-12-31_grant_orion
 
 ## PR link
 
-__LINK__
+Not opened yet: the push was refused because the live `.env` files lack the three keys of this branch (see Env/config changes).

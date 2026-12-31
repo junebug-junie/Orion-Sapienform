@@ -28,6 +28,8 @@ from datetime import date, datetime, time as dtime, timedelta, timezone
 from typing import Any, Iterable
 from zoneinfo import ZoneInfo
 
+from orion.schemas.said import SPEAKER_ORION, words_are_junipers_sql
+
 ZONE = ZoneInfo("America/Denver")
 RECORDS_FROM = date(2026, 7, 23)  # == orion.body_atlas.reminiscence.LIVED_RECORDS_FROM (test pins it)
 TEMPORAL_SELF_FROM = date(2026, 10, 9)  # first chronicled Temporal Self day
@@ -136,7 +138,8 @@ SELECT id, (created_at AT TIME ZONE 'UTC') AS created_at, coalesce(source, '') A
        left(regexp_replace(coalesce(response, ''), '[[:space:]]+', ' ', 'g'), {CHAT_CHARS}) AS response,
        coalesce(client_meta->'external_responder'->>'participant_name', '') AS written_by,
        CASE WHEN client_meta->>'unsolicited' = 'true' THEN 'yes' ELSE '' END AS unsolicited,
-       coalesce(client_meta->>'source', '') AS own_run
+       coalesce(client_meta->>'source', '') AS own_run,
+       CASE WHEN {words_are_junipers_sql()} OR speaker = '{SPEAKER_ORION}' THEN '' ELSE coalesce(speaker, 'unknown') END AS somebody_else
   FROM chat_history_log
  WHERE created_at >= ('{a}'::timestamptz AT TIME ZONE 'UTC') AND created_at < ('{b}'::timestamptz AT TIME ZONE 'UTC')
  ORDER BY created_at"""
@@ -247,6 +250,8 @@ def render(r: DaysRead) -> list[str]:
         for c in r.chats[:SHOWN_CHATS]:
             if c.get("prompt"):
                 said = _cut(c["prompt"], 60)
+                if who := c.get("somebody_else"):       # a CallSyne sender's id, or nobody known
+                    said = f"({'not known to be Juniper' if who == 'unknown' else f'{who}, not Juniper'}) {said}"
             elif c.get("written_by"):   # Claude's replies in the chat room are stored without the question
                 said = f"({c['written_by']} wrote this, not you)"
             elif c.get("unsolicited"):

@@ -236,6 +236,26 @@ def test_the_judge_reads_each_cited_kinds_real_content_capped(tmp_path):
     with_db(body)
 
 
+def test_a_callsyne_turn_shows_what_was_let_out_and_calls_a_draft_a_draft():
+    """The trace keeps the draft from before the check; the chat row keeps what the check let out."""
+    from app.dream_day_store import resolve_refs
+
+    async def body(pool):
+        async with pool.connection() as conn:
+            for corr, label in (("cs-out", "callsyne"), ("cs-held", "callsyne"), ("cs-dry", "callsyne_dry_run")):
+                await conn.execute("INSERT INTO harness_turn_trace VALUES (%s, %s, '2026-12-31 10:00', %s::jsonb)",
+                                   (corr, label, '{"final_text": "She is out tonight, and a lamp is a promise."}'))
+            await conn.execute("INSERT INTO chat_history_log (id, correlation_id, prompt, response, speaker) "
+                               "VALUES ('cs-row', 'cs-out', 'hm', 'A lamp is a promise.', 'callsyne:u-7')")
+        full = await resolve_refs(pool, [f"harness_turn_trace:cs-{k}" for k in ("out", "held", "dry")], full=True)
+        assert full["harness_turn_trace:cs-out"].endswith("reply to a CallSyne room, as the check let it out: A lamp is a promise.")
+        assert "She is out" not in full["harness_turn_trace:cs-out"]
+        assert "held back and never said to anyone: She is out tonight" in full["harness_turn_trace:cs-held"]
+        assert "dry run: nobody in the room got it, by plan: She is out tonight" in full["harness_turn_trace:cs-dry"]
+
+    with_db(body)
+
+
 def test_a_chat_turn_names_who_spoke_it():
     from app.dream_day_store import resolve_refs
 

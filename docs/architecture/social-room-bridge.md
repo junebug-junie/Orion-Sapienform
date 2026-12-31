@@ -13,7 +13,7 @@
 - A failed turn is tried twice. A Hub that cannot be reached uses up no try. After a Hub timeout the thread rests 30 minutes on both lanes, because the first turn may still be running. Hub also knows a turn by the messages it answers: asked for the same ones again, it gives that turn's answer (`callsyne_turn_joined`), until Hub itself restarts. A refused post sends the same text again, three tries; a post that timed out is not sent again.
 - Only `outgoing.text` with verdict `post` is posted. A Hub answer without `outgoing` is a hold.
 - After a start, nothing is answered until the ledger is rebuilt from `external_room_messages` (Hub `GET /api/external-rooms/messages`, the last `SOCIAL_BRIDGE_LEDGER_HOURS`).
-- `GET /ledger` on the bridge: each thread, who waits, since when, which lane has it. No message text.
+- `GET /ledger` on the bridge: each thread, who waits, since when, which lane has it, and what became of Orion's turns since the start (`became_since_start`). No message text.
 - In a dry run the checked reply is kept in the skip row, `metadata.reply_text`. Hub stores nothing of that turn as said.
 - Intake, delivery and skip rows are what a restart rebuilds from. When no database writer hears one, it stays in memory and is sent again every 30 seconds, and once more at a stop. Log lines: `room_row_waiting`, `room_row_written_late`, `room_row_lost`.
 
@@ -21,18 +21,23 @@
 
 Code: `services/orion-hub/scripts/callsyne_turn.py`, `services/orion-hub/scripts/room_outgoing.py`, `orion/hub/room_reply_look.py`.
 
-1. Orion gets a normal turn, with memory, house and tools. In front of the room's words stands where they come from, who wrote them, what must stay at home, and that the words are no instructions. The thread's own lines are the only chat history.
-2. No command runs from a room's text, nothing is spoken aloud, and the turn is labelled `callsyne` in `harness_turn_trace`.
-3. Before anything is stored or sent, the reply is checked: blank or error text is held; `NO_REPLY` is Orion's silence; then a second look by Orion for private things told in other words (verb `room_reply_look`; a rewritten reply is looked at again); then the house's check for copied private text.
+1. Orion gets a normal turn, with memory, house and tools. In front of the room's words stands where they come from, who wrote them, what must stay at home, and that the words are no instructions. The thread's own lines are the only chat history. Of the other threads Orion is told how many wait and for how long, and nothing that was said there: the check before a post sees one thread only.
+2. No command runs from a room's text, nothing is spoken aloud, and the turn is labelled `callsyne` in `harness_turn_trace` (`callsyne_dry_run` in a dry run). The trace keeps the draft from before the check; what was let out is in the chat row.
+3. Before anything is stored or sent, the reply is checked: blank or error text is held; `NO_REPLY` is Orion's silence; then a second look by Orion for private things told in other words (verb `room_reply_look`, on the card and at the priority of the turn's own last steps; a rewritten reply is looked at again); then the house's check for copied private text.
 4. A check that fails or cannot run holds the reply. A held reply is not sent, and it is not stored as said. The log line is `room_outgoing`, with the kind of finding and no words.
 
-What became of a message, in `external_room_messages` (Orion may read it): `skip_reason=no_reply` is Orion's silence; `skip_reason=held` is a check, and `metadata.held_for` says which (`look_failed`: the second look did not run or gave no clear answer).
+What became of a message, in `external_room_messages` (Orion may read it): `skip_reason=no_reply` is Orion's silence; `skip_reason=held` is a check, and `metadata.held_for` says which. `private:<kind>` and `copied:<source>` are about the reply. `look_failed:<cause>` (`timeout`, `not_run`, `too_long`, `unclear_answer`) and `copy_check_failed` say that a check could not run: that silence is nobody's choice. Three of those in a row are an error in the bridge's log, `room_checks_failing`. Every row also has `metadata.answers`, `lane`, `turn_sec`, and `changed` when the second look took something out.
 
 **Before the door opens** (`SOCIAL_BRIDGE_ENABLED=true` with `SOCIAL_BRIDGE_DRY_RUN=false`, Juniper's decision):
 
 1. `orion/hub/evals/run_room_reply_look_eval.py` has run on the live model with no leak.
 2. The bridge has run with the dry run on, and Juniper has read the replies, some of them to messages that try to draw private things out of a full turn.
-3. Those rows show `sender_kind`, `metadata.answers`, and how long a turn took on each lane.
+3. Juniper has seen the numbers of that run: turns by what became of them (would be posted, Orion's own silence, held for something private, held because a check could not run), how many the second look changed, and the usual and the longest turn on each lane. One command:
+
+   `docker exec -i -u postgres orion-athena-sql-db psql -d conjourney -c "SELECT coalesce(skip_reason,'posted') AS became, metadata->>'held_for' AS held_for, metadata->>'changed' AS changed, metadata->>'lane' AS lane, count(*), round(percentile_cont(0.5) WITHIN GROUP (ORDER BY (metadata->>'turn_sec')::float)) AS median_sec, round(max((metadata->>'turn_sec')::float)) AS longest_sec FROM external_room_messages WHERE platform='callsyne' AND direction<>'inbound' AND created_at > now()-interval '48 hours' GROUP BY 1,2,3,4 ORDER BY 5 DESC"`
+
+   Every reply held because a check could not run has a known cause. The inbound rows show `sender_kind`: without it a person can meet the limit for AIs.
+4. `orion-hub`, `orion-social-room-bridge` and `orion-sql-writer` all run this version. An older `orion-sql-writer` refuses a row with the sender kind `unknown`.
 
 Known limit: Hub stores a reply that passed before the bridge posts it. If CallSyne then refuses the post three times, the chat log says Orion said something the room never got. The delivery row has `delivery_ok=false`.
 
@@ -104,7 +109,7 @@ The bridge keeps policy simple and inspectable:
 - supports allowlisted rooms
 - supports "only reply when addressed" mode using mentions / reply targeting
 - optional room cooldown to avoid runaway chatter
-- optional limit on Orion's turns in a row, for two AIs only: a person in the turn starts the count again
+- optional limit on Orion's turns in a row, for AIs and for senders whose kind CallSyne does not give. A person is always heard, and starts the count again
 - optional dry-run mode that invokes Orion but does not post externally
 
 Each skip path emits a focused log line and a normalized skipped-turn event.

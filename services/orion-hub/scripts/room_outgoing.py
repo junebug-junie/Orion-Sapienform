@@ -18,6 +18,7 @@ from uuid import uuid4
 from orion.cognition.cortex_payload_extract import cortex_payload_truncated, looks_like_error_text
 from orion.core.bus.bus_schemas import BaseEnvelope, LLMMessage
 from orion.fcc.context_budget import is_context_overflow_text
+from orion.harness.finalize import finalize_lane_class
 from orion.memory.mesh_edge import load_guard
 from orion.schemas.cortex.contracts import CortexClientContext, CortexClientRequest, RecallDirective
 from orion.hub.room_reply_look import MAX_TOKENS, VERB, Look, look_prompt, parse_look
@@ -35,11 +36,12 @@ def _outgoing(verdict: str, *, text: str = "", reason: str = "") -> Dict[str, st
 
 
 def look_request(prompt: str, *, route: str, trace_id: str) -> CortexClientRequest:
-    """The prompt as the only message: no recall and nothing else that could bring a private thing in."""
+    """The prompt as the only message: no recall and nothing else that could bring a private thing in. It goes where the
+    turn's own last steps go (``finalize_lane_class``): on llm_lane `agent` the gateway would move route `chat` to another card."""
     return CortexClientRequest(
         mode="brain", route_intent="none", verb=VERB, packs=[],
         options={
-            "caller_messages_verbatim": True, "llm_route": route, "llm_lane": "agent", "execution_lane": "background",
+            "caller_messages_verbatim": True, "llm_route": route, "llm_lane": finalize_lane_class(route), "execution_lane": "chat",
             "max_tokens": MAX_TOKENS, "temperature": 0.0, "chat_template_kwargs": {"enable_thinking": False},
             "gateway_read_timeout_sec": LOOK_TIMEOUT_SEC, "skip_brain_reply_context": True, "skip_unified_beliefs": True,
             "skip_autonomy_context": True, "skip_chat_stance_inputs": True, "skip_spark_candidate_publish": True, "no_write": True,
@@ -70,8 +72,25 @@ def cortex_asker(bus: Any, *, route: str, source: Any, request_channel: str, res
     return ask
 
 
+class LookFailed(Exception):
+    """The look gave no verdict. Its text is the cause: ``too_long``, ``timeout``, ``not_run`` or ``unclear_answer``."""
+
+
 async def _look(ask: Asker, room: Sequence[Mapping[str, Any]], draft: str) -> Look:
-    return parse_look(await ask(look_prompt(room=room, draft=draft)))
+    try:
+        prompt = look_prompt(room=room, draft=draft)
+    except ValueError as exc:
+        raise LookFailed("too_long") from exc
+    try:
+        answer = await ask(prompt)
+    except (TimeoutError, asyncio.TimeoutError) as exc:
+        raise LookFailed("timeout") from exc
+    except Exception as exc:  # noqa: BLE001 -- refused, cut off, or nobody there
+        raise LookFailed("not_run") from exc
+    try:
+        return parse_look(answer)
+    except ValueError as exc:
+        raise LookFailed("unclear_answer") from exc
 
 
 def _copied(text: str, room: Sequence[Mapping[str, Any]]) -> list[str]:
@@ -104,9 +123,9 @@ async def _checked(draft: str, room: Sequence[Mapping[str, Any]], ask: Asker, co
             return fault
         try:
             look = await _look(ask, room, draft)
-        except Exception as exc:  # noqa: BLE001 -- not looked at, so not posted
-            logger.warning("room_look_failed corr=%s try=%s err=%s", correlation_id, try_no, type(exc).__name__)
-            return _outgoing("hold", reason="look_failed")
+        except LookFailed as exc:     # not looked at, so not posted
+            logger.warning("room_look_failed corr=%s try=%s cause=%s err=%s", correlation_id, try_no, exc, type(exc.__cause__).__name__)
+            return _outgoing("hold", reason=f"look_failed:{exc}")
         if look.verdict == "post":
             break
         private = "private:" + (",".join(look.kinds) or "unnamed")

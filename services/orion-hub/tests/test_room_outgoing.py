@@ -66,12 +66,13 @@ async def test_a_copied_private_sentence_never_goes_out_even_when_the_look_says_
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("answers, loaded, reason", [
-    ((RuntimeError("no lane"),), None, "look_failed"),
-    (("Looks fine to me!",), None, "look_failed"),
-    (("",), None, "look_failed"),
-    ((POST + POST,), None, "look_failed"),
-    ((json.dumps({"verdict": "post", "kinds": ["secret"]}),), None, "look_failed"),
-    ((json.dumps({"verdict": "rewrite", "kinds": ["secret"], "text": " "}),), None, "look_failed"),
+    ((RuntimeError("no lane"),), None, "look_failed:not_run"),
+    ((TimeoutError(),), None, "look_failed:timeout"),
+    (("Looks fine to me!",), None, "look_failed:unclear_answer"),
+    (("",), None, "look_failed:unclear_answer"),
+    ((POST + POST,), None, "look_failed:unclear_answer"),
+    ((json.dumps({"verdict": "post", "kinds": ["secret"]}),), None, "look_failed:unclear_answer"),
+    ((json.dumps({"verdict": "rewrite", "kinds": ["secret"], "text": " "}),), None, "look_failed:unclear_answer"),
     ((POST,), MeshEdgeUnavailable("down"), "copy_check_failed"),
     ((POST,), RuntimeError("boom"), "copy_check_failed"),
 ])
@@ -187,8 +188,42 @@ async def test_the_look_goes_over_cortex_on_the_given_lane_with_nothing_added():
         await ask("P")
 
 
-def test_the_request_is_a_valid_cortex_request():
-    assert look_request("P", route="chat", trace_id="t").verb == "room_reply_look"
+def _code_of(path):
+    import importlib.util
+    import sys
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[3]
+    name = "routing_" + Path(path).stem
+    spec = importlib.util.spec_from_file_location(name, root / path)
+    sys.modules[name] = module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module, root
+
+
+@pytest.mark.parametrize("mode, body, card, priority", [
+    ("orion", {}, "chat", "interactive"), ("agent", {"llm_route": "deep.thinker.v1"}, "agent-deep", "system")])
+def test_the_look_runs_where_the_turn_ran(mode, body, card, priority):
+    """Through the real routing of cortex-orch, cortex-exec and the gateway. On llm_lane `agent` a chat turn's look went to the
+    agent card, behind other work (Orion's second review of PR #6102)."""
+    import yaml
+
+    from orion.hub.turn_orchestrator import _resolve_fcc_model_label
+    from orion.llm.routes import normalize_llm_route, turn_route_for_model_label
+
+    label = _resolve_fcc_model_label({"mode": mode, **body}, mode)
+    request = look_request("P", route=turn_route_for_model_label(label) or "chat", trace_id="t")
+    orch, root = _code_of("services/orion-cortex-orch/app/execution_lanes.py")
+    lane = orch.resolve_execution_lane(request)
+    assert (lane.lane, lane.reason) == ("chat", "explicit_options")         # and so cortex-orch sends no bid for it
+    execute, _ = _code_of("services/orion-cortex-exec/app/llm_lane.py")
+    sent = execute.resolve_llm_lane_for_step(step=SimpleNamespace(verb_name=request.verb), ctx={"options": request.options}, settings=None)
+    gateway, _ = _code_of("services/orion-llm-gateway/app/lane_routes.py")
+    pool = yaml.safe_load((root / "config/gpu_pool.yaml").read_text())
+    route = gateway.resolve_llm_lane_route(sent, normalize_llm_route(request.options["llm_route"]), llm_lane_default="chat",
+                                           llm_route_default="chat", route_table_keys=set(pool["routes"])).route_table_key
+    assert pool["routes"][route] == {"class": card, "priority": priority}
+    assert pool["classes"][card]["roles"] == [card]
 
 
 def test_the_live_hub_can_load_the_look_without_the_bridges_test_harness():
@@ -219,4 +254,4 @@ async def test_a_message_too_long_to_show_whole_holds_the_reply(monkeypatch):
     monkeypatch.setattr(room_outgoing, "load_guard", guard)
     ask = Asker(POST)
     out = await check_reply("Yes.", room=[{"role": "user", "content": "y" * 70_000}], ask=ask, correlation_id="c")
-    assert out == {"verdict": "hold", "text": "", "reason": "look_failed"} and not ask.prompts
+    assert out == {"verdict": "hold", "text": "", "reason": "look_failed:too_long"} and not ask.prompts

@@ -177,7 +177,9 @@ def test_two_owed_messages_in_a_thread_get_one_turn_that_names_both():
         asked = svc.hub_client.calls[0]
         assert asked["messages"][-1]["content"] == "Ana: Orion, one\nBen: Orion, two"
         assert asked["external_room"]["answers"] == ["1", "2"] and len(asked["external_participants"]) == 2
-        assert asked["open_threads"] == ["thread 9, Cy: Orion, elsewhere"]
+        # How many and since when. Never what they said: the check before a post sees one thread only.
+        assert set(asked["open_threads"]) == {"count", "oldest_waiting_sec"} and asked["open_threads"]["count"] == 1
+        assert "elsewhere" not in str(asked) and "Cy" not in str(asked)
         assert svc.callsyne_client.posts[0].reply_to_message_id == "2"
     asyncio.run(run())
 
@@ -339,6 +341,56 @@ def test_the_turn_limit_stops_two_ais_and_never_a_person():
     assert asyncio.run(run("human")) == 5
     assert asyncio.run(run("peer_ai")) == 4        # the fourth is dropped, which starts the count again
     assert asyncio.run(run("")) == 4               # not said who it is: it may be an AI, so the limit holds
+
+
+def test_a_person_is_heard_in_a_thread_where_an_ai_used_the_limit_up():
+    async def run():
+        svc = bridge(SOCIAL_BRIDGE_MAX_CONSECUTIVE_ORION_TURNS=3)
+        for n in range(1, 4):
+            await svc.accept(said(n, kind="peer_ai"))
+            await svc.answers.chat_round()
+        assert (await svc.accept(said(4, kind="human")))["status"] == "accepted"
+        await svc.answers.chat_round()
+        assert len(svc.callsyne_client.posts) == 4
+    asyncio.run(run())
+
+
+def held(reason):
+    return {"type": "final", "correlation_id": "c", "outgoing": {"verdict": "hold", "text": "", "reason": reason}}
+
+
+def test_every_row_says_which_lane_answered_what_and_how_long_it_took():
+    async def run():
+        now = [1000.0]
+
+        class Slow(Hub):
+            async def chat(self, *, payload, session_id):
+                now[0] += 42
+                return await super().chat(payload=payload, session_id=session_id)
+
+        for dry, direction in ((True, "skipped"), (False, "outbound")):
+            svc = bridge(Slow({"type": "final", "correlation_id": "c", "outgoing": {
+                "verdict": "post", "text": "Hi.", "reason": "rewritten_private:secret"}}), clock=lambda: now[0], SOCIAL_BRIDGE_DRY_RUN=dry)
+            await svc.accept(said(1))
+            await svc.answers.chat_round()
+            [row] = rows(svc, direction)
+            about = {k: row["metadata"].get(k) for k in ("answers", "lane", "turn_sec", "changed")}
+            assert about == {"answers": ["1"], "lane": "chat", "turn_sec": 42.0, "changed": "rewritten_private:secret"}
+    asyncio.run(run())
+
+
+def test_three_checks_that_could_not_run_in_a_row_are_an_error_and_orions_own_silence_is_not(caplog):
+    async def run():
+        silent = {"type": "final", "correlation_id": "c", "outgoing": {"verdict": "no_reply", "text": "", "reason": "orion_chose_silence"}}
+        svc = bridge(Hub(silent, held("private:secret"), held("look_failed:timeout"), held("look_failed:timeout"), held("copy_check_failed")))
+        for n in range(1, 6):
+            assert "room_checks_failing" not in caplog.text
+            await svc.accept(said(n, thread=str(n)))
+            await svc.answers.chat_round()
+        assert svc.answers.became == {"no_reply:orion_chose_silence": 1, "held:private:secret": 1, "held:look_failed:timeout": 2,
+                                      "held:copy_check_failed": 1}
+        assert svc.answers.checks_failing == 3 and caplog.text.count("room_checks_failing in_a_row=3") == 1
+    asyncio.run(run())
 
 
 @pytest.mark.parametrize("sent, kept", [("human", "human"), ("Peer_AI", "peer_ai"), ("", "unknown"), (None, "unknown"), ("toaster", "unknown")])

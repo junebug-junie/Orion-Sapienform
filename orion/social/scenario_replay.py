@@ -79,6 +79,10 @@ class _FakeBus:
     def __init__(self) -> None:
         self.published: list[tuple[str, Any]] = []
 
+    async def _publish_counting_listeners(self, channel: str, envelope: Any) -> int:
+        await self.publish(channel, envelope)
+        return 1
+
     async def publish(self, channel: str, envelope: Any) -> None:
         self.published.append((channel, envelope))
 
@@ -190,7 +194,7 @@ class SocialScenarioReplayHarness:
             hub_client = _FakeHubClient()
             callsyne_client = _FakeCallSyneClient()
             bridge_service = _BRIDGE_SERVICE_MOD.SocialRoomBridgeService(
-                settings=_BRIDGE_SETTINGS_MOD.Settings(ORION_BUS_ENABLED=False, SOCIAL_BRIDGE_SELF_PARTICIPANT_IDS="orion-room-bot"),
+                settings=_BRIDGE_SETTINGS_MOD.Settings(ORION_BUS_ENABLED=False, SOCIAL_BRIDGE_ENABLED=True, SOCIAL_BRIDGE_SELF_PARTICIPANT_IDS="orion-room-bot"),
                 hub_client=hub_client,
                 callsyne_client=callsyne_client,
                 social_memory_client=_SocialMemoryAdapter(memory_service),

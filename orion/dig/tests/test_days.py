@@ -117,6 +117,14 @@ def test_cmd_days_prints_each_day_cites_ids_and_writes_the_full_file(tmp_path: P
     assert len(runner.seen) == 4 and saved["memories"] == 0  # three record reads and the memory count
 
 
+def test_a_strangers_words_are_not_shown_as_said_in_hub_by_juniper():
+    rows = [{**CHATS[0], "somebody_else": "callsyne:u-7"}, {**CHATS[0], "somebody_else": "unknown"}, {**CHATS[0], "somebody_else": ""}]
+    shown = [line for line in days.render(days.DaysRead(start="2026-07-23", end="2026-07-24", chats=rows)) if line.startswith("  chat:")]
+    assert ": (callsyne:u-7, not Juniper) hi, Orion ->" in shown[0] and ": (not known to be Juniper) hi, Orion ->" in shown[1]
+    assert ": hi, Orion ->" in shown[2]
+    assert "ELSE coalesce(speaker, 'unknown') END AS somebody_else" in days.chats_sql("2026-07-23", "2026-07-24")
+
+
 def test_claudes_reply_is_not_shown_as_something_orion_sent():
     rows = [{**CHATS[1], "written_by": "Claude"}, {**CHATS[0], "written_by": "Claude"}, {**CHATS[1], "written_by": ""},
             {**CHATS[1], "unsolicited": "", "own_run": "orion_paint"}, {**CHATS[1], "unsolicited": ""}]

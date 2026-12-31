@@ -5,7 +5,7 @@ import time
 import logging
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from typing import Any, Dict, Mapping, Optional, Sequence, get_args
+from typing import Any, Dict, Mapping, Optional, get_args
 from uuid import UUID, uuid4
 
 from orion.core.bus.async_service import OrionBusAsync
@@ -631,8 +631,10 @@ class SocialRoomBridgeService:
         cooldown_active = False
         if state.last_outbound_at is not None and self.settings.social_bridge_cooldown_sec > 0:
             cooldown_active = (now - state.last_outbound_at) < float(self.settings.social_bridge_cooldown_sec)
+        # For two AIs. A person is always heard, also in a thread where an AI used the limit up.
         consecutive_limit_hit = (
-            self.settings.social_bridge_max_consecutive_orion_turns > 0
+            message.sender_kind != "human"
+            and self.settings.social_bridge_max_consecutive_orion_turns > 0
             and state.consecutive_orion_turns >= self.settings.social_bridge_max_consecutive_orion_turns
         )
         decision = self.policy.evaluate(
@@ -771,7 +773,7 @@ class SocialRoomBridgeService:
         delivery_ok: bool = True,
         delivery_error: str | None = None,
         gif_policy: SocialGifPolicyDecisionV1 | None = None,
-        answers: Sequence[str] = (),
+        about: Mapping[str, Any] | None = None,     # the ids it answers, the lane, how long the turn took
     ) -> ExternalRoomPostResultV1:
         return ExternalRoomPostResultV1(
             correlation_id=correlation_id,
@@ -790,11 +792,11 @@ class SocialRoomBridgeService:
             raw_payload=delivery_raw,
             metadata={
                 "inbound_message_id": message.message_id,
-                "answers": list(answers) or [message.message_id],
+                "answers": [message.message_id],
                 "thread_id": message.thread_id,
                 "chat_profile": "social_room",
                 "social_gif_policy": gif_policy.model_dump(mode="json") if gif_policy else None,
-            } | self._gif_transport_metadata(gif_policy),
+            } | self._gif_transport_metadata(gif_policy) | dict(about or {}),
             delivery_ok=delivery_ok,
             delivery_error=delivery_error,
         )

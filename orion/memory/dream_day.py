@@ -126,11 +126,14 @@ RESOLVE_SQL: dict[str, str] = {
                         "'' AS detail FROM dream_hypothesis WHERE hypothesis_id = ANY(%s)",
     "harness_turn_trace": "SELECT correlation_id AS id, 'harness turn ' || coalesce(workflow, 'chat') || ' at ' "
                           "|| created_at::text AS text, coalesce("
-                          # Hub stores a CallSyne reply only when it was let out. No chat row: it was held back or never sent.
-                          "CASE WHEN workflow IS DISTINCT FROM 'callsyne' THEN 'reply: ' "
-                          "WHEN EXISTS (SELECT 1 FROM chat_history_log c WHERE c.correlation_id = harness_turn_trace.correlation_id) "
-                          "THEN 'reply to a CallSyne room, let out by the check: ' "
-                          "ELSE 'draft for a CallSyne room, held back and never said to anyone: ' END || "
+                          # A CallSyne turn's final_text is the draft from before the check. What was let out is in the chat row, and
+                          # the check may have taken something out of it. No chat row: held back, or a dry run.
+                          "CASE WHEN workflow = 'callsyne' THEN (SELECT 'reply to a CallSyne room, as the check let it out: ' "
+                          f"|| left(c.response, {TURN_DETAIL_CHARS}) FROM chat_history_log c "
+                          "WHERE c.correlation_id = harness_turn_trace.correlation_id LIMIT 1) END, "
+                          "CASE workflow WHEN 'callsyne' THEN 'draft for a CallSyne room, held back and never said to anyone: ' "
+                          "WHEN 'callsyne_dry_run' THEN 'draft from a CallSyne dry run: nobody in the room got it, by plan: ' "
+                          "ELSE 'reply: ' END || "
                           f"left(run_artifact->>'final_text', {TURN_DETAIL_CHARS}), '') "
                           "AS detail FROM harness_turn_trace WHERE correlation_id = ANY(%s)",
     "chat_turn": "SELECT x.id, x.text, x.detail FROM (SELECT unnest(ARRAY[c.id, c.correlation_id]) AS id, "

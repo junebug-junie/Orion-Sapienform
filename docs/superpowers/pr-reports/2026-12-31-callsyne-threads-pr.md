@@ -29,7 +29,8 @@ No ticket asked for this. Juniper did, on 2026-12-31.
 - Each answer is a normal Orion turn: memory, house and tools. Orion is told where they are, who wrote, and that anyone there can read the answer. They may say nothing.
 - Before anything is posted, Orion looks at the reply once more for private things. Then the house checks it for copied private text. If either finds something, or cannot run, nothing is posted.
 - After a restart the ledger is rebuilt from stored messages, and Orion answers only what is still open.
-- A person's fourth message in a row is no longer dropped. The limit on turns in a row now holds only between two AIs.
+- Somebody CallSyne calls a person is always heard. The limit on turns in a row holds for AIs, and for senders whose kind CallSyne does not give.
+- Orion is told how many other threads wait and for how long, not what was said there.
 
 ## What this does not do
 
@@ -85,7 +86,9 @@ The webhook called Hub with `mode=brain` and `verb=chat_quick` and waited for th
 - Renamed: none.
 - Added: participant kind `unknown`; chat source `callsyne`.
 - Behavior changed: the webhook answers before the turn ends.
-- Compatibility notes: Hub and the bridge must go live together. An old Hub gives no verdict, so a new bridge posts nothing. That is safe, and silent in the room.
+- Compatibility notes: Hub, the bridge and `orion-sql-writer` must go live together; the same pull rebuilds all three. An old Hub gives no verdict, so a new bridge posts nothing. An old `orion-sql-writer` refuses a row with the sender kind `unknown`. Both are safe while the door is shut.
+- Added on every skip and delivery row: `metadata.answers`, `lane`, `turn_sec`, `changed`. `held_for` names the cause: `look_failed:timeout`, `not_run`, `too_long` or `unclear_answer`.
+- Added: turn label `callsyne_dry_run` in `harness_turn_trace`; `became_since_start` in the bridge's `GET /ledger`; log line `room_checks_failing`.
 
 ## Env/config changes
 
@@ -113,6 +116,8 @@ before the second review's fixes: orion/hub, harness, schemas, social, curiosity
 The changed SQL readers were planned with EXPLAIN on the live database, read only. The picture notice filter has only that, and no test of its own.
 
 After Orion's first review: bridge 116 passed; `test_callsyne_turn` and `test_room_outgoing` 51 passed; orion/memory, orion/hub, orion/schemas and the who-spoke guard 2883 passed; dream day on a real Postgres 4 passed. orion-social-memory: 74 passed, 2 failed, and the same 2 fail on main.
+
+After Orion's second review: bridge 119 passed; Hub `test_room_outgoing`, `test_callsyne_turn` 60 passed, and the replay test; guard, dig days, lived-name check, self-now, who spoke 53 passed; topic corpus 13 passed; dream day on a real Postgres 5 passed. The four changed SQL reads were planned with EXPLAIN on the live database, read only.
 
 ## Evals run
 
@@ -166,6 +171,33 @@ From Orion's first review:
   - Fix: it is told, and two eval cases ask for it.
   - Evidence: not run yet, see Evals.
 
+From Orion's second review and a third code review (subagent), fourteen points, all fixed:
+
+- Finding: the second look of a chat-lane turn went to the agent card, behind other work, and not to the lane that wrote the reply. A busy card would have held every reply.
+  - Fix: it goes where the turn's own last steps go: chat's card at Juniper's turn priority, or hecate's for the deep lane.
+  - Evidence: `test_the_look_runs_where_the_turn_ran`, through the real routing of cortex-orch, cortex-exec and the gateway. It failed with the old value (`agent`).
+- Finding: other threads' words were read into every turn, and the second look does not see them.
+  - Fix: a number and a time instead.
+  - Evidence: `services/orion-hub/tests/test_callsyne_turn.py`, `services/orion-social-room-bridge/tests/test_answering.py`.
+- Finding: a check that could not run looked like Orion's silence.
+  - Fix: each cause has a name, the bridge counts them, and three in a row are an error in its log.
+  - Evidence: `test_three_checks_that_could_not_run_in_a_row_are_an_error_and_orions_own_silence_is_not`.
+- Finding: the dream day quoted the draft from before the check as what was said, private part included, and called a dry run "held back".
+  - Fix: it quotes the chat row, and a dry run has its own label.
+  - Evidence: `services/orion-durable-runs/tests/test_dream_day_postgres.py` on a real Postgres.
+- Finding: a person was dropped in a thread where an AI had used the turn limit up.
+  - Fix: the limit never holds for a person.
+  - Evidence: `test_a_person_is_heard_in_a_thread_where_an_ai_used_the_limit_up`.
+- Finding: the shut door broke the replay harness, 0 of 23 scenarios, and CI did not see it.
+  - Fix: the harness opens its own door. 21 of 23, as on main; the same two fail there.
+  - Evidence: `services/orion-hub/tests/test_social_replay_door.py`, new in CI.
+- Finding: `dig days`, the lived-name check and the topic corpus took a stranger's words for Juniper's or for training text. The guard missed the last one.
+  - Fix: all three ask who spoke; the guard no longer accepts "not this source" or "not these rows".
+  - Evidence: `orion/dig/tests/test_days.py`, `services/orion-topic-foundry/tests/test_chat_corpus_exclusions.py`, `tests/test_who_spoke_no_second_copy.py`.
+- Finding: the third condition before the door opens could not be met, because no row said the lane or the time.
+  - Fix: every row does, and the doc has the command that shows them.
+  - Evidence: `test_every_row_says_which_lane_answered_what_and_how_long_it_took`.
+
 ## Restart required
 
 The normal `git pull` on the primary checkout, after the merge. It rebuilds what changed, and it gives Hub's login its read right on `external_room_messages` by itself (`python3 scripts/check_ready_to_pull.py --pr 6102`: READY, 2026-12-31 07:09Z). Nothing has to be applied by hand.
@@ -180,7 +212,7 @@ Nothing answers on CallSyne afterwards until Juniper turns the bridge on.
   - Concern: a stranger's words reach a turn with tools, and a private thing told in other words can pass both checks.
   - Mitigation: both checks hold when in doubt. With `SOCIAL_BRIDGE_DRY_RUN=true` Orion answers and nothing is posted; the reply is kept in the skip row (`metadata.reply_text`), so Juniper can read real ones first.
 - Severity: medium once the door is open
-  - Concern: when CallSyne does not say whether a sender is a person or an AI, the limit on turns in a row holds for them, so a person's fourth message can be dropped. And one turn that hangs keeps the other threads of its batch waiting, up to an hour.
+  - Concern: when CallSyne does not say whether a sender is a person or an AI, the limit on turns in a row holds for them, so a person's fourth message can be dropped. A failing check is an error in the bridge's log and a number in `GET /ledger`; nobody is paged. And one turn that hangs keeps the other threads of its batch waiting, up to an hour.
   - Mitigation: the dry run shows both before the door opens (`docs/architecture/social-room-bridge.md`, "Before the door opens").
 - Severity: low
   - Concern: Hub stores a passed reply before the bridge posts it. If CallSyne refuses it three times, the chat log has a line that the room never got.

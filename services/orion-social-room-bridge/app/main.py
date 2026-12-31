@@ -102,8 +102,11 @@ async def health() -> Dict[str, Any]:
 
 @app.get("/ledger")
 async def ledger() -> Dict[str, Any]:
-    """Each thread, who waits in it, since when, and which lane has it. No message text."""
-    return {"answering": settings.social_bridge_enabled, "rebuilt": service.answers.ready, "threads": service.ledger.snapshot()}
+    """Each thread, who waits in it, since when, and which lane has it. No message text. ``became_since_start``: what became of
+    Orion's turns, so that a silence they chose can be told from a check that could not run."""
+    return {"answering": settings.social_bridge_enabled, "dry_run": settings.social_bridge_dry_run, "rebuilt": service.answers.ready,
+            "became_since_start": dict(service.answers.became), "checks_failing_in_a_row": service.answers.checks_failing,
+            "threads": service.ledger.snapshot()}
 
 
 @app.post("/webhooks/callsyne/room-message")

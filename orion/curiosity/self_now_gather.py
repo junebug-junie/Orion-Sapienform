@@ -191,7 +191,7 @@ NEWEST_MATERIAL_SQL: tuple[tuple[str, str], ...] = (
     ("letters", "SELECT max(created_at) AS ts FROM orion_day_letter"),
     ("wants", "SELECT max(at) AS ts FROM orion_want_event"),
     ("chats", "SELECT max(created_at) AS ts FROM chat_history_log WHERE source = 'hub_orion' "
-              f"AND ({words_are_junipers_sql()} OR speaker = '{SPEAKER_ORION}' OR door = 'car')"),
+              f"AND ({words_are_junipers_sql()} OR speaker = '{SPEAKER_ORION}')"),
 )
 
 SOURCE_WORDS = {

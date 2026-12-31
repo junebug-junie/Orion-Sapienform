@@ -10,7 +10,7 @@ import re
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-READS_CHAT = re.compile(r"\b(FROM|JOIN)\s+chat_history_log\b", re.I)
+READS_CHAT = re.compile(r"\b(FROM|JOIN)\s+(public\.)?chat_history_log\b", re.I)
 READS_MESSAGES = re.compile(r"\bFROM\s+chat_message\b", re.I)     # it stores no speaker: JUNIPER_MESSAGE_SQL looks the turn up
 A_USERS = re.compile(r"\brole\s*=\s*'user'", re.I)
 HAS_A_PROMPT = re.compile(r"\bprompt\b[^\n]{0,30}(<>|!=)\s*''|\bprompt\s+IS\s+NOT\s+NULL|length\([^\n]{0,30}\bprompt\b[^\n]{0,20}\)\s*(>|BETWEEN)", re.I)
@@ -26,12 +26,16 @@ ANY_SPEAKER = {
 }
 
 # The second form: a read over many rows that names no speaker rule, no source and no row. Since a CallSyne turn is stored with
-# its own source, "source = 'hub_orion'" keeps strangers out; a read with neither takes everybody's words.
-NAMES_A_SOURCE = re.compile(r"\bsource\b\s*(=|<>|!=|IN\b)", re.I)
-NAMES_A_ROW = re.compile(r"\b(correlation_id|id|reply_turn_id|session_id|message_id')(::text)?\s*(=|IN\b)", re.I)
+# its own source, "source = 'hub_orion'" keeps strangers out; a read with neither takes everybody's words. "Not this source" and
+# "not these rows" keep nobody out. A join on an id does count as naming a row: some other record points at it, and this check
+# cannot see whose words that record is about.
+_ID = r"(\w+\.)?(correlation_id|id|reply_turn_id|session_id|message_id)(::text)?'?"
+_VALUE = r"(\$\d|%s|%\(|:\w|'|\{|\?|\w+\.\w+)"
+NAMES_A_SOURCE = re.compile(r"\bsource\b[^=<>!A-Za-z\n]{0,8}(=|\bIN\b)", re.I)
+NAMES_A_ROW = re.compile(rf"\b{_ID}\s*(=\s*(ANY\s*\(\s*)?{_VALUE}|IN\s*\()|{_VALUE}\S*\s*=\s*{_ID}\b", re.I)
+NOT_THESE = re.compile(r"\bNOT\s*\(?\s*[\w.]+(::text)?\s*(=\s*ANY|IN)\s*\([^()]*\)|\b[\w.]+\s+NOT\s+IN\s*\([^()]*\)", re.I)
 IS_A_QUERY = re.compile(r"\bSELECT\b", re.I)
 EVERYBODYS_WORDS = {
-    "orion/dig/days.py": "the days as they are in the log, each turn printed with its source",
     "orion/introspect/daydream_pictures.py": "pictures Orion put on a reply, whoever got it",
     "orion/look_back/story.py": "looks for a quote in any message, whoever's",
     "orion/substrate/integration_rung_load.py": "counts what Orion said unasked",
@@ -44,15 +48,27 @@ def reads_everybody(source: str) -> bool:
     if "chat_history_log" not in source or SHARED.search(source):
         return False
     notes = {n.value.value for n in ast.walk(ast.parse(source)) if isinstance(n, ast.Expr) and isinstance(n.value, ast.Constant)}
-    return any(s not in notes and READS_CHAT.search(s) and IS_A_QUERY.search(s) and not NAMES_A_SOURCE.search(s) and not NAMES_A_ROW.search(s) for s in _strings(source))
+    return any(s not in notes and READS_CHAT.search(s) and IS_A_QUERY.search(s) and not NAMES_A_SOURCE.search(rest := NOT_THESE.sub(" ", s))
+               and not NAMES_A_ROW.search(rest) for s in _strings(source))
 
 
 def _strings(source: str):
-    for node in ast.walk(ast.parse(source)):
+    """Each string as a whole: an f-string, or strings added up, is one. ``{}`` stands for what is filled in."""
+    seen: set[int] = set()
+
+    def whole(node: ast.AST) -> str:
+        seen.add(id(node))
         if isinstance(node, ast.Constant) and isinstance(node.value, str):
-            yield node.value
-        elif isinstance(node, ast.JoinedStr):
-            yield "".join(p.value if isinstance(p, ast.Constant) else "{}" for p in node.values)
+            return node.value
+        if isinstance(node, ast.JoinedStr):
+            return "".join(whole(part) for part in node.values)
+        if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+            return whole(node.left) + whole(node.right)
+        return "{}"
+
+    for node in ast.walk(ast.parse(source)):        # a parent comes before its parts
+        if id(node) not in seen and isinstance(node, (ast.Constant, ast.JoinedStr, ast.BinOp)):
+            yield whole(node)
 
 
 def is_hand_written_copy(source: str) -> bool:
@@ -79,6 +95,13 @@ def test_no_new_read_takes_everybodys_words_without_a_reason():
     assert reads_everybody(window.format(""))
     assert not reads_everybody(window.format("h.source = 'hub_orion' AND "))
     assert not reads_everybody(window.format("h.correlation_id = $2 AND "))
+    for keeps_nobody_out in ("NOT (h.id = ANY($2)) AND ", "h.source <> 'x' AND ", "h.id NOT IN ('a') AND "):
+        assert reads_everybody(window.format(keeps_nobody_out)), keeps_nobody_out
+    assert reads_everybody('SQL = "SELECT prompt FROM public.chat_history_log WHERE created_at >= $1"')
+    # The source may stand after a slot, or in the second of two added strings.
+    assert not reads_everybody('''SQL = f"SELECT {COLS} FROM chat_history_log WHERE created_at > {T} AND source = 'hub_orion'"''')
+    assert not reads_everybody('''SQL = "SELECT prompt FROM chat_history_log" + " WHERE source = 'hub_orion'"''')
+    assert not reads_everybody('SQL = "SELECT prompt FROM chat_history_log WHERE $1 = correlation_id"')
 
 
 def test_the_check_sees_a_copy_and_lets_the_shared_rule_pass():

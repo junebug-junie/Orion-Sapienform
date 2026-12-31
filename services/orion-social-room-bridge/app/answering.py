@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections import deque
+from collections import Counter, deque
 from typing import TYPE_CHECKING, Any, Deque, Dict, List, Literal, Mapping, Optional, Sequence, Tuple
 from uuid import uuid4
 
@@ -43,8 +43,8 @@ ROW_WAITS_SEC: Tuple[float, ...] = (1.0, 4.0)
 ROW_RETRY_SEC = 30.0
 MAX_WAITING_ROWS = 5000
 STOP_WAIT_SEC = 40.0                                # compose gives the container 45 s to stop
-OPEN_THREADS_SHOWN = 8
-OPEN_THREAD_TEXT = 160
+CHECK_DID_NOT_RUN = ("look_failed", "copy_check_failed", "not_checked")     # a hold that says nothing about the reply
+CHECKS_FAILING_ALARM = 3                            # that many in a row: Orion's silence there is not their own
 
 
 def _name(message: CallSyneRoomMessageV1) -> str:
@@ -69,13 +69,10 @@ def build_messages(taken: Taken) -> List[Dict[str, Any]]:
     return [*out, {"role": "user", "content": now, "ts": owed[-1].created_at}]
 
 
-def describe_open_threads(threads: Sequence[Thread]) -> List[str]:
-    lines = []
-    for thread in threads[:OPEN_THREADS_SHOWN]:
-        last = max(thread.owed.values(), key=lambda o: o.since).message
-        text = " ".join(last.text.split())
-        lines.append(f"thread {thread.thread_id or 'main room'}, {_name(last)}: {text[:OPEN_THREAD_TEXT]}")
-    return lines
+def describe_open_threads(threads: Sequence[Thread], *, now: float) -> Dict[str, Any]:
+    """How many wait, and how long the first has. No words of theirs: Hub's check before a post sees one thread only."""
+    since = [t.waiting_since for t in threads if t.waiting_since is not None]
+    return {"count": len(threads), "oldest_waiting_sec": round(max(0.0, now - min(since))) if since else 0}
 
 
 def read_outgoing(result: Mapping[str, Any]) -> Tuple[str, str, str]:
@@ -107,6 +104,8 @@ class Answerer:
         self._unwritten: Deque[Tuple[str, str, Any]] = deque()
         self._writing = asyncio.Lock()
         self.ready = False
+        self.became: Counter[str] = Counter()       # what became of the turns since the start, for ``GET /ledger``
+        self.checks_failing = 0                     # in a row
         self.post_waits: Tuple[float, ...] = POST_WAITS_SEC
         self.row_waits: Tuple[float, ...] = ROW_WAITS_SEC
 
@@ -211,6 +210,7 @@ class Answerer:
             await self._turn_failed(key, None, lane, "turn_not_built")
             return "failed"
         logger.info("room_orion_invocation_sent thread=%s lane=%s answers=%s", key, lane, ",".join(taken.ids))
+        began = self._now()
         try:
             result = await self._service.hub_client.chat(payload=payload, session_id=session_id)
         except (httpx.ConnectError, httpx.ConnectTimeout) as exc:
@@ -222,7 +222,7 @@ class Answerer:
             logger.warning("room_hub_chat_failed thread=%s lane=%s reason=%s error=%r", key, lane, reason, exc)
             await self._turn_failed(key, taken, lane, reason)
             return "failed"
-        task = asyncio.create_task(self._finish(taken, result if isinstance(result, dict) else {}, lane))
+        task = asyncio.create_task(self._finish(taken, result if isinstance(result, dict) else {}, lane, self._now() - began))
         self._finishing.add(task)
         task.add_done_callback(self._finishing.discard)
         return await asyncio.shield(task)
@@ -237,28 +237,44 @@ class Answerer:
         given_up = self._ledger.failed(key, ids, not_before=self._now() + (HUB_TIMEOUT_REST_SEC if late else RETRY_TURN_SEC))
         await self._skip_rows(given_up, reason, correlation_id=None)
 
-    async def _finish(self, taken: Taken, result: Dict[str, Any], lane: Lane) -> Outcome:
+    def _count(self, became: str, reason: str) -> None:
+        self.became[f"{became}:{reason}" if reason else became] += 1
+        if became != "held" or not reason.startswith(CHECK_DID_NOT_RUN):
+            self.checks_failing = 0
+            return
+        self.checks_failing += 1
+        if self.checks_failing % CHECKS_FAILING_ALARM == 0:
+            logger.error("room_checks_failing in_a_row=%s reason=%s: replies are held because a check could not run, not because "
+                         "of what they say", self.checks_failing, reason)
+
+    async def _finish(self, taken: Taken, result: Dict[str, Any], lane: Lane, turn_sec: float) -> Outcome:
         """From Hub's answer to the room and the rows. Shielded from a stop."""
         key = taken.key
+        about: Dict[str, Any] = {"answers": taken.ids, "lane": lane, "turn_sec": round(turn_sec, 1)}
         correlation_id = str(result.get("correlation_id") or uuid4())
         try:
             verdict, text, reason = read_outgoing(result)
             logger.info("room_orion_reply_received thread=%s lane=%s correlation_id=%s verdict=%s reason=%s reply_len=%s",
                         key, lane, correlation_id, verdict, reason, len(text))
             if verdict == "failed":
+                self._count("turn_failed", "")
                 await self._turn_failed(key, taken, lane, "turn_failed")
                 return "failed"
+            if verdict == "post" and reason:
+                about["changed"] = reason       # the second look took something out
             if verdict != "post" or self._service.settings.social_bridge_dry_run:
                 self._ledger.settle(key, taken.ids)
+                became = {"post": "dry_run", "hold": "held"}.get(verdict, "no_reply")
+                self._count(became, "" if verdict == "post" else reason)
                 if verdict == "post":
                     # Kept so that Juniper can read what would have been posted.
-                    await self._skip_rows(taken.owed, "dry_run", correlation_id=correlation_id, extra={"reply_text": text})
+                    await self._skip_rows(taken.owed, became, correlation_id=correlation_id, extra={**about, "reply_text": text})
                     self._service.record_outbound(taken, gif_policy=self._gif_policy(taken, text))
                 else:
-                    await self._skip_rows(taken.owed, "held" if verdict == "hold" else "no_reply",
-                                          correlation_id=correlation_id, extra={"held_for": reason} if reason else None)
+                    await self._skip_rows(taken.owed, became, correlation_id=correlation_id,
+                                          extra={**about, **({"held_for": reason} if reason else {})})
                 return "silent"
-            return await self._post(taken, text, correlation_id)
+            return await self._post(taken, text, correlation_id, about)
         except Exception:  # noqa: BLE001
             logger.exception("room_answer_not_finished thread=%s correlation_id=%s", key, correlation_id)
             if self._ledger.settle_if_claimed(key, taken.ids, lane):
@@ -269,7 +285,7 @@ class Answerer:
         policy = taken.owed[-1].extras.get("gif_policy")
         return reconcile_gif_policy_with_reply_text(policy=policy, reply_text=text) if policy is not None else None
 
-    async def _post(self, taken: Taken, text: str, correlation_id: str) -> Outcome:
+    async def _post(self, taken: Taken, text: str, correlation_id: str, about: Mapping[str, Any]) -> Outcome:
         service, message = self._service, taken.owed[-1].message
         gif_policy = self._gif_policy(taken, text)
         request = ExternalRoomPostRequestV1(
@@ -300,11 +316,12 @@ class Answerer:
         event = service._delivery_event(
             message, correlation_id=correlation_id, reply_text=text, posted_message_id=posted_id,
             delivery_raw={"error": error} if error else raw, delivery_ok=not error, delivery_error=error or None,
-            gif_policy=gif_policy, answers=taken.ids)
+            gif_policy=gif_policy, about=about)
+        self._count("posted" if not error else "post_failed" if refused else "post_unconfirmed", "")
         if error:
             self._ledger.settle(taken.key, taken.ids)
             await self._row(service.settings.room_delivery_channel, "external.room.post.result.v1", event)
-            await self._skip_rows(taken.owed, "post_failed" if refused else "post_unconfirmed", correlation_id=correlation_id)
+            await self._skip_rows(taken.owed, "post_failed" if refused else "post_unconfirmed", correlation_id=correlation_id, extra=about)
             return "failed" if refused else "silent"
         self._ledger.settle(taken.key, taken.ids, reply=text, at=event.observed_at, message_id=event.transport_message_id)
         service.record_outbound(taken, gif_policy=gif_policy)
@@ -401,7 +418,7 @@ class Answerer:
             },
             "external_participant": people[last.sender_id],
             "external_participants": list(people.values()),
-            "open_threads": describe_open_threads(self._ledger.open_threads(besides=taken.key)),
+            "open_threads": describe_open_threads(self._ledger.open_threads(besides=taken.key), now=self._now()),
         }
         return payload, self._service._session_id(last)
 

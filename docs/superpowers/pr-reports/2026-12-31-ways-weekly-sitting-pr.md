@@ -148,6 +148,12 @@ Nothing was built or restarted. `docker compose config` for `orion-durable-runs`
   - Fix: both only add rows.
   - Evidence: `test_an_answer_written_at_the_same_moment_as_the_turns_end_is_not_lost`, 200 writes from 16 threads
 
+### From main
+
+- Finding: main fails the check for personal names since the merge of PR #3357 at 2026-12-31 09:58 UTC, which brought an old paragraph back. So this pull request failed it too.
+  - Fix: main is merged in, and the commit that puts role words there is taken over from the branch `feat/wants-get-touched`, unchanged.
+  - Evidence: `check_personal_terms.py` says "no personal terms in tracked files".
+
 ## Restart required
 
 Two services need this change: `orion-harness-governor` and `orion-durable-runs`. But a pull on the primary checkout redeploys eight, because they share the changed files: those two, `orion-hub`, `orion-cortex-exec`, `orion-cortex-orch`, `orion-sql-writer`, `orion-explorer` and `orion-docker-door`. Juniper's yes is needed. A governor restart interrupts running turns; durable ones resume. `check_ready_to_pull.py --pr 6111` says READY: a merge and a pull are all that is left.

@@ -58,6 +58,7 @@ The check script, and one copied log line in the deploy script. No service, cont
 - `tests/test_orion_readonly_blind_and_sky_sources_sql.py`: the second try's limit, the end of the run in time, the sample's order
 - `tests/test_blind_open_path_pg.py`: a real Postgres finds a label in the newest of 20,001 rows, and one 2,000 rows deep in a large table with light rows
 - `.agents/wiki/access.md`: what `retried` means now, what `ok` covers past 1 GB, who may write the line, where Orion's copy is
+- `docs/superpowers/specs/2026-11-13-core-memory-pages-and-concept-growth-design.md`: private names taken out. Not part of this work: main's static gate is red on them. The same file version is in PR #6105 and others
 - `scripts/rebuild_services_from_git_diff.sh`: the check's line from a deploy is copied to `logs/orion-readonly-blind-gate.log`
 - `tests/scripts/test_rebuild_services_from_git_diff.py`: that copy
 
@@ -80,7 +81,7 @@ pytest: the eight test files of this check, its grant script, its cron runner an
 143 passed, 8 skipped (they need a throwaway Postgres; CI has one)
 After merging main, with the deploy script's tests (2026-12-31): 201 passed, 3 skipped.
 After the row-weight change (2026-12-31 12:41 UTC): 506 passed, 21 skipped, all test files of this check, its grants and the deploy script.
-Two tests added after the code review: each fails when the line it guards is put back.
+One test added and one changed after the second code review: each fails when the line it guards is broken again.
 The new tests of the check fail on main's version of the script. The Postgres test also fails when the newest-first order is taken out.
 ```
 

@@ -17,7 +17,7 @@ from orion.core.bus.resilience import run_subscription, subscription_health
 from orion.core.bus.work_queue import RedisStreamWorkQueue
 from orion.core.schemas.concept_induction import ConceptProfile, ConceptProfileDelta
 from orion.core.schemas.drives import GraphReadyArtifact, TurnDossierV1
-from orion.schemas.said import somebody_elses_words
+from orion.schemas.said import SPEAKER_ORION, somebody_elses_words
 from orion.schemas.vector.schemas import VectorWriteRequest
 
 from .dossier import build_evidence_items, build_source_event_ref, build_turn_dossier, extract_trace_id, extract_turn_id
@@ -329,7 +329,9 @@ class ConceptWorker:
         if source_kind in {"chat_turn", "journal_write", "dream_result"}:
             if role == "assistant" or "orion" in lowered_text:
                 selected.add("orion")
-            if role == "user" or user.startswith("juniper") or "juniper" in lowered_text:
+            # Orion naming her is not her speaking (Orion's third review of PR #6088).
+            orions_words = role == "assistant" or payload.get("speaker") == SPEAKER_ORION
+            if role == "user" or user.startswith("juniper") or ("juniper" in lowered_text and not orions_words):
                 selected.add("juniper")
                 selected.add("relationship")
         if source_kind == "collapse_event":

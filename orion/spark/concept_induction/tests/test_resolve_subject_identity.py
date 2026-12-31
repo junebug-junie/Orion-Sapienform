@@ -104,3 +104,20 @@ def test_somebody_elses_single_line_does_not_reach_the_profiles(said, kept) -> N
     with pytest.raises(LookupError) if kept else nullcontext():
         asyncio.run(worker.handle_envelope(_env(line), "orion:chat:history:log"))
     assert bool(seen) == kept
+
+
+@pytest.mark.parametrize("payload, subjects", [
+    (dict(role="assistant", speaker="orion-hub", content="I told Juniper about it"), ["orion"]),
+    (dict(role="user", speaker="user", content="Juniper here"), ["juniper", "relationship"])])
+def test_orion_naming_juniper_is_not_juniper_speaking(payload, subjects) -> None:
+    worker = ConceptWorker.__new__(ConceptWorker)
+    worker.cfg = SimpleNamespace(subjects=["orion", "juniper", "relationship"])
+    line = ChatHistoryMessageV1(session_id="s1", **payload).model_dump(mode="json")
+    assert worker._select_trigger_subjects(_env(line), "orion:chat:history:log", "chat_turn", payload["content"]) == subjects
+
+
+def test_a_turn_orion_opened_that_names_juniper_is_not_filed_as_hers() -> None:
+    worker = ConceptWorker.__new__(ConceptWorker)
+    worker.cfg = SimpleNamespace(subjects=["orion", "juniper", "relationship"])
+    env = _env(_turn(speaker="orion", speaker_basis="none", door="hub"))
+    assert worker._select_trigger_subjects(env, "orion:chat:history:turn", "chat_turn", "Juniper, hello") == ["relationship"]

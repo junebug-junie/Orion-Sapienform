@@ -20,7 +20,7 @@ from orion.memory.episode.tests.test_store_pg import _with_db
 from orion.memory.episode.tests.test_who_said import REPLY, SAID, mem, quote
 from orion.memory.episode.validate import coverage, quote_is_junipers_sql, validate_distillation
 from orion.schemas.memory_episode import EpisodeDistillationV1
-from scripts.check_who_said_memories import FAILED, NOTHING_YET, PASSED, check
+from scripts.check_who_said_memories import FAILED, NOTHING_YET, PASSED, check, due
 
 pytestmark = pytest.mark.skipif(not os.environ.get("ORION_MEMORY_EPISODE_TEST_DATABASE_URL"),
                                 reason="ORION_MEMORY_EPISODE_TEST_DATABASE_URL not set")
@@ -145,6 +145,47 @@ def test_the_live_check_finds_the_quoted_row_by_its_correlation_id_and_fails_whe
         await _all(pool, "DELETE FROM chat_history_log RETURNING 1")
         code, text = await _verdict(pool)
         assert code == FAILED and "checked 0, wrong 0, quoted ids without exactly one row 1" in text
+
+    asyncio.run(_with_db(body))
+
+
+def test_a_starting_session_hears_of_a_failure_and_of_the_repair_count_and_nothing_else():
+    async def said(pool, days=0):
+        """``due`` reads one value at a time, so each query is run first and handed over."""
+        async with pool.connection() as conn:
+            seen = {}
+            while True:
+                missing = []
+                try:
+                    return due(lambda sql: seen[sql] if sql in seen else missing.append(sql) or seen[sql],
+                               datetime.now(timezone.utc) + timedelta(days=days))
+                except KeyError:
+                    row = await (await conn.execute(missing[0])).fetchone()
+                    seen[missing[0]] = next(iter(row.values()))
+
+    async def body(pool):
+        async with pool.connection() as conn:
+            await conn.execute("CREATE TABLE chat_history_log (id text, correlation_id text, source text, prompt text, "
+                               "response text, created_at timestamp)")
+            await conn.execute("CREATE TABLE cognition_traces (verb text, final_text text, recall_used boolean, timestamp timestamptz)")
+        assert await said(pool) == []                      # before the deploy
+        async with pool.connection() as conn:
+            await conn.execute(SPEAKER)
+            await conn.execute(SAID_BY)
+        assert await said(pool) == []                      # deployed, and nobody has written
+        async with pool.connection() as conn:
+            await _chat(conn, "a", HERS, "juniper")
+            await conn.execute("INSERT INTO cognition_traces VALUES ('orion_response_repair', 'NO_CHANGE', false, now()), "
+                               "('orion_response_repair', 'better', false, now()), ('orion_response_repair', 'NO_CHANGE', true, now()), "
+                               "('other', 'NO_CHANGE', false, now())")
+        assert await said(pool) == [] == await said(pool, days=29) == await said(pool, days=35)
+        [line] = await said(pool, days=31)
+        assert "changed nothing: 1 of 2 without recall" in line and "Tell Orion" in line
+        async with pool.connection() as conn:
+            await conn.execute("INSERT INTO chat_history_log (id, correlation_id, prompt, created_at) "
+                               "VALUES ('b', 'b', 'hi', now() AT TIME ZONE 'UTC')")
+        [line] = await said(pool)
+        assert "FAILED" in line and "no speaker 1" in line
 
     asyncio.run(_with_db(body))
 

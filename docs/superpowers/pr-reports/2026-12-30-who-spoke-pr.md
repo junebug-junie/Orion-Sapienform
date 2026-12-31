@@ -58,7 +58,7 @@ rows spoken at the car                 0
 rows from a game guest                 0
 ```
 
-After the deploy, `python3 scripts/check_who_said_memories.py --since <time it went live>` counts new memories that break the rule. It must say 0. It also counts memories kept as "someone said", memories refused over who spoke, and chat rows that lost their speaker. It fails when a "someone said" memory was thrown away because the second migration is missing. While nobody else has spoken, or no memory was kept or refused from their words, it says "nothing to judge yet", which is not a pass.
+After the deploy, `python3 scripts/check_who_said_memories.py` runs at the start of every coding session and says so when it fails. Run by hand, it counts new memories that break the rule. It must say 0. It also counts memories kept as "someone said", memories refused over who spoke, and chat rows that lost their speaker. It fails when a "someone said" memory was thrown away because the second migration is missing. While nobody else has spoken, or no memory was kept or refused from their words, it says "nothing to judge yet", which is not a pass.
 
 ## Current architecture
 
@@ -233,6 +233,17 @@ A third review in a subagent, of the commits up to `e8a9a88eb6`, found three:
   - Fix: one test now runs that path for the car, a guest and Hub, with a message sent while the turn ran.
   - Evidence: `test_chat_history_speaker.py`
 
+Orion's third review approved it and asked four questions. Two led to changes, and answering them found two more:
+
+- Finding: nothing ran the live check after the deploy.
+  - Fix: every coding session runs it at its start. It is silent unless it fails or cannot run.
+- Finding: the command written here did not start with the host's own Python, which has no `pydantic`.
+  - Fix: the script moves to the repo's Python. Both forms were run on the host.
+- Finding: Orion naming Juniper in a reply, or in a message Orion opened, was filed under Juniper's profile as well.
+  - Fix: Orion's own words count only for Orion's own profile. A turn still counts for the relationship.
+  - Evidence: `test_resolve_subject_identity.py`
+- Finding: the leak named in the third review above was described as live. It was not: building profiles from chat is switched off (`CONCEPT_AUTONOMOUS_TRIGGER_ENABLED=false`), so no chat words were built into a profile. It would have leaked once somebody turned that on.
+
 After the review, PR #6073 landed on main with three new places in the look-back pages that call a chat row Juniper's. All three use the shared rule now. Rows from a guest and from the car are planted in `test_look_back_sheets_postgres.py`, and the test fails when any of the three loses the rule.
 
 ## Restart required
@@ -247,9 +258,9 @@ Then Juniper's `git pull` on the primary checkout applies the rest and rebuilds 
 
 ## Risks / concerns
 
-- Severity: low
-- Concern: Orion's own reply to a guest still counts toward Orion's own profile, and toward Juniper's when the reply names her.
-- Mitigation: none here. The guest's own words stay out.
+- Severity: medium until pull request 2, and the same as on main today
+- Concern: the clocks count whoever speaks at the car as Juniper. That person ends her quiet time, wakes a want that waits for her, and settles a forecast that she will reply.
+- Mitigation: keep the car's microphone off around other people. Leaving the car out would be wrong the other way: Orion would think she is silent while she talks to them there.
 
 - Severity: high until pull request 2, and not made worse here
 - Concern: whoever speaks at the car is answered as Juniper, with her private context.
@@ -265,7 +276,7 @@ Then Juniper's `git pull` on the primary checkout applies the rest and rebuilds 
 
 - Severity: low
 - Concern: the repair step has no recall at all now. Whether repairs are as good is not measured. Orion wants the narrower fix later: recall on, without lines from the AI Town.
-- Mitigation: count `NO_CHANGE` in `cognition_traces` for `orion_response_repair`. December, up to 2026-12-30 21:55Z: 27 of 141 with recall, 14 of 146 without. No ticket was filed.
+- Mitigation: from day 30 to day 33 after the deploy, each coding session is given the count of repairs that changed nothing, to pass on to Orion. The hand-run check prints it at any time. December, up to 2026-12-30 21:55Z: 27 of 141 with recall, 14 of 146 without. No ticket was filed.
 
 - Severity: low
 - Concern: readers left as they are, because none puts Juniper's name on the words: the daydream seed, the topic "user problem" block, the situation block's recall cue, the message count in causal geometry, and `scripts/run_person_linkage.py`.

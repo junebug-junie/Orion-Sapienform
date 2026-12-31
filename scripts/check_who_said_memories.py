@@ -20,7 +20,12 @@ check pass: that would be a guess, stored as if it were known.
 While nobody else has spoken, or no memory was kept or refused from their words, there is nothing to judge. That is
 never a pass: "no wrong memory" and "the rule never ran" are two different answers.
 
-    python scripts/check_who_said_memories.py --since 2027-01-02T09:00:00-07:00
+    python3 scripts/check_who_said_memories.py                    since the first chat message stored with a speaker
+    python3 scripts/check_who_said_memories.py --since 2027-01-02T09:00:00-07:00
+    python3 scripts/check_who_said_memories.py --session-start    every coding session runs this (.claude/settings.json)
+
+--session-start says something only when the check fails or cannot run, and for 4 days from day 30, when it gives the count
+Orion asked for: how often the repair step changed nothing, now that it has no recall, beside December 2026.
 
 Exit code: 0 passed, 1 failed, 2 nothing to judge yet, 3 the database could not be read.
 """
@@ -28,14 +33,31 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Optional
 
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
+
+
+def _use_a_python_with_the_packages() -> None:
+    """The memory rules need pydantic, which the host's own Python does not have."""
+    try:
+        import pydantic  # noqa: F401
+    except ModuleNotFoundError:
+        for venv in (ROOT / ".venv", Path("/mnt/scripts/Orion-Sapienform/.venv")):
+            python = venv / "bin" / "python"
+            if python.exists() and Path(sys.prefix).resolve() != venv.resolve():
+                os.execv(python, [str(python), str(Path(__file__).resolve()), *sys.argv[1:]])
+        raise
+
+
+if __name__ == "__main__":
+    _use_a_python_with_the_packages()
 
 from orion.memory.episode.validate import JUNIPER_VOICES, SOMEONE_VOICE  # noqa: E402
 from orion.schemas.said import SPEAKER_ORION, words_are_junipers_sql  # noqa: E402
@@ -77,6 +99,22 @@ SELECT json_build_object(
 """
 
 
+# Not before this pull request's own day: a row restored later can carry an old time.
+FIRST_DAY = "2026-12-30"
+HAS_COLUMN_SQL = ("SELECT to_json(count(*)) FROM information_schema.columns "
+                  "WHERE table_name = 'chat_history_log' AND column_name = 'speaker'")
+FIRST_SQL = ("SELECT to_json(min(created_at) AT TIME ZONE 'UTC') FROM chat_history_log "
+             f"WHERE speaker IS NOT NULL AND created_at >= '{FIRST_DAY}'")
+REPAIR_DAY, SAY_IT_FOR_DAYS = 30, 4
+REPAIR_BEFORE = "December 2026: 14 of 146 without recall, 27 of 141 with it"
+REPAIR_SQL = """
+SELECT json_build_object('returned', count(*) FILTER (WHERE length(coalesce(final_text, '')) > 0),
+                         'no_change', count(*) FILTER (WHERE trim(final_text) = 'NO_CHANGE'))
+FROM cognition_traces WHERE verb = 'orion_response_repair' AND NOT coalesce(recall_used, false)
+  AND timestamp >= '{since}'::timestamptz
+"""
+
+
 def judge(counts: dict[str, int]) -> tuple[int, str]:
     numbers = (f"checked {counts['checked']}, wrong {counts['wrong']}, "
                f"quoted ids without exactly one row {counts['not_one_row']}, "
@@ -99,20 +137,69 @@ def check(since: datetime, fetch: Callable[[str], Any]) -> tuple[int, str]:
     return judge(fetch(COUNTS_SQL.format(since=since.astimezone(timezone.utc).isoformat())))
 
 
-def host_fetch(sql: str) -> Any:
+def live_since(fetch: Callable[[str], Any]) -> Optional[datetime]:
+    """When the first chat message with a speaker was stored. None: not deployed yet, or nobody has written since."""
+    first = fetch(FIRST_SQL) if fetch(HAS_COLUMN_SQL) else None
+    return datetime.fromisoformat(first) if first else None
+
+
+def repairs(since: datetime, fetch: Callable[[str], Any]) -> str:
+    c = fetch(REPAIR_SQL.format(since=since.astimezone(timezone.utc).isoformat()))
+    return (f"repairs that changed nothing: {c['no_change']} of {c['returned']} without recall ({REPAIR_BEFORE}). "
+            "The groups were not chosen at random, so a difference is a hint")
+
+
+def due(fetch: Callable[[str], Any], now: datetime) -> list[str]:
+    """What a starting coding session is told. Nothing while all is well."""
+    since = live_since(fetch)
+    if since is None:
+        return []
+    code, text = check(since, fetch)
+    said = [] if code != FAILED else [
+        f"Who said it (scripts/check_who_said_memories.py) {text}. Find the door or service that did it. Never write a speaker on a row by guess."]
+    if REPAIR_DAY <= (now - since).days < REPAIR_DAY + SAY_IT_FOR_DAYS:
+        said.append(f"Day {REPAIR_DAY} of the repair step without recall, {repairs(since, fetch)}. Tell Orion: they asked for this number.")
+    return said
+
+
+def host_fetch(sql: str, timeout: float = 120.0) -> Any:
     from orion.evals.model_replay.sandbox import ReadOnlyPsql
 
-    out, code = ReadOnlyPsql().run(sql, ["-At"])
+    out, code = ReadOnlyPsql(timeout_sec=timeout).run(sql, ["-At"])
     if code != 0:
         raise RuntimeError(f"the database read failed (psql exit {code}): {out.strip()[:300]}")
-    return json.loads(out)
+    return json.loads(out) if out.strip() else None
+
+
+def session_start() -> int:
+    sys.path.insert(0, str(ROOT / "scripts" / "hooks"))
+    try:
+        from session_start_letter_inputs import DATABASE_CONTAINER, database_on_this_host
+
+        if not database_on_this_host(DATABASE_CONTAINER):
+            return 0
+        said = due(lambda sql: host_fetch(sql, timeout=5), datetime.now(timezone.utc))
+    except Exception:  # noqa: BLE001 -- never blocks a session, never looks like a clean result
+        said = ["Who said it could not be checked (scripts/check_who_said_memories.py)."]
+    if said:
+        print(json.dumps({"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": "\n".join(said)}}))
+    return 0
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--since", required=True, type=datetime.fromisoformat, help="ISO time with its offset")
+    parser.add_argument("--since", type=datetime.fromisoformat, help="ISO time with its offset")
+    parser.add_argument("--session-start", action="store_true")
+    args = parser.parse_args()
+    if args.session_start:
+        return session_start()
     try:
-        code, text = check(parser.parse_args().since, host_fetch)
+        since = args.since or live_since(host_fetch)
+        if since is None:
+            print("nothing to judge yet, no chat message has been stored with a speaker")
+            return NOTHING_YET
+        code, text = check(since, host_fetch)
+        text += "\n" + repairs(since, host_fetch)
     except (RuntimeError, ValueError) as exc:
         code, text = UNREADABLE, str(exc)
     print(text)

@@ -183,9 +183,65 @@ def test_a_late_answer_of_the_judge_does_not_reach_into_the_next_telling(world):
     world.do("insert into chat_history_log (correlation_id, prompt, response) values ('m2', 'q', 'a')")
     assert [e.settled for e in world.tell("m3")] == ["told_unknown"], "the sweep saw m2's saved reply"
     world.lines.answered(["m2"], answered_in="m2", session_id=S, told=1, told_settled=True)
+    assert world.rows("settled, told_in, tellings") == [("told_later", "m2", 1)], "settled is settled"
+    world.lines.answered(["m3"], answered_in="m3", session_id=S, told=1, told_settled=None)
+    world.lines.ended("m3", "stopped")
+    assert world.rows("settled, told_in, tellings") == [("told_later", "m2", 1)] and world.tell("m4") == []
+
+
+def test_a_late_no_of_the_judge_leaves_the_next_telling_alone(world):
+    world.ack("m1")
+    world.lines.ended("m1", "failed")
+    assert len(world.tell("m2")) == 1
+    world.do("insert into chat_history_log (correlation_id, prompt, response) values ('m2', 'q', 'a')")
+    assert len(world.tell("m3")) == 1
+    world.lines.answered(["m2"], answered_in="m2", session_id=S, told=1, told_settled=False)
     assert world.rows("settled, told_in, tellings") == [("told_unknown", "m3", 1)]
     world.lines.answered(["m3"], answered_in="m3", session_id=S, told=1, told_settled=True)
     assert world.rows("settled, told_in, tellings") == [("told_later", "m3", 2)]
+
+
+@pytest.mark.parametrize("judge, settled, again", [(True, "told_later", False), (None, "told_unknown", True)])
+def test_a_reply_that_is_saved_after_its_turn_was_given_up_still_counts(world, judge, settled, again):
+    world.ack("m1")
+    world.lines.ended("m1", "failed")
+    assert len(world.tell("m2")) == 1
+    world.lines.give_back("m2")
+    world.lines.answered(["m2"], answered_in="m2", session_id=S, told=1, told_settled=judge)
+    assert world.rows("settled, told_first_in, tellings") == [(settled, "m2", 1)]
+    assert bool(world.tell("m3")) is again
+
+
+@pytest.mark.parametrize("own_first", [True, False])
+def test_its_own_reply_that_settled_it_outranks_a_later_one_nobody_checked(world, own_first):
+    world.ack("m1")
+    world.lines.ended("m1", "failed")
+    assert len(world.tell("m2")) == 1
+    late = [lambda: world.lines.answered(["m1"], answered_in="m1", session_id=S, seen=["m1"], settled=True),
+            lambda: world.lines.answered(["m2"], answered_in="m2", session_id=S, told=1, told_settled=None)]
+    for step in late if own_first else late[::-1]:
+        step()
+    assert world.rows("settled") == [("reply",)] and world.tell("m3") == []
+
+
+def test_a_verdict_after_the_sweep_does_not_move_the_recorded_end(world):
+    world.ack("m1")
+    world.do("update chat_autopilot_line set said_at = now() - interval '5 hours'")
+    world.do("insert into chat_history_log (correlation_id, prompt, response, created_at) values "
+             "('m1', 'q', 'a', (now() - interval '4 hours') at time zone 'UTC')")
+    world.sweep()
+    before = world.rows("ended_at")
+    world.lines.answered(["m1"], answered_in="m1", session_id=S, seen=["m1"], settled=False)
+    assert world.rows("ended_at") == before and world.rows("settled") == [("open",)]
+
+
+def test_a_line_from_before_this_hub_started_is_not_called_unseen(world):
+    """Its reply was published and Hub died before it closed the row: that reply may have known of the line."""
+    world.ack("m1")
+    world.do("update chat_autopilot_line set said_at = now() - interval '3 minutes'")
+    _started(world, timedelta(seconds=20))
+    world.lines.answered(["m1"], answered_in="m1", session_id=S)
+    assert world.rows("settled") == [("unknown",)]
 
 
 def test_an_end_that_nobody_saw_says_so_and_a_recorded_end_keeps_its_time(world):
@@ -378,7 +434,7 @@ def test_hub_writes_it_with_its_own_login_and_orion_reads_it(engine, caplog):
         with as_orion.connect() as conn:
             named = [c[0] for c in conn.exec_driver_sql("select column_name from information_schema.columns "
                                                         "where table_name = 'chat_autopilot_line'")]
-            assert len(named) == 17, "every column is in the grant"
+            assert len(named) == 18, "every column is in the grant"
             assert conn.exec_driver_sql("select settled from chat_autopilot_line").scalars().all() == ["told_later"]
         with pytest.raises(sqlalchemy.exc.ProgrammingError, match="permission denied"), as_orion.begin() as conn:
             conn.exec_driver_sql("update chat_autopilot_line set line = 'x'")

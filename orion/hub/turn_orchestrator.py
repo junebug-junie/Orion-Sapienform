@@ -2714,7 +2714,9 @@ async def settle_saved_reply(
             conversation_phase=await chat_turn_fact(
                 bus, fact=FACT_CONVERSATION_PHASE, chat_correlation_id=persist_correlation_id),
             turn_origin=turn_origin, persist_correlation_id=persist_correlation_id, persist_attempt=persist_attempt,
-            user_sent_at=user_sent_at, open_say_act=open_acts)
+            user_sent_at=user_sent_at, open_say_act=open_acts,
+            # If that attempt knew of the quick ack is not known here. Then "not checked" is true, and "did not know of it" may be false.
+            knew_first_reply=True)
         return
     session = str(session_id or "anonymous")
     await _publish_reply_say_act(bus, correlation_id=persist_correlation_id, session_id=session,

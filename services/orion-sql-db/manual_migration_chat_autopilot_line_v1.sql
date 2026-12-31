@@ -42,6 +42,8 @@ create table if not exists chat_autopilot_line (
     -- known to have settled the line and one more turn may be told.
     told_in text,
     told_at timestamptz,
+    -- The last message whose turn was told of it. Stays when that turn dies: its reply can still be saved.
+    told_last_in text,
     -- The first later message whose turn was told of it and answered.
     told_first_in text,
     -- How many delivered replies were written after being told of it. At most 2, then it never comes back. When the line comes

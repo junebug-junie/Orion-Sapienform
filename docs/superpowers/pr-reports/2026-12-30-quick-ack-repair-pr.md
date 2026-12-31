@@ -85,7 +85,9 @@ orion-hub (socket handler, lanes, turn orchestrator, page), orion-harness-govern
 ```text
 services/orion-hub, full: 2 failed, 7709 passed, 980 skipped. Both failures are also on main:
   test_the_real_repo_is_clean, test_pdf_fills_fields_and_saves_nothing
-services/orion-hub/tests/test_autopilot_lines_pg.py, on a throwaway Postgres 16: 22 passed
+services/orion-hub/tests/test_autopilot_lines_pg.py and the four files beside it, on a throwaway Postgres 16, after the last change: 197 passed
+orion/harness temporal_self schemas, after the last change: 2139 passed
+services/orion-durable-runs/tests/test_autopilot_turn_postgres.py: 6 passed
 orion/harness hub fcc temporal_self schemas understanding integration wants: 3329 passed
 services/orion-harness-governor: 1 failed, 192 passed (also on main: test_start_passes_settings_into_pool_config)
 services/orion-thought: 753 passed. services/orion-mind: 1106 passed
@@ -104,7 +106,10 @@ Judge (settles_first_reply), live chat model, 34 invented cases, most of them ha
   12 where nothing stands: 2 wrongly "not settled". These cost one more mention.
 Before Orion's review the prompt had 3 of 11 wrong in the losing direction, on a part of the same cases. Too few to call it better.
 Reply, live chat model, 4 invented promises, no tools: 4 of 4 taken back or owned.
-settles_earlier_lines has no measurement on a real model yet.
+Judge (settles_earlier_lines), live chat model, 24 invented cases, 1 run each, answers after a retry when the pool refused: 20 agree.
+  12 where an earlier line still stands beside a good answer to something else: 1 wrongly "settled" ("I checked the second log").
+  12 where nothing stands: 3 wrongly "not settled". These cost one more mention.
+All of these ran on route chat, model qwen3.8-flash-next-iq3_s. In the last 3 days that model also answered nearly every judge call on the routes judge and agent (llm_call_usage).
 Agent model: not measured. The GPU pool had no place for it (503, deadline).
 ```
 
@@ -158,6 +163,32 @@ Orion's first review of this pull request found three more:
   - Fix: it drops only that row, with a log line.
   - Evidence: `test_one_bad_row_costs_that_row_and_not_the_others`
 
+Orion's second review of this pull request:
+
+- Finding: "failed" could be Hub's own conclusion, dated at the moment of the conclusion.
+  - Fix: `end_inferred` says so in the row, in Orion's prompt and on the timeline. A recorded end keeps its recorded time.
+  - Evidence: `test_an_end_that_nobody_saw_says_so_and_a_recorded_end_keeps_its_time`
+- Finding: the prompt said that a reply did not settle a line, also when that reply never knew of it.
+  - Fix: each case has its own sentence, and none claims what no judge said. The timeline does the same.
+  - Evidence: `test_an_earlier_line_says_only_what_is_known_about_it`
+- Finding: three copies of the list of ends were not tied together, and nothing checked the grant for orion-durable-runs.
+  - Fix: one test compares every copy with the table, and one asserts the grant line.
+  - Evidence: `test_every_copy_of_the_ends_and_of_the_settled_words_agrees_with_the_table`, `test_the_role_file_lets_durable_runs_read_the_table`
+
+A second independent review, of the change for "one more time", found five points around replies that are saved late. All are fixed:
+
+- Finding: a reply saved by the recovery path was called "written without knowing of the line".
+  - Fix: it reads "not checked", as does a line from before Hub started.
+  - Evidence: `test_a_line_from_before_this_hub_started_is_not_called_unseen`; the recovery path's argument has no test of its own.
+- Finding: a reply saved after its turn was given up did not count as a telling, and its verdict was lost.
+  - Evidence: `test_a_reply_that_is_saved_after_its_turn_was_given_up_still_counts`
+- Finding: a line settled by its own late reply could come back.
+  - Evidence: `test_its_own_reply_that_settled_it_outranks_a_later_one_nobody_checked`
+- Finding: a late "settled" was lost when the next turn was already told.
+  - Evidence: `test_a_late_answer_of_the_judge_does_not_reach_into_the_next_telling`
+- Finding: a late verdict moved the recorded end time.
+  - Evidence: `test_a_verdict_after_the_sweep_does_not_move_the_recorded_end`
+
 ## Restart required
 
 Juniper's yes is needed for each of these. In this order:
@@ -178,6 +209,9 @@ Juniper's yes is needed for each of these. In this order:
 - Severity: low
 - Concern: the judge can call a settled line unsettled. Orion then mentions it once more in the next reply.
 - Mitigation: at most two tellings per line, and a line that was seen to be settled needs no word. The table shows how often.
+- Severity: low
+- Concern: an ack said between the merge and the deploy is kept the old way, on the chat row. Nothing carries it over, so no later turn settles it.
+- Mitigation: none is built. Its own reply was still told of it. The check after the deploy counts these rows.
 - Severity: low
 - Concern: while services run different versions, the judge can fail on a turn. The reply is then shown as usual, and the line reads "unknown".
 - Mitigation: the deploy order above.

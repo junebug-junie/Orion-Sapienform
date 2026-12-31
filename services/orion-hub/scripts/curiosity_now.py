@@ -55,6 +55,10 @@ LOAD_SQL = ("SELECT constants->>'now_shown_id' AS shown_id, constants->'now_even
             "FROM curiosity_offer_decisions WHERE run_id = $1")
 
 
+def _not_a_feed_request(record: logging.LogRecord) -> bool:
+    return f"{NOW_ROUTE}?" not in record.getMessage()
+
+
 def citing_ref(run_id: str) -> str:
     return f"{CITING_PREFIX}:{run_id}"
 
@@ -67,6 +71,9 @@ class CuriosityNow:
         self.root = str(durable_runs_url or "").strip().rstrip("/")
         self._pool_provider = pool_provider
         self.timeout_sec = float(timeout_sec)
+        # Runs that take part in a test on Orion's own mind (scripts/self_test_desk.py), and why each went without the feed. Such a run logs one and
+        # the same line, whatever the reason: Orion can read the logs, and that a draw did it is hidden until the test has ended.
+        self._kept: dict[str, str] = {}
         self._client_factory = client_factory or (lambda: httpx.AsyncClient(timeout=self.timeout_sec))
         # run_id -> (shown_id, shown event ids) for turns in this process (the decision row is the durable copy).
         self._shown: dict[str, tuple[str, list[str]]] = {}
@@ -111,6 +118,27 @@ class CuriosityNow:
                 ids = []
         return str(row["shown_id"]), [str(i) for i in ids] if isinstance(ids, list) else []
 
+    def hide_requests(self) -> None:
+        """A test can be on: from now on this process does not log the feed request itself, whose line holds the run id."""
+        requests = logging.getLogger("httpx")
+        if _not_a_feed_request not in requests.filters:
+            requests.addFilter(_not_a_feed_request)
+
+    def keep_reason(self, run_id: str) -> None:
+        """This run takes part in a test, so its log line gives no reason. ``take_reason`` has it, for the row of the draw."""
+        self._kept[run_id] = ""
+
+    def take_reason(self, run_id: str) -> str:
+        return self._kept.pop(run_id, "")
+
+    def log_not_shown(self, run_id: str, why: str) -> None:
+        """This run goes without the feed. A run in a test logs no reason."""
+        if run_id in self._kept:
+            self._kept[run_id] = why
+            logger.info("curiosity_now_not_shown run=%s", run_id)
+        else:
+            logger.info("curiosity_now_unavailable run=%s %s", run_id, why)
+
     # --- the two calls -------------------------------------------------------------------------------
 
     async def read_for_kickoff(self, run_id: str, *, limit: Optional[int] = None) -> Optional[TemporalNowV1]:
@@ -128,11 +156,11 @@ class CuriosityNow:
                 resp = await client.get(f"{self.root}{NOW_ROUTE}", params=params)
             body = resp.json() if resp.status_code == 200 else None
         except Exception as exc:  # noqa: BLE001
-            logger.info("curiosity_now_unavailable run=%s err=%s", run_id, f"{type(exc).__name__}: {exc}"[:200])
+            self.log_not_shown(run_id, "err=" + f"{type(exc).__name__}: {exc}"[:200])
             return None
         now = parse_now(body)
         if now is None:
-            logger.info("curiosity_now_unavailable run=%s status=%s", run_id, getattr(resp, "status_code", None))
+            self.log_not_shown(run_id, f"status={getattr(resp, 'status_code', None)}")
             return None
         persisted = await self._remember(run_id, now.shown_id, [i.event_id for i in now.items])
         logger.info("curiosity_now_read run=%s shown_id=%s items=%d candidates=%d since=%s persisted=%s",

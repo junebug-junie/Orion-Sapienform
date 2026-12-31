@@ -169,7 +169,8 @@ def dig_help_cap() -> int:
     # 9000 -> 9350 (2026-12-29): `emergence` (Swing 2) and `look-back` (was it worth doing?) added one line each.
     # 9350 -> 9450 (2026-12-30): `shown` added one line (Orion sets what their own runs start with).
     # 9450 -> 9600 (2026-12-30): `shown` (PR #6081), the longer `wiki skill|way|...` line and `felt` (PR #6084) landed together; help is at 9565.
-    return 9600
+    # 9600 -> 9650 (2026-12-30): `self-test` (PR #6082) lands beside them, one short line.
+    return 9650
 
 
 def test_help_fits_and_teaches_the_source_labels(capsys):

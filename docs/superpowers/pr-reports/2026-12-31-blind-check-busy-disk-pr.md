@@ -79,6 +79,8 @@ None.
 pytest: the eight test files of this check, its grant script, its cron runner and the blind registry
 143 passed, 8 skipped (they need a throwaway Postgres; CI has one)
 After merging main, with the deploy script's tests (2026-12-31): 201 passed, 3 skipped.
+After the row-weight change (2026-12-31 12:41 UTC): 506 passed, 21 skipped, all test files of this check, its grants and the deploy script.
+Two tests added after the code review: each fails when the line it guards is put back.
 The new tests of the check fail on main's version of the script. The Postgres test also fails when the newest-first order is taken out.
 ```
 
@@ -86,7 +88,9 @@ The new tests of the check fail on main's version of the script. The Postgres te
 
 ```text
 No eval harness covers this check. Instead one whole run on the live database, read only, 2026-12-31 09:40 UTC, load average 27:
-ok columns=289 rows_read=229437 retried=8, 212 s. The last scheduled run of the old version (08:17 to 08:22 UTC) failed after about 310 s.
+ok columns=289 rows_read=229437 retried=8, 212 s. The scheduled run of the old version before it (08:17 to 08:22 UTC) failed after about 310 s.
+A second whole run with the row-weight change, 12:42 to 12:46 UTC, load average 43:
+ok columns=289 rows_read=268115 retried=7, 246 s. No hidden label found.
 ```
 
 ## Docker/build/smoke checks
@@ -115,6 +119,9 @@ None needed: no image holds this script.
 - Finding (Orion, review 2): `orion_turn_step` passes 1 GB in about a week, and then 300 of about 2,000 new rows would be read per run.
   - Fix: the number of newest rows goes by row weight, so this table keeps its 5,000.
   - Evidence: the Postgres test, and the timing above.
+- Finding (second code review): no test noticed when the new row number was dropped on its way to the read, or when a large table got a second try that no longer fits.
+  - Fix: one new test, and one changed.
+  - Evidence: both breaks were put in on purpose, and each test failed.
 - Finding: two of the new tests could not catch these.
   - Fix: both rewritten.
   - Evidence: as above.
@@ -133,6 +140,9 @@ No restart required.
 - Severity: low
 - Concern: `cognition_traces` and `orion_biometrics_summary` are over 1 GB and have no time column the check can use, so only 300 sampled rows of each are read. Not new.
 - Mitigation: none here.
+- Severity: low
+- Concern: the row weight is an average over the whole table. If the newest rows are much heavier than the rest, the read could pass 70 s and the column ends as `unswept`.
+- Mitigation: that is a false alarm, not a missed label. All 22 large columns finished today, the slowest in 46 s.
 - Severity: low
 - Concern: nothing signs the `BLIND_GATE` line. Any process of the host user can write a false `ok` to the log.
 - Mitigation: not new, and not changed here. The log's folder is mounted in no container that Orion's turns run in, and the grant script still looks for blind columns itself. `access.md` says so now.

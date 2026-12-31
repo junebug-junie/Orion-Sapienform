@@ -176,7 +176,8 @@ def test_the_second_try_gets_a_longer_limit_while_it_fits_and_the_run_ends_in_ti
         return False, []
 
     cols = [("public.leak", "j", "", "table")] + [(f"public.t{i}", "j", "", "table") for i in range(8)]
-    cols.append(("public.big", "j", "", "table", "heavy", "300"))
+    # Its second try comes with 40 s left: enough for a normal column, not for a heavy one.
+    cols.insert(4, ("public.big", "j", "", "table", "heavy", "300"))
     found, unswept, _rows, retried = g.sweep(cols, slow, workers=1)
     assert found == ["public.leak.j key arm (1 matches)"] and len(unswept) == retried == 9
     assert limits["t0"] == [short, long] and [short, short] in limits.values()
@@ -186,6 +187,16 @@ def test_the_second_try_gets_a_longer_limit_while_it_fits_and_the_run_ends_in_ti
     runner = (ROOT / "scripts/run_orion_readonly_blind_between_deploys.py").read_text()
     cap = int(re.search(r"^SWEEP_TIMEOUT_S = (\d+)$", runner, re.M)[1])
     assert clock[0] <= g.SWEEP_BUDGET_S <= cap - 100                   # the other reads of the check need time too
+
+
+def test_the_number_of_newest_rows_reaches_the_read_of_a_large_table():
+    """The column query works it out, the sweep has to use it: a row cut to five fields falls back to 300 without a word."""
+    g = _gate()
+    fake, _run = _fake([])
+    sent: list[str] = []
+    g.problems(lambda q: ["public.big|j|created_at|table|heavy|4321"] if q == g.JSON_COLS_SQL else fake(q),
+               lambda sql, full=False: sent.append(sql) or (True, ["#rows|1"]))
+    assert len(sent) == 1 and "FROM public.big ORDER BY created_at DESC LIMIT 4321" in sent[0]
 
 
 def test_the_sample_reads_the_column_only_for_the_rows_it_keeps():

@@ -360,6 +360,7 @@ async def test_quest_open_stores_participants_and_meanings(monkeypatch):
         raise AssertionError(path)
 
     monkeypatch.setattr(aitown_client, "convex_mutation", mutation)
+    monkeypatch.setattr(aitown_client, "convex_query", lambda path, args=None: {"state": {"quests": {}}})
     quest = TownQuestSpecV1(
         goal=[TownConditionV1(kind="stock", target="workshop.parts", cmp=">=", value=5)],
         participants=["cam_lin", "sofia_bell"],
@@ -374,6 +375,144 @@ async def test_quest_open_stores_participants_and_meanings(monkeypatch):
     assert req["participants"] == ["cam_lin", "sofia_bell"]
     assert req["legal_meanings"]["success"]
     assert req["goal"][0]["target"] == "workshop.parts"
+
+
+def _quest_spec():
+    from orion.schemas.town_sim import TownConditionV1, TownQuestSpecV1
+
+    return TownQuestSpecV1(
+        goal=[TownConditionV1(kind="stock", target="workshop.parts", cmp=">=", value=5)],
+        participants=["cam_lin"],
+        deadline_in_minutes=60,
+    )
+
+
+def _snapshot_with(**status_by_quest):
+    # Mimics sim/state:snapshot: quests keyed by id, each with a status.
+    def query(path, args=None):
+        assert path == "sim/state:snapshot"
+        return {"state": {"quests": {q: {"status": s} for q, s in status_by_quest.items()}}}
+
+    return query
+
+
+def _accept_mutation():
+    calls = []
+
+    def mutation(path, args):
+        calls.append(path)
+        if path == "sim/events:inject":
+            return {"accepted": True, "eventId": "eq-1"}
+        return {"ok": True}
+
+    return calls, mutation
+
+
+@pytest.mark.asyncio
+async def test_orion_quest_refused_at_open_quest_cap(monkeypatch):
+    from orion.embodiment import aitown_client
+
+    calls, mutation = _accept_mutation()
+    monkeypatch.setattr(aitown_client, "convex_mutation", mutation)
+    monkeypatch.setattr(aitown_client, "convex_query",
+                        _snapshot_with(q1="open", q2="open", q3="succeeded"))
+    with pytest.raises(ValueError, match="orion open quest limit"):
+        await _bridge().inject(
+            _request(source="orion", kind="quest", title="Parts run", quest=_quest_spec()),
+            "orion-cortex-exec",
+        )
+    assert calls == []  # refused before any write
+
+
+@pytest.mark.asyncio
+async def test_orion_quest_accepted_below_open_quest_cap(monkeypatch):
+    from orion.embodiment import aitown_client
+
+    calls, mutation = _accept_mutation()
+    monkeypatch.setattr(aitown_client, "convex_mutation", mutation)
+    monkeypatch.setattr(aitown_client, "convex_query", _snapshot_with(q1="open", q2="failed"))
+    result = await _bridge().inject(
+        _request(source="orion", kind="quest", title="Parts run", quest=_quest_spec()),
+        "orion-cortex-exec",
+    )
+    assert result["accepted"] is True
+    assert calls == ["sim/events:inject", "sim/predict:open"]
+
+
+@pytest.mark.asyncio
+async def test_orion_open_quest_cap_zero_refuses_first_quest(monkeypatch):
+    from orion.embodiment import aitown_client
+
+    calls, mutation = _accept_mutation()
+    monkeypatch.setattr(aitown_client, "convex_mutation", mutation)
+    monkeypatch.setattr(aitown_client, "convex_query", lambda path, args=None: {"state": {}})
+    with pytest.raises(ValueError, match="orion open quest limit"):
+        await _bridge(town_orion_open_quests_max=0).inject(
+            _request(source="orion", kind="quest", title="Parts run", quest=_quest_spec()),
+            "orion-cortex-exec",
+        )
+    assert calls == []
+
+
+@pytest.mark.asyncio
+async def test_juniper_quest_not_gated_by_orion_cap(monkeypatch):
+    from orion.embodiment import aitown_client
+
+    calls, mutation = _accept_mutation()
+    monkeypatch.setattr(aitown_client, "convex_mutation", mutation)
+
+    def query(path, args=None):
+        raise AssertionError("juniper quests must not pay for the orion-cap read")
+
+    monkeypatch.setattr(aitown_client, "convex_query", query)
+    result = await _bridge().inject(
+        _request(source="juniper", kind="quest", title="Town fair", quest=_quest_spec()),
+        "orion-hub",
+    )
+    assert result["accepted"] is True
+    assert calls == ["sim/events:inject", "sim/predict:open"]
+
+
+@pytest.mark.asyncio
+async def test_refused_open_quest_does_not_spend_daily_slot(monkeypatch):
+    from orion.embodiment import aitown_client
+
+    calls, mutation = _accept_mutation()
+    monkeypatch.setattr(aitown_client, "convex_mutation", mutation)
+    boards = [_snapshot_with(q1="open", q2="open"), _snapshot_with(q1="open")]
+
+    def query(path, args=None):
+        return boards.pop(0)(path, args)
+
+    monkeypatch.setattr(aitown_client, "convex_query", query)
+    b = _bridge(town_orion_events_per_day=1)
+    first = _request(source="orion", kind="quest", title="Full board", quest=_quest_spec(),
+                     correlation_id="c1")
+    with pytest.raises(ValueError, match="orion open quest limit"):
+        await b.inject(first, "orion-cortex-exec")
+    second = _request(source="orion", kind="quest", title="Room now", quest=_quest_spec(),
+                      correlation_id="c2")
+    result = await b.inject(second, "orion-cortex-exec")  # the one daily slot is still here
+    assert result["accepted"] is True
+
+
+@pytest.mark.asyncio
+async def test_failed_snapshot_read_refuses_orion_quest(monkeypatch):
+    from orion.embodiment import aitown_client
+
+    calls, mutation = _accept_mutation()
+    monkeypatch.setattr(aitown_client, "convex_mutation", mutation)
+
+    def query(path, args=None):
+        raise RuntimeError("convex down")
+
+    monkeypatch.setattr(aitown_client, "convex_query", query)
+    with pytest.raises(RuntimeError, match="convex down"):
+        await _bridge().inject(
+            _request(source="orion", kind="quest", title="Parts run", quest=_quest_spec()),
+            "orion-cortex-exec",
+        )
+    assert calls == []  # no proof of the open count, no quest
 
 
 @pytest.mark.asyncio

@@ -114,6 +114,21 @@ class TownSimBridge:
         bucket = self._day_counts.setdefault(day, {})
         bucket[source] = bucket.get(source, 0) + 1
 
+    async def _open_quest_count(self) -> int:
+        # Town truth, not a local tally: quests whose status is 'open' in the
+        # newest state, the same filter core.ts uses for MAX_OPEN_QUESTS.
+        # Resolved quests (succeeded/failed/abandoned) stay in the state and
+        # must not count. A failed read raises and the quest is refused
+        # (fail closed) -- refusing without proof is safe, posting without it is not.
+        snap = await asyncio.to_thread(
+            aitown_client.convex_query, "sim/state:snapshot", {"events": 0},
+        ) or {}
+        quests = (snap.get("state") or {}).get("quests") or {}
+        return sum(
+            1 for q in quests.values()
+            if isinstance(q, dict) and q.get("status") == "open"
+        )
+
     async def inject(self, request: TownSimEventRequestV1, producer: str) -> dict:
         if SOURCES.get(producer) != request.source:
             raise ValueError("producer/source mismatch")
@@ -125,6 +140,18 @@ class TownSimBridge:
             cap = int(getattr(self.settings, "town_orion_events_per_day", 5))
             if self._count("orion") >= cap:
                 raise ValueError(f"orion daily event cap ({cap})")
+            if request.quest is not None:
+                # EMBODIMENT_TOWN_ORION_OPEN_QUESTS_MAX, read here at last. Checked
+                # before any write, so a refused quest spends no daily event slot.
+                # Counts all open quests on the board: the limit is a gate on what
+                # Orion may post into a board that is already full, and the town's
+                # own MAX_OPEN_QUESTS (core.ts) still bounds everyone at 10.
+                max_open = int(getattr(self.settings, "town_orion_open_quests_max", 2))
+                open_now = await self._open_quest_count()
+                if open_now >= max_open:
+                    raise ValueError(
+                        f"orion open quest limit ({max_open}): {open_now} already open"
+                    )
         if request.source == "mirror":
             cap = int(getattr(self.settings, "town_mirror_per_day", 3))
             if self._count("mirror") >= cap:

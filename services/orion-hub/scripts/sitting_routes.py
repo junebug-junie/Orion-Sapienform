@@ -64,7 +64,7 @@ from pydantic import BaseModel, Field
 from orion.memory.mesh_edge import PERSON_NAMES_SQL
 from orion.person_model.record import minted_person_id, name_key
 from orion.privacy.public_text import name_hashes, wholly_known
-from orion.vision.belief_gate import WRONG, _capped, BODY_RULE, BODY_RULE_SINCE, CAMERA_CHECKED, CHECKED, CHECKS_SQL, PEOPLE_SQL, gate, kept_names, person_key, under_kept_names
+from orion.vision.belief_gate import FACE_RULE, PEOPLE, WRONG, _capped, BODY_RULE, BODY_RULE_SINCE, CAMERA_CHECKED, CHECKED, CHECKS_SQL, PEOPLE_SQL, gate, kept_names, person_key, under_kept_names
 
 from scripts import ask_routes
 from scripts.people_routes import picture_answers_ready, said_in_a_sitting
@@ -91,12 +91,11 @@ CLUES = {"face": "Face", "face_enlarged": "Small face, enlarged", BODY_JOIN: "Bo
 
 _HAS_PICTURE = "coalesce(c.face_thumb_ref, c.thumb_ref) LIKE 'thumb:%'"
 
-_MODEL_SQL = "SELECT model_version FROM vision_visit_belief ORDER BY decided_at DESC LIMIT 1"
 # Only visits that were over for 30 minutes when they were decided: a picked visit is never decided again (app/vision_belief.py), so a
 # visit decided half way (somebody still in the room, or the writer stopped) would leave out whoever came later. Names from saved copies ('face_saved') say nothing about a live camera.
 _BELIEFS_SQL = f"""
 SELECT b.belief_id AS id, b.stream_id, b.person_label, b.top_clue, b.started_at FROM vision_visit_belief b
-WHERE b.answer_kind = 'known' AND b.revoked_at IS NULL AND b.model_version = ({_MODEL_SQL})
+WHERE b.answer_kind = 'known' AND b.revoked_at IS NULL AND b.model_version = '{FACE_RULE}'
   AND b.top_clue <> 'face_saved' AND b.decided_at > b.ended_at + interval '30 minutes'
   AND NOT EXISTS (SELECT 1 FROM vision_office_session o WHERE o.session_id = b.visit_id
                   AND coalesce(o.ended_at, o.last_seen_at) + interval '30 minutes' >= b.decided_at)
@@ -129,7 +128,7 @@ HAVING (array_agg(c.face_embedding IS NULL ORDER BY c.observed_at, c.crop_id))[1
 _WHO_SQL = f"""
 SELECT b.belief_id AS id, b.stream_id, btrim(b.clues->>'nearest') AS nearest FROM vision_visit_belief b
 WHERE (b.answer_kind = 'familiar' OR (b.answer_kind = 'unclear' AND (b.clues->>'best')::numeric >= {NEAR_MISS}))
-  AND b.revoked_at IS NULL AND b.model_version = ({_MODEL_SQL}) AND b.decided_at > b.ended_at + interval '30 minutes'
+  AND b.revoked_at IS NULL AND b.model_version = '{FACE_RULE}' AND b.decided_at > b.ended_at + interval '30 minutes'
   AND NOT EXISTS (SELECT 1 FROM vision_office_session o WHERE o.session_id = b.visit_id
                   AND coalesce(o.ended_at, o.last_seen_at) + interval '30 minutes' >= b.decided_at)
   AND NOT EXISTS (SELECT 1 FROM vision_who_card w WHERE w.belief_id = b.belief_id OR w.crop_ids && b.crop_ids)
@@ -347,19 +346,21 @@ def _when(at: datetime) -> str:
 
 async def _checks(conn: Any, kept: Mapping[str, str]) -> list[dict[str, Any]]:
     """The rows orion-sql-writer asks the same gate about: every finished sitting, the running model only."""
-    rows = await conn.fetch(CHECKS_SQL.replace(":model", "$1"), await conn.fetchval(_MODEL_SQL))
+    rows = await conn.fetch(CHECKS_SQL.replace(":model", "$1"), FACE_RULE)
     return under_kept_names(map(dict, rows), kept)
 
 
-def gate_state(checks: Sequence[Mapping[str, Any]]) -> Optional[dict[str, Any]]:
+def gate_state(checks: Sequence[Mapping[str, Any]], waiting: Optional[Sequence[Mapping[str, Any]]] = None) -> dict[str, Any]:
     """How far the clue with the most checks is, over all cameras. A wrong one stays for as long as the rule runs, so past
-    ``allowed`` more checks open nothing. None: no check counts yet."""
-    clues = Counter(r["clue"] for r in checks)
-    if not clues:
-        return None
-    clue = clues.most_common(1)[0][0]
+    ``allowed`` more checks open nothing. ``waiting``: the visits she could check. With it, ``could`` is where the count ends if every
+    one of them is right, so the page can say when that is still too few. None while a sitting is open: its cards are not in it."""
+    clue = max(Counter(r["clue"] for r in checks).items(), key=lambda x: x[1], default=("face", 0))[0]      # a new rule starts from zero
     mine = _capped(r for r in checks if r["clue"] == clue)
-    return {"clue": CLUES.get(clue, clue), "checked": len(mine), "needed": CHECKED, "wrong": sum(r["verdict"] == "wrong" for r in mine), "allowed": WRONG,
+    could = {}
+    if waiting is not None:
+        most = _capped([*mine, *({"verdict": "right", "said_label": r["person_label"]} for r in waiting if r["top_clue"] == clue)])
+        could = {"could": len(most), "could_people": len({person_key(r["said_label"]) for r in most}), "people_needed": PEOPLE}
+    return {**could, "clue": CLUES.get(clue, clue), "checked": len(mine), "needed": CHECKED, "wrong": sum(r["verdict"] == "wrong" for r in mine), "allowed": WRONG,
             "passed": any(g.passed for g in gate(checks).values())}
 
 
@@ -374,8 +375,8 @@ def whole_days(times: Sequence[datetime], now: datetime) -> tuple[datetime, date
     return midnight(first), min(midnight(last + timedelta(days=1)) - timedelta(microseconds=1), now - timedelta(minutes=30))
 
 
-async def _pick(conn: Any) -> tuple[list[str], list[str], tuple[datetime, datetime]]:
-    """Beliefs, body joins, and the days the body joins were taken from."""
+async def _pick(conn: Any) -> tuple[list[str], list[str], tuple[datetime, datetime], list[dict[str, Any]]]:
+    """Beliefs, body joins, the days the body joins were taken from, and every visit the beliefs were picked from."""
     rng = random.SystemRandom()
     kept = await _kept(conn)
     rows = under_kept_names(map(dict, await conn.fetch(_BELIEFS_SQL)), kept, "person_label")
@@ -385,7 +386,7 @@ async def _pick(conn: Any) -> tuple[list[str], list[str], tuple[datetime, dateti
     now = datetime.now(timezone.utc)
     span = whole_days(days, now) if days else (now - BODY_JOIN_DAYS, now)
     joined = await conn.fetch(f"SELECT id FROM ({_JOINED}) j", PEOPLE_KINDS, *span, timeout=PICK_TIMEOUT_SEC)
-    return beliefs, pick_joined(joined, rng), span
+    return beliefs, pick_joined(joined, rng), span, rows
 
 
 async def _pick_who(conn: Any) -> list[str]:
@@ -428,12 +429,12 @@ async def _state(pool: Any) -> dict[str, Any]:
         current = await conn.fetchval(_OPEN_SQL.format(cards=_ALL_CARDS[new]))
         if current:
             return {"ok": True, "open": await _progress(conn, current, new), "gate": gate_state(await _checks(conn, await _kept(conn)))}
-        beliefs, joined, _ = await _pick(conn)
+        beliefs, joined, _, waiting = await _pick(conn)
         who = {"who": len(await _pick_who(conn))} if new else {}        # "up to": one of them can be on a card of the other kind
         last = await conn.fetchval(f"SELECT sitting_id FROM {_ALL_CARDS[new]} ORDER BY picked_at DESC LIMIT 1")
         # With nothing to check, this tells "all checked" from "nobody has looked at the cameras for days".
         looked = await conn.fetchval("SELECT max(decided_at) FROM vision_visit_belief")
-        state = gate_state(await _checks(conn, await _kept(conn)))      # none left to check is not the same as passed
+        state = gate_state(await _checks(conn, await _kept(conn)), waiting)      # none left to check is not the same as passed
     return {"ok": True, "open": None, "ready": len(beliefs) + len(joined), "named_visits": len(beliefs), "goal": CHECKED,
             "last_sitting": last, "last_looked": _when(looked) if looked else None, "gate": state, **who}
 
@@ -451,7 +452,7 @@ async def start_sitting(request: Request, body: Optional[StartBody] = None) -> d
                     logger.warning("sitting_without_picture_answers: apply manual_migration_sitting_pictures_v1.sql and its orion_hub grants")
                 sitting_id = (body.sitting_id if body else "") or await conn.fetchval(_OPEN_SQL.format(cards=_ALL_CARDS[new]))
                 if sitting_id is None:
-                    beliefs, joined, span = await _pick(conn)
+                    beliefs, joined, span, _ = await _pick(conn)
                     sitting_id = uuid.uuid4().hex
                     ids = lambda picked: [uuid.uuid4().hex for _ in picked]  # noqa: E731
                     await conn.execute(_INSERT_BELIEFS, beliefs, ids(beliefs), sitting_id)

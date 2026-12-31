@@ -58,6 +58,7 @@ Tables: `services/orion-sql-db/manual_migration_vision_visit_belief_v1.sql`.
 - **An answer** sets `verdict`, `true_label`, `answered_at`. `wrong` also writes one `vision_name_correction` row. Changing the answer back sets `withdrawn_at`.
 - **The gate** (`orion/vision/belief_gate.py`) reads answered checks. A clue may speak on a camera when, over that clue and the current
   `model_version`, in finished sittings only: 60 checked, 8 people or more, at most 1 wrong, and that camera has 20 or more with at most 1 wrong. "unsure" does not count.
+  `face-belief-v1` ended on 18 answers, 17 of them counted (at most 10 right ones per person), with 2 wrong, which can never pass. `face-belief-v2` (2026-12-30) gives no name from one or two faces under 60 px, and counts from zero.
 - **Orion reads a correction** when `was_told` is true: "At 9:12 on the walkway your cameras took
   somebody for X. Juniper says it was Y." A name she called wrong is not told again.
 - **What Orion can read** (`scripts/sql/2026-12-24_grant_orion_readonly_visit_belief.sql`): two views that leave a name empty until its camera has

@@ -56,7 +56,13 @@
     const so = "No camera may tell Orion a name from a face yet. " + g.clue + ": " + g.checked + " of " + g.needed + " checks count, " + g.wrong + " of them wrong";
     return g.wrong > g.allowed
       ? so + ". At most " + g.allowed + " may be, so more checks alone cannot change that."
-      : so + " (at most " + g.allowed + " may be).";
+      : so + " (at most " + g.allowed + " may be)." + tooFew(g);
+  }
+
+  // When the visits there are cannot reach the count, she should know before she starts.
+  function tooFew(g) {
+    if (g.could === undefined || (g.could >= g.needed && g.could_people >= g.people_needed)) return "";
+    return " The visits there are now can bring that to " + g.could + " at most, with " + g.could_people + " of the " + g.people_needed + " people needed.";
   }
 
   // The line on the Hub's card. Its first number is the tile's number (hub-home.js), so it is what is left to check.

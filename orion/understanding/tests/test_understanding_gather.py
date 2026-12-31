@@ -40,6 +40,21 @@ def test_a_busy_kind_cannot_fill_the_picture():
     assert got.gathered_by_kind == {"prediction_surprise": 2, "prime_thought": 1, "dream_day": 1}
 
 
+def test_a_name_juniper_called_wrong_is_no_evidence_and_her_correction_is():
+    told = ev("told", "name_told", "Orion was told a name: Ana at the door", minutes=30)
+    fix = ev("fix", "name_correction", "Juniper said a name Orion was told was wrong", minutes=5, payload_json={"told_event_id": "told"})
+    assert [e.event_id for e in run([told]).events] == ["told"]
+    got = run([told, fix])
+    assert [e.event_id for e in got.events] == ["fix"] and got.unreadable_by_kind == {"name_told": 1}
+    fix["payload_json"] = {"told_event_id": "told", "withdrawn_at": "2026-12-30T00:00:00+00:00"}      # she took it back: the name stands
+    assert [e.event_id for e in run([told, fix]).events] == ["told"]
+    # Corrected while the telling turn still ran: no link, but the same visit and name.
+    told["payload_json"], fix["payload_json"] = {"visit_id": "v1", "said_label": "Ana"}, {"visit_id": "v1", "said_label": "Ana", "told_event_id": None}
+    assert [e.event_id for e in run([told, fix]).events] == ["fix"]
+    told["payload_json"]["visit_id"] = "v2"          # another visit of theirs is not in doubt
+    assert {e.event_id for e in run([told, fix]).events} == {"told", "fix"}
+
+
 def test_camera_presses_take_one_seat_and_the_newest_press_has_it():
     """None of these rows is scored, so all stand at 0.5 and the kind with fewer rows goes first (now._fair_order): one press
     takes a seat a frame would have had. A second press takes none while another camera kind has a row (seen in a replay

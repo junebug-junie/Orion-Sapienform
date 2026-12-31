@@ -278,7 +278,7 @@ async def wonder_ask_for_question(request: Request):
         raise HTTPException(400, "kind is question or experiment")
     what, thread_id = await PostgresWonderStore(_pool(request)).ask_for_question(words, by=by, kind=kind)
     if what == "enough_this_week":
-        raise HTTPException(409, "two questions of yours already came in the last 7 days")
+        raise HTTPException(409, "you already asked for two in the last 7 days")
     return {"ok": True, "added": what == "added", "thread_id": thread_id, "asked_by": by}
 
 

@@ -305,7 +305,8 @@ def test_the_now_is_read_under_wonders_own_key_and_only_life_is_shown(monkeypatc
         return httpx.Response(200, json={"shown_id": "abc", "items": [
             {"source_kind": "prediction_surprise", "label": "prediction surprise: athena.cabinet_temp_c shed > 34.0: forecast 0%"},
             {"source_kind": "orion_want", "label": "orion want: I want: a weekly census of every quiet lane [spoke]"},
-            {"source_kind": "street_day", "label": "street day: the road was quiet all night [quiet]"}]})
+            {"source_kind": "street_day", "label": "revised: street day: the road was quiet all night [quiet]"},
+            {"source_kind": "street_day", "label": "street day: and then in the morning somebody came by with a…"}]})
 
     real = httpx.AsyncClient
     monkeypatch.setattr(wonder_run.httpx, "AsyncClient", lambda **kw: real(transport=httpx.MockTransport(answer)))

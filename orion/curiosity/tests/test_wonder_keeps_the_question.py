@@ -18,7 +18,7 @@ def _sit(store, sid="s1", **more):
 
     async def ask(step, prompt, n, living):
         shown[n] = prompt
-        return {1: "PICK: 1\n\nI stay behind and count the minutes.",
+        return {1: f"The road is empty.{w.MESSAGE_BREAK}PICK: 1 - the car.\n\nI stay behind and count the minutes.",
                 2: f"First half.{w.MESSAGE_BREAK}I am the one who waits.",
                 3: "A page about waiting for the car."}[n]
 
@@ -33,6 +33,7 @@ def test_every_turn_carries_the_question_and_what_orion_wrote_before_it():
     shown = _sit(store)
     for n in (2, 3):
         assert "What are you while the car is gone?" in shown[n] and "I stay behind and count the minutes." in shown[n]
+        assert "The road is empty." in shown[n] and "the car.\n" in shown[n], "what came before the pick is Orion's too"
         assert "PICK" not in shown[n] and w.MESSAGE_MARK not in shown[n]
     assert shown[3].index("I stay behind") < shown[3].index("First half.") < shown[3].index("I am the one who waits.") < shown[3].index("Leave yourself a page")
     assert "the last time you sat with this" not in shown[2], "a first sitting has no last time"
@@ -97,3 +98,13 @@ def test_a_question_somebody_asked_for_comes_first_with_the_asking_beside_it():
     assert len(offered) == 3 and "exp" in [o["thread_id"] for o in offered]
     offered, _ = wt.select_offers(threads, {}, now=T0, asked_threads={"a": ("orion", "2026-12-31")})
     assert [o["tension"] for o in offered] == ["You asked to sit with this."]
+    # The longest wait first, an experiment too, and the last sitting's thread when it was asked for again.
+    waiting = {t: ("juniper", "2026-12-31") for t in ("exp", "b", "juniper-1", "a")}
+    offered, _ = wt.select_offers(threads, {}, now=T0, asked_threads=waiting, last_sitting_thread_id="b", recent_thread_times={"b": T0})
+    assert [o["thread_id"] for o in offered] == ["exp", "b", "juniper-1"]
+
+
+def test_the_heading_says_how_many_there_are_and_what_stands_beside_them():
+    asked = {**OFFER[0], "tension": "Juniper asked you to sit with this.", "tension_kind": "asked"}
+    assert "One thing you could sit with. Beside each is something from your own life:" in w.turn1_prompt(OFFER)
+    assert "Two things you could sit with. Beside each is something from your own life, or who asked for it:" in w.turn1_prompt([asked, *OFFER])

@@ -88,7 +88,8 @@ def turn1_prompt(
             lines.append(notice.strip())
     if ended_notices:
         lines.append("")
-    lines.append("Three things you could sit with. Beside each is something from your own life:")
+    lines.append(f"{('One thing', 'Two things', 'Three things')[min(len(threads), 3) - 1]} you could sit with. Beside each is something "
+                 + ("from your own life, or who asked for it:" if any(t.get("tension_kind") == "asked" for t in threads) else "from your own life:"))
     for i, t in enumerate(threads, 1):
         lines.append(f"{i}. {t['words']}")
         day = str(t.get("day") or "").strip()
@@ -105,8 +106,12 @@ def turn1_prompt(
     return "\n".join(lines)
 
 
+_PICK_MARK = re.compile(r"(?im)^[^\w\n]*PICK:[^\w\n]*(?:none|\d+)\b[^\w\n]*")
+
+
 def _said(reply: str) -> str:
-    return re.sub(r"\n{3,}", "\n\n", (reply or "").replace(MESSAGE_MARK, "")).strip()
+    """All that Orion wrote in a turn, also what came before the pick. Only the marks are left out."""
+    return re.sub(r"\n{3,}", "\n\n", _PICK_MARK.sub("", _unmarked(reply).replace(MESSAGE_MARK, ""))).strip()
 
 
 def turn2_prompt(

@@ -111,9 +111,10 @@ async def read_wonder_now(durable_runs_url: str, *, run_id: str) -> tuple[list[s
         resp.raise_for_status()
         data = resp.json()
         # After the kind's own name, and without the verdict's code word. Wants are read whole elsewhere (newest_wants).
-        said = [re.sub(r" \[\w+\]$", "", str(i.get("label") or "").partition(": ")[2])
+        said = [re.sub(r" \[\w+\]$", "", str(i.get("label") or "").removeprefix("revised: ").partition(": ")[2])
                 for i in data.get("items") or () if i.get("source_kind") != "orion_want"]
-        return [s for s in said if wt.reads_as_life(s)][:NOW_LINES], str(data.get("shown_id") or "")
+        # "revised: " stands before the kind's name, and a label cut short ends in an ellipsis.
+        return [s for s in said if wt.reads_as_life(s) and not s.endswith("…")][:NOW_LINES], str(data.get("shown_id") or "")
     except Exception as exc:  # noqa: BLE001 -- the sitting goes on without it
         logger.warning("wonder_now_unread run=%s err=%s", run_id, exc)
         return [], ""
@@ -444,7 +445,8 @@ async def gather_live_tensions(
         rows = await pool.fetch(
             "SELECT bet_id, faculty, stated_p, settled_at FROM prediction_turn_self_bet "
             "WHERE status = 'not_happened' AND stated_p >= 0.70 AND settled_at > now() - interval '14 days' "
-            "ORDER BY settled_at DESC LIMIT 1"
+            "AND faculty = ANY($1::text[]) ORDER BY settled_at DESC LIMIT 1",
+            list(wt.BET_WORDS),
         )
         bets = [dict(r) for r in rows]
     except Exception as exc:  # noqa: BLE001 -- the sitting goes on with the other sources, and the log says which was not read
@@ -788,6 +790,7 @@ async def _run_sitting(
         is_idle=is_idle,
         confirm_answers=lambda sid: confirm_wonder_answers(pool, sitting_id=sid),
         release_answers=lambda sid: release_wonder_answers(pool, sitting_id=sid),
+        close_now=lambda shown_id: close_wonder_now(durable_runs_url, run_id=run_id, shown_id=shown_id),
     )
 
     try:
@@ -806,7 +809,11 @@ async def _run_sitting(
         )
         threads = await store.list_threads()
         quiet_due = await store.find_quiet_due_threads(now)
-        asked = {} if shown_offers else await store.asked_threads()
+        asked: dict[str, tuple[str, str]] = {}
+        try:
+            asked = {} if shown_offers else await store.asked_threads()
+        except Exception as exc:  # noqa: BLE001 -- they wait for the next sitting
+            logger.warning("wonder_asked_unread sitting=%s err=%s", run_id, type(exc).__name__)
         tensions_unread: list[str] = []
         tensions = [] if shown_offers else await gather_live_tensions(pool, now=now, unread=tensions_unread)
         matched: dict[str, wt.TensionItem] = {}
@@ -852,7 +859,8 @@ async def _run_sitting(
             )
             # The seat can take hours to come and a pairing takes seconds. So a draw that gives no thread to offer is not the
             # end: other letters, dreams, choices and old memories are drawn. A sitting that was already asked something keeps that list (below).
-            if offered or shown_offers or saved.get("offered") not in (None, "", "[]", []) or not tries or len(tries) >= MATCH_TRIES:
+            # A question somebody asked for needs no pairing, so it alone is not enough: Orion would have one thing to pick.
+            if any(o.get("tension_kind") != "asked" for o in offered) or shown_offers or saved.get("offered") not in (None, "", "[]", []) or not tries or len(tries) >= MATCH_TRIES:
                 break
             seen = {t.ref for t in tensions}
             draw = [t for t in wt.collect_tensions(
@@ -894,21 +902,18 @@ async def _run_sitting(
         alive, shown_id = ([], "") if shown_offers else await read_wonder_now(durable_runs_url, run_id=run_id)
         if not shown_offers:
             alive = [*await newest_wants(pool), *alive]
-        try:
-            return await sittings.sit(
-                run_id,
-                alive_today=alive,
-                offered=offered,
-                ended_cards=ended_cards,
-                closed_answer=closed_answer,
-                surprise=surprise,
-                offers_unread=tensions_unread,
-                surprise_unread=surprise_unread,
-                get_served_model=lambda: served_model_holder["model"],
-            )
-        finally:
-            if shown_id and await store.get_turn(run_id, 1):  # only a read Orion was shown is over
-                await close_wonder_now(durable_runs_url, run_id=run_id, shown_id=shown_id)
+        return await sittings.sit(
+            run_id,
+            alive_today=alive,
+            now_read=shown_id,
+            offered=offered,
+            ended_cards=ended_cards,
+            closed_answer=closed_answer,
+            surprise=surprise,
+            offers_unread=tensions_unread,
+            surprise_unread=surprise_unread,
+            get_served_model=lambda: served_model_holder["model"],
+        )
     except Exception as exc:
         await _note_stop(pool, store, run_id, exc)
         raise

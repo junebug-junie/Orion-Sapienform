@@ -159,7 +159,7 @@
       .then(function (data) {
         said.textContent = data.added
           ? "Kept. The next sitting that starts something new offers it first."
-          : "A question much like it is already there (" + data.thread_id + "), so nothing was added.";
+          : "That question was already there (" + data.thread_id + "). The next sitting that starts something new offers it first.";
         if (data.added) {
           words.value = "";
           experiment.checked = false;

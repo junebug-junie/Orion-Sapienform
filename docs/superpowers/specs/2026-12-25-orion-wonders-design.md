@@ -137,7 +137,7 @@ Three turns. Each is a normal grounded Orion turn, not a bare model call.
 
 **Only what reads as life (2026-12-31).** The first sittings were handed log lines, raw names such as `turn.self.asks_question` and lists of counts. `reads_as_life` and `passages` in `orion/curiosity/wonder_tension.py` drop those by their shape, not by a list of words. A choice is used only when it can be read whole.
 
-**A question somebody asked for comes first (2026-12-31).** Juniper adds one on the wonder page. Orion adds one with `dig wonder ask`, or passes on one Juniper asked for in chat. It is offered in the next opening sitting, with "Juniper asked you to sit with this." or "You asked to sit with this." in the place of the tension, so it needs no pairing. It goes first once: after Orion has seen it, it is a thread like any other, and passing it over is an answer. Orion can ask for 2 a week. Juniper's are not counted.
+**A question somebody asked for comes first (2026-12-31).** Juniper adds one on the wonder page. Orion adds one with `dig wonder ask`, or passes on one Juniper asked for in chat. It is offered in the next opening sitting, with "Juniper asked you to sit with this." or "You asked to sit with this." in the place of the tension, so it needs no pairing. It goes first once: after Orion has seen it, it is a thread like any other, and passing it over is an answer. Asking for the same words again puts that thread first again, also when it rests, was closed or was the last one. `wonder_thread.asked_by` and `asked_at` hold the asking. Orion can ask for 2 a week, counted apart from the questions that come out of their pages. Juniper's are not counted. An asked question alone does not end the drawing of moments, so Orion still gets others to pick from.
 
 **Matching it to a thread.** Code collects up to 14 of these. One short local-model call (`wonder_move`, second task) says which, if any, touches each thread's question, and may say none. The pairs are saved. A wrong pair costs one odd offer.
 
@@ -197,9 +197,10 @@ Each turn is a new process, so it knows only what its prompt holds. Until 2026-1
 **Turn 3**
 
 ```text
-You are sitting with this: {thread_words}
+You have been sitting with this: {thread_words}
 
-A moment ago you wrote:
+What you wrote, in order:
+
 {their turns 1 and 2}
 
 Leave yourself a page for next time. Not a report: where you are with this, what moved you, what you cannot get past. At most 2,500 characters. Your earlier pages stay.
@@ -736,7 +737,7 @@ Each step is one pull request and needs its own yes from Juniper.
 
 ## 15. Proposed schema / API changes
 
-Six tables (section 4). `CuriosityRunBriefV1.line`, `TemporalSourceKind` and `ChoiceLane` each gain one value. `HarnessRunRequestV1.wonder_binding`. One verb. One GPU class and route, `wonder`. One `orion_ask` source kind, `wonder_question`. `GET /api/wonder` and `GET /api/wonder/sittings/{id}`. Since 2026-12-31 also `POST /api/wonder/threads` (ask for a question) and the reader `wonder` on `GET /temporal-self/now`. Three env keys. No new bus channel, workflow or service.
+Six tables (section 4). `CuriosityRunBriefV1.line`, `TemporalSourceKind` and `ChoiceLane` each gain one value. `HarnessRunRequestV1.wonder_binding`. One verb. One GPU class and route, `wonder`. One `orion_ask` source kind, `wonder_question`. `GET /api/wonder` and `GET /api/wonder/sittings/{id}`. Two columns, `wonder_thread.asked_by` and `asked_at` (`manual_migration_wonder_asked_v1.sql`, 2026-12-31). Since 2026-12-31 also `POST /api/wonder/threads` (ask for a question) and the reader `wonder` on `GET /temporal-self/now`. Three env keys. No new bus channel, workflow or service.
 
 ## 16. Proposal mode
 

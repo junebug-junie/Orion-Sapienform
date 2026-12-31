@@ -60,7 +60,7 @@ def _format_unreadable(raw: Any) -> str:
     if raw.get("surprise_mode"):
         parts.append(f"surprise_mode={raw['surprise_mode']}")
     for k, v in sorted(raw.items()):
-        if v and k not in ("anchor_voice", "surprise", "surprise_mode", "alive_today"):
+        if v and k not in ("anchor_voice", "surprise", "surprise_mode", "alive_today", "now_read"):
             parts.append(f"{k}={v}")
     return " ".join(parts)
 
@@ -164,7 +164,7 @@ def ask_for_question(words: str, *, for_juniper: bool = False, experiment: bool 
         "turn_id": turn_id, "words": words, "for_juniper": for_juniper, "kind": "experiment" if experiment else "question"})
     if status == 200 and payload.get("ok"):
         if not payload.get("added"):
-            return True, f"wonder ask: a question much like it is already there ({payload.get('thread_id')})", payload
+            return True, f"wonder ask: that question is already there ({payload.get('thread_id')}). The next opening sitting offers it first.", payload
         whose = "Juniper's" if payload.get("asked_by") == "juniper" else "yours"
         return True, (f"wonder ask: kept as {whose} ({payload.get('thread_id')}). The next opening sitting offers it first. "
                       "You can still pick another, or none."), payload

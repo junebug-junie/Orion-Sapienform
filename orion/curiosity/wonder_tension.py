@@ -80,7 +80,7 @@ def passages(text: str) -> list[str]:
 
 
 # The names a bet has in the records say nothing to Orion. A bet with no plain words here is not a moment.
-_BET_WORDS = {"turn.self.asks_question": "that your reply would end on a question",
+BET_WORDS = {"turn.self.asks_question": "that your reply would end on a question",
               "turn.self.more_steps_than_usual": "that a turn would take you more steps than usual"}
 
 
@@ -173,7 +173,7 @@ def collect_tensions(
 
     # 3. A bet Orion was sure of and lost, told in plain words (no margins, SE, or ids).
     for row in lost_bets:
-        claim = _plain(str(row.get("words") or row.get("claim") or _BET_WORDS.get(str(row.get("faculty"))) or ""), limit=180)
+        claim = _plain(str(row.get("words") or row.get("claim") or BET_WORDS.get(str(row.get("faculty"))) or ""), limit=180)
         if not claim:
             continue
         out.append(
@@ -318,6 +318,7 @@ def select_offers(
             }
 
     candidates: list[tuple[int, dict[str, str]]] = []
+    asked: dict[str, dict[str, str]] = {}
     for t in threads:
         tid = str(t["thread_id"])
         if forced_first and tid == forced_first["thread_id"]:
@@ -331,10 +332,10 @@ def select_offers(
                 rest_until = datetime.fromisoformat(rest_until)
             if rest_until is None or rest_until > now:
                 continue
-        if last_sitting_thread_id and tid == last_sitting_thread_id:
+        if last_sitting_thread_id and tid == last_sitting_thread_id and tid not in asked_threads:
             continue
         last_at = recent_thread_times.get(tid) if isinstance(recent_thread_times, Mapping) else None
-        if isinstance(last_at, datetime) and last_at > recent_cutoff:
+        if isinstance(last_at, datetime) and last_at > recent_cutoff and tid not in asked_threads:
             continue
 
         if tid in quiet_due_threads:
@@ -356,10 +357,10 @@ def select_offers(
 
         if tid in asked_threads:
             who, day = asked_threads[tid]
-            candidates.append((-1, {
+            asked[tid] = {
                 "thread_id": tid, "kind": str(t.get("kind") or "question"), "words": str(t["words"]),
                 "tension": "Juniper asked you to sit with this." if who == "juniper" else "You asked to sit with this.",
-                "day": day, "tension_kind": "asked"}))
+                "day": day, "tension_kind": "asked"}
             continue
 
         tension = matched_tensions.get(tid)
@@ -382,6 +383,7 @@ def select_offers(
 
     candidates.sort(key=lambda pair: (pair[0], pair[1]["thread_id"]))
     chosen: list[dict[str, str]] = [forced_first] if forced_first else []
+    chosen = [*chosen, *(asked[tid] for tid in asked_threads if tid in asked)][:max_offers]  # the longest wait first
     remaining_slots = max(0, max_offers - len(chosen))
     # One moment can touch several questions. Different moments go first, and the same one again only fills a place left over.
     seen: set[str] = set()

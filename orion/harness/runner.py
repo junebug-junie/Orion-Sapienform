@@ -659,13 +659,28 @@ class HarnessRunner:
                     attachments=governor_attachments,
                     last_turn_refs=await read_last_turn_refs(self.bus, session_id=refs_session),
                 )
-                map_reminder_block = build_chat_start_reminder(
+                # In a thread: it reads the marks from the database, and every other turn waits on this loop.
+                map_reminder_block = await asyncio.to_thread(
+                    build_chat_start_reminder,
                     refs=chat_refs,
                     turn_id=str(request.correlation_id or ""),
                     held_offers=held_way_offers,
                 )
             except Exception:  # noqa: BLE001 -- chat-start reminder is fail-open
                 logger.warning("chat_start_map_reminder_failed corr=%s", request.correlation_id, exc_info=True)
+        sitting_offer = None
+        if map_reminder_block is None and wonder_binding is None:
+            try:
+                from orion.ways.sitting import build_sitting_offer
+                # In a thread, for the same reason.
+                sitting_offer = await asyncio.to_thread(
+                    build_sitting_offer, Path(os.environ.get("ORION_DIG_HOME") or "/mnt/orion-fcc") / "wiki",
+                    workflow=turn_workflow_label(request), turn_id=str(request.correlation_id or ""),
+                    carries_outside=bool(outside_content.reasons() or outside_content.second_hand()),
+                )
+                map_reminder_block = sitting_offer.text if sitting_offer else None
+            except Exception:  # noqa: BLE001 -- the weekly offer is fail-open
+                logger.warning("map_sitting_offer_failed corr=%s", request.correlation_id, exc_info=True)
         prompt = build_harness_prompt(
             thought=thought,
             user_message=request.user_message,
@@ -824,6 +839,13 @@ class HarnessRunner:
                     record_held_offers(held_way_offers)
                 except Exception:  # noqa: BLE001 -- the record is fail-open
                     logger.warning("chat_start_way_offer_not_recorded corr=%s", request.correlation_id, exc_info=True)
+            if sitting_offer:
+                try:
+                    from orion.ways.sitting import record_sitting_offer
+                    record_sitting_offer(Path(os.environ.get("ORION_DIG_HOME") or "/mnt/orion-fcc") / "wiki",
+                                         turn_id=str(request.correlation_id or ""), counts=sitting_offer.counts)
+                except Exception:  # noqa: BLE001 -- the record is fail-open
+                    logger.warning("map_sitting_offer_not_recorded corr=%s", request.correlation_id, exc_info=True)
             async for event in self.fcc_runner(
                 **({"gpu_lease": request.gpu_lease.model_dump(mode="json")}
                    if getattr(request, "gpu_lease", None) is not None else {}),
@@ -1076,15 +1098,28 @@ class HarnessRunner:
             outside_content.observe_digs(str(request.correlation_id or ""))
             outside_seen = [r for r in outside_content.reasons() if not (r == "resume" and started_fresh)]
             second_hand_seen = outside_content.second_hand()
+            could_answer = bool(
+                draft_text
+                and not motor_failed
+                and compliance_verdict == "completed"
+                # An overflow can arrive as a clean final: Orion never got to answer.
+                and not is_context_overflow_text(draft_text)
+            )
+            sitting = "not_offered"
+            if sitting_offer:
+                try:
+                    from orion.ways.sitting import settle_sitting_offer
+                    sitting = settle_sitting_offer(
+                        Path(os.environ.get("ORION_DIG_HOME") or "/mnt/orion-fcc") / "wiki", turn_id=str(request.correlation_id or ""),
+                        # A resumed attempt gets a short "you were interrupted" prompt, not the one with the offer in it.
+                        # `continued` does not say this: it is also true for the second process of a fresh one.
+                        could_answer=could_answer and not str((session_continuation or {}).get("reason") or "").startswith("resumed_after_"),
+                    )
+                except Exception:  # noqa: BLE001 -- never break turn finalization
+                    sitting = "failed"
+                    logger.warning("map_sitting_not_settled corr=%s", request.correlation_id, exc_info=True)
             try:
                 from orion.ways.record import finalize_turn_offers, is_map_quiet, map_reminder_enabled, ways_enabled
-                could_answer = bool(
-                    draft_text
-                    and not motor_failed
-                    and compliance_verdict == "completed"
-                    # An overflow can arrive as a clean final: Orion never got to answer.
-                    and not is_context_overflow_text(draft_text)
-                )
                 lane, closed = "off", 0
                 if ways_enabled():
                     wiki_dir = Path(os.environ.get("ORION_DIG_HOME") or "/mnt/orion-fcc") / "wiki"
@@ -1099,9 +1134,9 @@ class HarnessRunner:
                 # One line per turn, so "nothing to close" and "never ran" do not look the same.
                 # `checked` is how many tool calls the reminder hook looked at; a kind off its list has 0.
                 from orion.fcc.map_reminder_hook import take_turn_checks
-                logger.info("ways_turn_end corr=%s lane=%s reminder=%s could_answer=%s closed=%s kind=%s checked=%s",
+                logger.info("ways_turn_end corr=%s lane=%s reminder=%s could_answer=%s closed=%s kind=%s checked=%s sitting=%s",
                             request.correlation_id, lane, reminder, str(could_answer).lower(), closed,
-                            turn_workflow_label(request) or "none", take_turn_checks(str(request.correlation_id or "")))
+                            turn_workflow_label(request) or "none", take_turn_checks(str(request.correlation_id or "")), sitting)
             except Exception:  # noqa: BLE001 -- never break turn finalization
                 logger.warning("ways_finalize_turn_offers_failed corr=%s", request.correlation_id, exc_info=True)
             if notes_on:

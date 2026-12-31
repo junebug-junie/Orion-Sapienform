@@ -112,6 +112,7 @@ services:
       - ORION_DIG_WIKI_ENABLED=${ORION_DIG_WIKI_ENABLED:-true}
       - ORION_WAYS_ENABLED=${ORION_WAYS_ENABLED:-true}
       - ORION_MAP_REMINDER_ENABLED=${ORION_MAP_REMINDER_ENABLED:-true}
+      - ORION_MAP_SITTING_ENABLED=${ORION_MAP_SITTING_ENABLED:-true}
       # A feeling that won Orion's attention reaches the run or chat they are in (app/feeling_offers.py), in chat not in Hub's quiet hours.
       - FEELING_NOTICED_ENABLED=${FEELING_NOTICED_ENABLED:-true}
       - HUB_ENDOGENOUS_OUTREACH_QUIET_START_HOUR=${HUB_ENDOGENOUS_OUTREACH_QUIET_START_HOUR:-23}

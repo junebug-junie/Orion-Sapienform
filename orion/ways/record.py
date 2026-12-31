@@ -24,6 +24,7 @@ from orion.schemas.orion_pursuit import names_a_person
 
 ENV_WAYS = "ORION_WAYS_ENABLED"
 ENV_MAP_REMINDER = "ORION_MAP_REMINDER_ENABLED"
+ENV_MAP_SITTING = "ORION_MAP_SITTING_ENABLED"
 PREDICTION_URL_ENV = "ORION_PREDICTION_URL"
 DEFAULT_PREDICTION_URL = "http://orion-athena-prediction:8132"
 WAY_DOMAIN = "mind:ways"
@@ -69,6 +70,11 @@ def ways_enabled(environ: dict | None = None) -> bool:
 
 def map_reminder_enabled(environ: dict | None = None) -> bool:
     return ways_enabled(environ) and _env_flag(ENV_MAP_REMINDER, environ, default=True)
+
+
+def map_sitting_enabled(environ: dict | None = None) -> bool:
+    """The weekly question only. The reminder lines go on without it; the list itself (`wiki map sitting`) stays."""
+    return map_reminder_enabled(environ) and _env_flag(ENV_MAP_SITTING, environ, default=True)
 
 
 def way_skill_id(slug: str) -> str:
@@ -137,7 +143,8 @@ def clears_status(root: Path, environ: dict | None = None) -> tuple[str, str]:
 
     Reports 'unreadable' when ORION_WIKI_CLEARS_FILE is configured but its parent directory is
     not mounted or the file cannot be read, so `wiki map` says so out loud instead of looking
-    like zero clears.
+    like zero clears. 'ok' with no file is what "she has cleared nothing" looks like, and also what an empty folder from a
+    wrong host path looks like, so it proves nothing by itself: say ``clears_seen`` beside it.
     """
     path = clears_path(root, environ)
     if path is None:
@@ -151,6 +158,12 @@ def clears_status(root: Path, environ: dict | None = None) -> tuple[str, str]:
     if path.parent.is_dir():
         return ("ok", str(path))
     return ("unreadable", str(path))
+
+
+def clears_seen(root: Path, environ: dict | None = None) -> dict[str, Any]:
+    """What was really read: is there a file, and how many versions she cleared. Only a number above 0 proves that a clear arrived."""
+    path = clears_path(root, environ)
+    return {"file": bool(path and path.is_file()), "versions": len(cleared_versions(root, environ))}
 
 
 def cleared_versions(root: Path, environ: dict | None = None) -> set[tuple[str, int]]:

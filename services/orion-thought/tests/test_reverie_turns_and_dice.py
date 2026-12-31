@@ -240,3 +240,9 @@ def test_only_a_hand_is_told_about_cards():
     assert "dealt you three cards" in hand and "Picking none is a good answer" in hand
     assert "cards" not in old and "ONE piece of real material" in old
     assert "by asking Juniper" in hand and "by asking Juniper" in old
+
+
+def test_the_card_called_junipers_words_is_dealt_from_her_words_only():
+    from orion.schemas.said import words_are_junipers_sql
+
+    assert "Juniper typed" in dice.KIND_WORDS["chat"] and words_are_junipers_sql() in dice.MOMENT_SQL["chat"]

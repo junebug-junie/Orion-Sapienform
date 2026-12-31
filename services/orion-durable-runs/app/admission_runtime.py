@@ -819,12 +819,17 @@ class AdmissionRuntime:
     async def _load_episode(self, brief) -> dict:
         """memory.episode_distill load_episode: the turns' FULL text from chat_history_log (never a
         preview -- the validator checks quotes against exactly this), plus candidate referent keys."""
-        from orion.memory.episode.distill import LOAD_TURNS_SQL, turns_from_rows, turns_to_state
+        from orion.memory.episode.distill import (
+            LOAD_TURNS_SQL, ROOM_NOTES_SQL, from_a_room, turns_from_rows, turns_to_state, with_room_notes)
         from orion.memory.episode.store import candidate_referent_keys
 
         async with self.pool.connection() as conn:
             rows = await (await conn.execute(LOAD_TURNS_SQL, (list(brief.turn_ids),))).fetchall()
         turns = turns_from_rows([dict(r) for r in rows])
+        if in_rooms := from_a_room(turns):
+            async with self.pool.connection() as conn:
+                notes = await (await conn.execute(ROOM_NOTES_SQL, (in_rooms,))).fetchall()
+            turns = with_room_notes(turns, {r["correlation_id"]: r["note"] for r in notes})
         return {"turns": turns_to_state(turns), "candidate_referents": await candidate_referent_keys(self.pool)}
 
     async def _persist_episode(self, **kwargs) -> dict:

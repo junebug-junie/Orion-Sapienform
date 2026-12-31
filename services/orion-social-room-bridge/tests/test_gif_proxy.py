@@ -48,6 +48,10 @@ class _FakeBus:
     async def publish(self, channel, envelope) -> None:
         self.published.append((channel, envelope))
 
+    async def _publish_counting_listeners(self, channel, envelope):
+        await self.publish(channel, envelope)
+        return 1
+
     async def close(self) -> None:
         return None
 
@@ -255,14 +259,13 @@ def test_blocked_private_proxy_text_is_not_widened() -> None:
     assert all("private" not in fragment.lower() for fragment in proxy.proxy_text_fragments)
 
 
-def test_service_emits_proxy_metadata_without_enabling_tools() -> None:
+def test_the_service_reads_a_gif_when_it_takes_the_message_in() -> None:
     svc = _service()
 
-    result = asyncio.run(svc.process_callsyne_message(_payload()))
+    took = asyncio.run(svc.accept(_payload()))
 
-    assert result["status"] == "ok"
-    assert result["gif_interpretation"]["reaction_class"] == "celebrate"
-    assert svc.hub_client.calls[0][0]["social_gif_observed_signal"]["media_present"] is True
-    assert svc.hub_client.calls[0][0]["social_gif_interpretation"]["reaction_class"] == "celebrate"
-    assert svc.hub_client.calls[0][0]["options"]["tool_execution_policy"] == "none"
-    assert svc.hub_client.calls[0][0]["options"]["action_execution_policy"] == "none"
+    assert took["status"] == "accepted"
+    [key] = svc.ledger.claim(1, "chat", now=svc.now())
+    extras = svc.ledger.take(key).owed[0].extras
+    assert extras["gif_interpretation"].reaction_class == "celebrate"
+    assert extras["gif_observed_signal"].media_present is True

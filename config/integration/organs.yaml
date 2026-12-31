@@ -227,9 +227,10 @@ organs:
     reads_now: services/orion-durable-runs/app/reminiscence_now.py
   chat:
     acts: [hub.chat_reply, hub.outreach, hub.promise, durable.consult_orion_turn, durable.session_roundup, durable.orion_pr_fix]
-    # Stance arc cites (patch 7d): Juniper's chat, consult turns, session roundups and outreach (hub.outreach is a chat family). When their stance cites a day arc, the experiences behind it
-    # count as chat's use (shown rows reader_organ=chat, run ref thought_decision:<corr>).
-    stance_workflows: [chat, consult_orion_turn, session_roundup, orion_pr_fix, endogenous_outreach]
+    # Stance arc cites (patch 7d): Juniper's chat, consult turns, session roundups, outreach (hub.outreach is a chat family) and answers to a CallSyne room. When their stance cites a day arc,
+    # the experiences behind it count as chat's use (shown rows reader_organ=chat, run ref thought_decision:<corr>). "chat" here is every turn in words with somebody, not
+    # Juniper's chat alone; harness_turn_trace.workflow tells them apart.
+    stance_workflows: [chat, consult_orion_turn, session_roundup, orion_pr_fix, endogenous_outreach, callsyne]
     temporal_sources: [chat_turn, autopilot_turn, hub_browse]
     families: [hub.chat_reply, hub.outreach, durable.consult_orion_turn, durable.session_roundup, durable.orion_pr_fix, turn]
     workflows: [consult.orion_turn, session_roundup.orion_turn, orion_pr_fix.orion_turn, chat.orion_turn]

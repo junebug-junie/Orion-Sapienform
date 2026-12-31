@@ -128,7 +128,11 @@ Kept as it is: the daily look-back stops for good at 60 graded answers that near
 ## Restart required
 
 ```text
-orion-durable-runs and orion-hub, by the pull after the merge. Juniper's yes comes first. orion-durable-runs before any take-back.
+The pull after the merge rebuilds 12 services, because several share the changed files under orion/ (this list also holds what
+main has merged and not deployed yet). Juniper's yes comes first:
+orion-attention-runtime, orion-cortex-exec, orion-cortex-orch, orion-durable-runs, orion-equilibrium-service, orion-explorer,
+orion-harness-governor, orion-hub, orion-mind, orion-sql-writer, orion-substrate-runtime, orion-thought.
+This change needs two of them: orion-durable-runs (before any take-back) and orion-hub.
 ```
 
 ## Risks / concerns

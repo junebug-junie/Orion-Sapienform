@@ -55,6 +55,7 @@ from orion.gpu_pool.placement import (
 from orion.harness.grammar_publish import publish_harness_step_grammar
 from orion.harness.cut_short import TEXT_TOOL_CALL_CODE, TurnFindings, build_cut_short_draft, is_cut_short_code
 from orion.harness.last_tool_fetch_cache import publish_last_tool_fetch, read_last_tool_fetch
+from orion.harness.last_turn_refs import TurnRefs, publish_last_turn_refs, read_last_turn_refs
 from orion.person_model.person import own_pronouns_line, own_pronouns_report
 from orion.substrate.relational.adapters.self_definition_ctx import (
     definition_read_status_from_capsule,
@@ -285,6 +286,14 @@ def is_gh_read_only_request(request: Any) -> bool:
     return workflow == SESSION_ROUNDUP_WORKFLOW or workflow.startswith(SESSION_ROUNDUP_WORKFLOW + ":")
 
 
+def turn_workflow_label(request: Any) -> str | None:
+    """The kind of turn, for ``ORION_TURN_WORKFLOW`` in its shell: Hub's source tag without its id. The map reminder hook
+    decides by it, and refuses a kind it does not know (orion/ways/spot.py is_hook_turn_allowed)."""
+    if is_chat_reply_request(request):
+        return "chat"
+    return str(getattr(request, "workflow", None) or "").strip().split(":", 1)[0] or None
+
+
 def is_gh_no_merge_request(request: Any) -> bool:
     """True for Orion's fix turn on their own pull request (source tag ``orion_pr_fix:<run_id>``): it may push and
     comment, and the gh shim refuses to merge (Orion, PR #6041 r2 Q2). Only Juniper merges."""
@@ -378,6 +387,7 @@ async def default_fcc_runner(
     gpu_lease: dict[str, Any] | None = None,
     pool_state: dict[str, Any] | None = None,
     chat_reply: bool = False,
+    turn_workflow: str | None = None,
     resume_key: str | None = None,
     task_anchor: str | None = None,
     gh_read_only: bool = False,
@@ -396,6 +406,7 @@ async def default_fcc_runner(
     fcc_workspace = chosen if chosen is not None else os.environ.get("HARNESS_FCC_WORKSPACE", os.getcwd())
     async for event in run_fcc_turn(
         chat_reply=chat_reply,
+        turn_workflow=turn_workflow,
         gpu_lease=gpu_lease,
         pool_state=pool_state,
         resume_key=resume_key,
@@ -639,12 +650,14 @@ class HarnessRunner:
         )
         map_reminder_block: str | None = None
         held_way_offers: list[dict[str, Any]] = []
-        if wonder_binding is None and not getattr(request, "reading_only", False) and notes_session:
+        refs_session = notes_session if wonder_binding is None else None  # chat replies only
+        turn_refs = TurnRefs()
+        if refs_session:
             try:
-                from orion.ways.chat_start import build_chat_start_reminder, extract_chat_named_refs
-                chat_refs = extract_chat_named_refs(
+                from orion.ways.chat_start import build_chat_start_reminder, chat_start_refs
+                chat_refs = chat_start_refs(
                     attachments=governor_attachments,
-                    recent_turns=list(getattr(request, "recent_turns", None) or []),
+                    last_turn_refs=await read_last_turn_refs(self.bus, session_id=refs_session),
                 )
                 map_reminder_block = build_chat_start_reminder(
                     refs=chat_refs,
@@ -828,6 +841,7 @@ class HarnessRunner:
                 # Only a Juniper-originated Hub chat reply. Passed only when true so
                 # custom fcc_runner callables that predate it keep working.
                 **({"chat_reply": True} if is_chat_reply_request(request) else {}),
+                **({"turn_workflow": label} if (label := turn_workflow_label(request)) else {}),
                 # Round-up turns are read-only on GitHub. Passed only when true, as above.
                 **({"gh_read_only": True} if is_gh_read_only_request(request) else {}),
                 **({"gh_no_merge": True} if is_gh_no_merge_request(request) else {}),
@@ -846,6 +860,7 @@ class HarnessRunner:
                     if not isinstance(step, dict):
                         continue
                     reading_tracker.observe(step)
+                    turn_refs.observe(step)
                     outside_content.observe(step)  # every turn, not only one with a notes file: the turn record says what was seen
                     # Heartbeat frames stay in the live stream, receipts and step_count (unchanged)
                     # but are not grammar-recorded work: kept out of the collector atoms AND out
@@ -1081,8 +1096,11 @@ class HarnessRunner:
                 if reminder == "on" and lane == "read" and is_map_quiet(wiki_dir):
                     reminder = "quiet"  # Orion's own `wiki map quiet`, not a switch
                 # One line per turn, so "nothing to close" and "never ran" do not look the same.
-                logger.info("ways_turn_end corr=%s lane=%s reminder=%s could_answer=%s closed=%s",
-                            request.correlation_id, lane, reminder, str(could_answer).lower(), closed)
+                # `checked` is how many tool calls the reminder hook looked at; a kind off its list has 0.
+                from orion.fcc.map_reminder_hook import take_turn_checks
+                logger.info("ways_turn_end corr=%s lane=%s reminder=%s could_answer=%s closed=%s kind=%s checked=%s",
+                            request.correlation_id, lane, reminder, str(could_answer).lower(), closed,
+                            turn_workflow_label(request) or "none", take_turn_checks(str(request.correlation_id or "")))
             except Exception:  # noqa: BLE001 -- never break turn finalization
                 logger.warning("ways_finalize_turn_offers_failed corr=%s", request.correlation_id, exc_info=True)
             if notes_on:
@@ -1095,6 +1113,8 @@ class HarnessRunner:
                     outside_content=outside_seen,
                     second_hand=second_hand_seen,
                 ))
+            # After the notes: a second cancel here must not cost them.
+            await publish_last_turn_refs(self.bus, session_id=refs_session, refs=turn_refs.refs())
 
         reading_receipts = reading_tracker.outcomes()
         grounded_draft = enforce_reading_receipt_grounding(draft_text, reading_receipts)

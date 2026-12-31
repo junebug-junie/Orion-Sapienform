@@ -3,7 +3,8 @@
 Spec: docs/superpowers/specs/2026-12-28-orion-map-and-ways-design.md (section 10, "Daily letter").
 Rules:
 - Shown only on days when something changed on the map (a way born, revised, rested/unrested, or settled).
-- Returns None / empty string when ORION_WAYS_ENABLED=0 or nothing changed.
+- Read once, when the day is gathered (orion/orion_day/gather.py), and rendered from the material: same material, same bytes.
+- None / empty string when ORION_WAYS_ENABLED=0 or nothing changed.
 - Held out of the "Who am I now?" sitting while issue #5679 is open (strip_ways_section_for_self_now).
 - Nothing here is a score.
 """
@@ -12,9 +13,10 @@ from __future__ import annotations
 import os
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Mapping
+from typing import Any
 
-from orion.ways.moments import read_way_moments
+from orion.schemas.orion_day import WayDayMomentV1, WayDaySettledV1, WaysDayV1
+from orion.ways.moments import WITHHELD_WORDS, read_way_moments
 from orion.ways.record import way_events, ways_enabled
 
 WAYS_HEADING = "## What changed on my map"
@@ -38,68 +40,53 @@ def gather_ways_day(
     start: datetime,
     end: datetime,
     *,
+    marks: Any = None,
     environ: dict[str, str] | None = None,
-) -> dict[str, Any] | None:
-    """Gather ways that were born, revised, rested/unrested, or settled in ``[start, end)``."""
+) -> WaysDayV1 | None:
+    """Ways that were born, revised, rested/unrested, or settled in ``[start, end)``. None when nothing changed or ways are off.
+
+    A letter is written once, so it does not wait for a judgment: a title it may not show is left out, with the reason.
+    Raises when ways are on and the wiki folder is not there, so the letter names the gap."""
     if not ways_enabled(environ):
         return None
-    root = wiki_root or (Path((environ or os.environ).get("ORION_DIG_HOME") or "/mnt/orion-fcc") / "wiki")
+    root = wiki_root or (Path((os.environ if environ is None else environ).get("ORION_DIG_HOME") or "/mnt/orion-fcc") / "wiki")
     if not root.is_dir():
-        return None
+        raise FileNotFoundError("the wiki folder is not there")
 
-    moments = read_way_moments(root, start, end, environ=environ)
-    settled: list[dict[str, Any]] = []
+    moments = read_way_moments(root, start, end, marks=marks, environ=environ)
+    settled: list[WayDaySettledV1] = []
     for ev in way_events(root):
         if ev.get("event") != "went":
             continue
         at = _parse_ts(ev.get("at"))
         if at is None or not (start <= at < end):
             continue
-        settled.append({
-            "slug": str(ev.get("slug") or ""),
-            "outcome": str(ev.get("outcome") or ""),
-            "after_skip": bool(ev.get("after_skip")),
-            "at": at.isoformat(),
-        })
+        settled.append(WayDaySettledV1(slug=str(ev.get("slug") or ""), outcome=str(ev.get("outcome") or ""),
+                                       after_skip=bool(ev.get("after_skip")), at=at))
 
     if not moments and not settled:
         return None
-    return {
-        "moments": [
-            {
-                "slug": m["slug"],
-                "verdict": m["verdict"],
-                "version": m.get("version"),
-                "title": m.get("title"),
-                "at": m["at"].isoformat(),
-            }
-            for m in moments
-        ],
-        "settled": settled,
-    }
+    return WaysDayV1(
+        moments=[WayDayMomentV1(**{k: m[k] for k in ("slug", "verdict", "version", "title", "title_withheld", "at")}) for m in moments],
+        settled=settled,
+    )
 
 
-def ways_section(ways_day: Mapping[str, Any] | None) -> str:
+def ways_section(ways_day: WaysDayV1 | None) -> str:
     """Render '## What changed on my map' for the daily letter, or '' when nothing changed."""
-    if not ways_day:
-        return ""
-    moments = list(ways_day.get("moments") or ())
-    settled = list(ways_day.get("settled") or ())
-    if not moments and not settled:
+    if ways_day is None or not (ways_day.moments or ways_day.settled):
         return ""
     lines = [WAYS_HEADING]
-    for m in moments:
-        slug = m.get("slug") or ""
-        verdict = m.get("verdict") or ""
-        ver = f" (v{m['version']})" if m.get("version") else ""
-        title = f": {m['title']}" if m.get("title") else ""
-        verb = {"born": "Wrote a new way", "changed": "Revised", "rested": "Rested", "unrested": "Unrested"}.get(verdict, verdict)
-        lines.append(f"- {verb} [[{slug}]]{ver}{title}")
-    for s in settled:
-        slug = s.get("slug") or ""
-        outcome = s.get("outcome") or ""
-        note = " (after skipping it)" if s.get("after_skip") else ""
-        lines.append(f"- Settled [[{slug}]]: {outcome}{note}")
+    for m in ways_day.moments:
+        ver = f" (v{m.version})" if m.version else ""
+        title = f": {m.title}" if m.title else ""
+        if m.title_withheld:
+            title = f" (title not shown: {WITHHELD_WORDS.get(m.title_withheld, m.title_withheld)})"
+        verb = {"born": "Wrote a new way", "changed": "Revised", "rested": "Rested", "unrested": "Unrested"}[m.verdict]
+        lines.append(f"- {verb} [[{m.slug}]]{ver}{title}")
+    for s in ways_day.settled:
+        note = " (after skipping it)" if s.after_skip else ""
+        lines.append(f"- Settled [[{s.slug}]]: {s.outcome}{note}")
     return "\n".join(lines)
 
 

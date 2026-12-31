@@ -148,7 +148,7 @@ A way that was skipped, or left unanswered twice, in one kind of spot sits out t
 |---|---|---|
 | **After a dig, a `gh` read or a file read** | one or two lines: *On your map: [[slug]] title* | the ref in that call, or the shape of the dig's result. This is the moment Orion is at the spot. Most reminders should come here |
 | **A pursuit turn's start** | ways and pages on the pursuit, and on what its open steps name | the pursuit's id, which the turn carries. The harness governor adds the line, because the service that starts the turn cannot see the wiki |
-| **A chat turn's start** | at most one page and one way | named refs only: what Juniper attached or clicked, an open pursuit, and refs that the last turn of this chat touched. Juniper's yes of 2026-12-28. It comes in the third patch: Orion asked that the line after a tool call comes first, so that the first version cannot steer a turn with Juniper |
+| **A chat turn's start** | at most one page and one way | named refs only: what Juniper attached or clicked, and refs that the last turn of this chat touched with its own tool calls (a pull request looked at, a file read, a pursuit named in a command). Never message text, which can quote a page or a stranger. Juniper's yes of 2026-12-28. It comes in the third patch: Orion asked that the line after a tool call comes first, so that the first version cannot steer a turn with Juniper |
 
 The chat line stands next to the working notes, after the long fixed parts of the prompt, so that the cached start of the prompt stays the same.
 
@@ -195,7 +195,7 @@ Orion can disagree with it, in its `unless` or by resting it, and Juniper sees t
 
 A way that feels right because only its hits are remembered is worse than none.
 
-1. **Everything has a denominator.** The page shows: offered, used, skipped, unanswered, worked, did not, cannot tell, expired (`never_settled` after 14 days).
+1. **Everything has a denominator.** The page shows: offered, used, skipped, unanswered, silent in review, could not answer, worked, did not, cannot tell, expired (a use with no outcome after 14 days, counted when the page is read). It also shows how many turns have an offer that nothing closed: they are still running, or their process was killed.
 2. **Skips are graded too.** When Orion skipped a way and the thing went fine, `went` can say so. The page then shows *with it* and *without it* side by side, with the counts and no verdict line.
 3. **Prompted and unprompted uses are shown apart.** Otherwise reminders would make their own evidence.
 4. **It is said that this is no experiment.** Orion chooses when to use a way, so easy spots may get it more often. The page says "not a fair comparison".
@@ -239,7 +239,7 @@ Ways are the most dangerous page kind, because they tell a later turn what to do
 | `use`, `skip`, `went` | **count, on any turn.** The row keeps the turn's mark, and the way's page says how many came from marked turns. Words given with them (`--expect`, `--because`) are not shown by themselves later |
 | `rest`, `quiet`, `speak` | work, on any turn |
 | `wiki wrong` | brings up the shape in this turn. Its note on the page waits, as words do |
-| say nothing | counts as any silence, because the turn could have answered |
+| say nothing | counts as any silence, because the turn could have answered. **Except in a review turn** (a session round-up): there silence never counts, and a way tied to nothing but pull requests is not shown. The offer is closed as "silent in review". A way about reviewing reaches a review through a file, a page or a shape, and `wiki way` says so when it is written with pull requests only. Orion asked for both; Juniper's yes of 2026-12-30, issue #6048 |
 
 This matters most for `gh`: every such read marks the turn, and most of them are Orion's reviews. The price is that a page can talk Orion into `went worked`. That can move a clean way up a seat. It cannot change what the way says.
 

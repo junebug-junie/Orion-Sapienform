@@ -34,6 +34,11 @@ on:
       - "orion/harness/session_resume.py"   # `dig digs` / `dig take-ons` rebuild transcript names with it
       - "orion/harness/evals/turn_repeat_baseline.py"
       - "orion/harness/tests/test_working_notes.py"
+      - "orion/ways/**"                   # Orion's map and ways
+      - "orion/fcc/map_reminder_hook.py"
+      - "orion/harness/last_turn_refs.py"
+      - "orion/harness/tests/test_ways_turn_end.py"
+      - "orion/orion_day/ways_day.py"
       - "orion/cockpit/**"
       - "orion/hub/cockpit_emit.py"
       - "orion/hub/tests/test_cockpit_working_notes_hop.py"
@@ -89,6 +94,11 @@ on:
       - "orion/harness/session_resume.py"   # `dig digs` / `dig take-ons` rebuild transcript names with it
       - "orion/harness/evals/turn_repeat_baseline.py"
       - "orion/harness/tests/test_working_notes.py"
+      - "orion/ways/**"                   # Orion's map and ways
+      - "orion/fcc/map_reminder_hook.py"
+      - "orion/harness/last_turn_refs.py"
+      - "orion/harness/tests/test_ways_turn_end.py"
+      - "orion/orion_day/ways_day.py"
       - "orion/cockpit/**"
       - "orion/hub/cockpit_emit.py"
       - "orion/hub/tests/test_cockpit_working_notes_hop.py"
@@ -161,6 +171,8 @@ jobs:
         run: |
           PYTHONPATH=. python -m pytest -q -p no:cacheprovider \
             orion/harness/tests/test_working_notes.py orion/hub/tests/test_cockpit_working_notes_hop.py
+      - name: Orion's map and ways (marks, reminders, moments; the turn end through the runner)
+        run: PYTHONPATH=. python -m pytest -q -p no:cacheprovider orion/ways/tests orion/harness/tests/test_ways_turn_end.py
       - name: Body-economy skill text + eval on fixture data (dig body-economy end to end)
         run: |
           PYTHONPATH=. python -m pytest -q -p no:cacheprovider orion/physiology/tests/test_report_text.py

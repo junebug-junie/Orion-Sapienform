@@ -135,8 +135,16 @@ def _supply_required_settings_env() -> None:
         os.environ.setdefault(key, value)
 
 
+def _detach_from_live_wiki() -> None:
+    """The day letter reads Orion's wiki folder (orion/orion_day/ways_day.py). Tests get an empty one."""
+    home = Path(tempfile.mkdtemp(prefix="orion-hub-tests-dig-home-"))
+    (home / "wiki").mkdir()
+    os.environ["ORION_DIG_HOME"] = str(home)
+
+
 def pytest_configure() -> None:
     _detach_control_plane_from_live_postgres()
+    _detach_from_live_wiki()
     _detach_from_live_bus()
     _supply_required_settings_env()
     _ensure_hub_paths()

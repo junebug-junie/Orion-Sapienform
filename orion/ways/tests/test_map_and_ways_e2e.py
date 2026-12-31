@@ -12,13 +12,11 @@ from orion.fcc.map_reminder_hook import extract_refs_from_tool_call, reminders_f
 
 @pytest.fixture()
 def env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, str]:
-    denylist = tmp_path / "personal_terms.json"
-    denylist.write_text('{"hashes": []}', encoding="utf-8")
     e = {
         "ORION_DIG_HOME": str(tmp_path),
         "ORION_TURN_CORRELATION_ID": "turn-clean-1",
         "ORION_DIG_WIKI_ENABLED": "true",
-        "ORION_PERSONAL_TERMS_FILE": str(denylist),
+        "ORION_DIG_NOW_ROOT": str(Path(__file__).resolve().parents[3]),
         "ORION_WAYS_ENABLED": "true",
         "ORION_MAP_REMINDER_ENABLED": "true",
         "ORION_WIKI_CLEARS_FILE": str(tmp_path / "hub-clears" / "clears.jsonl"),

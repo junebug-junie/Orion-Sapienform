@@ -510,6 +510,7 @@ services:
       - AUTONOMY_GRAPH_TIMEOUT_SEC=${AUTONOMY_GRAPH_TIMEOUT_SEC:-30}
       # Emergence locked door (Swing 2, scripts/emergence_routes.py).
       - ORION_EMERGENCE_DOOR_ENABLED=${ORION_EMERGENCE_DOOR_ENABLED:-true}
+      - ORION_WAYS_ENABLED=${ORION_WAYS_ENABLED:-true}
       - ORION_EMERGENCE_UNLOCK_TTL_HOURS=${ORION_EMERGENCE_UNLOCK_TTL_HOURS:-72}
 
     runtime: nvidia

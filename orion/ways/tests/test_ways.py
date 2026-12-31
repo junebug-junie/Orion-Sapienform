@@ -94,14 +94,14 @@ def test_seat_selection_cooldown_and_how_i_am_exclusion(tmp_path: Path):
     ways2, _ = select_reminders(tmp_path, pages_by_slug=pages, clean_slugs=clean, shapes=["found_nothing"], now=NOW)
     assert [w["slug"] for w in ways2] == ["w-good"]
 
-    # Two unanswered offers where can_answer=False do NOT trigger cooldown; two with can_answer=True DO.
-    append_way_event(tmp_path, "offered", "w-good", turn_id="t20", spot="found_nothing", can_answer=False)
-    append_way_event(tmp_path, "offered", "w-good", turn_id="t21", spot="found_nothing", can_answer=False)
+    # Two offers nobody closed (a killed process) do NOT trigger the cooldown; two that a finished turn left unanswered DO.
+    append_way_event(tmp_path, "offered", "w-good", turn_id="t20", spot="found_nothing")
+    append_way_event(tmp_path, "offered", "w-good", turn_id="t21", spot="found_nothing")
     ways3, _ = select_reminders(tmp_path, pages_by_slug=pages, clean_slugs=clean, shapes=["found_nothing"], now=NOW)
     assert [w["slug"] for w in ways3] == ["w-good"]
 
-    append_way_event(tmp_path, "offered", "w-good", turn_id="t22", spot="found_nothing", can_answer=True)
-    append_way_event(tmp_path, "offered", "w-good", turn_id="t23", spot="found_nothing", can_answer=True)
+    append_way_event(tmp_path, "unanswered", "w-good", turn_id="t22", spot="found_nothing")
+    append_way_event(tmp_path, "unanswered", "w-good", turn_id="t23", spot="found_nothing")
     ways4, _ = select_reminders(tmp_path, pages_by_slug=pages, clean_slugs=clean, shapes=["found_nothing"], now=NOW)
     assert ways4 == []
 
@@ -121,6 +121,15 @@ def test_outcome_refusals_hook_allowlist_and_prediction_gate(tmp_path: Path):
     assert is_hook_turn_allowed("session_roundup:pr-6010")
     assert is_hook_turn_allowed("pursuit:pursuit_0123456789ab")
     assert not is_hook_turn_allowed("world_pulse:1")
+    # The tags and the durable names of the same turns, from the schemas that own them.
+    from orion.schemas import consult_turn_run, intention, orion_pursuit, session_roundup_run
+    for name in (
+        orion_pursuit.PURSUIT_TURN_TAG, orion_pursuit.PURSUIT_TURN_MARKED_TAG, orion_pursuit.PURSUIT_TURN_WORKFLOW,
+        intention.INTENTION_CARRY_TAG, intention.INTENTION_CARRY_WORKFLOW,
+        consult_turn_run.CONSULT_ORION_TURN_TAG, consult_turn_run.CONSULT_ORION_TURN_WORKFLOW,
+        session_roundup_run.SESSION_ROUNDUP_TAG, session_roundup_run.SESSION_ROUNDUP_WORKFLOW,
+    ):
+        assert is_hook_turn_allowed(name) and is_hook_turn_allowed(f"{name}:x1"), name
     assert not is_hook_turn_allowed("field_notes:pr-6010")
     assert not is_hook_turn_allowed("eval:something")
 
@@ -169,3 +178,36 @@ def test_clears_status_reports_unreadable_when_parent_mount_missing(tmp_path: Pa
         str(present_dir / "clears.jsonl"),
     )
 
+
+def test_a_review_turn_hides_only_the_ways_tied_to_nothing_but_pull_requests(tmp_path: Path):
+    def way(slug, at, shapes=()):
+        return {"slug": slug, "title": slug, "kind": "way", "topic": "thing", "links": [], "at": at, "shapes": list(shapes)}
+    pages = {w["slug"]: w for w in (
+        way("w-pr", ["pr:6010"]), way("w-file", ["pr:6010", "file:orion/ways/spot.py"]), way("w-shape", ["pr:6010"], ["found_nothing"]))}
+
+    def shown(review):
+        ways, _ = select_reminders(tmp_path, pages_by_slug=pages, clean_slugs=set(pages), refs=["pr:6010"], now=NOW,
+                                   max_ways=5, review_turn=review)
+        return {w["slug"] for w in ways}
+
+    assert shown(False) == {"w-pr", "w-file", "w-shape"}
+    assert shown(True) == {"w-file", "w-shape"}
+
+
+def test_a_use_with_no_outcome_is_counted_as_expired_after_14_days(tmp_path: Path):
+    append_way_event(tmp_path, "used", "w", turn_id="t1", bet_id="b1")
+    append_way_event(tmp_path, "used", "w", turn_id="t2", bet_id="b2")
+    append_way_event(tmp_path, "went", "w", turn_id="t2", bet_id="b2", outcome="worked")
+    today = datetime.now(timezone.utc)
+    assert way_stats(tmp_path, "w", now=today + timedelta(days=13))["expired"] == 0
+    assert way_stats(tmp_path, "w", now=today + timedelta(days=15))["expired"] == 1
+
+
+def test_open_offers_counts_turns_not_rows(tmp_path: Path):
+    """Two hooks of one turn can both write the offer, and one closing row closes both. An unprompted use had no offer."""
+    for turn in ("t1", "t1", "killed"):
+        append_way_event(tmp_path, "offered", "w", turn_id=turn, spot="s")
+    append_way_event(tmp_path, "silent_in_review", "w", turn_id="t1", spot="s")
+    append_way_event(tmp_path, "used", "w", turn_id="t3", bet_id="b1")
+    st = way_stats(tmp_path, "w")
+    assert (st["offered"], st["silent_in_review"], st["open_offers"]) == (3, 1, 1)

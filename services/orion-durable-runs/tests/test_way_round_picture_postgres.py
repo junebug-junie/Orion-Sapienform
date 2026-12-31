@@ -31,7 +31,7 @@ async def world(pool):
                            " CREATE TABLE curiosity_finding_bet (run_id text, prior_ids text[], placed_at timestamptz);"
                            " CREATE TABLE experience_shown (shown_id text PRIMARY KEY, reader_organ text NOT NULL, reader_run_ref text, event_ids text[] NOT NULL,"
                            " since timestamptz NOT NULL, shown_at timestamptz NOT NULL, advances_cursor boolean NOT NULL DEFAULT true, closed_at timestamptz)", prepare=False)
-        for name in ("orion_want_v1", "orion_want_life_v1", "orion_need_reach_v1", "orion_pursuit_v1", "way_round_seats_v1"):
+        for name in ("orion_want_v1", "orion_want_life_v1", "orion_need_reach_v1", "orion_pursuit_v1", "way_round_seats_v1", "mind_answer_v1"):
             await conn.execute((SQL / f"manual_migration_{name}.sql").read_text(), prepare=False)
 
 

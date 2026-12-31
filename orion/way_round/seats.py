@@ -5,7 +5,7 @@ about one of them only through a stored link, an exact id. No text is compared.
 
 * At most ``orion.temporal_self.now.NOW_MAX_LINKED`` rows get a seat this way. A thing linked to more than BUSY_ROWS rows in 30 days
   gets none: at that rate a link says nothing.
-* A thing leaves the seat after SHOWN_MAX closed showings to that reader with no answer, or QUIET after the last news. News is a test,
+* A thing leaves the seat when Orion answered it, after SHOWN_MAX closed showings to that reader, or QUIET after the last news. News is a test,
   a result or something from outside, never an offer, a showing or a cite. While a matching pursuit is open or waiting both stand still.
 * A pair that Orion marked "not about" gets no seat."""
 from __future__ import annotations
@@ -134,8 +134,9 @@ def linked_rows(abouts: Mapping[str, About], rows: Sequence[Mapping[str, Any]], 
         if about.live_since is None:
             if news is None or as_of - news > QUIET:
                 continue
-            since = max(news, about.answered_at) if about.answered_at else news
-            if times_shown(shown, about.ref, since) >= SHOWN_MAX:
+            if about.answered_at is not None and about.answered_at >= news:
+                continue  # Orion said what they make of it. Only something new brings it back.
+            if times_shown(shown, about.ref, news) >= SHOWN_MAX:
                 continue
         fresh_from = min([t for t in (news, about.live_since) if t]) - QUIET  # one of them is there, or it ended above
         seated = [r for r in mine if r["source_kind"] not in hidden_kinds and r["ingested_at"] >= fresh_from

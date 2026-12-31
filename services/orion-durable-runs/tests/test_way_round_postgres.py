@@ -19,7 +19,7 @@ from orion.way_round.seats import pair_touch_id  # noqa: E402
 SQL_DB = REPO_ROOT / "services/orion-sql-db"
 MIGRATIONS = ["orion_want_v1", "orion_want_life_v1", "orion_need_reach_v1",
               "orion_pursuit_v1", "understanding_v1", "understanding_v2_expecting", "curiosity_finding_bet_v1", "curiosity_finding_bet_v2_prior_links",
-              "way_round_seats_v1"]
+              "way_round_seats_v1", "mind_answer_v1"]
 TABLES = """
 CREATE TABLE orion_project (project_id text);
 CREATE TABLE IF NOT EXISTS substrate_durable_run_state (run_id text, workflow text, node text, detail jsonb);
@@ -200,6 +200,20 @@ def test_a_seat_ends_after_two_closed_showings_and_a_mark_ends_the_pair(monkeypa
         await w.sql("INSERT INTO orion_want_touch_mark (mark_id, touch_id, about_this, record_ref, about_ref, at, turn_corr, stored_at) VALUES ('m2', %s, true, %s, %s, now(), 't', now() + interval '1 s')",
                     pair_touch_id(RAIN, run), run, RAIN)
         assert run in items(await w.now(organ="dream", about=[RAIN])), "the newest mark counts"
+    scene(monkeypatch, go)
+
+
+def test_an_answer_ends_a_seat_and_silence_does_not(monkeypatch):
+    async def go(w):
+        await linked_world(w)
+        w.switches(seats=True)
+        run, said = f"curiosity_run:{RUN}", ("INSERT INTO mind_answer (answer_id, source_ref, about_ref, run_id, shown_count, answer, answered_at)"
+                                             " VALUES (%s, 'curiosity_finding_bet:x', %s, %s, 1, %s, now())")
+        assert run in items(await w.now(organ="dream", about=[RAIN]))
+        await w.sql(said, "ma_1", RAIN, "r1", "not_answered")
+        assert run in items(await w.now(organ="dream", about=[RAIN])), "silence is no answer"
+        await w.sql(said, "ma_2", RAIN, "r2", "not_sure")
+        assert run not in items(await w.now(organ="dream", about=[RAIN])), "not_sure is a full answer"
     scene(monkeypatch, go)
 
 

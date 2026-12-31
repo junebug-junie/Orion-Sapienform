@@ -56,13 +56,13 @@ def test_news_is_a_test_a_result_or_something_from_outside(kind, news):
     assert bool(sit(about(), [row(kind, "1", refs=[A])])) is news
 
 
-def test_two_closed_showings_end_it_and_an_answer_or_news_starts_it_again():
+def test_two_closed_showings_or_an_answer_end_it_and_news_starts_it_again():
     rows = [row("reading_turn", "1", refs=[A], ago=3 * DAY)]
     once, twice = [shown(A, 2 * DAY)], [shown(A, 2 * DAY), shown(A, DAY)]
     assert sit(about(), rows, shown=once) and not sit(about(), rows, shown=twice)
     assert sit(about(), rows, shown=[*once, shown("prior:other", DAY)]), "another thing's showing does not count"
     assert sit(about(), rows, shown=[shown(A, 4 * DAY), shown(A, 5 * DAY)]), "showings before the news do not count"
-    assert sit(about(answered_at=T - DAY / 2), rows, shown=twice)
+    assert not sit(about(answered_at=T - DAY / 2), rows), "an answer settles it, however often it was shown"
     assert sit(about(), [*rows, row("reading_turn", "2", refs=[A], ago=DAY / 2)], shown=twice)
 
 

@@ -33,7 +33,7 @@ Same names in every service that needs them. All default `false`, in `settings.p
 - A new opt-in `about=` parameter beside `held=`. The server adds held wants and live pursuits. `TemporalNowItemV1.about_refs` is sent only to a caller that sent `about=`, because readers forbid unknown fields.
 - At most 3 linked seats, inside 2 per organ and 32 in all. An id linked to more than 20 rows in 30 days gives none.
 - `experience_shown.about_seats jsonb` (nullable) records which id gave which seat. Written only when on.
-- A seat ends after 2 closed showings to that reader with no answer, or 7 days after the last news. News is a test, a result or something from outside: never an offer, a showing or a cite. Both clocks stand still while a matching pursuit is open or waiting.
+- A seat ends when Orion answers it, after 2 closed showings to that reader, or 7 days after the last news. Only news brings it back: an answer never gives it more showings. News is a test, a result or something from outside: never an offer, a showing or a cite. Both clocks stand still while a matching pursuit is open or waiting.
 - "Not about": reuse `orion_want_touch_mark` with a nullable `about_ref`. A marked pair gets no seat.
 - Prime never gets a seat by a claim id: that would open `prime_picture_holdback`. Curiosity sends no `about=` until issue #5679 closes.
 - Linked rows count as held for `now_shuffle`.

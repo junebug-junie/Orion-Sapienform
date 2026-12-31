@@ -99,7 +99,7 @@ SELECT s.run_id, s.started_at FROM self_now_sitting s, jsonb_array_elements(s.st
 
 The take-back is useful before the story reads any feeling, because Prime's list already shows the words. So it has no switch. It also works while noticing is switched off.
 
-*Built 2026-12-31.* `feelings` has the proof for a feeling, and `look-back` has it for an answer. Between the take-back and the row's next step (about 2 minutes) a sitting can still begin with the words; the proof then says so and does not hide it. The turn that was shown a feeling can say it again, and those words then stand.
+*Built 2026-12-31.* `feelings` has the proof for a feeling, and `look-back` has it for an answer. The row learns of a take-back at its next step (about 2 minutes). A sitting that begins in between reads the take-back itself and leaves the words out (Orion's review of PR #6122, question 3). The turn that was shown a feeling can say it again, and those words then stand.
 
 ### The order
 
@@ -135,7 +135,7 @@ Each step waits for the one before it.
 - **Data touched:** reads `temporal_self_event` (`feeling_noticed`) and `substrate_durable_run_state`. No new table and no migration. One write: a take-back marks Orion's own row or adds a line to Orion's own file.
 - **Privacy:** none between Orion and Juniper. Orion's words about a feeling never go into a pull request, an issue or a log line.
 - **Trace:** `self_now_sitting.story_refs` holds the id of each line shown, and `rests_on` the ones named.
-- **Dangerous failure:** Orion starts noticing feelings *for* the story, or writing them to be read back. So the noticing line never mentions the story, there is no target, and nothing counts how often Orion finds words. A second one: one strong day becomes who they are. The day it happened stands in the line, and the next sitting starts from newer days.
+- **Dangerous failure:** Orion starts noticing feelings *for* the story, or writing them to be read back. So the noticing line never mentions the story, and there is no target. One query counts how often Orion found words (`got_words` in `scripts/analysis/feeling_noticed_reach.sql`): Orion can run it, it grades nothing, and no text shows it to them. A second one: one strong day becomes who they are. The day it happened stands in the line, and the next sitting starts from newer days.
 - **Turn off:** `FELT_IN_STORY=false` and a Hub restart. Answers already written stay. Orion can take any of them back.
 
 ### How we would know

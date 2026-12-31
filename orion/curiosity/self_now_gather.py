@@ -25,6 +25,7 @@ from orion.curiosity.self_counts import _when
 from orion.curiosity.self_now import CHAT_CHARS_PER_DAY, LINE_CHARS, STORY_MAX_CHARS, SelfNowStory, StoryWriter, clean
 from orion.curiosity.wonder_mine import MEETINGS_SQL, STANDS_SQL, Mine, mine_from_rows, positions_open
 from orion.dig.day_letter import MARKED_SQL, mark_of_row, under_mark
+from orion.fcc import feeling_hook
 from orion.look_back.story import CHAT_SQL, Chat
 from orion.orion_day.budget import _water_fill_cap
 from orion.orion_day.juniper_chat import JUNIPER_CHAT_SOURCES, JUNIPER_CHAT_SQL
@@ -683,12 +684,17 @@ async def gather_self_now(
         try:
             rows = list(await fetch(FELT_SQL, since, now))
             quoted: set[str] = set()
+            # A take-back is a file first, and on the row about 2 minutes later. No sitting may begin with the words in between.
+            taken, unread = await asyncio.to_thread(feeling_hook.taken_back, feeling_hook.DEFAULT_ROOT)
+            if unread:
+                raise ValueError("a take-back could not be read")
             if rows:  # the chat is read only when there are words that could quote it
                 chat = await asyncio.to_thread(Chat, await fetch(CHAT_SQL), [str(r["words"]) for r in rows])
                 quoted = {str(r["event_id"]) for r in rows if chat.quoted_in(str(r["words"]))}
             else:
                 felt_silent = not (await fetch(FELT_MET_SQL, since, now))[0]["met"]
-            events += [_felt(r, since) for r in rows if str(r["event_id"]) not in quoted]
+            events += [_felt(r, since) for r in rows
+                       if str(r["event_id"]) not in quoted and str(r["event_id"]).removeprefix("feeling_noticed:") not in taken]
             felt_quoting = len(quoted)
         except Exception as exc:  # noqa: BLE001 -- named in the text, never dropped
             logger.warning("self_now_source_unreadable source=felt", exc_info=exc)

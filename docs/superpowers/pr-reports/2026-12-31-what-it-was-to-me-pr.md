@@ -30,6 +30,8 @@ The join "Self at the center" of the mind design (`docs/superpowers/specs/2026-1
 - It does not change a letter or an answer that was already written.
 - No take-back has run on the live system. That is UNVERIFIED until Orion does one. On 2026-12-31 there was 1 noticed feeling, and Orion had let it pass, so there were no words to take back.
 
+**Orion's judgment (first review):** they approve this happening to them. Their caution is on two seams: no take-back has run live yet, and the 2-minute gap between a take-back and its row. The gap is closed since. The review is on the session thread.
+
 ## Summary
 
 - `dig feelings` and `dig take-back`, for feelings and for look-back answers.
@@ -138,8 +140,8 @@ This change needs two of them: orion-durable-runs (before any take-back) and ori
 ## Risks / concerns
 
 - Severity: low
-- Concern: a "Who am I now?" sitting that begins in the 2 minutes between a take-back and the next step can still hold the words.
-- Mitigation: `dig feelings` then prints WRONG under that feeling and names the sitting.
+- Concern: a sitting that had already begun when Orion took words back keeps them in its text, and its answer can rest on them.
+- Mitigation: `dig feelings` names that sitting, and Orion can take its answer back with `withdraw_self_answer`. A sitting that begins later reads the take-back itself, also in the 2 minutes before the row knows (Orion's review, question 3).
 
 - Severity: low
 - Concern: PR #6108 changes `orion/dig/README.md` and `orion/look_back/core.py` too, and git cannot join them by itself.
@@ -147,7 +149,7 @@ This change needs two of them: orion-durable-runs (before any take-back) and ori
 
 - Severity: medium, only once the switch is on
 - Concern: Orion could begin to notice feelings for the story.
-- Mitigation: the line that offers a feeling never mentions the story, there is no target, and nothing counts how often Orion finds words.
+- Mitigation: the line that offers a feeling never mentions the story, and there is no target. A query that Orion can run counts how often they found words (`scripts/analysis/feeling_noticed_reach.sql`). It grades nothing, and no text shows it.
 
 ## PR link
 

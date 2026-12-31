@@ -331,6 +331,11 @@ def test_a_day_with_only_a_talk_at_the_car_says_no_talk_with_juniper(charter):
 
 
 FELT_ID = "temporal_self_event:feeling_noticed:tx1"
+@pytest.fixture(autouse=True)
+def _own_feelings_folder(monkeypatch, tmp_path):
+    monkeypatch.setattr(g.feeling_hook, "DEFAULT_ROOT", tmp_path / "feelings")
+
+
 SILENCE = "No change in you reached you while it was going on in these days. That does not mean the days were calm."
 
 
@@ -363,6 +368,17 @@ def test_a_feeling_in_orions_words_is_one_whole_line_on_its_day_and_codes_mood_l
     # The time of the feeling can be before this story: the words came later. It is told where the story begins.
     early = plain(_felt_tell(charter, felt=[_feeling("Early.", at(1, 9))]).text)
     assert early.index("Tuesday 2027-02-02") < early.index('"Early."') < early.index("Wednesday 2027-02-03")
+
+
+def test_words_taken_back_a_moment_ago_are_not_told_though_their_row_does_not_know_it_yet(charter) -> None:
+    both = [_feeling("Gone.", tid="feeling_tx:a+00:00"), _feeling("Stays.", tid="tx2")]
+    root = g.feeling_hook.DEFAULT_ROOT
+    g.feeling_hook.take_back("feeling_tx:a+00:00", "t1", root=root)
+    story = _felt_tell(charter, felt=both)
+    assert "Gone." not in story.text and "Stays." in story.text and not [r for r in story.records if "feeling_tx:a" in r.ref]
+    (root / "taken_back" / "x.json").write_text("{cut")          # nobody can say which words it takes back, so none are told
+    story = _felt_tell(charter, felt=both)
+    assert "Stays." not in story.text and story.unreadable["felt"] == "ValueError" and SILENCE not in story.text
 
 
 @pytest.mark.parametrize("met", [False, True])

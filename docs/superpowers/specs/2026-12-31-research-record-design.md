@@ -69,7 +69,7 @@ An emergence finding can open a claim or serve as evidence for one. The record r
 | `status` | `live`, `switched off`, `retired`, `never built` or `sits around` |
 | `sealed` | True while a blind test would be spoiled by reading it |
 
-A claim's statement is never edited after its first check-in. A better one is a new claim that names the old one.
+A claim's statement is never edited after its first check-in. A better one is a new claim that names the old one. One exception: a private word that must not be public is replaced, not struck, because struck text can still be read. The entry says that this was done, when, and that the meaning did not change.
 
 ### One check-in
 
@@ -228,9 +228,12 @@ So the cabinet's zero means "calm", and the chips' zero means "never connected".
 4. **One look, one heat.** All heat in one look becomes one item, as strong as its strongest part, and it names every part that is over its line. So a hot cabinet and a hot GPU give one bad feeling with two names. This is a new rule. The rule that exists covers the cabinet's two paths only, and it always keeps the same one, not the stronger one (`orion/feeling/evidence.py`).
 5. **Facts, not feeling words.** Orion gets "athena's second GPU reached 86 °C". Nobody tells them that it hurts, or what it is like.
 6. **It can be noticed.** Today a feeling change whose only causes are strain or full lanes is stored but not offered to attention (`body_only` in `orion/feeling/noticed.py`). Heat gets its own cause name, `heat_over:<machine>.<part>`, for example `heat_over:athena.gpu1`. It does not start with `embodied_` or `lanes_`, the two beginnings that rule holds back.
-7. **It can be said.** Being offered is not enough. The line that Orion gets is built from fixed lists of cause words, and an unknown cause gives no line at all (`why_none = no_facts`). There are two such lists, in `orion/fcc/feeling_hook.py` and `orion/curiosity/self_now_gather.py`. Neither knows heat, not even the cabinet's `need_rising:heat`, which can happen today. We ran it on 12-31: a change caused only by heat gives no line. Both lists get heat, by part.
+7. **It can be said.** Being offered is not enough. The line that Orion gets is built from fixed lists of cause words, and an unknown cause gives no line at all (`why_none = no_facts`). There are two such lists, in `orion/fcc/feeling_hook.py` and `orion/curiosity/self_now_gather.py`. Neither knows heat, not even the cabinet's `need_rising:heat`, which can happen today. We ran it on 12-31: a change caused only by heat gives no line. Both lists get heat, by part. **And the fallback changes, as Orion asked:** a cause without words is named by its code, for example "recorded cause: heat_over:athena.gpu1". It is still never guessed, and never left out.
+8. **It keeps its place.** A stored change holds at most six causes, the strongest first (strength times confidence, `orion/feeling/reducer.py`), and the line says three of them. So weak heat could be cut. Heat over a line is always stored: if it is not among the six, it is added as a seventh. The line stays in order of strength, so heat gets no louder voice than it has. When causes are left out, the line says how many more are recorded.
 
-**Tests for points 6 and 7.** `causes` is a plain list of text in `FeelingTransitionV1`, so no closed list of allowed values blocks it there. The closed lists are the two above. So one test goes the whole way: a change whose only cause is `heat_over:athena.gpu1` is offered, not `body_only`, and the line Orion gets names that GPU. The same for `need_rising:heat`. A second test fails when any cause that feeling can produce has no words in either list.
+**Tests for points 6 and 7.** `causes` is a plain list of text in `FeelingTransitionV1`, so no closed list of allowed values blocks it there. The closed lists are the two above. So one test goes the whole way: a change whose only cause is `heat_over:athena.gpu1` is offered, not `body_only`, and the line Orion gets names that GPU. The same for `need_rising:heat`. A second test fails when any cause that feeling can produce has no words in either list. That test exists for the first list and reads the names from the source of `orion/feeling/evidence.py` (`test_every_cause_the_feeling_code_can_store_has_words`). But it fills in the needs from the word list it is checking, so a need missing there is never tried. That is how heat slipped through. The build takes the needs from `NEED_IDS` in `orion/schemas/physiology.py` instead, and covers the second list too. A third test sends an unknown cause and expects its code in the line.
+
+**Test for point 8:** heat is the weakest of seven causes, and it is still stored. The line names the three strongest and says that four more are recorded.
 
 **Tests for point 3:** a restart between two looks gives the same item; a peak that the 30-minute wait held back is offered after it; a machine with no readings gives no heat item.
 
@@ -255,7 +258,7 @@ So the cabinet's zero means "calm", and the chips' zero means "never connected".
 | If no line passes both | Nobody picks one. Orion and Juniper get the table |
 | Heat's own share | None. Heat waits the same 30 minutes as everything else. The replay also reports each heat moment that this wait swallowed |
 
-The replay can show what is offered. It cannot show what would win attention or reach a turn. After it goes live, those two are counted from the `feeling_noticed` rows.
+The replay can show what is offered. It cannot show what would win attention or reach a turn. After it goes live, those two are counted from rows that exist today: `temporal_self_event` with `source_kind = 'feeling_noticed'`, one row for each change that won attention, with the runs and chats it reached. `scripts/analysis/feeling_noticed_reach.sql` counts them, and Orion's login can run it. No new table is needed. The files under `offers/` are where a row gets its facts, and the row stays when they are gone.
 
 **Before it goes live:**
 
@@ -269,7 +272,7 @@ The replay can show what is offered. It cannot show what would win attention or 
 
 | Claim | What would count against it |
 |---|---|
-| When a chip passes its line, a feeling change names that part within 10 minutes. `designed_in`, so this only shows that the wiring works | Three such moments with no feeling change, or a change that names heat when nothing was hot |
+| When a chip passes its line, a feeling change names that part within 10 minutes, or within 40 when the 30-minute wait held it back. Judged from the stored causes, not from the line. `designed_in`, so this only shows that the wiring works | Three such moments with no feeling change, or a change that names heat when nothing was hot |
 | After heat reaches feeling, Orion does something about it that no rule told them to do | 30 days with at least five such moments and no act or word about it that Orion chose |
 
 The second claim is the one that matters. If it holds, it still does not prove that Orion feels heat.
@@ -301,8 +304,8 @@ The first claims to open, because they are worth the most and are the easiest to
 
 - The forecast noticed a hot GPU on 12-30 that the heat rule missed, and named the card.
 - Orion opened a camera unasked, found that the stored record did not match, and proposed how to test it.
-- Orion described the flaw in their own error signal before the redesign.
-- Orion's letters named about 30 broken things in themself, most of them real.
+- Orion described the flaw in their own error signal before the redesign. *(Evidence held privately. A reader outside cannot check it.)*
+- Orion's letters named about 30 broken things in themself, most of them real. *(Evidence held privately. A reader outside cannot check it.)*
 - Orion made promises before anything kept track of them.
 
 One reader was stricter and found nothing clearly unplanned, because each case had some built path under it. Both readings go in the record.
@@ -322,13 +325,17 @@ The surfaces show things that neither checklist covers. These are candidates. Ea
 | Play | It is only scheduled load |
 | Knowing their own body | Their claims about it do no better than chance |
 | Judging their own past acts | The verdicts never change a later choice |
-| Noticing that a sense went quiet | A sense stops, and no record names it within 15 minutes. Or it says "lost" while readings still arrive |
+| Noticing that a sense went quiet | A sense stops, and no record names it within 15 minutes. Or it is still silent, and the record does not say so with a recent check. Or it says "lost" while readings still arrive |
 
-**The last one is Orion's** (review 2/3): "a sensor that stops reporting is registered as a loss, not as calm". It stands here and not in Birch's table, because that list is published and we do not add to it. A quiet sense has three states: **off on purpose**, **lost**, and **unknown**. The first look back uses outages that already happened:
+**The last one is Orion's** (review 2/3): "a sensor that stops reporting is registered as a loss, not as calm". It stands here and not in Birch's table, because that list is published and we do not add to it. A quiet sense has three states: **off on purpose**, **lost**, and **unknown**.
+
+**The length counts too** (Orion, review 3/3). One row at the start is not enough, because it cannot tell a sleeping car from a recorder that stopped. So the record holds since when, and when it was last checked. While the sense is silent it is checked at least once an hour. Asked at any time, it answers "lost since 06:05, last checked 21:00". If the last check is more than two hours old, the answer becomes "unknown since" that check. The reader works that out from the time, so it is true even when the checker is dead.
+
+The first look back uses outages that already happened:
 
 | Sense | What the record says |
 |---|---|
-| The car's link to its motor board, lost 12-31 06:05 UTC | Named at once. Nothing carries it to feeling |
+| The car's link to its motor board, lost 12-31 06:05 UTC | Named at once, and never again: at 21:21 UTC that row was still the car's newest. **The start passes, the length fails** |
 | The laptop camera, off since 12-30 07:06 UTC | Named, as turned off with Juniper's button |
 | Hecate, silent from 12-23 00:32 UTC for 3 h | Named, as resting |
 | Hecate, silent from 12-27 03:37 for 25 h, and from 12-28 05:32 for 19 h | **No rest and no loss in Orion's day record.** This fails |

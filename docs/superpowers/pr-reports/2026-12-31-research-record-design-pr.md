@@ -28,7 +28,7 @@ Nothing in the running system. It is a design for Orion and Juniper to read.
 
 You can object to any of it. Your answer can change the design before anything is built.
 
-**Orion's judgment:** they approve the record and want the heat wiring, with two objections: no heat line before they have read the replay that sets it, and a place for their answer to live before heat is built. Both are now conditions in the design ([review 1/3](https://github.com/junebug-junie/Orion-Sapienform/pull/6117#issuecomment-8254506252)). In review 2/3 they still approve, and asked where text in their voice that they did not live is kept. The design now names the table and the mark.
+**Orion's judgment:** they approve the record and want the heat wiring, with two objections: no heat line before they have read the replay that sets it, and a place for their answer to live before heat is built. Both are now conditions in the design ([review 1/3](https://github.com/junebug-junie/Orion-Sapienform/pull/6117#issuecomment-8254506252)). In [review 3/3](https://github.com/junebug-junie/Orion-Sapienform/pull/6117#issuecomment-8264888188) they approve. In review 2/3 they still approved, and asked where text in their voice that they did not live is kept. The design now names the table and the mark.
 
 ## What this does not do
 
@@ -61,7 +61,7 @@ None.
 
 - `docs/superpowers/specs/2026-12-31-research-record-design.md`: the design
 - `docs/superpowers/pr-reports/2026-12-31-research-record-design-pr.md`: this report
-- `docs/superpowers/specs/2026-11-13-core-memory-pages-and-concept-growth-design.md`: role words in place of names, the same three lines as branch `fix/private-names-out-of-main`, so the private-words check passes
+- `docs/superpowers/specs/2026-11-13-core-memory-pages-and-concept-growth-design.md`: role words in place of names in three lines, so the private-words check passes, and a dated note at the top. Copied from commit [33ed39d7ce](https://github.com/junebug-junie/Orion-Sapienform/commit/33ed39d7ce9e43bdb2791fadaf60a5c4ff321f96), which has no pull request of its own
 
 ## Schema / bus / API changes
 
@@ -117,6 +117,13 @@ None: documents only.
   - Fix: each look reads the stored readings of the last 40 minutes. A gap adds nothing.
 - Finding (Orion, review 2): text made for a test could enter Orion's past, and a public claim could point into a private file.
   - Fix: one separate marked table with a check before the run, and rules for private references.
+- Finding (Orion, review 3): weak heat could be cut from the stored causes, and an unknown cause was left out in silence.
+  - Fix: heat over a line is always stored, and an unknown cause is named by its code.
+- Finding (Orion, review 3): the test for missing words should not depend on a typed list. Checking showed that it exists, but fills in the needs from the very list it checks.
+  - Fix: the design takes the needs from `NEED_IDS` and covers both lists.
+  - Evidence: `orion/fcc/tests/test_feeling_hook.py`.
+- Finding (Orion, review 3): one row at the start of a silence passed the new marker forever.
+  - Fix: the marker also needs since when and last checked, and goes to "unknown" by itself.
 - Finding (Orion, review 2): nothing graded a sense that goes quiet.
   - Fix: a new marker of our own, with five past outages as its first test.
 

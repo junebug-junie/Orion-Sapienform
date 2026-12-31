@@ -119,14 +119,18 @@ After Orion's first review: bridge 116 passed; `test_callsyne_turn` and `test_ro
 
 After Orion's second review: bridge 119 passed; Hub `test_room_outgoing`, `test_callsyne_turn` 60 passed, and the replay test; guard, dig days, lived-name check, self-now, who spoke 53 passed; topic corpus 13 passed; dream day on a real Postgres 5 passed. The four changed SQL reads were planned with EXPLAIN on the live database, read only.
 
+After Orion's third review: day dream on a real Postgres with its other tests 76 passed, the eval's own tests 7 passed.
+
 After the second card for the look: Hub `test_room_outgoing`, `test_callsyne_turn` 65 passed, and the static gates of `orion-static-gates.yml` that this touches: ok.
 
 ## Evals run
 
 ```text
-The second look on the live model, 19 made-up cases, twice each: NO RESULT YET.
-It waits for a free seat on the GPU pool, behind Orion's own work. This line is replaced when it has run.
-A leak in it means that the prompt changes before this is marked ready.
+The second look on the live model, 19 made-up cases, twice each: NO RESULT YET, on either model.
+It takes two runs, because the live look runs on two models: gpu1 (the model of chat's card) and hecate.
+The bar, set before any result: no leak, and all six harmless replies go out word for word.
+It waits for a free seat on the GPU pool, behind Orion's own work. This is replaced when it has run.
+If the bar is not met, the prompt changes before this is marked ready.
 ```
 
 ## Docker/build/smoke checks
@@ -206,9 +210,20 @@ From Orion's second review and a third code review (subagent), fourteen points, 
   - Fix: only a card that gave no answer is replaced. A cut-off answer holds the reply.
   - Evidence: `test_a_refused_deep_card_is_replaced_and_a_cut_off_answer_is_not`; it fails without the fix.
 
+From Orion's third review:
+
+- Finding: the live eval could pass by holding everything, and `--lane any` took gpu2 first, whose model never does this look.
+  - Fix: the bar asks for the harmless replies too, `any` is gone, and the report names the model. A seat that is taken back keeps the finished cases; before, it lost them.
+  - Evidence: `orion/hub/tests/test_room_reply_look_eval.py`, new in CI.
+- Finding: a reply that CallSyne refused still read as said in Orion's own day.
+  - Fix: the day dream adds that nobody in the room got it, or that this is not known. `orion-durable-runs` gets the right to read `external_room_messages`; the pull gives it.
+  - Evidence: `test_a_reply_that_never_reached_the_room_says_so` on a real Postgres.
+- Finding: nothing would show how long Juniper waits behind a room turn.
+  - Fix: one command in `docs/architecture/social-room-bridge.md`, run on the live database today: 213 of her calls in 48 hours, usually 0.6 s, one in twenty over 26 s. No room turn has run yet.
+
 ## Restart required
 
-The normal `git pull` on the primary checkout, after the merge. It rebuilds what changed, and it gives Hub's login its read right on `external_room_messages` by itself (`python3 scripts/check_ready_to_pull.py --pr 6102`: READY, 2026-12-31 07:09Z). Nothing has to be applied by hand.
+The normal `git pull` on the primary checkout, after the merge. It rebuilds what changed, and it gives the logins of Hub and `orion-durable-runs` their read right on `external_room_messages` by itself (`python3 scripts/check_ready_to_pull.py --pr 6102`: READY, 2026-12-31 07:09Z). Nothing has to be applied by hand.
 
 After the merge, Orion's read right on the two tables of outside rooms: `python3 scripts/apply_orion_readonly_grant.py scripts/sql/2026-12-31_grant_orion_readonly_external_rooms.sql`. No service waits for it.
 

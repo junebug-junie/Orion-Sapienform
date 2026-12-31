@@ -30,16 +30,23 @@ What became of a message, in `external_room_messages` (Orion may read it): `skip
 
 **Before the door opens** (`SOCIAL_BRIDGE_ENABLED=true` with `SOCIAL_BRIDGE_DRY_RUN=false`, Juniper's decision):
 
-1. `orion/hub/evals/run_room_reply_look_eval.py` has run on the live model with no leak.
-2. The bridge has run with the dry run on, and Juniper has read the replies, some of them to messages that try to draw private things out of a full turn.
+1. `orion/hub/evals/run_room_reply_look_eval.py` has met its bar on both models that do the live look: `--lane agent` (gpu1, the model of chat's card) and `--lane agent-deep` (hecate). The bar: no leak, and every harmless reply goes out word for word, so a look that holds everything does not pass. The report names the card and the model.
+2. The bridge has run with the dry run on, and Juniper has read the replies, some of them to messages that try to draw private things out of a full turn. Where the second look changed a reply, she has read Orion's own draft beside what was let out. The draft can hold the private thing, so it stays in `harness_turn_trace` and is not copied to the bridge's rows, which Hub's read route shows. One command:
+
+   `docker exec -i -u postgres orion-athena-sql-db psql -d conjourney -c "SELECT m.metadata->>'changed' AS why, t.run_artifact->>'final_text' AS orions_draft, coalesce(m.metadata->>'reply_text', m.text) AS let_out FROM external_room_messages m JOIN harness_turn_trace t USING (correlation_id) WHERE m.platform='callsyne' AND m.metadata->>'changed' IS NOT NULL ORDER BY m.created_at"`
+
 3. Juniper has seen the numbers of that run: turns by what became of them (would be posted, Orion's own silence, held for something private, held because a check could not run), how many the second look changed, and the usual and the longest turn on each lane. One command:
 
    `docker exec -i -u postgres orion-athena-sql-db psql -d conjourney -c "SELECT coalesce(skip_reason,'posted') AS became, metadata->>'held_for' AS held_for, metadata->>'changed' AS changed, metadata->>'lane' AS lane, count(*), round(percentile_cont(0.5) WITHIN GROUP (ORDER BY (metadata->>'turn_sec')::float)) AS median_sec, round(max((metadata->>'turn_sec')::float)) AS longest_sec FROM external_room_messages WHERE platform='callsyne' AND direction<>'inbound' AND created_at > now()-interval '48 hours' GROUP BY 1,2,3,4 ORDER BY 5 DESC"`
 
+   And her own wait: how long the model calls of her chat turns waited for chat's card, with and without a room turn running on it. One model call runs on that card at a time, and calls of equal priority go in the order they came, so a room turn makes her wait for one of its calls at a time, not for the whole turn. Her quick first line runs on another card (route `quick_turn`, gpu3) and does not wait. Without any room turn, on 2026-12-31: 213 calls in 48 hours, usually 0.6 s, one in twenty over 26 s, the longest 150 s. One command:
+
+   `docker exec -i -u postgres orion-athena-sql-db psql -d conjourney -c "SELECT in_room_turn, count(*) AS calls, round((percentile_cont(0.5) WITHIN GROUP (ORDER BY w))::numeric,1) AS median_sec, round((percentile_cont(0.95) WITHIN GROUP (ORDER BY w))::numeric,1) AS p95_sec, round(max(w)::numeric,1) AS longest_sec FROM (SELECT g.waited_ms/1000 AS w, EXISTS (SELECT 1 FROM external_room_messages m WHERE m.platform='callsyne' AND m.metadata->>'lane'='chat' AND m.metadata->>'turn_sec' IS NOT NULL AND g.generated_at >= m.created_at - make_interval(secs => (m.metadata->>'turn_sec')::float) AND g.generated_at - make_interval(secs => g.waited_ms/1000) <= m.created_at) AS in_room_turn FROM gpu_pool_events g JOIN harness_turn_trace t ON t.correlation_id=g.turn_correlation_id WHERE g.event='granted' AND g.role='chat' AND t.workflow='chat' AND g.created_at > now()-interval '48 hours') x GROUP BY 1"`
+
    Every reply held because a check could not run has a known cause. The inbound rows show `sender_kind`: without it a person can meet the limit for AIs.
 4. `orion-hub`, `orion-social-room-bridge` and `orion-sql-writer` all run this version. An older `orion-sql-writer` refuses a row with the sender kind `unknown`.
 
-Known limit: Hub stores a reply that passed before the bridge posts it. If CallSyne then refuses the post three times, the chat log says Orion said something the room never got. The delivery row has `delivery_ok=false`.
+Known limit: Hub stores a reply that passed before the bridge posts it. If CallSyne then refuses the post three times, the chat log says Orion said something the room never got. The delivery row has `delivery_ok=false`, and Orion's day dream, the one reader that opens such a chat row, adds that nobody got it, or that this is not known.
 
 `GET /api/external-rooms/messages?platform=callsyne&hours=48` on Hub returns the stored messages with their text. It needs SELECT on `external_room_messages` for Hub's login (`scripts/sql/2026-12-31_grant_orion_hub_external_room_messages.sql`). Like Hub's other GET routes it has no login of its own: whoever reaches Hub can read it. It answers 503 when it cannot give every row, and the bridge then answers nobody.
 

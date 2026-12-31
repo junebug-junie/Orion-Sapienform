@@ -8,6 +8,10 @@ on:
       - 'orion/schemas/social_autonomy.py'
       - 'orion/schemas/said.py'
       - 'orion/schemas/tests/test_said_callsyne.py'
+      - 'orion/hub/room_reply_look.py'
+      - 'orion/hub/evals/run_room_reply_look_eval.py'
+      - 'orion/hub/tests/test_room_reply_look_eval.py'
+      - 'config/gpu_pool.yaml'
       - '.github/workflows/orion-social-room-bridge-tests.yml'
   workflow_dispatch:
 permissions:
@@ -39,3 +43,5 @@ jobs:
         run: python -m pytest -q tests
       - name: Who spoke on CallSyne
         run: python -m pytest -q orion/schemas/tests/test_said_callsyne.py
+      - name: The bar of the second look's live eval
+        run: python -m pytest -q orion/hub/tests/test_room_reply_look_eval.py

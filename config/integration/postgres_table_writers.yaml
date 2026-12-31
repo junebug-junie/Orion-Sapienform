@@ -396,6 +396,7 @@ services:
     - public.energy_cost_accrued
     - public.energy_run_cost
     - public.exploration_finding
+    - public.external_room_messages
     - public.field_dominance_run
     - public.field_goal_episode
     - public.gpu_pool_events

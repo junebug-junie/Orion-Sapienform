@@ -40,6 +40,7 @@ Orion is for deleting by address. Their approval depends on the speed on the liv
 - All 14 tables that share this cleanup get the new form.
 - Two new tests run against a real Postgres, and CI fails if they are skipped.
 - Comments that described the old lookup as current are corrected.
+- Each delete batch now logs how long it took (`batch_sec`), and a small script turns the log into a pass or a reopen.
 
 ## Outcome moved
 
@@ -65,7 +66,8 @@ The limit is 10 s. In one-second samples of the live delete, 195 of 196 were wai
 
 ## Files changed
 
-- `services/orion-sql-writer/app/grammar_truth.py`: the delete
+- `services/orion-sql-writer/app/grammar_truth.py`: the delete, and `batch_sec` in its log line
+- `services/orion-sql-writer/scripts/retention_report.py`, `services/orion-sql-writer/tests/test_retention_report.py`: the check after the deploy, and its tests
 - `services/orion-sql-writer/app/settings.py`, `services/orion-sql-writer/.env_example`: comments only
 - `services/orion-sql-writer/tests/test_retention_delete_pg.py`: new Postgres tests
 - `services/orion-sql-writer/tests/test_grammar_truth.py`: SQL shape assertion
@@ -82,8 +84,8 @@ No key added, removed, renamed or changed. One comment line in `.env_example`.
 ## Tests run
 
 ```text
-ORION_TEST_PG_URI=<throwaway postgres:15> pytest test_retention_delete_pg.py test_grammar_truth.py test_grammar_retention_periodic.py
-77 passed
+ORION_TEST_PG_URI=<throwaway postgres:15> pytest test_retention_report.py test_retention_delete_pg.py test_grammar_truth.py test_grammar_retention_periodic.py
+84 passed
 
 The same Postgres tests with the old SQL put back: 1 failed (test_the_delete_never_reads_the_random_id_index), 1 passed
 ```
@@ -96,7 +98,22 @@ None. There is no eval for the cleanup. The check after the deploy is below.
 
 Not run. No Dockerfile, requirement or compose change.
 
-Check after the deploy, over a day that includes several label checks (they start at :17 of even UTC hours): count `grammar_events_retention_failed` against `grammar_events_retention_complete` in the sql-writer log. On 2026-12-30 it failed 4 of 5 times while that check ran. Baseline with the old delete, from the restart at 23:55 UTC on 2026-12-30 to about 02:00 UTC: 21 of 107 runs failed. A timed-out batch rolls back, so a slow delete leaves old rows in place and loses nothing.
+### Check after the deploy
+
+The counts come from the system journal (`/var/log/journal`, read with `journalctl CONTAINER_NAME=orion-athena-sql-writer`). It keeps lines across a container rebuild, but only about the last 15 hours. So a day is saved as two 12-hour files, and `services/orion-sql-writer/scripts/retention_report.py` counts both. The command is at the top of that script.
+
+It says `PASS` or `REOPEN`. The limits are a judgement, set before the new delete ran live:
+
+| Measure, over a day (at least 1,000 runs) | Old delete, 15.2 h to 2026-12-31 03:20 UTC | Reopen above |
+|---|---|---|
+| `grammar_events` runs that failed | 133 of 790 (16.8%) | 2% |
+| the same, while the label check ran | 20 of 46 (43.5%) | 10% |
+| `grammar_events` seconds per batch, 95th percentile | not logged | 5 s |
+| `grammar_edges` runs that failed | 1 of 790 | 1% |
+| `grammar_atoms` runs that failed | 3 of 790 | 1% |
+| `substrate_organ_emissions` runs that failed | 3 of 790 | 1% |
+
+The old window holds a bad stretch: 67 of the 133 failures were between 12:00 and 14:00 UTC. A timed-out batch rolls back, so a slow delete leaves old rows in place and loses nothing.
 
 ## Review findings fixed
 

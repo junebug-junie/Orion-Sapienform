@@ -386,17 +386,20 @@ def _apply_bounded_table_retention(
                     batches,
                 )
                 break
+            batch_started = time.monotonic()
             with engine.begin() as conn:
                 result = conn.execute(delete_sql, {"cutoff": cutoff, "batch_size": batch_size})
                 deleted = int(result.rowcount or 0)
+            batch_sec = time.monotonic() - batch_started
             total_deleted += deleted
             batches += 1
             logger.info(
-                "%s_retention_batch batch=%s deleted=%s cutoff=%s",
+                "%s_retention_batch batch=%s deleted=%s cutoff=%s batch_sec=%.2f",
                 table,
                 batches,
                 deleted,
                 cutoff.isoformat(),
+                batch_sec,
             )
             if deleted < batch_size:
                 break

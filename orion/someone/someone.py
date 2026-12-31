@@ -13,9 +13,9 @@ from datetime import datetime, timedelta, timezone
 from statistics import median
 from typing import Any, Optional
 
-from orion.person_model.carried import NOT_THERE
+from orion.someone.carried import NOT_THERE
 from orion.person_model.resolve import People
-from orion.person_model.sightings import Sighting
+from orion.someone.sightings import Sighting
 from orion.schemas.orion_someone import ENDS, HOLDS, LOOK_AGAIN
 
 EXCHANGE_GAP = timedelta(minutes=30)  # a silence this long ends an exchange

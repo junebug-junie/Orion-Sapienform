@@ -735,7 +735,7 @@ families:
     weighted: false
     event_rank: salience
   someone.offer:
-    # Somebody Orion opened, brought to Prime (design 2026-12-30-someone-else-is-here; orion/person_model/someone_offers.py; the same loop
+    # Somebody Orion opened, brought to Prime (design 2026-12-30-someone-else-is-here; orion/someone/offers.py; the same loop
     # as want.touched): what they said while something was open between them, the day to look again, a corrected camera name, or an exchange
     # that ended. No slot; Prime's thought pays for itself. It counts for the same six offers a day as the wants. salience: one fixed number.
     tier: 2

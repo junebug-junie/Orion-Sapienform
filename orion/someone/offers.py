@@ -20,8 +20,8 @@ from datetime import datetime, timedelta
 from typing import Any, Optional
 
 from orion.person_model.resolve import People
-from orion.person_model.sightings import Sighting, all_wrong
-from orion.person_model.someone import EXCHANGE_GAP, Asked, Exchange, Someone, as_time, cite_words, exchanges
+from orion.someone.sightings import Sighting, all_wrong
+from orion.someone.someone import EXCHANGE_GAP, Asked, Exchange, Someone, as_time, cite_words, exchanges
 from orion.schemas.orion_someone import LOOK_AGAIN, OrionSomeoneEventV1
 
 FAMILY = "someone.offer"
@@ -130,13 +130,15 @@ def _day_ref(s: Someone) -> str:
     return f"orion_someone_event:{s.look_event}@{look_day(s):%Y-%m-%d}"
 
 
-def review(s: Someone, states: Mapping[str, Sighting], said: Sequence[Exchange], offers: Iterable[Mapping[str, Any]], now: datetime) -> Optional[SomeoneOffer]:
+def review(s: Someone, states: Mapping[str, Sighting], said: Sequence[Exchange], offers: Iterable[Mapping[str, Any]], now: datetime,
+           shown: Collection[str] = ()) -> Optional[SomeoneOffer]:
+    """``shown``: the offers Prime was really shown. One of those was answered by silence, and is not asked twice while that is being stored."""
     day = look_day(s)
     if day is None or day > now:
         return None
     base = _day_ref(s)
     mine = [o for o in offers if o["reason"] == "review" and o["person_id"] == s.person_id and str(o["cause_ref"]).split("#")[0] == base]
-    if any(now - as_time(o["offered_at"]) < SILENCE_IS_AN_ANSWER for o in mine):
+    if any(now - as_time(o["offered_at"]) < SILENCE_IS_AN_ANSWER or o["offer_id"] in shown for o in mine):
         return None
     cause = base if not mine else f"{base}#{len(mine) + 1}"  # Prime never saw the one before
     since = sum(x.ended > s.since for x in said)

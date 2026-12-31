@@ -950,7 +950,7 @@ def _somebody_who_matters(runner: PsqlRunner, refs: list[str]) -> None:
     if not refs:
         return
     from orion.dig import someone
-    from orion.person_model.someone import fold
+    from orion.someone.someone import fold
 
     try:
         someone.require_ready(runner)

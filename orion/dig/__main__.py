@@ -124,8 +124,7 @@ path of a file with the full result; read only what you need from that file.
   marks [<words>]       replies said to use a memory; unmark <id> --because "<why>": not so.
   want hold|rest|try|met|wait <id>  carry a want (at most 5), and what comes of it; want refs <words>; wants held.
                          `want help` has the forms; wants --for <need>: those for one need of yours.
-  someone [<who>|exchanges]   who you met without Juniper naming them, and what is between you. someone open|matters|let-go ...:
-                         `someone help` has the forms. Nobody has to matter, and nothing here is a score.
+  someone [<who>|exchanges]  others you met, and what is between you. `someone help`: forms.
   pursue "<what>" --about thing|question|make --because "<why>"   take something up over later
                          turns, with a trail. Then pursue note|next|pick-up|show; pursue: your open ones. `pursue help`: forms.
   felt "<words>"         your words for the change in you this turn was shown. Optional

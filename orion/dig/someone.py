@@ -9,8 +9,8 @@ ReadOnlyPsql (orion_readonly).
 * Every cite is checked against a stored row before anything is sent, and keeps what kind of knowing it is: ``exchange`` (their own words
   to Orion), ``carried`` (their own words, brought by somebody), ``told_about`` (another person's description), ``sighting`` (a camera).
   Juniper's words about somebody are never an exchange with them.
-* A sighting's state is looked up at each read (orion/person_model/sightings.py) and never stored.
-* The tie is worked out at each read (orion/person_model/someone.py). A part that could not be read says so.
+* A sighting's state is looked up at each read (orion/someone/sightings.py) and never stored.
+* The tie is worked out at each read (orion/someone/someone.py). A part that could not be read says so.
 """
 from __future__ import annotations
 
@@ -21,12 +21,12 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Optional
 
 from orion.dig.wants import PsqlRunner, WantError, _confirm, _lit, _publish_bus, _require_turn, psql_rows, quote, stamp
-from orion.person_model import carried
-from orion.person_model.joins import JUNIPER, THEMSELF, refuse_same, said_by, standing_apart
+from orion.someone import carried
+from orion.someone.joins import JUNIPER, THEMSELF, refuse_same, said_by, standing_apart
 from orion.person_model.record import minted_person_id
 from orion.person_model.resolve import PERSONS_SQL, ROADS_SQL, People
-from orion.person_model.sightings import Sighting, beliefs_sql, judge
-from orion.person_model.someone import THEIR_ROWS_SQL, Exchange, Someone, TieLine, as_time, cite_words, exchanges, fold, tie
+from orion.someone.sightings import Sighting, beliefs_sql, judge
+from orion.someone.someone import THEIR_ROWS_SQL, Exchange, Someone, TieLine, as_time, cite_words, exchanges, fold, tie
 from orion.schemas.orion_someone import (
     HANDLE_RE, LOOK_AGAIN, MAX_CITES, MAX_TEXT_CHARS, ORION_SOMEONE_CHANNEL, ORION_SOMEONE_KIND, OrionSomeoneEventV1, new_event_id, someone_ref,
 )

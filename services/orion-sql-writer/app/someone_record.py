@@ -17,7 +17,7 @@ from typing import Any, Optional
 
 from sqlalchemy import text
 
-from orion.person_model.joins import keeper, refuse_same, said_by, standing_apart
+from orion.someone.joins import keeper, refuse_same, said_by, standing_apart
 from orion.person_model.record import Link
 from orion.person_model.resolve import PERSONS_SQL, ROADS_SQL, People
 

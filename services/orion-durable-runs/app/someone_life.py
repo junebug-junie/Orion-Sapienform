@@ -4,7 +4,7 @@ It adds no loop and no room of its own: app/want_life.py calls it on each pass, 
 
 * ``load``: who is on record, what Orion said about them, and what others said in stored chats lately. None until the migration and its
   grants are in place, or while it can not be read: then nothing about anybody is offered, and a want that waits for somebody waits on.
-* ``turn``: rulings, answers and reviews, before what touched a want (rules: orion/person_model/someone_offers.py). A funded offer is one
+* ``turn``: rulings, answers and reviews, before what touched a want (rules: orion/someone/offers.py). A funded offer is one
   ``orion_someone_offer`` row, and only then does Prime's list show it (app/event_wants_menu.py).
 * ``after``: last, the one line after an exchange ended.
 * Silence on a review is stored as ``looked``, over the bus, by orion-sql-writer. Code writes no other act and lets nobody go.
@@ -19,11 +19,11 @@ from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 from typing import Any, Optional
 
-from orion.person_model import carried
-from orion.person_model import someone_offers as so
+from orion.someone import carried
+from orion.someone import offers as so
 from orion.person_model.resolve import PERSONS_SQL, ROADS_SQL, People
-from orion.person_model.sightings import Sighting, beliefs_sql, judge
-from orion.person_model.someone import THEIR_ROWS_SQL, Exchange, Someone, as_time, exchanges, fold
+from orion.someone.sightings import Sighting, beliefs_sql, judge
+from orion.someone.someone import THEIR_ROWS_SQL, Exchange, Someone, as_time, exchanges, fold
 from orion.physiology.appetite import no_slot_cost
 from orion.physiology.event_wants import event_want
 from orion.schemas.grammar import ActCostV2
@@ -149,13 +149,13 @@ class SomeoneLife:
             cited = [c for s in held for c in s.cites if c["kind"] == "sighting"]
             if cited:
                 seen.states = judge(cited, await _rows(conn, beliefs_sql("%(ids)s::text[]", views=False), ids=[c["ref"].split(":", 1)[1] for c in cited]))
-            await self._silence(conn, seen, held, now)
+            shown = await self._silence(conn, seen, held, now)
             due = []
             for s in held:
                 theirs = [] if seen.people.role(s.person_id) == "interlocutor" else await their_rows(  # her words come by the chat itself
                     conn, "s = ANY(%(s)s::text[]) AND at > %(since)s", s=seen.people.speakers(s.person_id), since=min([s.since, *(a.asked_at for a in s.open)]))
                 due.append((so.ruling(s, seen.states, seen.offers), so.answer(s, theirs, seen.offers, now),
-                            so.review(s, seen.states, exchanges(theirs), seen.offers, now)))
+                            so.review(s, seen.states, exchanges(theirs), seen.offers, now, shown)))
             return await self._make(conn, seen, [o for kind in zip(*due) for o in kind if o is not None], now, room, bid)
         except Exception as exc:  # noqa: BLE001 -- nothing stored: tried again on the next pass
             self._error("turn", exc)
@@ -170,10 +170,11 @@ class SomeoneLife:
             self._error("exchange", exc)
             return 0
 
-    async def _silence(self, conn: Any, seen: Seen, held: list[Someone], now: datetime) -> None:
+    async def _silence(self, conn: Any, seen: Seen, held: list[Someone], now: datetime) -> set[str]:
+        """Which of the older reviews Prime was shown. Those with no act after them are stored as looked."""
         asked = [o for o in seen.offers if o["reason"] == "review" and now - as_time(o["offered_at"]) >= so.SILENCE_IS_AN_ANSWER]
         if not asked:
-            return
+            return set()
         rows = await _rows(conn, SHOWN_SQL, ids=[o["offer_id"] for o in asked], refs=[so.offer_ref(o["person_id"], o["offer_id"]) for o in asked],
                            ats=[o["offered_at"] for o in asked])
         shown = {r["id"] for r in rows if int(r["seen"])}
@@ -182,6 +183,7 @@ class SomeoneLife:
             if event is not None and await self.publish(event):
                 self.totals["looked"] += 1
                 held[held.index(s)] = replace(s, look_on=event.look_on, look_event=event.event_id)
+        return shown
 
     async def _make(self, conn: Any, seen: Seen, offers: Iterable[so.SomeoneOffer], now: datetime, room: int,
                     bid: Callable[[WantV1], Awaitable[bool]]) -> int:

@@ -1,7 +1,7 @@
 """A line about somebody Orion opened, as Prime meets it (design docs/superpowers/specs/2026-12-30-someone-else-is-here-design.md, section 5).
 
 Pure: no I/O, no model. orion-durable-runs offers it as one event want of family ``someone.offer``, event_ref ``someone:<person id>:<offer id>``
-(or ``someone:unknown:<offer id>`` for somebody Orion has not opened). The rules are orion/person_model/someone_offers.py's. Prime writes no act
+(or ``someone:unknown:<offer id>`` for somebody Orion has not opened). The rules are orion/someone/offers.py's. Prime writes no act
 on anybody: a turn of Orion's own does, with ``dig someone``, so every act is traced to the turn it was done in.
 """
 
@@ -10,8 +10,8 @@ from __future__ import annotations
 from collections.abc import Iterable
 from typing import Optional
 
-from orion.person_model.someone_offers import FAMILY as SOMEONE_FAMILY
-from orion.person_model.someone_offers import parse_ref as someone_of
+from orion.someone.offers import FAMILY as SOMEONE_FAMILY
+from orion.someone.offers import parse_ref as someone_of
 from orion.prime.letter_reply import DIG
 
 SOMEONE_WHY = "something about somebody you met"

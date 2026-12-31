@@ -29,8 +29,8 @@ from typing import Any, Mapping, Optional, Sequence
 
 from orion.attention.win_offers import FAMILY as WIN_FAMILY
 from orion.attention.win_offers import REF_PREFIX as WIN_PREFIX
-from orion.person_model.someone_offers import FAMILY as SOMEONE_FAMILY
-from orion.person_model.someone_offers import parse_ref as someone_offer_of
+from orion.someone.offers import FAMILY as SOMEONE_FAMILY
+from orion.someone.offers import parse_ref as someone_offer_of
 from orion.physiology.choice import SYNTHETIC_PRODUCERS
 from orion.physiology.families import FamiliesConfig
 from orion.physiology.personality_values import care_funded, care_promoted_keys, net_without_care

@@ -1,4 +1,4 @@
-"""Who a stored speaker is: a person id, "juniper", "orion", "unknown", or a handle at a door ("reddit:name") -> one person, or nobody.
+"""Who a stored speaker is: a person id, a role's own label ("orion"), "unknown", or a handle at a door ("reddit:name") -> one person, or nobody.
 
 Pure: rows in, an id out. The rows are ``person`` (PERSONS_SQL) and the active ``person_link`` rows of ROAD_KINDS (ROADS_SQL).
 
@@ -61,7 +61,7 @@ class People:
         return {i for i in self.rows if keep is not None and self.kept(i) == keep}
 
     def speakers(self, person_id: str) -> list[str]:
-        """Every string a chat row may hold for this person: their ids, their handles and logins, and "juniper" for her."""
+        """Every string a chat row may hold for this person: their ids, their handles and logins, and the label of their role."""
         ids = self.ids(person_id)
         out = ids | {ref for ref, pid in self._by_road.items() if pid in ids}
         out |= {s for s, role in ROLE_OF_SPEAKER.items() if self.with_role(role) in ids}

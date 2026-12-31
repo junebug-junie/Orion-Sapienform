@@ -8,7 +8,7 @@ orion-sql-writer appends it to ``orion_someone_event`` (insert-only) and keeps `
 (services/orion-sql-writer/app/someone_record.py).
 
 There is no score here and no field that ranks anybody. ``known_through`` says that Orion knows someone only from another person's
-words. It is for reading back, and attention and wants never read it (orion/person_model/tests/test_known_through_is_not_a_rank.py).
+words. It is for reading back, and attention and wants never read it (orion/someone/tests/test_known_through_is_not_a_rank.py).
 """
 from __future__ import annotations
 
@@ -72,7 +72,7 @@ class SomeoneCiteV1(BaseModel):
     kind: CiteKind
     ref: str = Field(min_length=3, max_length=256)
     # sighting only: who the camera said it was, when it said a name. Whether that holds is never stored here: it is looked up at each
-    # read (orion/person_model/sightings.py), so a ruling of Juniper's, or one she takes back, is always the current one.
+    # read (orion/someone/sightings.py), so a ruling of Juniper's, or one she takes back, is always the current one.
     camera_said: Optional[str] = Field(default=None, max_length=200)
 
     @model_validator(mode="after")

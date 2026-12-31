@@ -177,7 +177,9 @@ def test_the_second_try_gets_a_longer_limit_while_it_fits_and_the_run_ends_in_ti
     found, unswept, _rows, retried = g.sweep(cols, slow, workers=1)
     assert found == ["public.leak.j key arm (1 matches)"] and len(unswept) == retried == 9
     assert limits["t0"] == [short, long] and [short, short] in limits.values()
-    assert limits["big"] == [long]                                     # no room left for its second try
+    assert limits["big"] == [long]
+    assert [u for u in unswept if "no time left" in u][-1:] and "public.big.j (no time left for a second try)" in unswept
+    assert "public.t0.j" in unswept                                    # tried twice, too slow both times
     runner = (ROOT / "scripts/run_orion_readonly_blind_between_deploys.py").read_text()
     cap = int(re.search(r"^SWEEP_TIMEOUT_S = (\d+)$", runner, re.M)[1])
     assert clock[0] <= g.SWEEP_BUDGET_S <= cap - 100                   # the other reads of the check need time too

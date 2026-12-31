@@ -27,7 +27,6 @@ No broader arc found. I searched the issue list for the check's name and for "un
 - It does not make the disk faster.
 - It does not look at every record. It is still a sample.
 - Small tables without an indexed time column are still sampled by 1% of their pages, so a run may read none of their rows. This is not new.
-- A whole run of the new version has not been tried on the live database. The first timed run after the pull will show it.
 
 ## Summary
 
@@ -72,16 +71,16 @@ None.
 ## Tests run
 
 ```text
-pytest: the seven test files of this check, its grant script and the blind registry
-138 passed, 8 skipped in 72.65s (0:01:12)
+pytest: the eight test files of this check, its grant script, its cron runner and the blind registry
+143 passed, 8 skipped (they need a throwaway Postgres; CI has one)
 The new tests fail on main's version of the script. The Postgres test also fails when the newest-first order is taken out.
 ```
 
 ## Evals run
 
 ```text
-No eval harness covers this check. Instead the 30 columns that changed were read live, read only:
-all finished, slowest 14.9 s, no hidden label found.
+No eval harness covers this check. Instead one whole run on the live database, read only, 2026-12-31 09:40 UTC, load average 27:
+ok columns=289 rows_read=229437 retried=8, 212 s. The last scheduled run of the old version (08:17 to 08:22 UTC) failed after about 310 s.
 ```
 
 ## Docker/build/smoke checks
@@ -98,6 +97,9 @@ None needed: no image holds this script.
 - Finding: a slow first pass plus long second tries could pass the 600 s cap, and the run would lose what it had found.
   - Fix: one time budget, counted from the start of the sweep.
   - Evidence: a test in which every column uses its whole limit.
+- Finding (Orion, review 1): "no time left for a second try" and "tried twice and too slow" looked the same.
+  - Fix: the line says which it was.
+  - Evidence: the time budget test.
 - Finding: two of the new tests could not catch these.
   - Fix: both rewritten.
   - Evidence: as above.
@@ -110,6 +112,12 @@ No restart required.
 
 ## Risks / concerns
 
+- Severity: low
+- Concern: `orion_turn_step` is at 741 MB. Over 1 GB it gets only its newest 300 rows per run, which is less than it receives in 2 hours.
+- Mitigation: none here. The check stays green then, but reads less of each day.
+- Severity: low
+- Concern: `recall_telemetry` caused 67 of the 115 sweep errors in the database log between 2026-12-30 12:00 and 2026-12-31 08:55 UTC (counted by another session). It has no index on its time column, so each of its 5 columns scans the whole table when the disk is cold.
+- Mitigation: the longer second try. If it still shows up as `unswept`, add an index on `created_at`.
 - Severity: low
 - Concern: the check now reads rows it did not read before, so it may find a label it used to miss and turn red.
 - Mitigation: that would be a true finding. None was found in the 30 changed columns on 2026-12-31.

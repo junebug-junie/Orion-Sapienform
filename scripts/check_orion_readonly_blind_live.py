@@ -1019,6 +1019,7 @@ def sweep(cols: list[tuple[str, ...]], run_section: Callable[..., tuple[bool, li
     found: list[str] = []
     rows_read = 0
     began = time.monotonic()
+    no_time: list[str] = []
 
     def record(col, ok: bool, lines: list[str]) -> bool:
         nonlocal rows_read
@@ -1049,6 +1050,7 @@ def sweep(cols: list[tuple[str, ...]], run_section: Callable[..., tuple[bool, li
             left = SWEEP_BUDGET_S - (time.monotonic() - began)
             patient = again and left >= HEAVY_TIMEOUT_S
             if again and left < (HEAVY_TIMEOUT_S if col[4:] == ("heavy",) else SECTION_TIMEOUT_S):
+                no_time.append(f"{col[0]}.{col[1]}")
                 return col, (False, [])
             return col, run_section(section_sql(col, full=full, patient=patient), full=full)
 
@@ -1063,9 +1065,11 @@ def sweep(cols: list[tuple[str, ...]], run_section: Callable[..., tuple[bool, li
     if failed and not full:
         retried = len(failed)
         failed = run_pass(failed, 1, again=True)
-    unswept = [f"{col[0]}.{col[1]}" for col in failed]
-    for name in unswept:
-        detail.append(f"{name} rule={rule_for(name)[0]} rows=unknown unswept")
+    # Two different faults for whoever fixes it: too slow twice, or never tried again.
+    names = [f"{col[0]}.{col[1]}" for col in failed]
+    unswept = [f"{name} (no time left for a second try)" if name in no_time else name for name in names]
+    for name, said in zip(names, unswept):
+        detail.append(f"{name} rule={rule_for(name)[0]} rows=unknown unswept{said[len(name):]}")
     return found, sorted(unswept), rows_read, retried
 
 

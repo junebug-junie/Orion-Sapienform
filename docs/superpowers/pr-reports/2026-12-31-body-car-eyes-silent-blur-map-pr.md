@@ -15,6 +15,8 @@ The body car arc: `docs/superpowers/specs/2026-12-05-orion-physical-embodiment-a
 
 - The car has no physical emergency stop button, so the remote and the STOP button in Hub are the only stops a person has: issue #4449. This does not change that.
 
+- When sql-writer cannot read a record from the car, the car never sends it again, and no alarm says so: issue #4947. This adds a way to put a refused roam segment back. It does not make the car keep it, and adds no alarm, so the ticket stays open.
+
 ## What this changes
 
 - A roam ends when the front sensor was answering in that roam and then gives nothing for 2.5 seconds. For the first half second the car goes on as before, then slowly, then it stops. The Hub panel says "the distance sensor stopped answering".
@@ -26,7 +28,7 @@ The body car arc: `docs/superpowers/specs/2026-12-05-orion-physical-embodiment-a
 
 - It does not stop a roam from starting with a dead sensor. Such a roam runs at the slow pace, as today. So Orion could start again right after this kind of end.
 - It does not touch the blurred looks already in the map. Of the seven from 2026-12-30, six joined one real place and one made its own. Whether to forget those is Orion's choice.
-- The Hub's picture of the routes does not show a step that ends at a blur, because it leads to no place. The counts that the planner's model reads ("driven this way 3 times, trouble 1") and the forecast both include it.
+- The Hub's picture of the routes does not show a step that ends at a blur, because it leads to no place. The counts that the planner's model reads ("driven this way 3 times, trouble 1") and the forecast both include it, so they can be higher. The note under the drawing says so.
 - 2.5 seconds is chosen, not measured.
 
 ## Summary
@@ -112,6 +114,8 @@ Not run. No dependency, port or compose change.
 - Finding (Orion, second round): no way to put a refused segment back.
   - Fix: the replay command. It has not been run against the live database: no segment was ever refused.
   - Evidence: `test_roam_segment_replay.py`
+- Finding (Orion, third round): the drawing and Kev's count disagree, and nothing told the reader why. The note under the drawing now does.
+- Finding (Orion, third round): `check_body_roam_ready.py` still called a refused segment lost. Corrected.
 - Finding (second code review): on three rare paths (vision down, a refused place, the map's time running out) the live counts and the rebuilt ones differed.
   - Fix: they agree, and the planner logs it when they do not.
   - Evidence: `test_the_counts_of_blurred_looks_are_the_rebuilt_ones_on_every_path`

@@ -46,11 +46,19 @@ def pre_push_note(root: Path | None = None) -> str:
     if PRE_PUSH_MARKER in text and "public_text_gate.py" not in text:
         return "pre-push check for private words (issue #6053) not installed: run scripts/install_git_safety_hooks.sh ."
     if PRE_PUSH_MARKER in text:
+        # The primary checkout's own source: a branch that changes the hook does not make the installed one old.
+        try:
+            source = (hooks.parent.parent / "scripts" / "git_hooks" / "pre-push").read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            return ""
+        if source.split("\n", 1)[-1].strip() not in text:
+            return "the installed pre-push hook is not the primary checkout's version: run scripts/install_git_safety_hooks.sh . there"
         return ""
     return "pre-push env check not installed: run scripts/install_git_safety_hooks.sh ."
 
 
-def env_overrides_note(log_path: Path | None = None, *, now: float | None = None, hours: float = 24.0) -> str:
+def env_overrides_note(log_path: Path | None = None, *, now: float | None = None, hours: float = 24.0,
+                       what: str = "env-sync waivers") -> str:
     """Env-sync guards waived in the last ``hours`` (stale-branch overwrite, untouched --force-keys, no env
     check on a PR), from ~/.orion/env-backups/overrides.log, so a waiver is seen, not only logged."""
     import time
@@ -62,7 +70,7 @@ def env_overrides_note(log_path: Path | None = None, *, now: float | None = None
     except FileNotFoundError:
         return ""
     except OSError as exc:   # a permission miss must not read as "no waivers"
-        return f"env-sync overrides.log not readable ({type(exc).__name__}): recent waivers cannot be shown."
+        return f"{what}: {path.name} not readable ({type(exc).__name__}), so recent ones cannot be shown."
     cutoff = (now or time.time()) - hours * 3600
     recent = []
     for line in lines:
@@ -75,7 +83,13 @@ def env_overrides_note(log_path: Path | None = None, *, now: float | None = None
             recent.append(" ".join(p for p in parts[1:4] if p))
     if not recent:
         return ""
-    return f"env-sync waivers in the last {hours:g} h ({len(recent)}): " + "; ".join(recent[-5:]) + "."
+    return f"{what} in the last {hours:g} h ({len(recent)}): " + "; ".join(recent[-5:]) + "."
+
+
+def public_text_note(log_path: Path | None = None, *, now: float | None = None) -> str:
+    """Posts and pushes that went out without the private-words check (scripts/hooks/public_text_gate.py)."""
+    return env_overrides_note(log_path or Path.home() / ".orion" / "public_text_gate.log", now=now,
+                              what="GitHub posts or pushes not checked for private words")
 
 
 def check_log_note(log_path: Path | None = None) -> str:
@@ -116,7 +130,7 @@ def main() -> None:
         f"(candidates for: python3 scripts/prune_merged_worktrees.py)."
     )
 
-    for note in (pre_push_note(), env_overrides_note(), check_log_note(), brief_gate_off_note()):
+    for note in (pre_push_note(), env_overrides_note(), public_text_note(), check_log_note(), brief_gate_off_note()):
         if note:
             summary += " " + note
 

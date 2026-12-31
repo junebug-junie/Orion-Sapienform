@@ -27,7 +27,7 @@ Not seen: a post made by a script file, a program or a GitHub MCP tool; a repo t
 pushed code; what Juniper types to a coding session; and words she took back with "Forget this" (only Hub can answer that, and each
 question uses up Orion's daily allowance).
 
-Override, Juniper's call only: ORION_ALLOW_PUBLIC_TEXT=1 gh ... (or git push ...)
+Override, Juniper's call only: ORION_ALLOW_PUBLIC_TEXT=1 gh ... (or git push ...). Each use is a line in LOG.
 """
 from __future__ import annotations
 
@@ -36,6 +36,7 @@ import os
 import re
 import subprocess
 import sys
+import time
 from pathlib import Path
 from typing import Any, Callable, Dict, List, NamedTuple, Optional, Sequence
 
@@ -46,7 +47,9 @@ if str(ROOT) not in sys.path:
 MARKER = "[orion-public-text]"
 OVERRIDE = "ORION_ALLOW_PUBLIC_TEXT"
 CHILD = "ORION_PUBLIC_TEXT_CHILD"
-HOST_DSN = "postgresql://postgres:postgres@localhost:55432/conjourney"
+DSN_KEY = "ORION_MESH_EDGE_PG_DSN"
+HOST_DB = "localhost:55432"      # where this host reaches the database that containers call by name
+LOG = Path.home() / ".orion" / "public_text_gate.log"      # what went out unchecked; session start shows the last day
 # Only as a prefix of the command itself (a "cd" may stand before it): text inside a post can name the variable too.
 _OVERRIDE = re.compile(rf"\s*(?:cd\s+[^\s;&|]+\s*&&\s*)?{OVERRIDE}=1\s+gh\s")
 # The words of a call that carry text: the value after one of these flags goes out.
@@ -277,7 +280,10 @@ def decide(payload: Dict[str, Any], *, guard_loader: Optional[Callable[[], Any]]
     if push_unchecked(command):
         return f"is a push that skips the check (--no-verify, core.hooksPath or CLAUDECODE). {RULE}Push without that"
     calls = text_calls(command) if edge.is_github_write(command) else []
-    if not calls or _waived(command, calls):
+    if not calls:
+        return None
+    if _waived(command, calls):
+        note("post waived", payload.get("cwd"))
         return None
     if any(map(_fills, calls)):
         return f"takes its text from commit messages (--fill), which this check does not see. {RULE}Use --title and --body-file"
@@ -338,14 +344,38 @@ def decide_push(remote: str, url: str, refs: Sequence[Sequence[str]], *, guard_l
     return why
 
 
-def _python_with_driver() -> Optional[str]:
-    """The primary checkout's own Python, which has the Postgres driver. The system Python has none."""
+def _primary() -> Path:
+    """The primary checkout: it has the Postgres driver and the live .env files, a worktree has neither."""
     try:
         common = git(str(ROOT), "rev-parse", "--path-format=absolute", "--git-common-dir").stdout.strip()
     except (OSError, subprocess.SubprocessError):
-        return None
-    path = Path(common).parent / ".venv" / "bin" / "python"
-    return str(path) if common and path.exists() else None
+        common = ""
+    return Path(common).parent if common else ROOT
+
+
+def _python_with_driver() -> Optional[str]:
+    path = _primary() / ".venv" / "bin" / "python"
+    return str(path) if path.exists() else None
+
+
+def read_only_login() -> str:
+    """The login Orion's own check reads with (orion_readonly), from the live .env, as this host reaches it. "" when there is none."""
+    try:
+        lines = (_primary() / "services" / "orion-harness-governor" / ".env").read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return ""
+    found = [line.split("=", 1)[1].strip().strip("\"'") for line in lines if line.startswith(DSN_KEY + "=")]
+    return re.sub(r"@[^/@]+/", f"@{HOST_DB}/", found[-1]) if found else ""
+
+
+def note(what: str, where: Optional[str] = None) -> None:
+    """One line for something that went out unchecked. Never its text."""
+    try:
+        LOG.parent.mkdir(parents=True, exist_ok=True)
+        with LOG.open("a", encoding="utf-8") as fh:
+            fh.write(f"{time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())}\t{what}\t{where or os.getcwd()}\n")
+    except OSError as exc:
+        print(f"{MARKER} this could not be written to {LOG}: {type(exc).__name__}", file=sys.stderr)
 
 
 def _refuse(push: bool, why: str) -> int:
@@ -360,7 +390,10 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     raw = sys.stdin.read()
     payload: Dict[str, Any] = {}
     if push:
-        if os.environ.get(OVERRIDE) == "1" or not raw.strip():
+        if not raw.strip():
+            return 0
+        if os.environ.get(OVERRIDE) == "1":
+            note("push waived")
             return 0
     else:
         try:
@@ -370,7 +403,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             return 0
         if payload.get("tool_name") != "Bash" or not re.search(r"\bgh\b|github|\bpush\b", command):
             return 0
-    os.environ.setdefault("ORION_MESH_EDGE_PG_DSN", HOST_DSN)
+    if not os.environ.get(DSN_KEY) and (login := read_only_login()):
+        os.environ[DSN_KEY] = login
     if not os.environ.get(CHILD):       # the check runs in a process of its own, so that it can be stopped wherever it is
         try:
             import psycopg2  # noqa: F401

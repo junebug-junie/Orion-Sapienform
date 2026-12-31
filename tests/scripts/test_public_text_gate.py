@@ -29,6 +29,13 @@ def guard():
     return dataclasses.replace(base, chat=chat_guard([CHAT, COMMAND], ["trip to Quillon Bay"]), names=name_hashes(["Zephrine"]))
 
 
+@pytest.fixture(autouse=True)
+def a_log_of_its_own(tmp_path, monkeypatch):
+    """No test may write to the real list of what went out unchecked."""
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setattr(gate, "LOG", tmp_path / ".orion" / "public_text_gate.log")
+
+
 def ask(command, guard, cwd=None, public=lambda found: set()):
     return gate.decide({"tool_name": "Bash", "tool_input": {"command": command}, "cwd": str(cwd) if cwd else None},
                        guard_loader=lambda: guard, public=public)
@@ -377,6 +384,34 @@ def test_a_push_says_so_when_the_check_is_missing(repo, monkeypatch):
     done = subprocess.run(["sh", str(ROOT / "scripts" / "git_hooks" / "pre-push"), "origin", "u"], input="r s t u\n", text=True,
                           capture_output=True, timeout=60)
     assert done.returncode == 0 and "NOT checked" in done.stderr
+
+
+def test_what_goes_out_unchecked_is_written_down_and_shown(guard, repo, tmp_path, monkeypatch):
+    import session_start_worktree_summary as start
+
+    home = tmp_path / "home"
+    log = home / ".orion" / "public_text_gate.log"
+    monkeypatch.setattr(gate, "LOG", log)
+    assert ask(f"ORION_ALLOW_PUBLIC_TEXT=1 gh pr comment 5 --body '{CHAT}'", guard) is None
+    env = {**os.environ, "HOME": str(home), "ORION_ALLOW_PUBLIC_TEXT": "1", "CLAUDECODE": "1"}
+    subprocess.run([sys.executable, gate.__file__, "--pre-push", "origin", "u"], input="r s t u\n", text=True, env=env, check=True, timeout=60)
+    subprocess.run(["sh", str(ROOT / "scripts" / "git_hooks" / "pre-push"), "origin", "u"], input="r s t u\n", text=True, env=env,
+                   check=True, capture_output=True, timeout=60)      # this repo has no check
+    lines = log.read_text().splitlines()
+    assert [line.split("\t")[1] for line in lines] == ["post waived", "push waived", "push unchecked, no check found"]
+    assert "canoe" not in log.read_text()
+    assert "(3)" in start.public_text_note(log) and "not checked" in start.public_text_note(log)
+    assert ask("gh pr comment 5 --body 'a clean post'", guard) is None and len(log.read_text().splitlines()) == 3
+
+
+def test_the_check_reads_with_the_read_only_login(tmp_path, monkeypatch):
+    env = tmp_path / "services" / "orion-harness-governor" / ".env"
+    env.parent.mkdir(parents=True)
+    monkeypatch.setattr(gate, "_primary", lambda: tmp_path)
+    assert gate.read_only_login() == ""
+    env.write_text("A=1\nORION_MESH_EDGE_PG_DSN=postgresql://reader:pw@some-db:5432/base\n")
+    assert gate.read_only_login() == f"postgresql://reader:pw@{gate.HOST_DB}/base"
+    assert "postgres:postgres" not in Path(gate.__file__).read_text()
 
 
 def test_it_is_installed_for_sessions():

@@ -28,6 +28,7 @@ if [ "$CLAUDECODE" = "1" ] && [ ! -t 2 ] && [ "$(git config --get core.hooksPath
         printf '%s\n' "$REFS" | python3 "$GATE" --pre-push "$1" "$2" || exit 1
     else
         echo "[orion pre-push] warning: this push was NOT checked for private words: python3 or $GATE is missing." >&2
+        mkdir -p "$HOME/.orion" && printf '%s\tpush unchecked, no check found\t%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$(pwd)" >> "$HOME/.orion/public_text_gate.log"
     fi
 fi
 

@@ -57,7 +57,7 @@ WHERE {SAFE_PRUNE_WHERE}
 
 _cached_disk_critical = False
 _cached_table_critical = False
-_last_emergency_prune_monotonic = 0.0
+_last_emergency_prune_monotonic = float("-inf")  # never yet; 0.0 would hold it back for the first minutes after a host boot
 
 
 def table_size_gb(engine: Engine) -> float:

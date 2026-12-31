@@ -76,7 +76,7 @@ None.
 
 ```text
 pytest tests/test_receipt_pruner.py tests/test_receipt_retention.py tests/test_sql_migration_drift_gate.py
-105 passed
+106 passed
 The new pruner test fails with main's version of receipt_pruner.py.
 scripts/check_migration_required_by.py: OK
 ```
@@ -102,6 +102,9 @@ landed on the table and its TOAST table. The only table lock was SHARE UPDATE EX
 - Finding: the guard file, marked "superseded", would still be offered for running by hand, which switches automatic vacuum off again.
   - Fix: marked as not a migration.
   - Evidence: a dry run of the pull step skips it ("NOT-A-MIGRATION marker") and no longer says to apply it.
+- Finding (CI): an older pruner test failed on a freshly started machine. The code took "never ran" as "ran at boot", so an emergency clean-up had to wait up to 5 minutes after the host starts.
+  - Fix: the start value now means "never".
+  - Evidence: a new test with the clock at 40 s after boot.
 - A first version also changed the blind check. PR #6109 already does that, so it was taken out.
 
 ## Restart required

@@ -49,7 +49,7 @@ def test_emergency_success_delete_requires_applied_deltas_guard():
 
 
 def test_maybe_run_emergency_prune_respects_cooldown():
-    pruner._last_emergency_prune_monotonic = 0.0
+    pruner._last_emergency_prune_monotonic = float("-inf")
     settings = _PrunerSettings(receipt_critical_table_gb=0.001)
     engine = MagicMock()
 
@@ -80,3 +80,13 @@ def test_safe_prune_deletes_in_batches_and_never_asks_for_a_vacuum():
     assert pruner.run_safe_prune(engine, batch_size=10) == 14
     assert conn.execute.call_count == 2
     engine.connect.assert_not_called()
+
+
+def test_an_emergency_prune_may_run_right_after_the_host_starts():
+    """The clock counts from host boot, so a start value of 0 read as "one ran at boot"."""
+    src = Path(pruner.__file__).read_text()
+    assert '_last_emergency_prune_monotonic = float("-inf")' in src
+    pruner._last_emergency_prune_monotonic = float("-inf")
+    with patch("app.receipt_pruner.table_size_gb", return_value=100.0), patch("app.receipt_pruner.run_emergency_prune"), \
+            patch("app.receipt_pruner.time.monotonic", return_value=40.0):
+        assert maybe_run_emergency_prune(MagicMock(), _PrunerSettings(receipt_critical_table_gb=0.001)) is True

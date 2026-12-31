@@ -117,6 +117,7 @@ path of a file with the full result; read only what you need from that file.
   want "<words>" --because "<why>"   keep a want you said (lasting; run it in this turn). Also
                          want change <id> "<words>"|drop <id> --because "<why>"; want <id>; wants [<words>].
   wonder [withdraw <id>|close <id>]  your wonder pages; take one back or close a thread.
+  belief [change prior:<id> "<new words>" [--because "<why>"]]   your changes of mind; change one, and the old words are kept.
   body-answers [<run id>]  your "how my body lives as one" answers and look-ups.
   look-back [<date>]     your "was it worth doing?" answers. `look-back choose <act id>`: be asked about one act. `look-back help`: forms.
   fading [<words>]       memories getting hard to reach, and the ones you hold.
@@ -3282,6 +3283,33 @@ def cmd_holding(command: str, args: list[str], out: Out, runner=None, **kwargs) 
     return capped(lines, tail=f"full: {path}")
 
 
+def cmd_belief(args: list[str], out: Out, runner=None, post=None, environ=None, graph=None) -> str:
+    import csv
+    import io
+
+    from orion.dig import belief as B
+
+    try:
+        words, reason = B.split_args(args)
+        if not words and reason is None:
+            text, err, code = (runner or _project_psql()).run_csv(B.LAST_SQL, ["--csv"])
+            if code != 0:
+                raise DigError(f"belief: {err or text or 'could not read your changes of mind'}")
+            rows = list(csv.DictReader(io.StringIO(text)))
+            lines, full = B.list_lines(rows), {"changes": rows}
+        elif words[0] == "change" and len(words) == 3:
+            lines, full = B.change(words[1], words[2], reason, post=post, environ=environ, graph=graph)
+        elif words[0] == "why" and len(words) == 2:
+            lines = [B.why(words[1], reason, post=post, environ=environ)]
+            full = {"target": words[1], "reason": reason}
+        else:
+            raise DigError(B.USAGE)
+    except B.BeliefError as exc:
+        raise DigError(str(exc)) from exc
+    path = out.write("belief", full)
+    return capped(lines, tail=f"full: {path}")
+
+
 def cmd_wonder(args: list[str], out: Out, runner=None, post=None, environ=None) -> str:
     import csv
     import io
@@ -3615,6 +3643,8 @@ def main(argv: list[str] | None = None) -> int:
             text = cmd_wants(a, out)
         elif ns.command == "wonder":
             text = cmd_wonder(a, out)
+        elif ns.command == "belief":
+            text = cmd_belief(a, out)
         elif ns.command == "body-answers" and len(a) <= 1:
             text = cmd_body_answers(a[0] if a else None, out)
         elif ns.command == "look-back":

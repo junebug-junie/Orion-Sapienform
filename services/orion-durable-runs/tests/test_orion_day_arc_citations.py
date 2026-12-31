@@ -108,6 +108,16 @@ def test_a_stored_letter_carries_the_map_only_on_a_day_it_changed():
     assert stored["ways"]["moments"][0]["slug"] == "a-way"
 
 
+def test_a_stored_letter_carries_changes_of_mind_only_when_there_are_some():
+    brief = brief_1009()
+    state = {"run_id": "r", "note_md": "x" + PAD, "carry_forward_md": "- x"}
+    now = datetime.now(timezone.utc)
+    assert brief.material.mind_changes is None and "mind_changes" not in letter_row(state, brief, now)["material"]
+    changed = type(brief.material).model_validate({**brief.material.model_dump(), "mind_changes": {
+        "items": [{"change_id": "mc_1", "at": brief.window_start, "text": "Changed a belief."}]}})
+    assert letter_row(state, brief.model_copy(update={"material": changed}), now)["material"]["mind_changes"]["items"]
+
+
 def test_full_run_never_retries_for_citations_and_persists_them():
     async def scenario():
         world, saver = base.World(), InMemorySaver()

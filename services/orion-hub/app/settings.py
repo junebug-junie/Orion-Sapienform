@@ -1460,6 +1460,13 @@ class Settings(BaseSettings):
     # dated lines in the self.now text. OFF. It may be switched on only after the "Who am I now?" trial has closed AND its step 9c
     # is measured, with Juniper's own yes to this switch: a new source in the text would change what both of them measure.
     LOOK_BACK_IN_STORY: bool = Field(default=False, alias="LOOK_BACK_IN_STORY")
+    # The way round, part 6d (docs/superpowers/plans/2026-12-31-way-round-build.md). CHANGES: Hub keeps the last known words of Orion's
+    # beliefs, findings and concepts, and one mind_change row for each that changed. orion-durable-runs has the same switch: it puts the
+    # change in Orion's diary. IN_STORY and IN_LETTER show those rows in the self.now text and the daily letter: both stay off until
+    # issue #5679 closes, and with CHANGES off they find nothing new.
+    WAY_ROUND_CHANGES_ENABLED: bool = Field(default=False, alias="WAY_ROUND_CHANGES_ENABLED")
+    WAY_ROUND_IN_STORY_ENABLED: bool = Field(default=False, alias="WAY_ROUND_IN_STORY_ENABLED")
+    WAY_ROUND_IN_LETTER_ENABLED: bool = Field(default=False, alias="WAY_ROUND_IN_LETTER_ENABLED")
     # Wonder sittings (docs/superpowers/specs/2026-12-25-orion-wonders-design.md).
     # Off parks the line. The tick still waits until one want has gone the whole way.
     HUB_CURIOSITY_WONDER_ENABLED: bool = Field(

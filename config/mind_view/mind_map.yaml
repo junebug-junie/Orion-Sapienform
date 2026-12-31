@@ -215,6 +215,7 @@ parts:
     size: [2.3, 1.2, 1.6]
     tables:
       self_concept_history: {at: created_at}
+    kinds: [mind_change]
     channels: ["orion:self_concept:history:write", "orion:self_sense:eval:write", "orion:memory:identity:snapshot"]
     note: The charter is a document and not a stream of rows, so it has no light.
 

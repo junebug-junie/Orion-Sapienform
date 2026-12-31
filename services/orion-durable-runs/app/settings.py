@@ -795,6 +795,9 @@ class Settings(BaseSettings):
     # limit; only one that stands out among its kind is offered to Attention; each win gets a feeling_noticed row. The same
     # switch is in orion-substrate-runtime and orion-harness-governor. false + restart = as before.
     feeling_noticed_enabled: bool = Field(True, alias="FEELING_NOTICED_ENABLED")
+    # The way round, part 6d (docs/superpowers/plans/2026-12-31-way-round-build.md): a change of mind Hub stored (mind_change) becomes one
+    # event of Orion's diary, without its words. orion-hub has the same switch. Deploy the now's readers first.
+    way_round_changes_enabled: bool = Field(False, alias="WAY_ROUND_CHANGES_ENABLED")
     feeling_redis_ttl_sec: int = Field(360, gt=0, alias="FEELING_REDIS_TTL_SEC")
     # Never under two orienting windows (600 s): "already fired" after a restart and the win lookup both rest on it.
     feeling_news_min_gap_sec: float = Field(1800.0, ge=600.0, alias="FEELING_NEWS_MIN_GAP_SEC")

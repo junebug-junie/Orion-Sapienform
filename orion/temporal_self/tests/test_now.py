@@ -72,7 +72,7 @@ def test_new_kinds_never_fold_into_an_arc():
                                        "camera_switch", "integration_measure", "choice_sitting",
                                        "name_told", "name_correction", "who_told",
                                        "camera_answer", "understanding_version", "way_moment", "wonder_sitting", "look_back_day",
-                                       "autopilot_turn", "feeling_noticed"}
+                                       "autopilot_turn", "feeling_noticed", "mind_change"}
     for k in S.EXPERIENCE_ONLY_KINDS:
         assert k not in PROCESS_KINDS and k not in CONTEXT_KINDS and k not in CONSTRAINT_KINDS
 
@@ -207,6 +207,8 @@ def test_experience_only_tables_are_exactly_the_new_kinds_tables():
             return feeling_row
         if kind == "feeling_noticed":
             return {**base, "event_id": "feeling_noticed:tx1", "payload_json": NOTICED}
+        if kind == "mind_change":
+            return {"change_id": "mc_1", "node_key": "prior:tea", "kind": "words", "made_by": "run", "run_id": "aaaaaa", "created_at": T}
         if kind == "name_told":
             return {"belief_id": "b1", "visit_id": "v1", "said_label": "Zelda", "stream_id": "walkway", "top_clue": "face", "last_seen_at": T,
                     "correlation_id": "c", "seq": 2, "told_at": T, "traced_at": T}
@@ -239,6 +241,18 @@ def test_experience_only_tables_are_exactly_the_new_kinds_tables():
     # they stay arc-eligible and are not listed in EXPERIENCE_ONLY_TABLES.
     assert S.EXPERIENCE_ONLY_TABLES <= tables
     assert tables - S.EXPERIENCE_ONLY_TABLES <= {"vision_events", "grammar_acts", "hub"}
+
+
+def test_a_change_of_mind_carries_no_words_and_says_when_nobody_can_be_named():
+    row = {"change_id": "mc_1", "node_key": "prior:tea-cools", "kind": "words", "made_by": "run", "run_id": "aaaaaa", "event_ids": ["curiosity_run:aaaaaa"],
+           "between_from": T, "between_to": T, "created_at": T, "old_words": "Tea cools fast", "new_words": "Tea cools slowly", "reason": "I timed it"}
+    event = S.ADAPTERS["mind_change"](row)
+    assert (event.event_id, event.label, event.related_refs) == ("mind_change:mc_1", "changed a belief", ["prior:tea-cools", "curiosity_run:aaaaaa"])
+    whole = event.model_dump_json()
+    assert not any(w in whole for w in ("Tea", "timed"))
+    unknown = S.ADAPTERS["mind_change"]({**row, "made_by": "unknown", "run_id": None, "kind": "closed", "node_key": "concept:c"})
+    assert unknown.label == "a concept was closed, by an unknown hand" and unknown.payload["between_from"] and unknown.payload["run_id"] is None
+    assert S.ADAPTERS["mind_change"]({**row, "kind": "reason_added"}) is None
 
 
 def test_now_models_are_registered():

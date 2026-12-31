@@ -13,6 +13,7 @@ from uuid import uuid4
 
 import pytest
 
+from orion.schemas.gpu_pool import GpuLeaseRefV1
 from orion.schemas.wonder import WONDER_NOT_IDLE
 from scripts import wonder_run
 from scripts.curiosity_ask_juniper import WONDER_ASK_KIND
@@ -155,6 +156,10 @@ def test_a_sitting_stopped_at_every_turn_carries_on(monkeypatch):
             "run_failed: x | wonder_turn_empty:fcc_text_tool_call"
         assert await pool.fetchval("SELECT outcome_reason FROM wonder_sitting WHERE sitting_id = 'w5'") == "run_failed: x"
 
+    _on_a_fresh_schema(asyncpg, scenario)
+
+
+def _on_a_fresh_schema(asyncpg, scenario):
     async def go():
         schema = "wonder_sitting_test_" + uuid4().hex[:10]
         admin = await asyncpg.connect(DSN)
@@ -175,3 +180,102 @@ def test_a_sitting_stopped_at_every_turn_carries_on(monkeypatch):
             await admin.close()
 
     asyncio.run(go())
+
+
+def test_a_draw_that_pairs_nothing_is_drawn_again_before_the_sitting_gives_up(monkeypatch):
+    """Live 2026-12-30: a sitting waited 175 minutes for the GPU, paired nothing once, and ended in 7 seconds unasked."""
+    asyncpg = pytest.importorskip("asyncpg")
+    replies, prompts, turns = [], [], []
+
+    async def nothing(*_a, **_k):
+        return "", []
+
+    async def holding(_bus):
+        return ""
+
+    async def small_model(*_a, task, prompt="", **_k):
+        assert task == "match"
+        prompts.append(prompt)
+        said = replies.pop(0)
+        if isinstance(said, Exception):
+            raise said
+        return said
+
+    async def turn(_bus, *, prompt, **_k):
+        turns.append(prompt)
+        return "PICK: none\nno", "model"
+
+    monkeypatch.setattr(wonder_run, "read_wonder_now", nothing)
+    monkeypatch.setattr(wonder_run, "fetch_prime_holding_words", holding)
+    monkeypatch.setattr(wonder_run, "call_wonder_move", small_model)
+    monkeypatch.setattr(wonder_run, "run_wonder_grounded_turn", turn)
+
+    async def scenario(pool):
+        async def sit(run_id, *said):
+            replies[:], prompts[:], turns[:] = said, [], []
+            ended = await wonder_run.execute_wonder_sitting_run(
+                pool=pool, bus=None, source_ref=None, cortex_request_channel="", cortex_result_prefix="", durable_runs_url="",
+                hub_url="", run_id=run_id, timeout_sec=600.0, gpu_lease=None)
+            return ended, await pool.fetchrow("SELECT * FROM wonder_sitting WHERE sitting_id = $1", run_id)
+
+        def moments(prompt):
+            return {line.split(": ", 1)[1] for line in prompt.splitlines() if line.startswith("M")}
+
+        # No answer of Juniper's here: it would be offered whatever the pairing says.
+        await pool.execute("DELETE FROM orion_ask")
+        none = "\n".join(f"T{i}: none of them." for i in range(1, 13))
+        ended, row = await sit("d1", none, "nothing of the kind", "")
+        assert (ended, row["started_at"], turns) == ("sources_unread", None, []), "three sources have no table in this schema"
+        assert json.loads(row["unreadable"])["pairing"] == ["none", "unreadable", "no_answer"]
+        assert json.loads(row["unreadable"])["seat"] == "unknown", "no pool events in this schema yet: not knowing is said"
+        assert not moments(prompts[0]) & moments(prompts[1]), "a new draw holds new moments"
+        assert not moments(prompts[2]) & (moments(prompts[0]) | moments(prompts[1]))
+
+        ended, row = await sit("d2", none, "T1: M1.")
+        assert ended == "declined" and len(prompts) == 2 and len(turns) == 1
+        assert json.loads(row["unreadable"])["pairing"] == ["none", "some"], "a rescued sitting says it was one"
+        [offer] = json.loads(row["offered"])
+        assert offer["tension"] in moments(prompts[1]), "the moment shown is the one that was paired"
+
+        assert (await sit("d3", "T2: M1"))[0] == "declined" and len(prompts) == 1, "a draw that pairs is the only one"
+        ended, row = await sit("d4", TimeoutError(), "T3: M1")
+        assert ended == "declined" and json.loads(row["unreadable"])["pairing"] == ["failed:TimeoutError", "some"]
+
+        # Whether a seat came is read from the pool's own events, also for a run that ended without a word to Orion.
+        from scripts.curiosity_investigation import CuriosityInvestigation
+
+        loop = object.__new__(CuriosityInvestigation)
+        loop._pool_provider = lambda: pool
+
+        # A seat the pool is taking back starts no turn. Given again, the sitting goes on.
+        await pool.execute("CREATE TABLE gpu_pool_events (lease_id text, event text, generated_at timestamptz, detail jsonb, work_class text, holder text)")
+        await pool.execute("INSERT INTO gpu_pool_events VALUES ('X', 'granted', now(), '{}', 'wonder', 'durable-runs:s-came')")
+        for run_id, said in (("s-came", "came"), ("s-never", "never")):
+            await pool.execute("INSERT INTO wonder_sitting (sitting_id, kind, offered, queued_at) VALUES ($1, 'open_out', '[]', now())", run_id)
+            await loop._wonder_run_ended(run_id, status="failed", reason="run_failed: workflow_deadline")
+            row = await pool.fetchrow("SELECT outcome, unreadable FROM wonder_sitting WHERE sitting_id = $1", run_id)
+            assert (row["outcome"], json.loads(row["unreadable"])["seat"]) == ("gave_up_waiting", said)
+
+        # Six reaches, then two refused: the row Orion can read counts the refusals.
+        from orion.schemas.wonder import WonderHandRequestV1
+        from scripts.wonder_hands_backend import execute_wonder_hand
+
+        for n in range(8):
+            res = await execute_wonder_hand(WonderHandRequestV1(sitting_id="s-came", turn_id="t", token="k", hand="remember", args={}),
+                                            pool=pool)
+            assert res.refused is (n >= 6)
+        left = json.loads(await pool.fetchval("SELECT unreadable FROM wonder_sitting WHERE sitting_id = 's-came'"))
+        assert left["hands_refused"] == 2 and left["seat"] == "came"
+        seat = GpuLeaseRefV1(lease_id="S", generation=1, role="chat", holder="h")
+        for i, (event, goes_on) in enumerate((("granted", True), ("recalled", False), ("granted", True))):
+            await pool.execute("INSERT INTO gpu_pool_events VALUES ('S', $1, now() + make_interval(secs => $2), '{}', 'wonder', 'h')", event, float(i))
+            assert await wonder_run.seat_recalled(pool, seat) is not goes_on
+            if not goes_on:
+                with pytest.raises(RuntimeError, match=WONDER_NOT_IDLE):
+                    turns.clear()
+                    await wonder_run.execute_wonder_sitting_run(
+                        pool=pool, bus=None, source_ref=None, cortex_request_channel="", cortex_result_prefix="",
+                        durable_runs_url="", hub_url="", run_id="d5", timeout_sec=600.0, gpu_lease=seat)
+                assert turns == []
+
+    _on_a_fresh_schema(asyncpg, scenario)

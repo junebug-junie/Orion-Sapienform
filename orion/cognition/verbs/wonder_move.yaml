@@ -4,7 +4,7 @@ description: >
   Short local-model call for Orion's wonder sittings (docs/superpowers/specs/2026-12-25-orion-wonders-design.md).
   Used for (1) naming the move after turn 1, (2) matching life tensions to threads, and (3) independent second
   reading of one position beside one choice. Messages come verbatim from the caller (options.caller_messages_verbatim).
-  Runs on the wonder GPU class (agent card only, never chat's card).
+  Runs on the wonder GPU class (gpu1, or chat's card while it is lent).
 
 category: ExecutiveControl
 priority: low

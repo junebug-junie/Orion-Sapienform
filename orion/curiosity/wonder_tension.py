@@ -203,7 +203,7 @@ def parse_tension_matches(
 ) -> dict[str, TensionItem]:
     """Parse `T1: M2` / `T2: none` lines into {thread_id: TensionItem}. Invalid or `none` entries are omitted."""
     matched: dict[str, TensionItem] = {}
-    for m in re.finditer(r"(?im)^\s*T(\d+)\s*:\s*(none|M(\d+))\s*$", reply or ""):
+    for m in re.finditer(r"(?im)^\s*T(\d+)\s*:\s*(none|M(\d+))\b", reply or ""):
         ti = int(m.group(1))
         if ti < 1 or ti > len(threads):
             continue
@@ -215,6 +215,13 @@ def parse_tension_matches(
         tid = str(threads[ti - 1]["thread_id"])
         matched[tid] = tensions[mi - 1]
     return matched
+
+
+def why_no_match(reply: str) -> str:
+    """Why a reply paired nothing: `none` said so for a thread, `unreadable` holds no such line, `no_answer` is empty."""
+    if not (reply or "").strip():
+        return "no_answer"
+    return "none" if re.search(r"(?im)^\s*T\d+\s*:\s*none\b", reply) else "unreadable"
 
 
 def select_offers(
@@ -318,7 +325,15 @@ def select_offers(
     candidates.sort(key=lambda pair: (pair[0], pair[1]["thread_id"]))
     chosen: list[dict[str, str]] = [forced_first] if forced_first else []
     remaining_slots = max(0, max_offers - len(chosen))
-    ordered = [item for _, item in candidates]
+    # One moment can touch several questions. Different moments go first, and the same one again only fills a place left over.
+    seen: set[str] = set()
+    fresh: list[dict[str, str]] = []
+    again: list[dict[str, str]] = []
+    for _, item in candidates:
+        ref = item.get("tension_ref") or item["thread_id"]
+        (again if ref in seen else fresh).append(item)
+        seen.add(ref)
+    ordered = fresh + again
 
     # Guarantee at least one thought experiment when one has a tension.
     has_exp = any(c.get("kind") == "experiment" for c in chosen)

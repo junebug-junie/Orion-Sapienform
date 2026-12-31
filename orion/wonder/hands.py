@@ -198,9 +198,7 @@ class WonderHands:
     def ask_juniper(self, words: str) -> str:
         if self.asked:
             return "You already asked Juniper once this sitting."
-        if self.used >= HANDS_PER_SITTING:
-            return "You have reached six times this sitting. That is enough for now."
-        self.asked = True
+        self.asked = True  # over the cap, Hub refuses it and counts the refusal
         row = self.fetch("ask_juniper", {"words": words, "sitting_id": self.sitting_id, "turn_id": self.turn_id}) or {}
         return self._take(
             "ask_juniper",

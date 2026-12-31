@@ -62,6 +62,7 @@ class LookAt:
     at: Optional[float]
     place_id: Optional[str]
     sure: bool
+    blurred: bool = False    # one surface at the nose: no place, but how the car got there is known. Live only
 
 
 @dataclass(frozen=True)
@@ -140,13 +141,17 @@ def way_driven(samples: Iterable[tuple[float, float, int, int]], start: float, e
     return LEFT if turn / driven < -TURN_POWER else RIGHT if turn / driven > TURN_POWER else STRAIGHT
 
 
+def met_trouble(a: LookAt, b: LookAt, drive: Drive) -> bool:
+    return a.at is not None and b.at is not None and any(a.at < t <= b.at for t in drive.trouble)
+
+
 def step_between(a: LookAt, b: LookAt, drive: Drive) -> Optional[Step]:
     """The step from look a to look b, or None when it cannot be placed in time or space."""
     if a.at is None or b.at is None or b.at <= a.at or not a.place_id or not b.place_id:
         return None
     did = drive.way(a.at, b.at)
     return Step(decision_id=a.decision_id, roam_id=a.roam_id, from_place=a.place_id, to_place=b.place_id, did=did,
-                trouble=any(a.at < t <= b.at for t in drive.trouble), seconds=b.at - a.at,
+                trouble=met_trouble(a, b, drive), seconds=b.at - a.at,
                 learn=a.sure and b.sure and did in WAYS)
 
 
@@ -373,4 +378,4 @@ class Finder:
 
 
 __all__ = ["Drive", "FROM_MOTORS", "Finder", "GUESS_K", "LookAt", "Place", "Route", "Routes", "Step", "Whereabouts",
-           "looks_of", "rebuild", "step_between", "way_driven"]
+           "looks_of", "met_trouble", "rebuild", "step_between", "way_driven"]

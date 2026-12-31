@@ -60,8 +60,8 @@ counting), `app/map_keeper.py` (its live state), `app/map_store.py` (its SQL).
   decision row. The guess is made before Kev is asked. Kev reads plain history only: "driven this way from here 3 times,
   trouble 1".
 - A blurred close-up (`close_up` on `/nav`: something is at the nose) makes no place and joins none. Its row says so in
-  the options ("the picture is blurred") and has no place, embedding or guess. No route is learned into it or out of it, and
-  the bet on the step before it is void. The row also has no caption, things or picture address: Orion forgets by place,
+  the options ("the picture is blurred") and has no place, embedding or guess. No route is learned into it or out of it.
+  The bet on the step before it settles as usual: it is about the way and its trouble, not about where it led. The row also has no caption, things or picture address: Orion forgets by place,
   so a forget could never reach them.
 - A route is learned when a stored segment covers the whole step. After each roam and at each start, all routes are
   worked out again from the stored rows and replace `body_place_route`.

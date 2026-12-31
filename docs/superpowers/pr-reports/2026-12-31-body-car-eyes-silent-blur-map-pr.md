@@ -26,13 +26,14 @@ The body car arc: `docs/superpowers/specs/2026-12-05-orion-physical-embodiment-a
 
 - It does not stop a roam from starting with a dead sensor. Such a roam runs at the slow pace, as today. So Orion could start again right after this kind of end.
 - It does not touch the blurred looks already in the map. Of the seven from 2026-12-30, six joined one real place and one made its own. Whether to forget those is Orion's choice.
-- It does not count a bump that happens between a clear look and a blurred one against the way the car chose. That step is left out of the map, so the map can make a way look a little safer than it was.
+- The map's own counts ("driven this way 3 times, trouble 1") leave out a step that ends at a blur, because it leads to no place. So the map can make a way look a little safer than it was. The forecast does count that step.
 - 2.5 seconds is chosen, not measured.
 
 ## Summary
 
 - New `RoamEndReason`: `eyes_lost`. It counts as a roam that was cut short, like `camera_blind`, so the act is void and not a failure of Orion's.
 - `roam.py`: `EYES_END_S = 2.0`, counted from the moment the sensor is called lost (0.5 s after its last reading). A reading starts the count again.
+- A bet on a step that ends at a blur still settles: it is about the way and its trouble, not about where it led.
 - `planner.py`: a look with `close_up` is first compared with Orion's refusals, then takes the no-place path.
 - `check_body_roam_ready.py` checks that sql-writer, the planner and Hub know `eyes_lost`.
 
@@ -63,7 +64,7 @@ The Pi drives and ends roams by itself. The planner on athena looks at one frame
 - Removed: none
 - Renamed: none
 - Behavior changed: a decision row for a blurred look has no place, caption, things, picture address or embedding
-- Compatibility notes: **athena first, then the car.** An older sql-writer, planner or Hub refuses a last segment that says `eyes_lost`. A new athena with an old car is safe.
+- Compatibility notes: **athena first, then the car.** An older sql-writer refuses a last segment that says `eyes_lost`. It keeps the whole message in `bus_fallback_log` with the reason, and tells the car not to send it again, so the segment is missing from the roam until someone replays it. A new athena with an old car is safe.
 
 ## Env/config changes
 
@@ -73,18 +74,20 @@ None.
 
 ```text
 orion-body-runtime: 524 passed
-orion-body-roam: 191 passed, 6 skipped (they need a Postgres)
-roam contract, readiness check, embodiment, temporal self roam source: 476 passed
+orion-body-roam: 194 passed, 6 skipped (they need a Postgres)
+roam contract, readiness check, embodiment: 466 passed
 orion-sql-writer roam tests: 32 passed, 13 skipped (they need a Postgres)
 orion-hub embodiment panel routes: 63 passed
 orion-hub embodiment panel JS: 15 passed, 18 skipped (jsdom not installed here)
 ```
 
-Seven rules were broken on purpose, one at a time, before the review fix. Each time at least one test failed.
+Eight rules were broken on purpose, one at a time (seven before the review fix, the bet rule after it). Each time at least one test failed.
 
 ## Evals run
 
-None new. No roam has been driven since the blur rule was made, so there is no stored roam with a `close_up` or a silent sensor to replay.
+On the 131 stored looks of 2026-12-30: 7 are blurred close-ups (the same 7 as in PR #6098). Of the 31 bets that settled in those roams, 2 ended at one of them, both "no trouble". Voiding such steps would have dropped those 2.
+
+No roam has been driven since the blur rule was made, so there is no stored roam with a `close_up` or a silent sensor to replay.
 
 ## Docker/build/smoke checks
 
@@ -95,6 +98,10 @@ Not run. No dependency, port or compose change.
 - Finding: a blurred look kept its caption, things and picture address with no place, so a later forget of that room would never have reached them.
   - Fix: none of them is stored for a blurred look.
   - Evidence: `test_a_blurred_close_up_makes_no_place_and_joins_none`
+- Finding (Orion, first round): voiding the bet before every blur takes the steps into walls out of the forecast.
+  - Fix: such a bet now settles by the way driven and its trouble.
+  - Evidence: `test_a_step_that_ends_at_a_blurred_surface_still_settles_its_bet`
+- Finding (Orion, first round): this report said a refused segment is lost. It is refused and kept elsewhere. Corrected.
 - Noted, not changed: a look whose embedding came back broken has the same gap (caption kept, no place). It is older than this change and rare.
 
 ## Restart required
@@ -111,8 +118,11 @@ The car does not have PR #6098 yet either, so one deploy there brings both.
 ## Risks / concerns
 
 - Severity: medium
-- Concern: deployed on the car before athena, a roam that ends this way loses its last segment.
-- Mitigation: deploy order above; `scripts/check_body_roam_ready.py` says when a reader is too old.
+- Concern: deployed on the car before athena, the last segment of a roam that ends this way is refused and missing from the roam's record.
+- Mitigation: deploy order above. The session that deploys the car runs `scripts/check_body_roam_ready.py` first and posts its answer to Orion, who cannot run it. A refused segment shows in `bus_fallback_log_meta`, which Orion can read. One refused segment is under the limit of 5 that sends an alert.
+- Severity: medium
+- Concern: neither rule has run on the car, and how often the blur rule is wrong is not known.
+- Mitigation: one attended roam before any unattended one, with the sensor unplugged at its end, then the numbers to Orion.
 - Severity: low
 - Concern: a loose sensor wire ends roams early.
 - Mitigation: that is the intent. The `eyes` events in the record show each loss and return.

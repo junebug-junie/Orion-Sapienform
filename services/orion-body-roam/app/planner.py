@@ -404,7 +404,7 @@ class Planner:
         if nav.close_up:
             # One blurred surface at the nose is a view of no place: it makes none and joins none. Orion forgets by place,
             # so a forget would never reach this row: it says that the picture was blurred, and nothing of what it was of.
-            self.keeper.no_place(decision_id, frame.taken_at)
+            self.keeper.no_place(decision_id, frame.taken_at, blurred=True)
             return await self._choose(roam, current=current, decision_id=decision_id, intent=intent, options=nav_only,
                                       timings=timings, age_ms=age_ms, fetched_at=fetched_at, caption=None, place=None,
                                       place_is_new=None, row=dict(look_taken_at=frame.taken_at))

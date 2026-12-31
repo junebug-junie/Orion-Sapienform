@@ -599,7 +599,23 @@ def test_no_route_is_learned_into_or_out_of_a_blurred_close_up_and_the_restart_a
     again = rebuild(rig.rows(), [s.model_dump(mode="json") for s in rig.segments])
     assert rig.keeper.routes.rows == again.rows and len(again.rows) == 1
     assert next(iter(again.rows))[2] == first.place_id, "only the step between the two clear looks"
-    assert [s[1:3] for s in rig.settled][0] == ("void", "not_measured")
+
+
+@pytest.mark.parametrize("motors, trouble, want", [
+    ((60, 160), True, ("failure", "trouble")), ((60, 160), False, ("success", "no_trouble")),
+    ((160, 60), True, ("void", "other_way"))])
+def test_a_step_that_ends_at_a_blurred_surface_still_settles_its_bet(motors, trouble, want):
+    """The steps into walls are the ones that end in a blur. Voided, they would leave the forecast too hopeful."""
+    async def go():
+        rig = MapRig()
+        await rig.look(A)
+        blur(rig)
+        await rig.look(A)
+        await rig.drive(*motors, trouble=trouble)
+        await rig.done()
+        return rig
+
+    assert [s[1:3] for s in run(go()).settled] == [want]
 
 
 def test_a_blurred_look_that_matches_a_refusal_is_still_a_refused_look():

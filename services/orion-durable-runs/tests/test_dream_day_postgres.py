@@ -292,9 +292,11 @@ def test_a_reply_that_never_reached_the_room_says_so():
         # The distiller reads the same rows, by the real loader.
         async with pool.connection() as conn:
             await conn.execute("ALTER TABLE chat_history_log ADD COLUMN created_at timestamp DEFAULT now()")
-        loaded = (await AdmissionRuntime._load_episode(SimpleNamespace(pool=pool), SimpleNamespace(turn_ids=[*rows, "chat-1"])))["turns"]
-        said = {t["correlation_id"]: t["response"] for t in loaded}
-        assert said["arrived"] == reply and f"{never} A lamp." in said["refused"] and f"{unknown} A lamp." in said["unsure"]
+        loaded = (await AdmissionRuntime._load_episode(SimpleNamespace(pool=pool), SimpleNamespace(turn_ids=[*rows, "corr-1"])))["turns"]
+        assert {t["response"] for t in loaded} == {reply, "hi"}      # never in the reply itself: the quote check would pass it
+        noted = {t["correlation_id"]: t.get("room_note") for t in loaded}
+        assert (noted["arrived"], noted["corr-1"]) == (None, None)
+        assert f'({noted["refused"]})'.endswith(never) and f'({noted["unsure"]})'.endswith(unknown)
         # Juniper's own turn has no such row, and nothing is added to it.
         assert "room" not in (await resolve_refs(pool, ["chat_turn:chat-1"], full=True))["chat_turn:chat-1"]
 

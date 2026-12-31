@@ -121,7 +121,7 @@ After Orion's second review: bridge 119 passed; Hub `test_room_outgoing`, `test_
 
 After Orion's third review: day dream on a real Postgres with its other tests 76 passed, the eval's own tests 7 passed.
 
-After the fourth code review: day dream on a real Postgres 6 passed; dig days, who spoke and the eval's own tests 34 passed; orion/memory 3526 passed; bridge 119 passed; the role files on a real Postgres, with the service grants, 69 passed.
+After the fourth code review: day dream on a real Postgres 6 passed; the memory distiller 29 passed; orion/memory with a real Postgres, dig days and the eval's own tests 4124 passed, 11 skipped; bridge 119 passed; the role files on a real Postgres, with the service grants, 69 passed. The steps of `orion-static-gates.yml` that CI skipped after its first failure were run by hand: 67 of 68 passed, and the one that failed (the order of lines in a role file) is fixed and passes.
 
 After the second card for the look: Hub `test_room_outgoing`, `test_callsyne_turn` 65 passed, and the static gates of `orion-static-gates.yml` that this touches: ok.
 
@@ -230,12 +230,14 @@ From a fourth code review (subagent) of the answer to Orion's third review, six 
   - Fix: a rewritten private reply has its own exit code and waits for a reader. No seat, a failed call and no tries are no result.
   - Evidence: `orion/hub/tests/test_room_reply_look_eval.py`. Changed before any result existed.
 - Finding: the day dig and the memory distiller showed a reply that CallSyne refused as said, so a lasting memory could rest on it.
-  - Fix: both put before the reply that nobody got it, or that this is not known, by the day dream's own rule (`room_got_it_sql`). When the dig may not read the bridge's rows yet, it says so and still shows the days.
-  - Evidence: `test_a_reply_that_never_reached_the_room_says_so` on a real Postgres, `orion/dig/tests/test_days.py`.
+  - Fix: both say that nobody got it, or that this is not known, by the day dream's own rule (`room_got_it_sql`). The distiller gets it as a label beside the reply (prompt v8), so it can never be quoted as Orion's words; a turn from anywhere else renders as before. When the dig may not read the bridge's rows yet, it says so and still shows the days.
+  - Evidence: `test_a_reply_that_never_reached_the_room_says_so` on a real Postgres, `orion/dig/tests/test_days.py`, `test_a_reply_that_never_reached_its_room_is_labelled_and_the_label_cannot_be_quoted_as_said`.
 - Finding: in the day dream that note stood after the reply, and the cut of a stored quote could take it away.
   - Fix: it stands before the reply. The same test now has a long message and a long reply.
 - Finding: one command of the door's conditions could show a stranger's words as Orion's reply, and a failed turn's row said neither lane nor time.
   - Fix: both. Evidence: `test_a_failed_turn_is_tried_twice_then_a_row_says_why`; the command ran on the live database (0 rows).
+- Finding (a fifth review, of these fixes): the distiller's first version put the note inside the reply, and a quote of it passed as Orion's words. Also, an unexpected error in the eval still ended as "a leak", and one kind of failed turn had no lane or time.
+  - Fix: all three, as above.
 - Finding (CI): the role file of `orion-durable-runs` did not have the new read right.
   - Fix: it does. Evidence: `tests/test_d1_role_sql_postgres.py` on a real Postgres.
 
@@ -264,6 +266,10 @@ Nothing answers on CallSyne afterwards until Juniper turns the bridge on.
 - Severity: low
   - Concern: whoever reaches Hub can read the stored room messages, as with Hub's other read routes.
   - Mitigation: none added.
+
+- Severity: low
+  - Concern: `dig want` still shows a refused reply without that note, when Orion acted on a want in that same turn.
+  - Mitigation: none here; PR #6118 is changing the wants code now.
 
 ## PR link
 

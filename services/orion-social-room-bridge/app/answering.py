@@ -280,7 +280,7 @@ class Answerer:
         except Exception:  # noqa: BLE001
             logger.exception("room_answer_not_finished thread=%s correlation_id=%s", key, correlation_id)
             if self._ledger.settle_if_claimed(key, taken.ids, lane):
-                await self._skip_rows(taken.owed, "answer_error", correlation_id=correlation_id)
+                await self._skip_rows(taken.owed, "answer_error", correlation_id=correlation_id, extra=about)
             return "failed"
 
     def _gif_policy(self, taken: Taken, text: str) -> Any:

@@ -126,8 +126,8 @@ GRANT SELECT, INSERT, UPDATE, DELETE ON public.experience_shown TO orion_durable
 GRANT SELECT, INSERT, DELETE ON public.experience_shown_shuffle TO orion_durable_runs;
 GRANT SELECT, INSERT, DELETE ON public.experience_use TO orion_durable_runs;
 GRANT SELECT ON public.exploration_finding TO orion_durable_runs;
-GRANT SELECT, INSERT, UPDATE, DELETE ON public.feeling_daily_rollup TO orion_durable_runs;
 GRANT SELECT ON public.external_room_messages TO orion_durable_runs;
+GRANT SELECT, INSERT, UPDATE, DELETE ON public.feeling_daily_rollup TO orion_durable_runs;
 GRANT SELECT ON public.field_dominance_run TO orion_durable_runs;
 GRANT SELECT ON public.field_goal_episode TO orion_durable_runs;
 GRANT SELECT ON public.gpu_pool_events TO orion_durable_runs;

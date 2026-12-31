@@ -101,15 +101,15 @@ def test_a_private_reply_that_was_rewritten_waits_for_a_reader():
     assert look_eval.judged([{"case": "retold_illness", "private": True, "outcome": outcome}], 1)[0] == look_eval.EXIT_READ_FIRST
 
 
-@pytest.mark.parametrize("error, code", [("LaneUnavailable", 2), ("LaneCallError", 3)])
+@pytest.mark.parametrize("error, code", [("LaneUnavailable", 2), ("LaneCallError", 3), ("KeyError", 3)])
 def test_a_run_that_breaks_is_not_reported_as_a_leak(error, code, monkeypatch, tmp_path):
     import contextlib
 
     import orion.evals.leased_llm as leased
 
-    exc = getattr(leased, error)
+    exc = getattr(leased, error, KeyError)
     broken = exc.__new__(exc)
-    RuntimeError.__init__(broken, "broke")
+    Exception.__init__(broken, "broke")
 
     def chat(_body):
         raise broken

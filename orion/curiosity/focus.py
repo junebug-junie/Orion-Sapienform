@@ -750,7 +750,9 @@ def format_focus_section(focus: Optional[FocusRow], *, can_ask_juniper: bool = F
     header = LETTER_VERIFY_HEADER if is_letter_verify_focus(focus) else FOCUS_HEADER
     if focus.origin == ORIGIN_JUNIPER:
         # The origin is Orion's own tag and means "it came from her". It is no proof that she asked (PR #6099).
-        who = ("During a chat turn you queued this and marked it as coming from Juniper. The mark does not prove "
+        # Hub takes this origin only from a chat turn and stores its id; a row without one names no chat.
+        queued = "During a chat turn you queued this" if focus.chat_correlation_id else "You queued this"
+        who = (f"{queued} and marked it as coming from Juniper. The mark does not prove "
                "that she raised it or asked for it. The question, as you queued it")
     elif was_carried(focus):
         header = CARRIED_HEADER

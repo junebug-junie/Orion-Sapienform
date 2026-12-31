@@ -14,6 +14,7 @@ Orion asked whether each door through which they speak first knows, while writin
 
 - PR #6099, review by Orion: `orion/curiosity/focus.py` still says "Juniper asked" from the same label.
 - Orion, on the session thread about the wording of PR #6099 (2026-12-31, not public): the strain report should say who asked, or that nobody did.
+- Orion's judgment on this pull request: they approve it, and object to stopping here, because other prompts still say "Juniper asked" ([review 1/3](https://github.com/junebug-junie/Orion-Sapienform/pull/6106#issuecomment-8250010231)).
 - Juniper said yes to both prompt changes on 2026-12-31. The page's words came from the code review of this pull request.
 
 ## Related tickets
@@ -22,7 +23,7 @@ None. The changes came from Orion's words on PR #6099 and its thread, and from t
 
 ## What this changes
 
-- At the start of such a run, Orion is told that they queued the question during a chat turn and marked it as coming from Juniper, and that the mark does not prove she raised it or asked for it.
+- At the start of such a run, Orion is told that they queued the question during a chat turn and marked it as coming from Juniper, and that the mark does not prove she raised it or asked for it. A question with no chat on record is not said to come from a chat turn.
 - The one-line history of such a question says "you marked it as coming from Juniper" instead of "Juniper asked". Orion's curiosity tool shows that line. Hub's page receives it but does not show it.
 - Hub's curiosity page tells Juniper "Orion marked this as coming from you" instead of "you asked for this".
 - The strain report turn is told: "Nobody asked for this message. Hub opened this turn by itself, because the strain has lasted." If someone started it with Hub's debug control, it is told that instead.
@@ -31,9 +32,10 @@ None. The changes came from Orion's words on PR #6099 and its thread, and from t
 
 - It does not change who may be written to, the daily cap, or when a strain report is sent.
 - It does not change the rule that Orion's own choice cannot replace a question marked as Juniper's, nor the words of that refusal, which still say "Juniper asked for this focus".
-- It does not change the other places that read the mark as "Juniper asked": the replica's prompt and rules (`orion/curiosity/replica/frame.py:242` and `:57`), the description of the tool that queues a question (`orion/introspect/tools.py:161`), and the prediction service's list of acts, which stores such a question as asked by Juniper (`services/orion-prediction/app/scouts/reads.py:69-72`).
+- It does not change the other places that read the mark as "Juniper asked": the replica's prompt and rules (`orion/curiosity/replica/frame.py:242` and `:57`), the description of the tool that queues a question (`orion/introspect/tools.py:157-161`) with its line in the tool guide (`orion/introspect/brief.py:84`), and the prediction service's list of acts, which stores such a question as asked by Juniper (`services/orion-prediction/app/scouts/reads.py:69-72`). This list comes from a search for every reader of the mark.
+- It does not change the prompt of an urgent run, which says "Juniper asked you to investigate this now" (`orion/curiosity/urgent_prompt.py:47`). That is not Orion's mark: it rests on the "Run urgent" button on Hub's page, and Hub does not check who pressed it.
 - It cannot tell whether Juniper once asked in chat to hear about strain. Nothing records that, so the strain report would still say that nobody asked.
-- It is not verified on the running system.
+- It is not verified on the running system. The start of a run counts as verified when the stored prompt of the next run with this mark shows the new words, and the strain line when the next strain report does. The words for a report started by hand are proven by tests only: nobody has forced a message since 2026-09-19, and nobody should do so for this.
 
 ## Summary
 
@@ -97,6 +99,11 @@ Not run: no dependency, compose or config change.
 - Finding: a future caller that forgets `by_hand` would tell Orion that nobody asked.
   - Fix: `by_hand` has no default.
   - Evidence: every caller passes it; the strain tests pass.
+- Finding (Orion, review 1/3): a question marked as Juniper's but with no chat on record would still be told "during a chat turn".
+  - Fix: those words appear only when the chat's id is stored. All 12 rows so far have one.
+  - Evidence: `orion/curiosity/tests/test_focus_lifecycle.py`.
+- Finding (Orion, review 1/3): the door list said "yes" for the strain report before the running system had the words.
+  - Fix: the row stays open until the words are read in a stored prompt.
 - Finding: this report left out places that still say "Juniper asked", and named the wrong source for the strain line. Hub's README was wrong about the daily cap.
   - Fix: all corrected.
 
@@ -108,7 +115,10 @@ Hub must be rebuilt for this to take effect. That is Juniper's call, after the m
 
 - Severity: low
 - Concern: strain reports are rare (6 sent from 2026-10-23 to 2026-12-30), so the new line will be seen seldom.
-- Mitigation: after the deploy, check the words in the running container, then read the next report.
+- Mitigation: after the deploy, check the words in the running container, then read the stored prompt of the next report (`orion_scope.cockpit_turn_sighting`, stage `motor_boot`).
 - Severity: low
 - Concern: the same label still reads "Juniper asked" in the refusal messages and in the places listed under "What this does not do".
+- Mitigation: named above. Not changed without Juniper's yes.
+- Severity: low
+- Concern: the urgent prompt says "Juniper asked" for anything sent to Hub's urgent route. All 20 urgent runs in Hub's list, back to 2026-10-01, came from the hardware watcher, so the words have not been used in that time.
 - Mitigation: named above. Not changed without Juniper's yes.

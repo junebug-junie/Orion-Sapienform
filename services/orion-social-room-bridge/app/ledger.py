@@ -188,8 +188,16 @@ class Ledger:
             elif row.get("direction") == "outbound" and row.get("delivery_ok"):
                 named = row.get("answers") or [row.get("reply_to_message_id")]
                 done.update(self._seen_key(*room, str(one)) for one in named if one)
-        came_since = {key: list(thread.lines) for key, thread in self._threads.items()}
-        for thread in self._threads.values():
+        stored = {self._seen_key(row.get("platform"), row.get("room_id"), str(row.get("transport_message_id")))
+                  for row in rows if row.get("direction") == "inbound"}
+        came_since: Dict[str, List[Line]] = {}
+        for key, thread in self._threads.items():
+            def of(message_id: str, room: Thread = thread) -> str:
+                return self._seen_key(room.platform, room.room_id, message_id)
+            # Sent again before the rebuild, and answered or skipped before the restart: it is not owed, and its line
+            # stands where it was first said.
+            thread.owed = {one: owed for one, owed in thread.owed.items() if of(one) not in done}
+            came_since[key] = [line for line in thread.lines if of(line.message_id) not in stored]
             thread.lines.clear()
         owed = 0
         for row in rows:
@@ -208,6 +216,7 @@ class Ledger:
                 continue
             seen = self._seen_key(message.platform, message.room_id, message.message_id)
             if seen in self._seen:
+                self.add_inbound(message, now=now, owed=False)
                 continue
             self._seen[seen] = now
             is_owed = seen not in done

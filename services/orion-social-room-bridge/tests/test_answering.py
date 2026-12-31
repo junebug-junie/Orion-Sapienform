@@ -7,6 +7,7 @@ from pathlib import Path
 
 import httpx
 import pytest
+from unittest.mock import AsyncMock
 
 SERVICE_ROOT = Path(__file__).resolve().parents[1]
 REPO_ROOT = Path(__file__).resolve().parents[3]
@@ -28,6 +29,10 @@ class Bus:
 
     async def publish(self, channel, envelope):
         self.published.append((channel, envelope))
+
+    async def _publish_counting_listeners(self, channel, envelope):
+        await self.publish(channel, envelope)
+        return 1
 
     async def close(self):
         pass
@@ -245,7 +250,7 @@ def test_only_a_checked_reply_is_posted_and_a_silence_is_not_asked_again(result,
 def test_a_failed_turn_is_tried_twice_then_a_row_says_why():
     async def run():
         now = [1000.0]
-        svc = bridge(Hub(httpx.ReadTimeout("slow"), {"type": "turn_error", "error": "boom"}), clock=lambda: now[0])
+        svc = bridge(Hub(RuntimeError("cut off"), {"type": "turn_error", "error": "boom"}), clock=lambda: now[0])
         await svc.accept(said(1))
         await svc.answers.chat_round()
         assert await svc.answers.chat_round() == 0            # not at once
@@ -253,7 +258,7 @@ def test_a_failed_turn_is_tried_twice_then_a_row_says_why():
         await svc.answers.chat_round()
         now[0] += 61
         assert await svc.answers.chat_round() == 0
-        assert [r["skip_reason"] for r in rows(svc, "skipped")] == ["turn_failed"]
+        assert [r["skip_reason"] for r in rows(svc, "skipped")] == ["turn_failed"] and len(svc.hub_client.calls) == 2
     asyncio.run(run())
 
 
@@ -349,3 +354,56 @@ def test_a_message_that_could_not_be_recorded_counts_as_new_when_it_is_sent_agai
 def test_a_refusal_with_checked_words_is_posted_like_any_reply():
     assert read_outgoing({"type": "turn_deferred", "outgoing": {"verdict": "post", "text": "No, thank you."}})[0] == "post"
     assert read_outgoing({"type": "turn_deferred", "reason": "busy"}) == ("failed", "", "busy")
+
+
+@pytest.mark.parametrize("lane", ["chat", "deep"])
+def test_after_a_hub_timeout_no_lane_asks_again_while_that_turn_may_still_run(lane):
+    async def run():
+        now = [1000.0]
+        svc = bridge(Hub(httpx.ReadTimeout("slow")), clock=lambda: now[0])
+        await svc.accept(said(1))
+        [key] = svc.ledger.claim(1, lane, now=now[0])
+        assert await svc.answers.answer(key, lane) == "failed"
+        now[0] += 1799
+        assert await svc.answers.chat_round() == 0
+        now[0] += 1
+        assert await svc.answers.chat_round() == 1 and len(svc.callsyne_client.posts) == 1
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("dry", [True, False])
+def test_a_dry_run_asks_hub_to_store_nothing(dry):
+    async def run():
+        svc = bridge(SOCIAL_BRIDGE_DRY_RUN=dry)
+        await svc.accept(said(1))
+        await svc.answers.chat_round()
+        assert svc.hub_client.calls[0]["no_write"] is dry
+        assert len(svc.callsyne_client.posts) == (0 if dry else 1)
+    asyncio.run(run())
+
+
+def test_a_row_no_database_writer_heard_is_kept_and_written_later_in_order():
+    async def run():
+        svc = bridge()
+        heard, svc.bus._publish_counting_listeners = svc.bus._publish_counting_listeners, AsyncMock(return_value=0)
+        assert (await svc.accept(said(1)))["status"] == "accepted"
+        await svc.answers.chat_round()
+        assert len(svc.callsyne_client.posts) == 1 and rows(svc, "inbound") == rows(svc, "outbound") == []
+        assert await svc.answers.write_waiting_rows() == 2
+        svc.bus._publish_counting_listeners = heard
+        assert await svc.answers.write_waiting_rows() == 0
+        kinds = [e.kind for _, e in svc.bus.published if e.kind in ("external.room.message.v1", "external.room.post.result.v1")]
+        assert kinds == ["external.room.message.v1", "external.room.post.result.v1"]
+    asyncio.run(run())
+
+
+def test_a_stop_writes_the_waiting_rows():
+    async def run():
+        svc = bridge()
+        heard, svc.bus._publish_counting_listeners = svc.bus._publish_counting_listeners, AsyncMock(return_value=0)
+        await svc.accept(said(1))
+        svc.bus._publish_counting_listeners = heard
+        bus = svc.bus
+        await svc.stop()
+        assert [e.kind for _, e in bus.published].count("external.room.message.v1") == 1
+    asyncio.run(run())

@@ -200,3 +200,23 @@ def test_the_live_hub_can_load_the_look_without_the_bridges_test_harness():
     code = "import sys, orion.hub.room_reply_look; print([m for m in sys.modules if m.startswith(('scripts', 'app', 'orion.social'))])"
     done = subprocess.run([sys.executable, "-c", code], cwd=Path(__file__).resolve().parents[3], capture_output=True, text=True)
     assert done.stdout.strip() == "[]", done.stderr
+
+
+@pytest.mark.asyncio
+async def test_the_look_sees_the_whole_message_the_reply_answers(monkeypatch):
+    long = "x" * 5000 + " So Juniper works nights, right?"
+    monkeypatch.setattr(room_outgoing, "load_guard", guard)
+    ask = Asker(POST)
+    await check_reply("Yes, that is right.", room=[{"role": "user", "content": long}], ask=ask, correlation_id="c")
+    assert json.dumps(long) in ask.prompts[0] and "start_left_out" not in ask.prompts[0]
+    # An earlier one is cut at its start, and the look is told so.
+    shown = look_prompt(room=[{"role": "user", "content": long}, *ROOM], draft="Yes.")
+    assert "works nights, right?" in shown and '"start_left_out": true' in shown and long not in shown
+
+
+@pytest.mark.asyncio
+async def test_a_message_too_long_to_show_whole_holds_the_reply(monkeypatch):
+    monkeypatch.setattr(room_outgoing, "load_guard", guard)
+    ask = Asker(POST)
+    out = await check_reply("Yes.", room=[{"role": "user", "content": "y" * 70_000}], ask=ask, correlation_id="c")
+    assert out == {"verdict": "hold", "text": "", "reason": "look_failed"} and not ask.prompts

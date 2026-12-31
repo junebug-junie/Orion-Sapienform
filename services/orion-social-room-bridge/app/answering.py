@@ -10,7 +10,8 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from typing import TYPE_CHECKING, Any, Dict, List, Literal, Mapping, Optional, Sequence, Tuple
+from collections import deque
+from typing import TYPE_CHECKING, Any, Deque, Dict, List, Literal, Mapping, Optional, Sequence, Tuple
 from uuid import uuid4
 
 import httpx
@@ -35,9 +36,11 @@ IDLE_SEC = 1.0
 RESTORE_RETRY_SEC = 15.0
 RETRY_TURN_SEC = 60.0
 HUB_GONE_SEC = 30.0
+HUB_TIMEOUT_REST_SEC = 1800.0                       # Hub may still be in that turn: a second one now would be stored twice
 DEEP_REST_SEC = 300.0
 POST_WAITS_SEC: Tuple[float, ...] = (5.0, 20.0)     # between the three tries of one post
 ROW_WAITS_SEC: Tuple[float, ...] = (1.0, 4.0)
+ROW_RETRY_SEC = 30.0
 STOP_WAIT_SEC = 40.0                                # compose gives the container 45 s to stop
 OPEN_THREADS_SHOWN = 8
 OPEN_THREAD_TEXT = 160
@@ -95,6 +98,7 @@ class Answerer:
         self._finishing: set[asyncio.Task] = set()
         self._chat_busy = False
         self._stopping = False
+        self._unwritten: Deque[Tuple[str, str, Any]] = deque()
         self.ready = False
         self.post_waits: Tuple[float, ...] = POST_WAITS_SEC
         self.row_waits: Tuple[float, ...] = ROW_WAITS_SEC
@@ -106,7 +110,8 @@ class Answerer:
 
     def start(self) -> None:
         if not self._tasks:
-            self._tasks = [asyncio.create_task(self._run(), name="callsyne-answers")]
+            self._tasks = [asyncio.create_task(self._run(), name="callsyne-answers"),
+                           asyncio.create_task(self._row_worker(), name="callsyne-rows")]
 
     async def stop(self) -> None:
         """Workers stop at once. A post that has begun gets to finish and write its row, or a restart answers it again."""
@@ -119,6 +124,9 @@ class Answerer:
             _, late = await asyncio.wait(set(self._finishing), timeout=STOP_WAIT_SEC)
             if late:
                 logger.error("room_answers_cut_off count=%s", len(late))
+        await self.write_waiting_rows()
+        for _, kind, event in self._unwritten:
+            logger.error("room_row_lost kind=%s message_id=%s", kind, event.transport_message_id)
 
     async def _run(self) -> None:
         while not await self.restore():
@@ -213,11 +221,13 @@ class Answerer:
         return await asyncio.shield(task)
 
     async def _turn_failed(self, key: str, taken: Optional[Taken], lane: Lane, reason: str) -> None:
+        late = reason == "hub_timeout"
         if lane == "deep" and taken is not None:
-            self._ledger.release(key)               # that lane was at fault; the chat lane may take it now
+            # That lane was at fault. The chat lane may take it now, unless the turn may still be running.
+            self._ledger.release(key, not_before=self._now() + HUB_TIMEOUT_REST_SEC if late else 0.0)
             return
         ids = taken.ids if taken is not None else self._ledger.owed_ids(key)
-        given_up = self._ledger.failed(key, ids, not_before=self._now() + RETRY_TURN_SEC)
+        given_up = self._ledger.failed(key, ids, not_before=self._now() + (HUB_TIMEOUT_REST_SEC if late else RETRY_TURN_SEC))
         await self._skip_rows(given_up, reason, correlation_id=None)
 
     async def _finish(self, taken: Taken, result: Dict[str, Any], lane: Lane) -> Outcome:
@@ -298,17 +308,40 @@ class Answerer:
 
     # -- the record ------------------------------------------------------------------------------
 
-    async def _row(self, channel: str, kind: str, event: Any) -> None:
-        """A row that is lost makes a restart answer again, so a failed publish is tried again and never hidden."""
-        for wait in (*self.row_waits, None):
+    async def write_row(self, channel: str, kind: str, event: Any, *, waits: Sequence[float] = ()) -> None:
+        """A row that is lost makes a restart answer again, or forget what was asked. So a publish that failed, or that
+        no database writer heard, is tried again: after ``waits``, then from the waiting rows until it is heard."""
+        for wait in (*waits, None):
             try:
-                await self._service._publish(channel, kind, event)
+                await self._service.publish_heard(channel, kind, event)
                 return
             except Exception as exc:  # noqa: BLE001
                 if wait is None:
-                    logger.error("room_row_lost kind=%s message_id=%s error=%s", kind, event.transport_message_id, exc)
+                    logger.error("room_row_waiting kind=%s message_id=%s error=%s", kind, event.transport_message_id, exc)
+                    self._unwritten.append((channel, kind, event))
                     return
                 await asyncio.sleep(wait)
+
+    async def _row(self, channel: str, kind: str, event: Any) -> None:
+        await self.write_row(channel, kind, event, waits=self.row_waits)
+
+    async def write_waiting_rows(self) -> int:
+        """Oldest first, and it stops at the first that fails. Returns how many still wait."""
+        while self._unwritten:
+            channel, kind, event = self._unwritten[0]
+            try:
+                await self._service.publish_heard(channel, kind, event)
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("room_rows_still_waiting count=%s error=%s", len(self._unwritten), exc)
+                break
+            self._unwritten.popleft()
+            logger.info("room_row_written_late kind=%s message_id=%s", kind, event.transport_message_id)
+        return len(self._unwritten)
+
+    async def _row_worker(self) -> None:
+        while True:
+            await asyncio.sleep(ROW_RETRY_SEC)
+            await self.write_waiting_rows()
 
     async def _skip_rows(self, owed: Sequence[Owed], reason: str, *, correlation_id: Optional[str],
                          extra: Optional[Mapping[str, Any]] = None) -> None:
@@ -331,6 +364,7 @@ class Answerer:
             "user_id": last.sender_id,
             "use_recall": settings.social_bridge_use_recall,
             "disable_tts": True,
+            "no_write": settings.social_bridge_dry_run,     # nobody gets the reply, so Orion must not remember saying it
             "external_room": {
                 "platform": last.platform, "room_id": last.room_id, "thread_id": last.thread_id,
                 "transport_message_id": last.message_id, "reply_to_message_id": last.reply_to_message_id,

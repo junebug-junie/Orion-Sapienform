@@ -48,6 +48,10 @@ class _FakeBus:
     async def publish(self, channel, envelope) -> None:
         self.published.append((channel, envelope))
 
+    async def _publish_counting_listeners(self, channel, envelope):
+        await self.publish(channel, envelope)
+        return 1
+
     async def close(self) -> None:
         return None
 

@@ -125,7 +125,8 @@ RESOLVE_SQL: dict[str, str] = {
     "dream_hypothesis": "SELECT hypothesis_id AS id, coalesce(claim, '') || ' because ' || coalesce(why, '') AS text, "
                         "'' AS detail FROM dream_hypothesis WHERE hypothesis_id = ANY(%s)",
     "harness_turn_trace": "SELECT correlation_id AS id, 'harness turn ' || coalesce(workflow, 'chat') || ' at ' "
-                          "|| created_at::text AS text, coalesce('reply: ' || "
+                          "|| created_at::text AS text, coalesce("
+                          "CASE WHEN workflow = 'callsyne' THEN 'draft for a CallSyne room, maybe never posted: ' ELSE 'reply: ' END || "
                           f"left(run_artifact->>'final_text', {TURN_DETAIL_CHARS}), '') "
                           "AS detail FROM harness_turn_trace WHERE correlation_id = ANY(%s)",
     "chat_turn": "SELECT x.id, x.text, x.detail FROM (SELECT unnest(ARRAY[c.id, c.correlation_id]) AS id, "

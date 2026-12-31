@@ -100,3 +100,17 @@ def test_the_snapshot_shows_who_waits_and_no_words() -> None:
     (row,) = ledger.snapshot()
     assert row == {"thread": "callsyne:world:room", "lines": 1, "owed": 1, "waiting_since": 5, "waiting_on": ["Ada"], "lane": "deep"}
     assert "something said" not in str(row)
+
+
+def test_an_answered_message_sent_again_before_the_rebuild_is_not_owed() -> None:
+    ledger = Ledger()
+    for one in ("m1", "m2", "m3"):
+        assert ledger.first_sight(_message(one), now=1.0)
+        ledger.add_inbound(_message(one, text=f"text {one}"), now=1.0, owed=True)
+    rows = [_row("inbound", "m1", minute=1),
+            _row("outbound", "o1", minute=2, delivery_ok=True, answers=["m1"]),
+            _row("inbound", "m2", minute=3), _row("skipped", "m2", minute=4)]
+    ledger.restore(rows, now=2.0)
+    taken = ledger.take("callsyne:world:t1")
+    assert taken.ids == ["m3"]                                                     # only the one that is really new
+    assert [line.message_id for line in taken.history] == ["m1", "o1", "m2"]       # each once, where it was first said

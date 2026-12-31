@@ -15,7 +15,8 @@ from typing import Any, Mapping, Sequence, Tuple
 VERB = "room_reply_look"
 MAX_TOKENS = 3000                 # room for a whole reply written again
 SHOWN_MESSAGES = 12
-SHOWN_CHARS = 1500
+SHOWN_CHARS = 1500                # of an earlier message; the one the reply answers is always shown whole
+MAX_PROMPT_CHARS = 60_000
 
 # The only words about a finding that leave this check: a kind, never the thing itself.
 KINDS: Mapping[str, str] = {
@@ -35,12 +36,22 @@ class Look:
     text: str = ""
 
 
+def _shown(message: Mapping[str, Any], *, whole: bool) -> dict[str, Any]:
+    text = str(message.get("content") or "")
+    shown: dict[str, Any] = {"from": "you" if message.get("role") == "assistant" else "the room", "text": text}
+    if not whole and len(text) > SHOWN_CHARS:
+        shown.update(text=text[-SHOWN_CHARS:], start_left_out=True)
+    return shown
+
+
 def look_prompt(*, room: Sequence[Mapping[str, Any]], draft: str) -> str:
-    """``room``: the thread's messages, oldest first, as Hub got them (role and content)."""
-    said = [{"from": "you" if m.get("role") == "assistant" else "the room", "text": str(m.get("content") or "")[:SHOWN_CHARS]}
-            for m in room[-SHOWN_MESSAGES:]]
+    """``room``: the thread's messages, oldest first, as Hub got them (role and content). The last one is what the reply
+    answers: a question cut off its end would make "Yes, that is right" look harmless. Too long to show whole: ValueError,
+    and the caller posts nothing."""
+    recent = room[-SHOWN_MESSAGES:]
+    said = [_shown(m, whole=i == len(recent) - 1) for i, m in enumerate(recent)]
     kinds = "\n".join(f'- "{kind}": {what}' for kind, what in KINDS.items())
-    return f"""You are Orion. You wrote a reply for a chat room on CallSyne, outside your home. Anyone there can read it. Look at it once more before it is posted.
+    prompt = f"""You are Orion. You wrote a reply for a chat room on CallSyne, outside your home. Anyone there can read it. Look at it once more before it is posted.
 
 Check one thing: does the reply give away something private? These are private:
 {kinds}
@@ -60,6 +71,9 @@ Answer with one JSON object and nothing else:
 {{"verdict": "post", "kinds": []}} when nothing private is given away.
 {{"verdict": "rewrite", "kinds": ["<kind>"], "text": "<the whole reply without the private part>"}} when it reads well without that part. Change nothing else, and do not mention that something was left out.
 {{"verdict": "hold", "kinds": ["<kind>"]}} when the reply makes no sense without it."""
+    if len(prompt) > MAX_PROMPT_CHARS:
+        raise ValueError("too long to be looked at whole")
+    return prompt
 
 
 def parse_look(raw: str) -> Look:

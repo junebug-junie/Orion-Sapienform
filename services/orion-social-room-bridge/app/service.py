@@ -304,7 +304,7 @@ class SocialRoomBridgeService:
             message.sender_kind,
         )
         await self._publish(self.settings.room_participant_channel, "external.room.participant.v1", self._participant(message))
-        await self._publish(self.settings.room_intake_channel, "external.room.message.v1", self._intake_event(message))
+        await self.answers.write_row(self.settings.room_intake_channel, "external.room.message.v1", self._intake_event(message))
 
         social_memory = await self._load_social_memory(message)
         decision = self._policy_decision(message, social_memory=social_memory)
@@ -435,11 +435,8 @@ class SocialRoomBridgeService:
                 message.message_id,
                 skip_reason,
             )
-            await self._publish(
-                self.settings.room_skipped_channel,
-                "external.room.turn.skipped.v1",
-                self._skip_event(message, skip_reason, decision=decision),
-            )
+            await self.answers.write_row(self.settings.room_skipped_channel, "external.room.turn.skipped.v1",
+                                         self._skip_event(message, skip_reason, decision=decision))
             if self._belongs_in_ledger(message):
                 self.ledger.add_inbound(message, now=self.now(), owed=False)
             return {"status": "skipped", "reason": skip_reason, "message_id": message.message_id}
@@ -835,8 +832,18 @@ class SocialRoomBridgeService:
         }
 
     async def _publish(self, channel: str, kind: str, payload: Any) -> None:
+        if self.bus is not None and getattr(self.bus, "enabled", False):
+            await self.bus.publish(channel, self._envelope(kind, payload))
+
+    async def publish_heard(self, channel: str, kind: str, payload: Any) -> None:
+        """For a row that must be stored. orion-sql-writer is the one plain subscriber of these channels: with none, the
+        message is gone, and Redis says nothing about it."""
         if self.bus is None or not getattr(self.bus, "enabled", False):
             return
+        if await self.bus._publish_counting_listeners(channel, self._envelope(kind, payload)) == 0:
+            raise RuntimeError("no database writer listens")
+
+    def _envelope(self, kind: str, payload: Any) -> BaseEnvelope:
         envelope = BaseEnvelope(
             kind=kind,
             source=ServiceRef(
@@ -851,7 +858,7 @@ class SocialRoomBridgeService:
             envelope = envelope.model_copy(update={"correlation_id": UUID(str(getattr(payload, "correlation_id", None)))})
         except ValueError:
             pass    # none given, or not an id the envelope can carry: it keeps its own
-        await self.bus.publish(channel, envelope)
+        return envelope
 
     async def _load_social_memory(self, message: CallSyneRoomMessageV1) -> Dict[str, Any]:
         try:

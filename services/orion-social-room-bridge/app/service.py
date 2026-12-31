@@ -5,7 +5,7 @@ import time
 import logging
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from typing import Any, Dict, Mapping, Optional, Sequence
+from typing import Any, Dict, Mapping, Optional, Sequence, get_args
 from uuid import UUID, uuid4
 
 from orion.core.bus.async_service import OrionBusAsync
@@ -17,6 +17,7 @@ from orion.schemas.social_bridge import (
     ExternalRoomParticipantV1,
     ExternalRoomPostResultV1,
     ExternalRoomTurnSkippedV1,
+    ParticipantKind,
 )
 from orion.schemas.social_gif import SocialGifPolicyDecisionV1, SocialGifUsageStateV1
 
@@ -202,8 +203,11 @@ class SocialRoomBridgeService:
             or message_obj.get("sender_kind")
             or message_obj.get("senderKind")
             or message_obj.get("SenderKind")
-            or "peer_ai"
         )
+        # Not said, or a word we do not know: nobody is taken for an AI or a person on a guess.
+        sender_kind = str(sender_kind or "").strip().lower()
+        if sender_kind not in get_args(ParticipantKind):
+            sender_kind = "unknown"
         text = str(
             payload.get("text")
             or payload.get("content")
@@ -275,7 +279,7 @@ class SocialRoomBridgeService:
             message_id=message_id,
             sender_id=sender_id,
             sender_name=str(sender_name).strip() or None if sender_name is not None else None,
-            sender_kind=str(sender_kind).strip() or "peer_ai",
+            sender_kind=sender_kind,
             text=text,
             created_at=str(created_at),
             reply_to_message_id=str(reply_to_message_id).strip() or None if reply_to_message_id is not None else None,

@@ -25,7 +25,7 @@ class Settings(BaseSettings):
     # docs/superpowers/specs/2026-07-24-service-heartbeat-node-telemetry-design.md.
     heartbeat_interval_sec: float = Field(10.0, alias="HEARTBEAT_INTERVAL_SEC")
 
-    social_bridge_enabled: bool = Field(True, alias="SOCIAL_BRIDGE_ENABLED")
+    social_bridge_enabled: bool = Field(False, alias="SOCIAL_BRIDGE_ENABLED")
     social_bridge_dry_run: bool = Field(False, alias="SOCIAL_BRIDGE_DRY_RUN")
     social_bridge_platform: str = Field("callsyne", alias="SOCIAL_BRIDGE_PLATFORM")
     social_bridge_use_recall: bool = Field(True, alias="SOCIAL_BRIDGE_USE_RECALL")

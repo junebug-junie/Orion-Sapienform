@@ -338,6 +338,26 @@ def test_the_turn_limit_stops_two_ais_and_never_a_person():
         return len(svc.callsyne_client.posts)
     assert asyncio.run(run("human")) == 5
     assert asyncio.run(run("peer_ai")) == 4        # the fourth is dropped, which starts the count again
+    assert asyncio.run(run("")) == 4               # not said who it is: it may be an AI, so the limit holds
+
+
+@pytest.mark.parametrize("sent, kept", [("human", "human"), ("Peer_AI", "peer_ai"), ("", "unknown"), (None, "unknown"), ("toaster", "unknown")])
+def test_nobody_is_taken_for_an_ai_or_a_person_on_a_guess(sent, kept):
+    async def run():
+        svc = bridge()
+        await svc.accept(said(1, kind=sent))
+        await svc.answers.chat_round()
+        [call] = svc.hub_client.calls
+        return rows(svc, "inbound")[0]["sender_kind"], str(call)
+    kind, call = asyncio.run(run())
+    assert kind == kept and f"'participant_kind': '{kept}'" in call
+
+
+def test_the_door_is_shut_when_nothing_says_that_it_is_open(monkeypatch):
+    monkeypatch.delenv("SOCIAL_BRIDGE_ENABLED", raising=False)
+    assert Settings(_env_file=None).social_bridge_enabled is False
+    compose = (Path(__file__).resolve().parents[1] / "docker-compose.yml").read_text()
+    assert "${SOCIAL_BRIDGE_ENABLED:-false}" in compose
 
 
 def test_a_message_that_could_not_be_recorded_counts_as_new_when_it_is_sent_again():

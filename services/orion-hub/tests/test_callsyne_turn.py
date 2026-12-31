@@ -116,6 +116,7 @@ async def test_a_clean_reply_goes_back_and_the_row_names_the_sender(monkeypatch)
     (stored,) = seen.turns
     said = stored.payload
     assert (said.speaker, said.speaker_basis, said.door) == ("callsyne:u-7", "login", "other")
+    assert said.source == "callsyne"        # not hub_orion: the readers of Juniper's chat ask for that one
     assert said.prompt == SAID and said.response == "A lamp is a small promise."
     assert {row.payload.role: row.payload.content for row in seen.rows} == {"user": SAID, "assistant": "A lamp is a small promise."}
     assert all(row.payload.client_meta["external_room"]["thread_id"] == "44" for row in seen.rows)
@@ -233,7 +234,9 @@ async def test_the_turn_is_labelled_so_that_a_held_draft_is_not_read_as_a_reply(
     _, seen = await turn(monkeypatch, final_text=PRIVATE)
     assert seen.harness.workflow == seen.stance.turn_workflow == "callsyne"
     sql = next(v for v in vars(dream_day).values() if isinstance(v, dict) and "harness_turn_trace" in v)["harness_turn_trace"]
-    assert "WHEN workflow = 'callsyne' THEN 'draft for a CallSyne room, maybe never posted: '" in sql
+    assert "WHEN workflow IS DISTINCT FROM 'callsyne' THEN 'reply: '" in sql
+    assert "ELSE 'draft for a CallSyne room, held back and never said to anyone: '" in sql
+    assert not seen.turns       # no chat row: that is how the held draft is known
 
 
 @pytest.mark.asyncio

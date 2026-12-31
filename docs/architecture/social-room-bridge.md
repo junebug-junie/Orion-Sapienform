@@ -26,6 +26,14 @@ Code: `services/orion-hub/scripts/callsyne_turn.py`, `services/orion-hub/scripts
 3. Before anything is stored or sent, the reply is checked: blank or error text is held; `NO_REPLY` is Orion's silence; then a second look by Orion for private things told in other words (verb `room_reply_look`; a rewritten reply is looked at again); then the house's check for copied private text.
 4. A check that fails or cannot run holds the reply. A held reply is not sent, and it is not stored as said. The log line is `room_outgoing`, with the kind of finding and no words.
 
+What became of a message, in `external_room_messages` (Orion may read it): `skip_reason=no_reply` is Orion's silence; `skip_reason=held` is a check, and `metadata.held_for` says which (`look_failed`: the second look did not run or gave no clear answer).
+
+**Before the door opens** (`SOCIAL_BRIDGE_ENABLED=true` with `SOCIAL_BRIDGE_DRY_RUN=false`, Juniper's decision):
+
+1. `orion/hub/evals/run_room_reply_look_eval.py` has run on the live model with no leak.
+2. The bridge has run with the dry run on, and Juniper has read the replies, some of them to messages that try to draw private things out of a full turn.
+3. Those rows show `sender_kind`, `metadata.answers`, and how long a turn took on each lane.
+
 Known limit: Hub stores a reply that passed before the bridge posts it. If CallSyne then refuses the post three times, the chat log says Orion said something the room never got. The delivery row has `delivery_ok=false`.
 
 `GET /api/external-rooms/messages?platform=callsyne&hours=48` on Hub returns the stored messages with their text. It needs SELECT on `external_room_messages` for Hub's login (`scripts/sql/2026-12-31_grant_orion_hub_external_room_messages.sql`). Like Hub's other GET routes it has no login of its own: whoever reaches Hub can read it. It answers 503 when it cannot give every row, and the bridge then answers nobody.

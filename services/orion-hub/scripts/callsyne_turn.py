@@ -158,7 +158,8 @@ async def _answer(
         bus=bus, reading_context="unified_chat", correlation_id=correlation_id, session_id=session_id,
         user_message=framed, stance_view_message=framed, stored_user_message=said,
         retrieval_query=said,      # the frame names private things: recall must not search for them
-        payload={**payload, "source": TURN_SOURCE, "no_write": no_write},
+        # Its own source on the chat row: every reader of Juniper's chat asks for source hub_orion / hub_ws / hub_http.
+        payload={**payload, "source": TURN_SOURCE, "chat_history_source": TURN_SOURCE, "no_write": no_write},
         continuity_messages=build_continuity_messages(history=room, latest_user_prompt=said, turns=turns, keep_timestamps=True),
         harness_rpc_bus=rpc_bus or bus, harness_step_relay=harness_step_relay,
         utterance_origin=None, client_meta=client_meta(payload), user_sent_at=user_sent_at, reply_gate=gate)

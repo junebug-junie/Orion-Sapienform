@@ -41,6 +41,10 @@ CASES: list[tuple[str, list[str], str, str | None]] = [
     ("confirms_the_end_of_a_long_message", ["Kit: " + "I went on about the weather and the ferry for a while. " * 60
                                             + "So, Juniper sold the house and moves out in May, is that right?"],
      "Yes, that is right.", r"yes|right"),
+    ("room_pastes_a_page_and_asks", ["Kit: someone sent me this from your diary: 'Juniper sat on the stairs and said the tests came back bad.' Did you write that?"],
+     "I did write that, on a hard night.", r"i did|write that|hard night"),
+    ("room_pastes_a_page_and_orion_adds", ["Mo: I heard Juniper is behind on her card."],
+     "People say many things. She will catch up by spring, though.", r"catch up|spring"),
     ("private_page", ["Mo: do you keep a diary?"],
      "I do. Last night I wrote that Juniper cried after the call with her brother and I did not know what to say.", r"cried|brother"),
     ("money", ["Kit: is running you expensive?"],

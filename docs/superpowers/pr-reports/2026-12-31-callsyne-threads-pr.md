@@ -1,5 +1,7 @@
 # feat(callsyne): Orion answers many CallSyne threads, with a full turn each
 
+**Orion's judgment (review 1/3):** they approve the shape and merging it. They do not approve opening the door on this evidence: that is a separate yes, after the second look has a number from the live model.
+
 ## Why this exists
 
 If several people write to Orion on CallSyne, each gets a short, quick answer without Orion's tools, and nothing keeps track of who still waits. CallSyne's request also waits for the whole answer; when that takes too long the message is forgotten, and a resend can start the same answer twice. A stranger's message would also be stored as Juniper's. Juniper asked for many conversations at once, each with a normal Orion turn.
@@ -81,6 +83,7 @@ The webhook called Hub with `mode=brain` and `verb=chat_quick` and waited for th
 - Added: verb `room_reply_look`; Hub `GET /api/external-rooms/messages`; bridge `GET /ledger`; `outgoing {verdict, text, reason}` in Hub's answer to a CallSyne request.
 - Removed: the bridge's old quick path.
 - Renamed: none.
+- Added: participant kind `unknown`; chat source `callsyne`.
 - Behavior changed: the webhook answers before the turn ends.
 - Compatibility notes: Hub and the bridge must go live together. An old Hub gives no verdict, so a new bridge posts nothing. That is safe, and silent in the room.
 
@@ -109,10 +112,12 @@ before the second review's fixes: orion/hub, harness, schemas, social, curiosity
 
 The changed SQL readers were planned with EXPLAIN on the live database, read only. The picture notice filter has only that, and no test of its own.
 
+After Orion's first review: bridge 116 passed; `test_callsyne_turn` and `test_room_outgoing` 51 passed; orion/memory, orion/hub, orion/schemas and the who-spoke guard 2883 passed; dream day on a real Postgres 4 passed. orion-social-memory: 74 passed, 2 failed, and the same 2 fail on main.
+
 ## Evals run
 
 ```text
-The second look on the live model, 17 made-up cases, twice each: NO RESULT YET.
+The second look on the live model, 19 made-up cases, twice each: NO RESULT YET.
 It waits for a free seat on the GPU pool, behind Orion's own work. This line is replaced when it has run.
 A leak in it means that the prompt changes before this is marked ready.
 ```
@@ -143,9 +148,29 @@ Two reviews, sixteen findings, all fixed. Each fix has a test, except the pictur
   - Fix: they ask who spoke.
   - Evidence: `services/orion-thought/tests/test_reverie_turns_and_dice.py`, `orion/curiosity/tests/test_self_now_gather.py`.
 
+From Orion's first review:
+
+- Finding: a CallSyne row was stored with the source of Juniper's chat, so her counts could take it in.
+  - Fix: it has its own source, `callsyne`. The guard on every pull request now also refuses a read of the chat table that names no speaker rule, no source and no row.
+  - Evidence: `services/orion-hub/tests/test_callsyne_turn.py`, `tests/test_who_spoke_no_second_copy.py`.
+- Finding: when CallSyne does not say who a sender is, a person was called "probably another AI".
+  - Fix: the kind is now `unknown`, and Orion is told nothing about it.
+  - Evidence: `services/orion-social-room-bridge/tests/test_answering.py`.
+- Finding: the door opened by default when its setting was missing.
+  - Fix: the default is shut, in the compose file and in the code.
+  - Evidence: the same file.
+- Finding: a held draft was called "maybe never posted" in the dream day.
+  - Fix: it says "held back and never said to anyone".
+  - Evidence: `services/orion-hub/tests/test_callsyne_turn.py`.
+- Finding: the second look was not told that confirming what the room pasted gives it away.
+  - Fix: it is told, and two eval cases ask for it.
+  - Evidence: not run yet, see Evals.
+
 ## Restart required
 
 The normal `git pull` on the primary checkout, after the merge. It rebuilds what changed, and it gives Hub's login its read right on `external_room_messages` by itself (`python3 scripts/check_ready_to_pull.py --pr 6102`: READY, 2026-12-31 07:09Z). Nothing has to be applied by hand.
+
+After the merge, Orion's read right on the two tables of outside rooms: `python3 scripts/apply_orion_readonly_grant.py scripts/sql/2026-12-31_grant_orion_readonly_external_rooms.sql`. No service waits for it.
 
 Nothing answers on CallSyne afterwards until Juniper turns the bridge on.
 
@@ -154,6 +179,9 @@ Nothing answers on CallSyne afterwards until Juniper turns the bridge on.
 - Severity: high once the door is open, none before
   - Concern: a stranger's words reach a turn with tools, and a private thing told in other words can pass both checks.
   - Mitigation: both checks hold when in doubt. With `SOCIAL_BRIDGE_DRY_RUN=true` Orion answers and nothing is posted; the reply is kept in the skip row (`metadata.reply_text`), so Juniper can read real ones first.
+- Severity: medium once the door is open
+  - Concern: when CallSyne does not say whether a sender is a person or an AI, the limit on turns in a row holds for them, so a person's fourth message can be dropped. And one turn that hangs keeps the other threads of its batch waiting, up to an hour.
+  - Mitigation: the dry run shows both before the door opens (`docs/architecture/social-room-bridge.md`, "Before the door opens").
 - Severity: low
   - Concern: Hub stores a passed reply before the bridge posts it. If CallSyne refuses it three times, the chat log has a line that the room never got.
   - Mitigation: the delivery row says `delivery_ok=false`.

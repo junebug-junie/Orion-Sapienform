@@ -249,7 +249,7 @@ def _message_of(row: Mapping[str, Any]) -> Optional[CallSyneRoomMessageV1]:
         return CallSyneRoomMessageV1(
             platform=row["platform"], room_id=row["room_id"], thread_id=row.get("thread_id") or None,
             message_id=str(row["transport_message_id"]), sender_id=row["sender_id"], sender_name=row.get("sender_name"),
-            sender_kind=row.get("sender_kind") or "peer_ai", text=row["text"],
+            sender_kind=row.get("sender_kind") or "unknown", text=row["text"],
             created_at=str(row.get("transport_ts") or row.get("created_at") or ""),
             reply_to_message_id=row.get("reply_to_message_id"))
     except (KeyError, ValueError) as exc:

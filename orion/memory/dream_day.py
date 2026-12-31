@@ -126,7 +126,11 @@ RESOLVE_SQL: dict[str, str] = {
                         "'' AS detail FROM dream_hypothesis WHERE hypothesis_id = ANY(%s)",
     "harness_turn_trace": "SELECT correlation_id AS id, 'harness turn ' || coalesce(workflow, 'chat') || ' at ' "
                           "|| created_at::text AS text, coalesce("
-                          "CASE WHEN workflow = 'callsyne' THEN 'draft for a CallSyne room, maybe never posted: ' ELSE 'reply: ' END || "
+                          # Hub stores a CallSyne reply only when it was let out. No chat row: it was held back or never sent.
+                          "CASE WHEN workflow IS DISTINCT FROM 'callsyne' THEN 'reply: ' "
+                          "WHEN EXISTS (SELECT 1 FROM chat_history_log c WHERE c.correlation_id = harness_turn_trace.correlation_id) "
+                          "THEN 'reply to a CallSyne room, let out by the check: ' "
+                          "ELSE 'draft for a CallSyne room, held back and never said to anyone: ' END || "
                           f"left(run_artifact->>'final_text', {TURN_DETAIL_CHARS}), '') "
                           "AS detail FROM harness_turn_trace WHERE correlation_id = ANY(%s)",
     "chat_turn": "SELECT x.id, x.text, x.detail FROM (SELECT unnest(ARRAY[c.id, c.correlation_id]) AS id, "

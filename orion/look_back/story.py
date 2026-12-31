@@ -26,7 +26,8 @@ CHAT_SQL = "SELECT prompt, response FROM chat_history_log"
 #: The answers that stood in the text of a sitting. A sitting whose first turn never came back showed Orion nothing that is on record.
 TOLD_SQL = f"""
 SELECT substr(r ->> 'ref', {len(REF) + 1}) AS answer_id, s.run_id,
-       to_char(s.started_at AT TIME ZONE 'America/Denver', 'YYYY-MM-DD') AS day
+       to_char(s.started_at AT TIME ZONE 'America/Denver', 'YYYY-MM-DD') AS day,
+       to_char(s.started_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"+00:00"') AS started_at
   FROM self_now_sitting s, jsonb_array_elements(s.story_refs) r
  WHERE s.written_text IS NOT NULL AND starts_with(r ->> 'ref', '{REF}')
  ORDER BY s.started_at, s.run_id

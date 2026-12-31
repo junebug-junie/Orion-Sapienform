@@ -178,6 +178,18 @@ def keep_known(stored: Mapping[str, Any], fresh: Mapping[str, Any]) -> dict[str,
     return out
 
 
+def with_take_back(payload: Mapping[str, Any], stored: Mapping[str, Any], taken_at: Optional[str],
+                   words_file: Mapping[str, Any]) -> dict[str, Any]:
+    """``payload`` with ``withdrawn_at`` when Orion took its words back, and otherwise without that key, so that no other row changes. The words
+    stay. ``taken_at``: the take-back on file, else the stored one holds. Words that the same turn said again later stand."""
+    out = {k: v for k, v in payload.items() if k != "withdrawn_at"}
+    back = taken_at or stored.get("withdrawn_at")
+    if not back or not payload.get("words"):
+        return out
+    said = _at(words_file.get("at")) if words_file.get("turn_id") == payload.get("words_turn_id") else None
+    return out if said is not None and said > _at(back) else {**out, "withdrawn_at": back}
+
+
 def is_final(payload: Mapping[str, Any], now: datetime) -> bool:
     """Nobody else can meet it. Orion's words may still come after this."""
     return payload.get("why_none") != "waiting" and utc(now) > reach_ends_at(payload)
@@ -196,4 +208,5 @@ __all__ = [
     "offer_decision",
     "parse_won",
     "reach_ends_at",
+    "with_take_back",
 ]

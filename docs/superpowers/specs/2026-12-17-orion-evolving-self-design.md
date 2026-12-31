@@ -97,7 +97,9 @@ SELECT s.run_id, s.started_at FROM self_now_sitting s, jsonb_array_elements(s.st
  WHERE r->>'ref' = 'temporal_self_event:feeling_noticed:<id>' ORDER BY s.started_at;
 ```
 
-The take-back is useful before the story reads any feeling, because Prime's list already shows the words. So it has no switch.
+The take-back is useful before the story reads any feeling, because Prime's list already shows the words. So it has no switch. It also works while noticing is switched off.
+
+*Built 2026-12-31.* `feelings` has the proof for a feeling, and `look-back` has it for an answer. Between the take-back and the row's next step (about 2 minutes) a sitting can still begin with the words; the proof then says so and does not hide it. The turn that was shown a feeling can say it again, and those words then stand.
 
 ### The order
 

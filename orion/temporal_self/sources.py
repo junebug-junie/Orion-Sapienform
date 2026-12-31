@@ -1320,7 +1320,8 @@ def _feeling_run(kind: str) -> str:
 def feeling_noticed(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 | None:
     """temporal_self_event rows orion-durable-runs wrote for a feeling change that won attention (experience only). ``reached``: the run
     and the chat it was shown in; empty when nobody met it. The label gives Orion's words the room that is left and ends them at a
-    word; the payload keeps them whole. Letting it pass is a full answer, so a row without words says nothing about that."""
+    word; the payload keeps them whole. Letting it pass is a full answer, so a row without words says nothing about that. Words that
+    Orion took back (``withdrawn_at``, ``dig take-back``) stay in the payload and are not in the label."""
     event_id = str(row.get("event_id") or "")
     p = _json(row.get("payload_json")) or {}
     if not event_id.startswith(FEELING_NOTICED_PREFIX) or not isinstance(p, dict) or p.get("kind") not in FEELING_TRANSITION_KINDS:
@@ -1335,8 +1336,10 @@ def feeling_noticed(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 
     places = list(dict.fromkeys("in chat" if r["where"] == "chat" else _feeling_run(r["kind"]) for r in reached))
     lead = f"{p['kind']}{_FEELING_WAYS.get(str(p.get('direction')), '')}" + (f", {' and '.join(places)}" if places else "")
     words = str(p.get("words") or "")
-    label = lead
-    if words.strip():
+    label, back = lead, _iso(p.get("withdrawn_at"))
+    if back:
+        label = f"{lead}, words taken back"
+    elif words.strip():
         # now_label puts "feeling noticed: " in front, and "revised: " when the words came after the row.
         room = NOW_LABEL_MAX - len("revised: feeling noticed: ") - len(lead) - len(": ")
         label = f"{lead}: {clip_at_word_end(' '.join(words.split()), room)}"
@@ -1349,7 +1352,7 @@ def feeling_noticed(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 
         payload={
             "transition_id": transition_id, "transition_event_id": change, "won_at": _iso(p.get("won_at")), "at": _iso(p.get("at")),
             "kind": str(p["kind"]), "direction": p.get("direction"), "causes": [str(c) for c in p.get("causes") or []], "reached": reached, "why_none": p.get("why_none"),
-            "words": words if words.strip() else None, "words_turn_id": p.get("words_turn_id"),
+            "words": words if words.strip() else None, "words_turn_id": p.get("words_turn_id"), **({"withdrawn_at": back} if back else {}),
         },
     )
 

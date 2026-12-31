@@ -107,6 +107,10 @@ def test_a_noticed_feeling_is_told_in_orions_words_and_without_a_number():
     # A word that code may not use is Orion's to use.
     said = "A tense, settled kind of dread about the horizon."
     assert shown(words=said)[1].endswith(": " + said)
+    # Taken back: the line says so without them, and the payload keeps both.
+    ev, line = shown(words=said, withdrawn_at="2026-12-31T12:00:00+00:00")
+    assert line == "feeling noticed: onset, going down, in a round-up, words taken back" and ev.payload["words"] == said
+    assert ev.payload["withdrawn_at"].startswith("2026-12-31T12:00:00") and "withdrawn_at" not in shown(words=said)[0].payload
     # A long text ends at a word, revised or not, and is whole in the payload.
     long = " ".join(f"word{i}" for i in range(80))
     for more in ({}, {"supersedes": [{"label": "x"}]}):

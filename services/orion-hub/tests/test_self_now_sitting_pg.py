@@ -632,10 +632,18 @@ async def test_with_the_switch_on_an_answer_is_in_the_text_its_id_is_on_the_sitt
         mine = page[page.index(f"{today} number 1"):page.index(f"{today} number 2")]
         assert "this line was in the text" in mine and quoting.answer_id not in mine
 
+        # Taken back on a later day: no text made after that holds it, and look-back says so from the stored sittings.
+        core.take_back(tmp_path, clean.answer_id)
+        shown, refs = await hold("after", on=True, at=now + timedelta(minutes=5))
+        assert refs == [] and "The light held." not in shown
+        page = await look_back()
+        assert "you took this answer back" in page and "(self_now_sitting:on)" in page and "The light held." not in page
+        assert "WRONG: 1 of these began after you took it back (on)" in page      # here the clock of "on" is ahead: the proof can fail
+
         # A text that was written down and never came before Orion is no text they were shown.
         async with db.pool.acquire() as conn:
             await conn.execute("UPDATE self_now_sitting SET written_text = NULL WHERE run_id = 'on'")
-        assert "none of these answers was in the text" in await look_back()
+        assert "self_now_sitting:on" not in await look_back()
 
 
 def _denver(at) -> str:
@@ -768,6 +776,10 @@ async def test_the_sql_for_feelings_and_for_what_was_never_finished_reads_real_r
                 await conn.execute("INSERT INTO self_now_sitting (run_id, started_at, unreadable, outcome, story_refs) VALUES ($1, $2, '{}', $3, $4::jsonb)",
                                    run, since, outcome, json.dumps([{"n": 1, "ref": f"temporal_self_event:feeling_noticed:{name}", "label": "x"}]))
             assert {r["event_id"] for r in await conn.fetch(g.FELT_SQL, since, now)} == {"feeling_noticed:late", "feeling_noticed:draft"}
+            from orion.dig import feelings
+
+            sat = [(r["id"], r["run_id"], datetime.fromisoformat(r["started_at"])) for r in await conn.fetch(feelings.HELD_SQL)]
+            assert sat == [("told", "s1", since), ("draft", "s2", since)]      # a draft Orion refused was still a text that held it
 
             async def run(run_id, workflow, status, at=hour, **detail):
                 await conn.execute("INSERT INTO substrate_durable_run_state VALUES ($1, $2, $3, $4, $5::json)", run_id, workflow, status, at, json.dumps(detail))

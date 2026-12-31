@@ -422,6 +422,7 @@ LOOK_BACK_FILES = frozenset({
     "orion/look_back/lookups.py", "services/orion-durable-runs/app/look_back_marks.py",      # shared constants, no answer
     "orion/look_back/core.py", "orion/look_back/draw.py", "orion/look_back/gather.py",       # the module
     "orion/look_back/story.py",                                                                # the story line, off
+    "orion/curiosity/self_now_gather.py",                                                      # its rule for quoted chat, no answer
     "orion/dig/look_back.py", "orion/dig/__main__.py",                                         # Orion's own command
     "services/orion-durable-runs/app/look_back_store.py", "services/orion-durable-runs/app/look_back_graph.py",   # the daily run
     "services/orion-durable-runs/evals/look_back_daily_replay.py", "scripts/report_look_back.py",
@@ -511,3 +512,10 @@ def test_only_dig_and_the_daily_run_write_look_back_files():
     """The answers have one writer: ``write_answer``, called by ``dig look-back write`` alone."""
     writers = [h for h in _readers("write_answer(") if "/tests/" not in h and "look_back" in h]
     assert sorted(writers) == ["orion/dig/look_back.py", "orion/look_back/core.py", "services/orion-durable-runs/evals/look_back_daily_replay.py"]
+    # A take-back adds a line too, and only Orion's own command calls it.
+    assert sorted(h for h in _readers("core.take_back(") if "/tests/" not in h and not h.startswith("tests/")) == ["orion/dig/look_back.py"]
+
+
+def test_the_story_takes_only_the_rule_for_quoted_chat_from_the_look_back():
+    source = (_REPO / "orion" / "curiosity" / "self_now_gather.py").read_text(encoding="utf-8")
+    assert [line for line in source.splitlines() if "import" in line and "look_back" in line] == ["from orion.look_back.story import CHAT_SQL, Chat"]

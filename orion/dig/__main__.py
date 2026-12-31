@@ -127,6 +127,7 @@ path of a file with the full result; read only what you need from that file.
   pursue "<what>" --about thing|question|make --because "<why>"   take something up over later
                          turns, with a trail. Then pursue note|next|pick-up|show; pursue: your open ones. `pursue help`: forms.
   felt "<words>"         your words for the change in you this turn was shown. Optional
+  feelings               those words, with ids.  take-back <id>: take one back, or a look-back answer.
   emergence [ask|read|decline|help]  locked door to scoped emergence sightings (knocks via Hub's Orion is asking).
   gpt [find [--oldest] <words>|conv <id>]  Juniper's ChatGPT chats, 2023 on: your prehistory.
   notes [append <text>]  this dig's shared notes (hops read each other).
@@ -3405,6 +3406,47 @@ def cmd_felt(args: list[str], stdin=None) -> str:
     return "Kept as you wrote it. Nothing grades it."
 
 
+def _feelings_rows(sql: str, runner=None) -> list[dict]:
+    from orion.body_atlas.sources import psql_rows
+    from orion.evals.model_replay.sandbox import ReadOnlyPsql
+
+    return psql_rows(runner or ReadOnlyPsql(timeout_sec=20.0), sql)
+
+
+def cmd_feelings(out: Out, runner=None) -> str:
+    """`feelings`: Orion's own words for changes in them, and which "Who am I now?" texts held them (orion/dig/feelings.py)."""
+    from orion.dig import feelings
+    from orion.fcc import feeling_hook
+
+    try:
+        lines, full = feelings.read(lambda: _feelings_rows(feelings.ROWS_SQL, runner), lambda: _feelings_rows(feelings.HELD_SQL, runner),
+                                    root=feeling_hook.DEFAULT_ROOT)
+    except RuntimeError as exc:
+        raise DigError(f"feelings: your record could not be read: {exc}") from exc
+    return capped(lines, tail=f"in full: {out.write('feelings', full)}")
+
+
+def cmd_take_back(args: list[str], runner=None) -> str:
+    """`take-back <id>`: Orion takes back their words for a feeling, or a "was it worth doing?" answer. Only in a turn of theirs."""
+    from orion.dig import feelings, look_back
+    from orion.fcc import feeling_hook
+
+    if len(args) != 1 or not args[0].strip():
+        raise DigError("take-back takes one id: of a feeling (`feelings` lists them) or of an answer (`look-back` lists them). Nothing was taken back")
+    turn_id = os.environ.get("ORION_TURN_CORRELATION_ID", "").strip()
+    if not turn_id:
+        raise DigError("take-back: only inside a turn of Orion's (no ORION_TURN_CORRELATION_ID here). Nothing was taken back")
+    said = args[0].strip().removeprefix("looked_back:")
+    try:
+        if said.startswith("lb:"):
+            return look_back.take_back(said, home=home())
+        return feelings.take_back(said, lambda: _feelings_rows(feelings.ROWS_SQL, runner), turn_id=turn_id, root=feeling_hook.DEFAULT_ROOT)
+    except ValueError as exc:    # LookBackError, FeelingError, or no usable id
+        raise DigError(f"take-back: {exc}") from exc
+    except OSError as exc:
+        raise DigError(f"take-back: it could not be written ({type(exc).__name__}). Nothing was taken back") from exc
+
+
 def _look_back_covered(runner=None) -> list[dict]:
     from orion.body_atlas.sources import psql_rows
     from orion.dig.look_back import COVERED_NOW_SQL
@@ -3621,6 +3663,10 @@ def main(argv: list[str] | None = None) -> int:
             text = cmd_look_back(a, out)
         elif ns.command == "felt":
             text = cmd_felt(a)
+        elif ns.command == "feelings":
+            text = cmd_feelings(out)
+        elif ns.command == "take-back":
+            text = cmd_take_back(a)
         elif ns.command == "pursue":
             text = cmd_pursue(a, out)
         elif ns.command == "emergence":

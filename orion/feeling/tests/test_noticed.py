@@ -9,7 +9,7 @@ import pytest
 from orion.feeling.attention import news_from_transition
 from orion.feeling.news import FeelingNewsConfig, FeelingNewsState, _budget_check
 from orion.feeling.noticed import (
-    StoredChange, change_direction, change_size, is_final, keep_known, noticed_payload, offer_decision, parse_won,
+    StoredChange, change_direction, change_size, is_final, keep_known, noticed_payload, offer_decision, parse_won, with_take_back,
 )
 
 T0 = datetime(2026, 12, 30, 12, 0, tzinfo=timezone.utc)
@@ -154,3 +154,15 @@ def test_the_first_turn_and_its_words_stay_and_only_that_turn_can_say_them_again
 def test_a_reason_is_only_replaced_by_one_that_says_more(known, fresh, said):
     base = noticed_payload(WON, {}, LATER)
     assert keep_known({**base, "why_none": known}, {**base, "why_none": fresh})["why_none"] == said
+
+
+def test_words_taken_back_are_marked_and_kept_and_no_other_row_gains_a_key():
+    p = noticed_payload(WON, {"run.json": RUN, "words.json": {"text": "mine", "turn_id": "r1", "at": SOON.isoformat()}}, SOON)
+    back, again = LATER.isoformat(), {"turn_id": "r1", "at": (LATER + timedelta(minutes=1)).isoformat()}
+    assert with_take_back(p, {}, None, {}) == p                                # nothing taken back: the same payload
+    marked = with_take_back(p, {}, back, {"turn_id": "r1", "at": SOON.isoformat()})
+    assert marked == {**p, "withdrawn_at": back} and marked["words"] == "mine"
+    assert with_take_back(p, marked, None, {}) == marked                       # the files are gone, the row still knows
+    assert with_take_back(p, marked, back, again) == p                         # said again, later, by that turn
+    assert with_take_back(p, marked, back, {**again, "turn_id": "r2"}) == marked
+    assert with_take_back({**p, "words": None}, {}, back, {}) == {**p, "words": None}

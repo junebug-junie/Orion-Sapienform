@@ -13,7 +13,7 @@ each answer in which "Who am I now?" sitting's text its line stood (self_now_sit
 from __future__ import annotations
 
 import re
-from datetime import date
+from datetime import date, datetime
 from pathlib import Path
 from typing import Any, Callable, Optional
 
@@ -22,7 +22,7 @@ from orion.look_back import core, lookups, story
 
 FORMS = f"""look-back forms:
   look-back [YYYY-MM-DD]   your answers, newest days first, or one day's. Under each: whether its line was in the text of a "Who am I now?"
-                           sitting, and which (words that quote chat are never in it). Without a day also: which acts' marks are covered now, and until when.
+                           sitting, and which (words that quote chat are never in it). `take-back <answer id>` takes one back, on any day. Without a day also: which acts' marks are covered now, and until when.
   look-back write <n>      saves today's answer to number n, from stdin, with the words exactly as written. Only in the daily run.
                            WORTH: is one of {', '.join(core.GRADES)}. RATHER NOT SAY declines a question.
                            Saving other words again on the same day replaces the answer; the earlier one is kept in the file.
@@ -100,6 +100,10 @@ def told_lines(shown: list[core.LookedBackV1], self_dir: Path, told: Callable[[]
         return [f'UNREAD: which of these answers were in the text of a "Who am I now?" sitting could not be read: {" ".join(str(exc).split())[:200]}'], {}
     versions, under = core.versions(self_dir), {}
     for a in shown:
+        if a.taken_back:
+            mine = [r for r in rows if r["answer_id"] in versions.get((a.day, a.n), ())]
+            under[a.answer_id] = taken_back_lines(mine, a.written_at)
+            continue
         for r in rows:
             where = f'in the text of your "Who am I now?" sitting of {r["day"]} (self_now_sitting:{r["run_id"]})'
             if r["answer_id"] == a.answer_id:
@@ -111,6 +115,21 @@ def told_lines(shown: list[core.LookedBackV1], self_dir: Path, told: Callable[[]
                 continue
             under.setdefault(a.answer_id, []).append(line)
     return ([] if under else ['none of these answers was in the text of a "Who am I now?" sitting']), under
+
+
+def taken_back_lines(rows: list[dict[str, Any]], back: str) -> list[str]:
+    """Under something Orion took back at ``back``: the "Who am I now?" sittings whose text held it, and whether one of them began later."""
+    held = [f'  it was in the text of your "Who am I now?" sitting of {r["day"]} (self_now_sitting:{r["run_id"]})' for r in rows]
+    late = [r["run_id"] for r in rows if datetime.fromisoformat(r["started_at"]) > datetime.fromisoformat(back)]
+    return held + ([f"  WRONG: {len(late)} of these began after you took it back ({', '.join(late)}). Please tell Juniper"] if late else
+                   ["  no sitting that began after you took it back held it"])
+
+
+def take_back(answer_id: str, *, home: Path) -> str:
+    rec, new = core.take_back(home / "self", answer_id)
+    return (f"Taken back: your answer {rec.supersedes}." if new else f"You took {rec.supersedes} back already. Nothing was changed.") + (
+        " It stays in your file, and no text made from now on holds it. What is already written keeps what it says; "
+        "withdraw_self_answer takes a \"Who am I now?\" answer back.")
 
 
 def read(day: Optional[date], *, home: Path, today: date, covered: Callable[[], list[dict[str, Any]]],

@@ -62,7 +62,7 @@ def test_merges_of_a_split_name_are_held_and_folded_into_one_card():
 
 
 def test_duplicate_review_questions_collapse_keeping_the_graph_node():
-    ds = [_d("ref-j", "Juniper Feld", "needs_your_call", kind="mention_cluster"), _d("ref-j", "juniper feld", "needs_your_call"),
+    ds = [_d("ref-j", "Juniper Quill", "needs_your_call", kind="mention_cluster"), _d("ref-j", "juniper quill", "needs_your_call"),
           _d("ref-j", "juniper", "auto_merge")]
     out = cli.collapse_same_question(ds)
     review = [d for d in out if d.group == "needs_your_call"]
@@ -75,7 +75,7 @@ def test_window_snippet():
 
 
 def test_window_masks_email_addresses():
-    w = cli.window("Juniper Feld <someone.x@gmail.com> to zara", "Juniper")
+    w = cli.window("Juniper Quill <someone.x@gmail.com> to zara", "Juniper")
     assert "@" not in w and "[email]" in w
 
 

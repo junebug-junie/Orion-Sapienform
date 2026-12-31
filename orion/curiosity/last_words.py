@@ -174,11 +174,13 @@ class Turn:
 def run_behind(
     node: NodeNow, stored: Mapping[str, Any], turns: Iterable[Turn], *, between_from: datetime, between_to: datetime, watching_since: datetime,
 ) -> Optional[str]:
-    """The run that changed it, or None: an unknown hand. A run is named when the node carries its id, or when it was open all the time
+    """The run that changed it, or None: an unknown hand. A run is named when the node carries its id (a stamp
+    that is new, or that of a run still open), or when it was open all the time
     and nothing else was. ``watching_since``: before it, nobody kept a list of turns."""
     there: Sequence[Turn] = [t for t in turns if t.started_at <= between_to and (t.ended_at is None or t.ended_at >= between_from)]
     carried = node.last_run_id or node.run_id
-    if carried and (carried in {t.run_id for t in there} or (node.last_run_id and node.last_run_id != stored["last_run_id"])):
+    # Of the runs, only one that is still open: a run that is over was compared at its end, and its old stamp stays on the node.
+    if carried and (carried in {t.run_id for t in there if t.ended_at is None} or (node.last_run_id and node.last_run_id != stored["last_run_id"])):
         return carried
     if watching_since <= between_from and len(there) == 1 and there[0].started_at <= between_from and there[0].ended_at is None:
         return there[0].run_id

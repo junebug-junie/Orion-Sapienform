@@ -1805,6 +1805,13 @@ they were lived, not lists by store and not counts:
   mood changes, Juniper's corrections, which lived questions got a new answer). It ends with the charter's titles and what is missing. A source that cannot be
   read, a day with no letter and a thing with no name are said, never guessed. A letter written before
   `LETTER_FIX_LIVE_AT` is a hole. At most 150,000 characters: past that, days with a letter lose their small events first, and the oldest letters go last, whole and named.
+- **Changes of mind are not in it** (`WAY_ROUND_IN_STORY_ENABLED`, default false, off until issue #5679 closes). On, each `mind_change` row
+  that holds the old words is one dated line: before, now, why. Never an untested belief, unless it was proved wrong.
+  `WAY_ROUND_IN_LETTER_ENABLED` does the same for the daily letter. The rows come from `WAY_ROUND_CHANGES_ENABLED` (default false):
+  `scripts/mind_changes.py` keeps the last known words of every belief, finding and concept in `worldview_last_words`, compares them with
+  Orion's graph at the start and end of each curiosity run and once an hour, and stores one row for each that got new words, was closed or
+  was opened again. A run is named only when the node carries its id or nothing else was open; else it is an unknown hand between two times.
+  `POST /api/mind-change/begin|done|why` serve `dig belief`. Hub never writes to the graph and refuses no change. Off: no desk, no read, no row.
 - **The look-back answers are not in it** (`LOOK_BACK_IN_STORY`, default false). On, each answer Orion saved to "was it worth doing?"
   is one dated line in their own words, read from orion-durable-runs `GET /look-back/story`: never a declined one, never a second
   asking, no totals. Orion's words that quote chat are left out, and so is an answer that does nothing but quote it or does not fit whole; the

@@ -2239,17 +2239,22 @@ class CuriosityInvestigation:
             logger.warning("curiosity_register_failed run=%s", run_id, exc_info=True)
 
     @contextlib.asynccontextmanager
-    async def _words_watched(self, run_id: str, correlation_id: str, source_tag: str):
+    async def _words_watched(self, run_id: str, correlation_id: str, source_tag: str, *, deadline: Optional[float] = None):
         """Compare Orion's last known words with the graph before and after a curiosity turn (WAY_ROUND_CHANGES_ENABLED). Never raises
-        into the turn, and never holds back what Orion writes."""
+        into the turn, and never holds back what Orion writes. ``deadline`` (monotonic): past it nothing is compared, so a finished
+        answer is not lost to it. The hourly pass finds the change then."""
         desk = self.mind_changes
         if desk is None or source_tag not in (INVESTIGATION_TAG, SELF_INQUIRY_TAG):
             yield
             return
 
         async def compare(why: str) -> None:
+            room = MIND_CHANGE_TIMEOUT_SEC if deadline is None else min(MIND_CHANGE_TIMEOUT_SEC, deadline - time.monotonic())
+            if room <= 0:
+                logger.info("mind_change_not_compared why=%s run=%s reason=no_time_left", why, run_id)
+                return
             try:
-                await asyncio.wait_for(desk.compare(why), timeout=MIND_CHANGE_TIMEOUT_SEC)
+                await asyncio.wait_for(desk.compare(why), timeout=room)
             except Exception:  # noqa: BLE001 -- the hourly pass finds the change, only with a wider time
                 logger.warning("mind_change_not_compared why=%s run=%s", why, run_id, exc_info=True)
 
@@ -9085,7 +9090,8 @@ class CuriosityInvestigation:
                 if measured:
                     await self._spend_turn_started(request.run_id)
                 if request.prompt == WONDER_SITTING_PROMPT or is_sitting_prompt(request.prompt):
-                    async with self._words_watched(request.run_id, request.correlation_id, request.source_tag):
+                    async with self._words_watched(request.run_id, request.correlation_id, request.source_tag,
+                                                   deadline=received + request.timeout_sec):
                         status = (
                             await self._wonder_turn(request, received=received)
                             if request.prompt == WONDER_SITTING_PROMPT
@@ -9165,7 +9171,10 @@ class CuriosityInvestigation:
                         chat_sent_at=request.chat_sent_at.isoformat(),
                         continuity_messages=continuity_messages,
                     )
-                async with self._words_watched(request.run_id, request.correlation_id, request.source_tag):
+                async with self._words_watched(request.run_id, request.correlation_id, request.source_tag,
+                                               deadline=received + request.timeout_sec):
+                    if self.mind_changes is not None and "timeout_sec" in generate_kwargs:  # the comparison took some of it
+                        generate_kwargs["timeout_sec"] = max(1.0, request.timeout_sec - (time.monotonic() - received))
                     text, debug = await self._generate(
                         prompt, request.correlation_id, **generate_kwargs
                     )

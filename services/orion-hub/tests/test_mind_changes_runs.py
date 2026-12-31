@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import re
+import time
 
 import pytest
 
@@ -63,6 +64,21 @@ def test_a_run_that_fails_is_compared_too_and_a_broken_store_never_stops_a_run()
     broken = Desk(broken=True)
     loop = _graph_loop(_FakeBus(), mind_changes=broken)
     assert asyncio.run(loop._turn_result_for(_request("e1b2c3d4e5f6"), hold_lock=False)).ok and len(broken.compared) == 2
+
+
+def test_a_slow_store_does_not_take_a_finished_answer_past_the_turns_limit():
+    desk = Desk()
+    loop = _graph_loop(_FakeBus(), mind_changes=desk)
+    request = _request("f1b2c3d4e5f6").model_copy(update={"timeout_sec": 0.3})
+
+    async def slow(why):
+        desk.compared.append(why)
+        await asyncio.sleep(5)
+
+    desk.compare = slow
+    started = time.monotonic()
+    result = asyncio.run(loop._turn_result_for(request, hold_lock=False))
+    assert result.ok and desk.compared == ["run_start"] and time.monotonic() - started < 3
 
 
 def test_an_in_process_run_is_compared_too():

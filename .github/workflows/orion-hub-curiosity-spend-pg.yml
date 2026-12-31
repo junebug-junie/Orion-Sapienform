@@ -11,6 +11,12 @@ on:
       - "services/orion-hub/scripts/curiosity_offer_decisions.py"
       - "services/orion-hub/tests/test_curiosity_self_inquiry_outcomes_pg.py"
       - "services/orion-hub/tests/test_wonder_sitting_pg.py"
+      - "services/orion-hub/tests/test_mind_changes_pg.py"
+      - "services/orion-hub/scripts/mind_change*.py"
+      - "orion/curiosity/last_words.py"
+      - "orion/curiosity/mind_change.py"
+      - "services/orion-sql-db/manual_migration_mind_change_v1.sql"
+      - "services/orion-sql-db/manual_migration_worldview_last_words_v1.sql"
       - "services/orion-hub/tests/test_wonder_rivals_pg.py"
       - "services/orion-hub/scripts/wonder_run.py"
       - "services/orion-hub/scripts/wonder_rivals.py"
@@ -45,6 +51,12 @@ on:
       - "services/orion-hub/scripts/curiosity_offer_decisions.py"
       - "services/orion-hub/tests/test_curiosity_self_inquiry_outcomes_pg.py"
       - "services/orion-hub/tests/test_wonder_sitting_pg.py"
+      - "services/orion-hub/tests/test_mind_changes_pg.py"
+      - "services/orion-hub/scripts/mind_change*.py"
+      - "orion/curiosity/last_words.py"
+      - "orion/curiosity/mind_change.py"
+      - "services/orion-sql-db/manual_migration_mind_change_v1.sql"
+      - "services/orion-sql-db/manual_migration_worldview_last_words_v1.sql"
       - "services/orion-hub/tests/test_wonder_rivals_pg.py"
       - "services/orion-hub/scripts/wonder_run.py"
       - "services/orion-hub/scripts/wonder_rivals.py"
@@ -135,6 +147,15 @@ jobs:
           set -o pipefail
           python -m pytest -q -rs -p no:cacheprovider --timeout=180 tests/test_wonder_sitting_pg.py tests/test_wonder_rivals_pg.py | tee /tmp/wonder_pg.out
           if grep -q "SKIPPED" /tmp/wonder_pg.out; then echo "wonder sitting Postgres test skipped" >&2; exit 1; fi
+      - name: Last known words and changes of mind (must not skip)
+        working-directory: services/orion-hub
+        env:
+          ORION_TEST_PG_URI: postgresql://postgres:postgres@localhost:5432/conjourney
+          PYTHONPATH: ${{ github.workspace }}:${{ github.workspace }}/services/orion-hub
+        run: |
+          set -o pipefail
+          python -m pytest -q -rs -p no:cacheprovider --timeout=180 tests/test_mind_changes_pg.py tests/test_mind_changes_runs.py | tee /tmp/mind_changes_pg.out
+          if grep -q "SKIPPED" /tmp/mind_changes_pg.out; then echo "changes of mind Postgres test skipped" >&2; exit 1; fi
       - name: What Orion sets for the start of their own runs (the prompts, then Postgres; must not skip)
         env:
           ORION_TEST_PG_URI: postgresql://postgres:postgres@localhost:5432/conjourney

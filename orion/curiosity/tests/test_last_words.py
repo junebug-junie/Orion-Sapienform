@@ -95,6 +95,8 @@ def test_a_run_is_named_when_the_node_carries_its_id_or_nothing_else_was_open():
     assert behind([a, b], last_run_id="bbbbbb") == "bbbbbb"
     assert behind([], last_run_id="cccccc") == "cccccc"                              # stamped since the last read
     assert behind([]) is None
+    over = L.Turn("tm", "maker", minutes(-9), minutes(0.05))                             # it ended just after the last read, its stamp stays
+    assert behind([over, chat]) is None and behind([over]) is None
     assert behind([L.Turn("ta", "aaaaaa", minutes(1))]) is None                        # part of the time nobody was there
     assert behind([L.Turn("ta", "aaaaaa", minutes(-1), minutes(9))]) is None
     assert behind([a], watching=minutes(1)) is None                                    # Hub had just started: nobody kept a list

@@ -120,7 +120,7 @@ def test_a_lone_run_is_named_and_two_open_ones_are_an_unknown_hand_unless_the_no
         with live_turns.opened("chat-1", browser_turn_outside_docker=True):
             await w.later(claim="six")
         assert [(r["new_words"], r["made_by"], r["run_id"]) for r in await w.rows("SELECT * FROM mind_change ORDER BY between_to")] == [
-            ("one", "run", RUN), ("two", "unknown", None), ("three", "run", OTHER), ("four", "run", OTHER), ("five", "run", RUN), ("six", "unknown", None)]
+            ("one", "run", RUN), ("two", "unknown", None), ("three", "run", OTHER), ("four", "unknown", None), ("five", "run", RUN), ("six", "unknown", None)]
         assert (await w.rows())[0]["event_ids"] in ([], [f"curiosity_run:{RUN}"], [f"curiosity_run:{OTHER}"])
     with_world(play)
 

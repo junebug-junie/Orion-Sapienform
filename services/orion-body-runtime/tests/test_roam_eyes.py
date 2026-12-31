@@ -129,6 +129,40 @@ def test_eyes_that_stop_answering_slow_the_car_and_the_segment_says_so(rig):
     assert events(rig, "eyes") == ["lost", "back"]
 
 
+def test_eyes_that_answered_and_then_stay_silent_end_the_roam(rig):
+    rig.start_roam()
+    rig.run(1.0)
+    rig.see(-2)
+    rig.run(roam.EYES_FRESH_S + roam.EYES_END_S - 0.5)
+    assert rig.rt.roam.run is not None and speeds(rig)[-1] == (110, 110), "slow first"
+    rig.run(1.0)
+    assert rig.rt.roam.run is None and rig.rt.roam.ended.reason == "eyes_lost"
+    assert rig.tr.raw_written[-1] == "stop"
+    rig.run(0.5)
+    assert rig.segments()[-1]["roam_ended_reason"] == "eyes_lost" and events(rig, "eyes") == ["lost"]
+    assert rig.statuses()[-1]["phase"] == "ended"
+
+
+def test_eyes_that_come_back_start_the_count_again(rig):
+    rig.start_roam()
+    rig.run(1.0)
+    for _ in range(3):
+        rig.see(-2)
+        rig.run(roam.EYES_FRESH_S + roam.EYES_END_S - 0.5)
+        rig.see(-1)
+        rig.run(0.5)
+    assert rig.rt.roam.run is not None
+
+
+def test_eyes_that_never_answered_leave_the_roam_running_slowly(rig):
+    rig.boot()
+    rig.see(-2)
+    rig.run(1.0)
+    rig.start_roam()
+    rig.run(roam.EYES_FRESH_S + roam.EYES_END_S + 2.0)
+    assert rig.rt.roam.run is not None and speeds(rig)[-1] == (110, 110)
+
+
 def test_a_reading_older_than_half_a_second_is_no_reading(rig):
     rig.start_roam()
     rig.run(0.5)

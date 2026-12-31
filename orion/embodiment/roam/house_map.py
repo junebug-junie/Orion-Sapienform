@@ -24,6 +24,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, Iterable, Mapping, Optional, Sequence
 
+from orion.embodiment.roam.options import BLURRED_WORDS
 from orion.embodiment.roam.places import Place, PlaceMemory, PlaceObservation, clip01, cosine_distance
 from orion.embodiment.roam.trace import segment_samples
 
@@ -62,6 +63,7 @@ class LookAt:
     at: Optional[float]
     place_id: Optional[str]
     sure: bool
+    blurred: bool = False    # one surface at the nose: no place, but how the car got there is known
 
 
 @dataclass(frozen=True)
@@ -140,14 +142,25 @@ def way_driven(samples: Iterable[tuple[float, float, int, int]], start: float, e
     return LEFT if turn / driven < -TURN_POWER else RIGHT if turn / driven > TURN_POWER else STRAIGHT
 
 
+def met_trouble(a: LookAt, b: LookAt, drive: Drive) -> bool:
+    return a.at is not None and b.at is not None and any(a.at < t <= b.at for t in drive.trouble)
+
+
 def step_between(a: LookAt, b: LookAt, drive: Drive) -> Optional[Step]:
     """The step from look a to look b, or None when it cannot be placed in time or space."""
     if a.at is None or b.at is None or b.at <= a.at or not a.place_id or not b.place_id:
         return None
     did = drive.way(a.at, b.at)
     return Step(decision_id=a.decision_id, roam_id=a.roam_id, from_place=a.place_id, to_place=b.place_id, did=did,
-                trouble=any(a.at < t <= b.at for t in drive.trouble), seconds=b.at - a.at,
+                trouble=met_trouble(a, b, drive), seconds=b.at - a.at,
                 learn=a.sure and b.sure and did in WAYS)
+
+
+def way_into_blur(a: LookAt, b: LookAt, drive: Drive) -> Optional[str]:
+    """The way driven from a known place until a blurred surface was at the nose. None: not such a step, or not measured."""
+    if not b.blurred or not a.place_id or a.at is None or b.at is None or b.at <= a.at:
+        return None
+    return drive.way(a.at, b.at)
 
 
 # ------------------------------------------------------------------ routes
@@ -178,6 +191,9 @@ class Routes:
         self._arrivals: Counter = Counter()
         self._trust = [1.0 / len(STAY)] * len(STAY)
         self.steps = self.troubles = 0
+        # (from place, way) -> [tries, troubles] of steps that ended at a blurred surface. They lead to no place, so they
+        # are no route and are not in body_place_route. They count in what is said about the way: tried, no_trouble.
+        self.into_blur: dict[tuple[str, str], list[int]] = {}
 
     def add(self, step: Step, *, at: Optional[datetime] = None) -> Optional[tuple[str, str, str]]:
         """Learn one step. Returns the key of the route it changed, or None when it teaches nothing."""
@@ -202,6 +218,17 @@ class Routes:
         r.seconds = (r.seconds + [step.seconds])[-self.SECONDS_KEPT:]
         r.last_at = at if r.last_at is None or (at is not None and at > r.last_at) else r.last_at
         return cur, step.did, nxt
+
+    def add_into_blur(self, a: LookAt, b: LookAt, drive: Drive) -> None:
+        did = way_into_blur(a, b, drive)
+        if not a.sure or did not in WAYS:
+            return
+        bad = int(met_trouble(a, b, drive))
+        n = self.into_blur.setdefault((a.place_id, did), [0, 0])
+        n[0] += 1
+        n[1] += bad
+        self.steps += 1
+        self.troubles += bad
 
     def _share(self, place: str) -> float:
         n = len(self._seen) + 1
@@ -228,7 +255,8 @@ class Routes:
     def tried(self, cur: str, did: str) -> tuple[int, int]:
         """(tries, troubles) of one way out of a place."""
         rows = [r for (a, w, _), r in self.rows.items() if a == cur and w == did]
-        return sum(r.tries for r in rows), sum(r.troubles for r in rows)
+        blur = self.into_blur.get((cur, did), (0, 0))
+        return sum(r.tries for r in rows) + blur[0], sum(r.troubles for r in rows) + blur[1]
 
     def no_trouble(self, cur: str, did: str, *, k: float = GUESS_K) -> float:
         """The chance that a step this way meets no trouble, held close to the rate over every step."""
@@ -241,9 +269,18 @@ def looks_of(decisions: Iterable[Mapping[str, Any]]) -> list[LookAt]:
     """Stored decision rows -> looks, oldest first. A row with no belief (older than the map, or forgotten) is a look
     that nobody knows the place of: it teaches nothing, and it stands between its neighbours."""
     out = [LookAt(decision_id=str(d["decision_id"]), roam_id=str(d["roam_id"]), at=_seconds(d.get("look_taken_at")),
-                  place_id=d.get("place_id") or None, sure=bool(d.get("place_sure")) and bool(d.get("place_id")))
+                  place_id=d.get("place_id") or None, sure=bool(d.get("place_sure")) and bool(d.get("place_id")),
+                  blurred=not d.get("place_id") and _blurred(d))
            for d in decisions]
     return sorted(out, key=lambda x: (x.roam_id, x.at if x.at is not None else math.inf))
+
+
+def _blurred(d: Mapping[str, Any]) -> bool:
+    if d.get("map_state") == "ended":  # the map no longer counts
+        return False
+    if "blurred" in d:  # the planner's own read (map_store.LOOKS_SQL)
+        return bool(d["blurred"])
+    return any(BLURRED_WORDS in str(o.get("summary") or "") for o in d.get("options") or [] if isinstance(o, Mapping))
 
 
 def rebuild(decisions: Iterable[Mapping[str, Any]], segments: Iterable[Mapping[str, Any]]) -> Routes:
@@ -252,9 +289,12 @@ def rebuild(decisions: Iterable[Mapping[str, Any]], segments: Iterable[Mapping[s
     for s in segments:
         drives[str(s["roam_id"])].add(s)
     routes, looks = Routes(), looks_of(decisions)
-    steps = [(a, step_between(a, b, drives[a.roam_id])) for a, b in zip(looks, looks[1:]) if a.roam_id == b.roam_id]
+    pairs = [(a, b) for a, b in zip(looks, looks[1:]) if a.roam_id == b.roam_id]
+    steps = [(a, step_between(a, b, drives[a.roam_id])) for a, b in pairs]
     for a, step in sorted((x for x in steps if x[1] is not None), key=lambda x: x[0].at):
         routes.add(step, at=_when(a.at))
+    for a, b in pairs:
+        routes.add_into_blur(a, b, drives[a.roam_id])
     return routes
 
 
@@ -373,4 +413,4 @@ class Finder:
 
 
 __all__ = ["Drive", "FROM_MOTORS", "Finder", "GUESS_K", "LookAt", "Place", "Route", "Routes", "Step", "Whereabouts",
-           "looks_of", "rebuild", "step_between", "way_driven"]
+           "looks_of", "met_trouble", "rebuild", "step_between", "way_driven", "way_into_blur"]

@@ -928,7 +928,9 @@ def coerce_temporal_now(raw: Any) -> Optional[TemporalNowV1]:
 # The ``experience_shown.reader_organ`` value of a catch-up read. A reader KEY, not an organ: it keeps the catch-up's
 # closes apart from Prime's glance cursor. Anything that reads the column as an organ goes through reader_key_organ.
 CATCHUP_READER_KEY = "prime_catchup"
-READER_KEY_ORGAN: dict[str, str] = {CATCHUP_READER_KEY: "prime"}
+# A wonder sitting reads the now with its own reading place: its closes never move curiosity's cursor.
+WONDER_READER_KEY = "wonder"
+READER_KEY_ORGAN: dict[str, str] = {CATCHUP_READER_KEY: "prime", WONDER_READER_KEY: "curiosity"}
 CATCHUP_FRAME_BEATS = 12  # episodes one thought is shown
 
 

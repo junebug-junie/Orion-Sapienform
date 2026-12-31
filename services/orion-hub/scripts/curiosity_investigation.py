@@ -629,6 +629,9 @@ SELF_NOW_MAX_TOKENS = 2000
 SELF_NOW_ASK_TIMEOUT_SEC = 580.0
 SELF_NOW_MIN_ASK_SEC = 30.0
 WONDER_ORPHAN_DURABLE_MIN, WONDER_ORPHAN_IN_PROCESS_MIN = 390, 30  # when an open sitting nobody runs is called failed
+# One attempt: up to 5 turns of at most 580 s, and the rivals. A retry runs only when a whole attempt fits before the 6 h deadline.
+# With curiosity's 8,840 s none could after 3.5 h of waiting, and a sitting lost its position that way (2026-12-31).
+WONDER_ATTEMPT_SEC = 3600.0
 WONDER_JUNIPER_QUIET_SEC = 300.0  # no wonder turn starts within 5 minutes of a message from Juniper
 SELF_NOW_LANDED_POLLS = 40
 # Under REREAD_LOST_AFTER, so a second reading that found no seat has ended before the next one is sent.
@@ -5575,6 +5578,7 @@ class CuriosityInvestigation:
                 material=None,
                 line=LINE_WONDER,
                 deadline_sec=21600.0,
+                timeout_sec=WONDER_ATTEMPT_SEC,
             )
             if dispatched:
                 await _mark("queued")
@@ -5595,7 +5599,7 @@ class CuriosityInvestigation:
             run_id=run_id,
             correlation_id=correlation_id,
             prompt=WONDER_SITTING_PROMPT,
-            timeout_sec=1800.0,
+            timeout_sec=WONDER_ATTEMPT_SEC,
             source_tag=WONDER_TAG,
         )
         await self._wonder_turn(request, received=time.monotonic())

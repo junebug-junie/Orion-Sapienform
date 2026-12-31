@@ -116,7 +116,7 @@ path of a file with the full result; read only what you need from that file.
   project idea|scope|start|end|choose|choices   keep an idea, fill its card, open it, end a project, record a choice, read choices.
   want "<words>" --because "<why>"   keep a want you said (lasting; run it in this turn). Also
                          want change <id> "<words>"|drop <id> --because "<why>"; want <id>; wants [<words>].
-  wonder [withdraw <id>|close <id>]  your wonder pages; take one back or close a thread.
+  wonder [withdraw|close <id>|ask "<question>" [--for-juniper]]  your wonder pages; what to sit with next.
   belief [change prior:<id> "<new words>" [--because "<why>"]]   your changes of mind; change one (when switched on), and the old words are kept.
   round [<n>]            what came back to you, where it went, what you said, and where it stopped.
   body-answers [<run id>]  your "how my body lives as one" answers and look-ups.
@@ -3343,7 +3343,7 @@ def cmd_wonder(args: list[str], out: Out, runner=None, post=None, environ=None) 
     import io
 
     from orion.curiosity.wonder_mine import positions_open
-    from orion.dig.wonder import WEEK_SQL, position_lines, post_wonder_action, read_positions, render, week_line
+    from orion.dig.wonder import WEEK_SQL, ask_for_question, position_lines, post_wonder_action, read_positions, render, week_line
 
     if args and args[0] in ("withdraw", "close"):
         if len(args) != 2 or not args[1].strip():
@@ -3353,8 +3353,18 @@ def cmd_wonder(args: list[str], out: Out, runner=None, post=None, environ=None) 
         if not ok:
             raise DigError(f"{msg} (full: {path})")
         return capped([msg], tail=f"full: {path}")
+    if args and args[0] == "ask":
+        flags, words = {a for a in args[1:] if a.startswith("--")}, " ".join(a for a in args[1:] if not a.startswith("--"))
+        if flags - {"--for-juniper", "--experiment"} or not words.strip():
+            raise DigError('usage: wonder ask "<question>" [--experiment] [--for-juniper]')
+        ok, msg, payload = ask_for_question(words, for_juniper="--for-juniper" in flags, experiment="--experiment" in flags,
+                                            post=post, environ=environ)
+        path = out.write("wonder-ask", {"ok": ok, "message": msg, "payload": payload})
+        if not ok:
+            raise DigError(f"{msg} (full: {path})")
+        return capped([msg], tail=f"full: {path}")
     if args:
-        raise DigError("usage: wonder [withdraw <page_id> | close <thread_id>]")
+        raise DigError('usage: wonder [withdraw <page_id> | close <thread_id> | ask "<question>"]')
 
     runner = runner or _project_psql()
     pages_csv, err, code = runner.run_csv(

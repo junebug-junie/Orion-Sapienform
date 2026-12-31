@@ -125,14 +125,14 @@ class WonderHands:
         strip_feeling_names: bool = False,
         extra: Optional[Mapping[str, Any]] = None,
     ) -> dict[str, Any]:
-        if self.used >= HANDS_PER_SITTING:
+        if name != "ask_juniper" and self.used >= HANDS_PER_SITTING:
             return {
                 "words": "You have reached six times this sitting. That is enough for now.",
                 "day": "",
                 "source": "",
                 "refused": True,
             }
-        self.used += 1
+        self.used += name != "ask_juniper"  # it has its own limit, one a sitting
         d = _day(day)
         clean = scrub(words, strip_feeling_names=strip_feeling_names)
         line = f"{d}: {clean}" if d else clean
@@ -199,7 +199,7 @@ class WonderHands:
     def ask_juniper(self, words: str) -> str:
         if self.asked:
             return "You already asked Juniper once this sitting."
-        self.asked = True  # over the cap, Hub refuses it and counts the refusal
+        self.asked = True
         row = self.fetch("ask_juniper", {"words": words, "sitting_id": self.sitting_id, "turn_id": self.turn_id}) or {}
         return self._take(
             "ask_juniper",

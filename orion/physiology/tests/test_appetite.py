@@ -9,6 +9,7 @@ from datetime import datetime, timedelta, timezone
 import pytest
 
 from orion.physiology.appetite import (
+    ACT_HISTORY_MIN,
     ActRecord,
     build_family_appetite,
     estimate_cost,
@@ -68,9 +69,9 @@ def test_a_family_that_never_closed_counts_from_the_want_and_unknown_is_zero():
 
 
 def test_ungraded_family_ranks_on_intensity_alone_and_is_labelled():
-    acts = [act(i, hours_ago=2 * i + 1, outcome=0.0) for i in range(10)]
+    acts = [act(i, hours_ago=2 * i + 1, outcome=0.0) for i in range(12)]
     app = build_family_appetite(CFG, acts, NOW)
-    assert not app.graded and app.n_graded == 10
+    assert not app.graded and app.n_graded == 12
     rank, basis, out = rank_value(app, 0.99, outcome_value=0.0)
     assert basis == "ungraded" and out == 1.0 and rank > 0.9
 
@@ -84,6 +85,43 @@ def test_graded_family_needs_30_graded_closes_and_expired_is_not_a_grade():
     hi, basis, _ = rank_value(app, 0.9, outcome_value=1.0)
     lo, _, _ = rank_value(app, 0.9, outcome_value=0.0)
     assert basis == "graded" and hi > lo
+
+
+def test_a_short_history_ranks_by_the_wants_own_urgency_not_by_its_place_among_a_few():
+    """Live 2026-12-25: one letter chore, one past act in the reference. Its intensity rose 0.34 -> 0.45 over nine
+    bids and every one ranked exactly 0."""
+    two = build_family_appetite(CFG, [act(1, hours_ago=30), act(2, hours_ago=4)], NOW)
+    assert len(two.values) == 1 and two.values[0] > 0.9
+    ranks = [rank_value(two, i, None) for i in (0.34, 0.39, 0.45)]
+    assert [r[0] for r in ranks] == [0.34, 0.39, 0.45] and {r[1] for r in ranks} == {"short_history"}
+    # The same few acts could also put a want at the very top for nothing.
+    low = build_family_appetite(CFG, [act(1, hours_ago=4.1), act(2, hours_ago=4)], NOW)
+    assert len(low.values) == 1 and low.values[0] < 0.3
+    assert rank_value(low, 0.3, None)[0] == 0.3
+
+
+def test_the_percentile_starts_at_exactly_the_minimum():
+    # The first act has no gap before it, so n acts give n - 1 values.
+    short = build_family_appetite(CFG, [act(i, hours_ago=2 * i + 1) for i in range(ACT_HISTORY_MIN)], NOW)
+    assert len(short.values) == ACT_HISTORY_MIN - 1 and rank_value(short, 0.99, None)[:2] == (0.99, "short_history")
+    full = build_family_appetite(CFG, [act(i, hours_ago=2 * i + 1) for i in range(ACT_HISTORY_MIN + 1)], NOW)
+    assert len(full.values) == ACT_HISTORY_MIN and rank_value(full, 0.99, None)[:2] == (1.0, "ungraded")
+
+
+def test_a_graded_family_whose_acts_overlapped_has_a_short_history_too():
+    # 30 acts open before the first of them closes: 30 grades, and no gap to rank against.
+    acts = [ActRecord(act_id=f"o{i}", family="thought.painting", opened_at=NOW - timedelta(hours=9), closed_at=NOW - timedelta(hours=5, minutes=i),
+                      outcome_value=0.1, outcome_source="producer") for i in range(30)]
+    app = build_family_appetite(CFG, acts + [act(99, hours_ago=1, outcome=0.1)], NOW)
+    assert app.graded and len(app.values) == 1
+    assert rank_value(app, 0.8, None)[:2] == (0.8, "short_history")
+
+
+def test_a_short_history_keeps_the_personality_lift_and_the_event_label():
+    app = build_family_appetite(CFG, [act(1, hours_ago=30), act(2, hours_ago=4)], NOW)
+    assert rank_value(app, 0.4, None, care=1.0)[0] == pytest.approx(0.6)
+    assert rank_value(app, 0.9, None, care=1.0)[0] == 1.0
+    assert rank_value(app, 0.4, None, event=True)[:2] == (0.4, "event_cold:short_history")
 
 
 def test_mid_rank_counts_ties_half():

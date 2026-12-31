@@ -102,6 +102,7 @@ Hub folder                                                 7849 passed, 1048 ski
   test_energy_bill_routes::test_pdf_fills_fields_and_saves_nothing: fails on main too
 orion/thought                                              184 passed
 gates: verb physiology, cortex routing, integration seam, chat route poachers, table writers: all ok
+reverie store on a real Postgres                           4 passed (failed in CI at first: the test table had no speaker columns)
 before the second review's fixes: orion/hub, harness, schemas, social, curiosity, look_back 2626 passed;
   self_now, memory, temporal_self, integration and more 4885 passed
 ```
@@ -144,13 +145,9 @@ Two reviews, sixteen findings, all fixed. Each fix has a test, except the pictur
 
 ## Restart required
 
-First, the read right for Hub's login. It is a write to the live database, and it is **not applied yet**. It must be live before Hub restarts:
+The normal `git pull` on the primary checkout, after the merge. It rebuilds what changed, and it gives Hub's login its read right on `external_room_messages` by itself (`python3 scripts/check_ready_to_pull.py --pr 6102`: READY, 2026-12-31 07:09Z). Nothing has to be applied by hand.
 
-```bash
-docker exec -i -u postgres orion-athena-sql-db psql -v ON_ERROR_STOP=1 -d conjourney < scripts/sql/2026-12-31_grant_orion_hub_external_room_messages.sql
-```
-
-Then the merge and the normal `git pull` on the primary checkout, which rebuilds what changed. Nothing answers on CallSyne afterwards until Juniper turns the bridge on.
+Nothing answers on CallSyne afterwards until Juniper turns the bridge on.
 
 ## Risks / concerns
 

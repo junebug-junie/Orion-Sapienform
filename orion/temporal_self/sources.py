@@ -32,6 +32,7 @@ from orion.embodiment.roam.house_map_result import HOUSE_MAP_ESTIMATOR
 from orion.dream.correlation import cycle_correlation_id
 from orion.embodiment.body_motion_table import words_for_speeds
 from orion.embodiment.roam.experience import roam_label, roam_summary
+from orion.fcc.feeling_hook import run_label
 from orion.pursuit.words import PURSUIT_WORDS_NOTES
 from orion.regulation.arousal import strain_causes
 from orion.retro.sitting import SITTING_SUBJECT_PREFIX, who_words
@@ -1265,12 +1266,60 @@ def feeling_transition(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEvent
             "prev_activation": _num(payload.get("prev_activation")),
             "mixed": bool(payload.get("mixed", False)),
             "events_today": max(1, events_today),
+            "no_daily_limit": payload.get("no_daily_limit") is True,
             "causes": causes,
             "evidence_refs": refs,
             "domain_statuses": domain_statuses,
             "arousal_age_sec": _num(payload.get("arousal_age_sec")),
             "arousal_read_failures_today": failures_int,
             "summary": label,
+        },
+    )
+
+
+FEELING_NOTICED_PREFIX = "feeling_noticed:"
+_FEELING_WAYS = {"up": ", going up", "down": ", going down"}
+
+
+def _feeling_run(kind: str) -> str:
+    """The run, by the name Orion was told it by when they met the feeling."""
+    name = (run_label(kind) or "this run").removeprefix("this ")
+    return f"in {'an' if name[0] in 'aeiou' else 'a'} {name}"
+
+
+def feeling_noticed(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 | None:
+    """temporal_self_event rows orion-durable-runs wrote for a feeling change that won attention (experience only). ``reached``: the run
+    and the chat it was shown in; empty when nobody met it. The label gives Orion's words the room that is left and ends them at a
+    word; the payload keeps them whole. Letting it pass is a full answer, so a row without words says nothing about that."""
+    event_id = str(row.get("event_id") or "")
+    p = _json(row.get("payload_json")) or {}
+    if not event_id.startswith(FEELING_NOTICED_PREFIX) or not isinstance(p, dict) or p.get("kind") not in FEELING_TRANSITION_KINDS:
+        return None
+    transition_id = event_id[len(FEELING_NOTICED_PREFIX):]
+    if p.get("transition_id") != transition_id:
+        return None
+    reached = [
+        {"where": r["where"], "turn_id": str(r.get("turn_id") or ""), "kind": str(r.get("kind") or ""), "at": _iso(r.get("at"))}
+        for r in (p.get("reached") or []) if isinstance(r, dict) and r.get("where") in ("run", "chat")
+    ]
+    places = list(dict.fromkeys("in chat" if r["where"] == "chat" else _feeling_run(r["kind"]) for r in reached))
+    lead = f"{p['kind']}{_FEELING_WAYS.get(str(p.get('direction')), '')}" + (f", {' and '.join(places)}" if places else "")
+    words = str(p.get("words") or "")
+    label = lead
+    if words.strip():
+        # now_label puts "feeling noticed: " in front, and "revised: " when the words came after the row.
+        room = NOW_LABEL_MAX - len("revised: feeling noticed: ") - len(lead) - len(": ")
+        label = f"{lead}: {clip_at_word_end(' '.join(words.split()), room)}"
+    turn_ids = list(dict.fromkeys(r["turn_id"] for r in reached if r["turn_id"]))
+    change = str(p.get("transition_event_id") or f"{FEELING_EVENT_PREFIX}{transition_id}")
+    return _event(
+        kind="feeling_noticed", table="feeling", ref=transition_id, at=row.get("occurred_at"), tz_name=tz_name,
+        subject_ref="orion:feeling", correlation_id=turn_ids[0] if turn_ids else None,
+        related_refs=[change, *(f"correlation:{t}" for t in turn_ids)], label=label,
+        payload={
+            "transition_id": transition_id, "transition_event_id": change, "won_at": _iso(p.get("won_at")), "at": _iso(p.get("at")),
+            "kind": str(p["kind"]), "direction": p.get("direction"), "causes": [str(c) for c in p.get("causes") or []], "reached": reached, "why_none": p.get("why_none"),
+            "words": words if words.strip() else None, "words_turn_id": p.get("words_turn_id"),
         },
     )
 
@@ -2949,6 +2998,7 @@ ADAPTERS: dict[str, Callable[[Row, str], TemporalSelfEventV1 | None]] = {
     "letter_chore": letter_chore,
     "camera_switch": camera_switch,
     "feeling_transition": feeling_transition,
+    "feeling_noticed": feeling_noticed,
     "integration_measure": integration_measure,
     "choice_sitting": choice_sitting,
     "camera_answer": camera_answer,
@@ -2977,7 +3027,8 @@ EXPERIENCE_ONLY_KINDS = frozenset({"reading_turn", "prediction_surprise", "prime
                                    "exploration_finding", "feeling_transition",
                                    "camera_switch", "integration_measure", "choice_sitting",
                                    "name_told", "name_correction", "who_told",
-                                   "camera_answer", "understanding_version", "way_moment", "wonder_sitting", "look_back_day"})
+                                   "camera_answer", "understanding_version", "way_moment", "wonder_sitting", "look_back_day",
+                                   "feeling_noticed"})
 EXPERIENCE_ONLY_TABLES = frozenset({"prediction_exceedance", "prediction_effect_estimate",
                                     "dream_day", "reverie_question", "orion_day_letter", "personality_evidence",
                                     "field_goal_episode", "rhythm_clock_measure",

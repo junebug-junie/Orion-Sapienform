@@ -5358,7 +5358,7 @@
       "registry_source": "config/field/field_channel_glossary.v1.yaml"
     },
     "metric://field_channel/orion-substrate-runtime/node:substrate.feeling.alarm": {
-      "meaning": "ALARM (feeling news; orion.feeling.attention): fires 1.0 when a budgeted feeling_transition is recorded (onset, escalation, valence_up, valence_shift, stagnation, recovered; at most 8 per local day, 30 min apart). Continuous valence and activation never compete. FalkorDB node only.",
+      "meaning": "ALARM (feeling news; orion.feeling.attention): fires 1.0 when a feeling_transition that is offered is recorded: an onset, escalation or recovered in the larger half of its own kind over 30 days, and not only about the body; changes are at least 30 min apart, with no daily limit. With FEELING_NOTICED_ENABLED off, every stored change is offered, at most 8 per local day. Continuous valence and activation never compete. FalkorDB node only.",
       "value_kind": "trigger",
       "rest": "0.0 = no feeling news this tick. The continuous Feeling readout is not the value.",
       "rest_range": [

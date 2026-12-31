@@ -101,6 +101,13 @@ class HarnessGovernorSettings(BaseSettings):
         "orion:harness:run:interject",
         alias="CHANNEL_HARNESS_RUN_INTERJECT",
     )
+    # A feeling that won Orion's attention reaches the run or chat they are in (app/feeling_offers.py). The motor's hook
+    # (orion/fcc/feeling_hook.py) reads the same switch from the environment.
+    feeling_noticed_enabled: bool = Field(True, alias="FEELING_NOTICED_ENABLED")
+    # Never in chat in these hours. The same keys, and the same rule, as Hub's outreach (orion/quiet_hours.py).
+    hub_endogenous_outreach_quiet_start_hour: int = Field(23, alias="HUB_ENDOGENOUS_OUTREACH_QUIET_START_HOUR")
+    hub_endogenous_outreach_quiet_end_hour: int = Field(8, alias="HUB_ENDOGENOUS_OUTREACH_QUIET_END_HOUR")
+    hub_endogenous_outreach_tz: str = Field("America/Denver", alias="HUB_ENDOGENOUS_OUTREACH_TZ")
     # Draft-first display (spec L8): the grounded draft, published before the
     # finalize judge when the Hub asks (HarnessRunRequestV1.draft_preview).
     channel_harness_run_draft_preview: str = Field(

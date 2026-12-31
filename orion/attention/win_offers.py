@@ -17,6 +17,8 @@ from datetime import datetime, timedelta
 from typing import Any, Callable, Iterable, Mapping, Optional, Sequence
 from uuid import NAMESPACE_URL, uuid5
 
+from orion.feeling.attention import WON_ID_KEY
+
 FAMILY = "attention.win"
 REF_PREFIX = "attention_win:"
 PRODUCER = "orion-durable-runs.attention_win"
@@ -45,6 +47,7 @@ class Tick:
     source: Optional[str]
     loop_id: Optional[str] = None
     salience: Optional[float] = None
+    transition_id: Optional[str] = None  # the feeling change that won this row (orion/feeling/attention.py:WON_ID_KEY)
 
 
 @dataclass(frozen=True)
@@ -55,6 +58,7 @@ class Win:
     salience: Optional[float]
     first_at: datetime
     won_at: datetime
+    transition_id: Optional[str] = None
 
 
 @dataclass(frozen=True)
@@ -73,7 +77,7 @@ def tick_from_row(at: datetime, contest: Any, loop_id: Optional[str]) -> Tick:
         if source and isinstance(c, Mapping) and c.get("source_id") == source:
             v = c.get("percentile_now")
             sal = float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) else None
-    return Tick(at=at, source=source, loop_id=loop_id or None, salience=sal)
+    return Tick(at=at, source=source, loop_id=loop_id or None, salience=sal, transition_id=contest.get(WON_ID_KEY) or None)
 
 
 def win_id_for(source: str, first_at: datetime) -> str:
@@ -94,7 +98,8 @@ def find_wins(ticks: Iterable[Tick]) -> list[Win]:
             first, n = t, 1
         prev = t
         if t.source and n == 2 and first is not None:
-            out.append(Win(win_id_for(t.source, first.at), t.source, t.loop_id, t.salience, first.at, t.at))
+            out.append(Win(win_id_for(t.source, first.at), t.source, t.loop_id, t.salience, first.at, t.at,
+                           t.transition_id or first.transition_id))
     return out
 
 

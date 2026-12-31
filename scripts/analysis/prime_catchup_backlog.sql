@@ -3,7 +3,8 @@
 --   waiting      still offered: the next thoughts will show these
 --   never_shown  stored more than 30 days ago and in no closed read: no thought will be offered these
 -- The rules are the ones GET /temporal-self/catch-up uses (orion/temporal_self/catchup.py, app/temporal_self_store.py);
--- a test compares the two. Rounds of one pull request count once, as its latest round.
+-- a test compares the two. Once Orion has noticed a feeling (FEELING_NOTICED_ENABLED), a feeling change is only counted in a gap, never waiting.
+-- Rounds of one pull request count once, as its latest round.
 WITH floor AS (
   SELECT min(shown_at) AS at FROM experience_shown WHERE reader_organ = 'prime_catchup'
 ), closed AS (
@@ -24,7 +25,10 @@ WITH floor AS (
       'embodied_body_event', 'embodied_roam', 'expectation_result', 'experiment_result', 'exploration_finding', 'finding_bet', 'goal_episode', 'integration_measure', 'intention_close',
       'letter_chore', 'look_back_day', 'memory_episode', 'name_correction', 'name_told', 'office_session', 'orion_want', 'personality_choice', 'project_step', 'pursuit_moment', 'reading_turn', 'way_moment',
       'replica_thought', 'rest_transition', 'retro_play', 'reverie_question', 'room_arrival', 'street_event',
-      'feeling_transition', 'understanding_version', 'visual_run', 'who_told', 'wonder_sitting')
+      'feeling_transition', 'understanding_version', 'visual_run', 'who_told', 'wonder_sitting', 'feeling_noticed')
+    AND (e.source_kind <> 'feeling_noticed' OR coalesce(e.payload_json->'reached' @> '[{}]', false))
+    AND (e.source_kind <> 'feeling_transition'
+         OR NOT EXISTS (SELECT 1 FROM temporal_self_event n WHERE n.source_kind = 'feeling_noticed'))
     AND (e.source_kind <> 'curiosity_run' OR coalesce((e.payload_json->>'n_moved')::numeric, 0)
                                              + coalesce((e.payload_json->>'n_formed')::numeric, 0) > 0)
 )

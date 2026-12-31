@@ -55,6 +55,7 @@ from orion.harness.substrate_client import HarnessSubstrateClient
 from orion.llm.routes import DEEP_THINKER_ROUTE, turn_route_for_model_label
 from orion.schemas.harness_finalize import HarnessInterjectionV1, HarnessRunRequestV1, HarnessRunV1
 
+from . import feeling_offers
 from .settings import settings
 
 logger = logging.getLogger("orion-harness-governor.bus")
@@ -623,6 +624,7 @@ async def handle_harness_run_request(
     if getattr(request, "wonder_binding", None) is None:
         await _write_turn_end_record(request)
     await _open_mailbox(request)
+    await feeling_offers.register(request)
     logger.info(
         "harness_motor_span corr=%s otel_trace_id=%s otel_span_id=%s",
         corr,
@@ -1189,6 +1191,7 @@ async def _reply_and_artifact(
     await _collect_turn_end_review(
         run, key=str(getattr(request, "correlation_id", "") or corr) if request is not None else corr)
     await _hand_back_interjections(run, request)
+    await feeling_offers.unregister(request)
     # The caller's own label for what kind of turn this was (HarnessRunRequestV1.workflow),
     # copied onto the artifact so sql-writer can store it beside the stop reason (#3255).
     if workflow and run.workflow is None:

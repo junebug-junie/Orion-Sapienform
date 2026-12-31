@@ -37,6 +37,7 @@ from orion.feeling.evidence import (
     ReliefRuleInput,
     TurnChangeInput,
 )
+from orion.feeling.noticed import LOOKBACK, StoredChange
 from orion.regulation.arousal_read import read_arousal_async
 from orion.regulation.arousal_view import DEFAULT_MAX_AGE_SEC, ArousalView
 from orion.schemas.feeling import EVIDENCE_FAMILIES, FeelingFrameV1, FeelingTransitionV1
@@ -133,6 +134,17 @@ WHERE source_kind = 'feeling_transition'
         COALESCE((SELECT recovered_at FROM last_recovered), %(max_since)s)
       )
 ORDER BY occurred_at ASC, event_id ASC
+"""
+
+# Every stored change of the last 30 days and the one before them, for what is offered to attention (orion/feeling/noticed.py).
+FEELING_HISTORY_SQL = """
+SELECT occurred_at, payload_json->>'kind' AS kind, (payload_json->>'valence')::float AS valence,
+       (payload_json->>'activation')::float AS activation
+FROM temporal_self_event
+WHERE source_kind = 'feeling_transition' AND occurred_at < %(at)s AND occurred_at >= COALESCE(
+    (SELECT max(occurred_at) FROM temporal_self_event
+      WHERE source_kind = 'feeling_transition' AND occurred_at < %(since)s), %(since)s)
+ORDER BY occurred_at, event_id
 """
 
 LOAD_FEELING_DAILY_ROLLUP_SQL = """
@@ -603,6 +615,17 @@ async def load_recent_transitions(
     return out
 
 
+async def load_change_history(pool: Any, at: datetime) -> Optional[list[StoredChange]]:
+    """The stored changes before ``at``, oldest first. None: they could not be read."""
+    try:
+        rows = await _ro_fetchall(pool, FEELING_HISTORY_SQL, {"at": utc(at), "since": utc(at) - LOOKBACK})
+    except Exception:  # noqa: BLE001
+        logger.warning("feeling_history_read_failed", exc_info=True)
+        return None
+    return [StoredChange(at=r["occurred_at"], kind=str(r["kind"] or ""), valence=r["valence"], activation=r["activation"])
+            for r in rows]
+
+
 @dataclass(frozen=True)
 class FeelingDailyRollup:
     """One local Denver day's shadow health rollup (issue #5636, Orion PR #5635 Round 1 Q3).
@@ -892,6 +915,7 @@ async def record_daily_rollup(
 __all__ = [
     "FeelingDailyRollup",
     "FeelingInputsBundle",
+    "FEELING_HISTORY_SQL",
     "INSERT_FEELING_TRANSITION_SQL",
     "LOAD_FEELING_DAILY_ROLLUP_SQL",
     "PHYSIOLOGY_LOOKBACK_SEC",
@@ -906,6 +930,7 @@ __all__ = [
     "arousal_input_from_view",
     "deserialize_daily_rollup",
     "empty_daily_rollup",
+    "load_change_history",
     "load_daily_rollup",
     "load_recent_transitions",
     "merge_daily_rollups",

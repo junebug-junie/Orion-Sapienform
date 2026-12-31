@@ -59,4 +59,7 @@ test('the line on the Hub starts with the number that is left, for the tile', ()
   assert.ok(sitting.introText({ ready: 2, named_visits: 2, goal: 60, gate }).endsWith(locked));
   assert.ok(sitting.statusLine({ ready: 2, gate: { ...gate, wrong: 1 } }).endsWith('17 of 60 checks count, 1 of them wrong (at most 1 may be).'));
   assert.equal(sitting.statusLine({ ready: 2, gate: { ...gate, passed: true } }), '2 to check.');
+  const short = { ...gate, checked: 0, wrong: 0, could: 14, could_people: 4, people_needed: 8 };
+  assert.ok(sitting.statusLine({ ready: 23, gate: short }).endsWith(' The visits there are now can bring that to 14 at most, with 4 of the 8 people needed.'));
+  assert.ok(!sitting.statusLine({ ready: 70, gate: { ...short, could: 60, could_people: 8 } }).includes('at most, with'));
 });

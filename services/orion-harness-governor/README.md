@@ -214,6 +214,41 @@ revises it or adds to it (`revises_first_reply`, `adds_to_first_reply`).
 docker logs orion-athena-harness-governor 2>&1 | grep "interject "
 ```
 
+## A feeling that Orion notices
+
+When a change in feeling wins Orion's attention, they get one line about it at the next step of the run or chat they are in
+(design `docs/superpowers/specs/2026-12-30-noticing-a-feeling-design.md`). `app/feeling_offers.py` reads Redis
+`orion:feeling:won` every 10 s and writes an offer under `/mnt/orion-fcc/self/feelings/`. It also registers each turn that
+may get one: round-ups, promises, pursuits, outreach, consults, and chat with Juniper. A PostToolUse hook
+(`orion/fcc/feeling_hook.py`) takes the offer with one rename, so a feeling is shown at most once in a run and once in a chat.
+
+- A run gets it only when the feeling began during that run, and at most 10 minutes after it won.
+- A chat may also get it at the turn's first step, when it is at most 30 minutes old and still going on.
+- In chat: one until the chat was quiet for 2 hours, and never in Hub's quiet hours (`orion/quiet_hours.py`).
+- An eval's chat turn (`no_write` on the request) never gets it.
+- The line says what was stored. It names no feeling and shows no size. Orion may answer with `dig felt "<words>"`, or not.
+
+Off: `FEELING_NOTICED_ENABLED=false` here, in orion-durable-runs and in orion-substrate-runtime. The switch must be the same in all
+three. With one of them off, nothing breaks and no line is wrong, but no feeling reaches Orion:
+
+| Off only in | What happens |
+|---|---|
+| orion-durable-runs | A win carries no causes or direction, so no offer is written. No `feeling_noticed` row is stored. |
+| orion-substrate-runtime | No win is handed on. Changes are still stored without a daily limit, and Prime's list only counts them. |
+| orion-harness-governor | Each win gets a row that ends with `why_none = no_run`. |
+
+A step that failed counts like any other: Orion gets the line beside the error, and that feeling is spent for this run.
+
+When it starts, the governor logs `feeling_hook_check` (does the hook start, which folder it has) and orion-durable-runs logs
+`feeling_noticed_folder`. After a deploy, `python3 scripts/check_feeling_noticed_live.py` checks the three switches, that the governor and orion-durable-runs share
+one writable folder, and that the hook starts. At session start it also names the checks that are due: the offers a day after 7 and
+37 days, and the reading with Orion once 20 feelings reached a run or a chat. It reads as `orion_readonly`, so Orion can run it too and sees the same counts. There it leaves out
+the containers and names the two log lines. With the switch off in orion-durable-runs, session start says nothing.
+
+```bash
+docker logs orion-athena-harness-governor 2>&1 | grep feeling_
+```
+
 ## Health
 
 `GET http://localhost:7156/health`

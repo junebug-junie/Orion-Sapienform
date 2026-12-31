@@ -18,6 +18,11 @@ from orion.attention.sustained import EVENT_ORIENTING_WINDOW_SEC
 
 FEELING_NODE_ID = "node:substrate.feeling"
 FEELING_NEWS_REDIS_KEY = "orion:feeling:news"
+# The last feeling that won attention, for the run Orion is in (design 2026-12-30-noticing-a-feeling, build contract).
+FEELING_WON_REDIS_KEY = "orion:feeling:won"
+FEELING_WON_TTL_SEC = 2400
+# Where a contest row says which transition won: frame.debug.world_first.<this>.
+WON_ID_KEY = "feeling_transition_id"
 EVENT_VALUE = 1.0
 REST_VALUE = 0.0
 KIND = "feeling_transition"
@@ -29,19 +34,35 @@ def feeling_transition_arm(trigger_ref: str) -> str:
     return "held_back" if digest[0] % 2 else "shown"
 
 
-def news_from_transition(tx: Mapping[str, Any]) -> dict[str, Any]:
-    """The Redis payload substrate-runtime reads. No region words."""
+def news_from_transition(tx: Mapping[str, Any], *, size: Optional[float] = None,
+                         direction: Optional[str] = None) -> dict[str, Any]:
+    """The Redis payload substrate-runtime reads. No region words. ``direction`` comes with an offer (noticed.py)."""
     at = tx.get("at")
     if isinstance(at, datetime):
         at_s = at.astimezone(timezone.utc).isoformat()
     else:
         at_s = str(at or "")
-    return {
+    news = {
         "transition_id": str(tx.get("transition_id") or ""),
         "kind": str(tx.get("kind") or ""),
         "at": at_s,
         "valence": tx.get("valence"),
         "activation": tx.get("activation"),
+    }
+    if direction is not None:
+        news.update(size=size, causes=list(tx.get("causes") or ()), direction=direction)
+    return news
+
+
+def won_from_news(news: Mapping[str, Any], won_at: datetime) -> dict[str, Any]:
+    """The Redis payload of a win. Facts only: no size, no valence, no activation."""
+    return {
+        "transition_id": str(news.get("transition_id") or ""),
+        "kind": str(news.get("kind") or ""),
+        "at": str(news.get("at") or ""),
+        "won_at": won_at.astimezone(timezone.utc).isoformat(),
+        "direction": news.get("direction"),
+        "causes": [str(c) for c in news.get("causes") or ()],
     }
 
 

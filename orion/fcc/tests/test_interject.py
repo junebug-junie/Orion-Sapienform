@@ -187,8 +187,8 @@ def test_every_turn_hears_her_beside_the_map_reminder(monkeypatch, reminder):
     hooks = json.loads(argv[argv.index("--settings") + 1])["hooks"]
     names = {event: [entry["hooks"][0]["command"].rsplit("/", 1)[-1] for entry in hooks[event]]
              for event in ("PostToolUse", "PostToolUseFailure")}
-    assert names == {"PostToolUse": ["interject.py"] + (["map_reminder_hook.py"] if reminder == "true" else []),
-                     "PostToolUseFailure": ["interject.py"]}
+    assert names == {"PostToolUse": ["interject.py", "feeling_hook.py"] + (["map_reminder_hook.py"] if reminder == "true" else []),
+                     "PostToolUseFailure": ["interject.py", "feeling_hook.py"]}
 
 
 @pytest.mark.parametrize("last", [None, "", "Let me check.\n<tool_call>\n<function=Bash>\n</function>\n</tool_call>"])

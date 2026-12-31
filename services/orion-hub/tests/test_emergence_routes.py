@@ -1,4 +1,4 @@
-"""Tests for Swing 2 emergence locked-door routes, Asking UI integration, and Juniper telescope."""
+"""Tests for Swing 2 emergence locked-door routes, Asking UI integration, and Juniper's page of moments."""
 from __future__ import annotations
 
 import json
@@ -33,7 +33,7 @@ class _FakeConn:
     def __init__(self, store: dict[str, Any]) -> None:
         self.s = store
 
-    def transaction(self) -> _Tx:
+    def transaction(self, **_kw: Any) -> _Tx:
         return _Tx()
 
     async def execute(self, sql: str, *args: Any) -> str:
@@ -108,6 +108,12 @@ class _FakeConn:
                 "closed_reason": None,
             }
             return "INSERT 0 1"
+        if low.startswith("insert into emergence_moment_hidden"):
+            self.s["hidden"].update(dict.fromkeys(args[0], True))
+            return "INSERT 0 1"
+        if low.startswith("update emergence_moment_hidden"):
+            self.s["hidden"].update(dict.fromkeys(args[0], False))
+            return "UPDATE 1"
         if low.startswith("insert into emergence_invitation"):
             inv_id, seed, sid, note, now, exp = args
             self.s["invitations"][inv_id] = {
@@ -178,8 +184,16 @@ class _FakeConn:
             return self.s["latest_run"]
         return None
 
+    async def fetchval(self, sql: str, *args: Any) -> Any:
+        assert "to_regclass('emergence_moment_hidden')" in sql and sql.count("has_table_privilege") == 3
+        return "hidden" in self.s
+
     async def fetch(self, sql: str, *args: Any) -> list[dict[str, Any]]:
         low = " ".join(sql.lower().split())
+        if "from emergence_moment_hidden" in low:
+            return [{"story_key": k} for k, on in self.s["hidden"].items() if on]
+        if "from emergence_projector_run where stored_at >=" in low:
+            return [self.s["latest_run"]]
         if "from emergence_sighting where (seed_ref = any($1" in low:
             frontier, have, lim = set(args[0]), set(args[1]), int(args[2])
             rows = [
@@ -438,7 +452,7 @@ def test_door_kill_switch_decline_invitation_and_docker_isolation(monkeypatch: p
     monkeypatch.setattr(emergence_routes, "_her_page_only", lambda req: None)
     monkeypatch.setattr(emergence_routes, "_live_reader", lambda req, tid: None)
 
-    # Juniper creates a tap-the-glass invitation and loads the telescope.
+    # Juniper asks Orion about a story and loads her page.
     inv = client.post(
         "/api/emergence/invitations",
         headers={"X-Requested-With": CSRF_HEADER_VALUE},
@@ -447,13 +461,16 @@ def test_door_kill_switch_decline_invitation_and_docker_isolation(monkeypatch: p
     assert inv.status_code == 200
     inv_id = inv.json()["invitation_id"]
 
-    tele = client.get("/api/emergence/telescope")
-    assert tele.status_code == 200
-    assert tele.json()["latest_run"]["run_id"] == "emg_20261229T175320Z_07828668"
-    assert len(tele.json()["invitations"]) == 1
-
-    page = client.get("/emergence")
-    assert page.status_code == 200 and "Emergence Research Telescope" in page.text
+    feed = client.get("/api/emergence/moments")
+    assert feed.status_code == 200
+    body = feed.json()
+    assert body["run"]["run_id"] == "emg_20261229T175320Z_07828668"
+    assert [i["note"] for i in body["invitations"]] == ["Check this if you want"]
+    # The blind row is left out, and the words of the other went through the unblinding.
+    assert [s["key"] for s in body["stories"]] == ["turn:77b632d8"] and body["blind_left_out"] == 1
+    assert "control arm" not in feed.text and "curiosity_replica_plan" not in feed.text
+    # No raw count of the closed tables is on the page's feed.
+    assert "sightings_by_invariant" not in feed.text and "routine_zero" not in feed.text
 
     # Orion declines the invitation — their no is respected.
     dec = client.post(f"/api/orion/emergence/invitations/{inv_id}/decline", json={"turn_id": "turn-live-1"})
@@ -466,6 +483,33 @@ def test_door_kill_switch_decline_invitation_and_docker_isolation(monkeypatch: p
         json={"turn_id": "turn-live-1", "seed_ref": "turn:77b632d8", "because": "test"},
     )
     assert blocked.status_code == 503 and blocked.json()["detail"] == "emergence_door_disabled"
+
+
+def test_not_interesting_hides_one_story_and_can_be_undone(monkeypatch: pytest.MonkeyPatch) -> None:
+    store = _seed_store()
+    client = TestClient(_with_client_ip(_make_app(store), "127.0.0.1"))
+    csrf = {"X-Requested-With": CSRF_HEADER_VALUE}
+    hide = "/api/emergence/moments/hide"
+
+    # Before the database update: the page loads and says it can not hide.
+    before = client.get("/api/emergence/moments").json()
+    assert before["hide_ready"] is False and [s["hidden"] for s in before["stories"]] == [False]
+    missing = client.post(hide, headers=csrf, json={"keys": ["turn:77b632d8"]})
+    assert missing.status_code == 503 and missing.json()["detail"] == "emergence_moment_hidden_missing"
+
+    store["hidden"] = {}
+    sightings = json.dumps(store["sightings"], default=str)
+    assert client.post(hide, headers=csrf, json={"keys": ["turn:77b632d8"]}).json() == {"ok": True, "keys": ["turn:77b632d8"], "hidden": True}
+    after = client.get("/api/emergence/moments").json()
+    assert [s["hidden"] for s in after["stories"]] == [True]
+    assert json.dumps(store["sightings"], default=str) == sightings and after["routine"] == before["routine"]
+    # Orion's side never carries it.
+    monkeypatch.setattr(emergence_routes, "_live_reader", lambda req, tid: None)
+    assert "hidden" not in client.get("/api/orion/emergence/unlocks?turn_id=t").text
+
+    client.post(hide, headers=csrf, json={"keys": ["turn:77b632d8"], "hidden": False})
+    assert [s["hidden"] for s in client.get("/api/emergence/moments").json()["stories"]] == [False]
+    assert client.post(hide, headers=csrf, json={"keys": ["table:chat_history_log"]}).status_code == 422
 
 
 def _with_client_ip(app: FastAPI, host: str) -> Any:
@@ -488,7 +532,9 @@ def test_real_guards_enforce_docker_isolation_live_turn_and_hub_csrf() -> None:
 
     # 1. Docker caller (Orion's sandbox) is refused (403) on EVERY Juniper route, even WITH the Hub CSRF header.
     csrf = {"X-Requested-With": CSRF_HEADER_VALUE}
-    assert docker_client.get("/api/emergence/telescope").status_code == 403
+    assert docker_client.get("/api/emergence/moments").status_code == 403
+    assert docker_client.post("/api/emergence/moments/hide", headers=csrf, json={"keys": ["turn:x"]}).status_code == 403
+    assert host_client.post("/api/emergence/moments/hide", json={"keys": ["turn:x"]}).status_code == 403
     assert docker_client.get("/emergence").status_code == 403
     assert docker_client.post("/api/asks/emgask_1/emergence-approve", headers=csrf, json={}).status_code == 403
     assert docker_client.post("/api/asks/emgask_1/emergence-decline", headers=csrf, json={}).status_code == 403
@@ -614,3 +660,36 @@ def test_vision_asks_js_renders_emergence_unlock_card_with_approve_and_decline()
     assert out["calls"] == [["emgask_1", "emergence-approve"], ["emgask_1", "emergence-decline"]]
     assert out["fetchUrl"] == "/api/asks/emgask_1/emergence-approve"
     assert out["csrf"] == "orion-hub"
+
+
+def test_a_question_marks_only_the_story_it_was_about() -> None:
+    """A story's trail can run into another story. Asking about that one must not mark this one as asked."""
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node not installed")
+    js = Path(__file__).resolve().parents[1] / "static" / "js" / "emergence.js"
+    script = f"""
+      const m = require({json.dumps(str(js))});
+      const story = {{ seed_ref: "pursuit:p", names: ["pursuit:p", "want:w"], details: [{{ refs: ["pursuit:p", "turn:t", "want:other"] }}] }};
+      const about = (ref) => !!m.askedAbout(story, [{{ seed_ref: ref }}]);
+      console.log(JSON.stringify([about("pursuit:p"), about("want:w"), about("want:other"), about("turn:t")]));
+    """
+    out = subprocess.run([node, "-e", script], capture_output=True, text=True, check=True)
+    assert json.loads(out.stdout) == [True, True, False, False]
+
+
+def test_a_page_limit_names_itself_and_drops_the_oldest(monkeypatch: pytest.MonkeyPatch) -> None:
+    import asyncio
+
+    from scripts import emergence_moments
+
+    class Conn:
+        async def fetch(self, _sql: str, *_args: Any) -> list[dict[str, Any]]:
+            return [{"n": n} for n in range(3)]
+
+    monkeypatch.setattr(emergence_moments, "MAX_IDS", 2)
+    reads = emergence_moments._Reads(Conn())
+    assert reads.some(["z", "a"]) == ["z", "a"] and len(asyncio.run(reads.fetch("SELECT", limit=3))) == 3 and reads.cut_by == []
+    assert reads.some(["z", "a", "m"]) == ["z", "a"] == reads.some(["z", "a", "m"])
+    assert len(asyncio.run(reads.fetch("SELECT", limit=2, of="links from the check"))) == 2
+    assert reads.cut_by == ["2 records of one kind", "2 links from the check"]

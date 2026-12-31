@@ -8,7 +8,8 @@
 Design: docs/superpowers/specs/2026-12-24-ask-orion-was-it-worth-doing-design.md. The words are kept as Orion wrote them, one
 line each in $ORION_DIG_HOME/self/looked_back.jsonl. Nothing here grades them, counts them or sends them anywhere. Beside the words code
 keeps how many lookups came before the save, whether a mark came up, and on a second asking whether the first answer did
-(orion/look_back/lookups.py). ``look-back`` also lists which acts are covered now and until when (table look_back_open)."""
+(orion/look_back/lookups.py). ``look-back`` also lists which acts are covered now and until when (table look_back_open), and says under
+each answer in which "Who am I now?" sitting's text its line stood (self_now_sitting.story_refs)."""
 from __future__ import annotations
 
 import re
@@ -17,10 +18,11 @@ from pathlib import Path
 from typing import Any, Callable, Optional
 
 from orion.harness import session_resume
-from orion.look_back import core, lookups
+from orion.look_back import core, lookups, story
 
 FORMS = f"""look-back forms:
-  look-back [YYYY-MM-DD]   your answers, newest days first, or one day's. Without a day also: which acts' marks are covered now, and until when.
+  look-back [YYYY-MM-DD]   your answers, newest days first, or one day's. Under each: whether its line was in the text of a "Who am I now?"
+                           sitting, and which (words that quote chat are never in it). Without a day also: which acts' marks are covered now, and until when.
   look-back write <n>      saves today's answer to number n, from stdin, with the words exactly as written. Only in the daily run.
                            WORTH: is one of {', '.join(core.GRADES)}. RATHER NOT SAY declines a question.
                            Saving other words again on the same day replaces the answer; the earlier one is kept in the file.
@@ -55,7 +57,7 @@ def write(args: list[str], *, home: Path, today: date, said: str, claude_home: O
     if item is not None:
         again = {} if item.recheck_of is None else {
             "earlier": core.earlier_words(home / "self", today, item), "known": (core.sheet_text(item.sheet), item.first.text if item.first else "")}
-        seen = lookups.of_answer(claude_home or session_resume.claude_home(), today, item.n, item.act_id, item.run_id, **again)
+        seen = lookups.of_answer(claude_home or session_resume.claude_home(), today, item.n, item.act_id, item.run_id, work=item.work, **again)
     rec, new = core.write_answer(home / "self", today, int(args[0]), **form, lookups=seen.count, touched_marks=seen.marks, read_earlier=seen.earlier)
     note = "" if new and not rec.supersedes else "\n(it replaces your earlier answer of today, which is kept)" if new else (
         "\n(it was already saved, with the same words)")
@@ -89,7 +91,30 @@ def covered_lines(covered: Callable[[], list[dict[str, Any]]]) -> list[str]:
             "  An act in this list that you answered about before is one you are asked about a second time."]
 
 
-def read(day: Optional[date], *, home: Path, today: date, covered: Callable[[], list[dict[str, Any]]]) -> tuple[list[str], dict[str, Any]]:
+def told_lines(shown: list[core.LookedBackV1], self_dir: Path, told: Callable[[], list[dict[str, Any]]]) -> tuple[list[str], dict[str, list[str]]]:
+    """(one line on the whole, answer id -> what is said under it): which of these answers stood in the text of a "Who am I now?" sitting.
+    ``told``: the rows of story.TOLD_SQL. A read that fails is said, and is never "none"."""
+    try:
+        rows = told()
+    except Exception as exc:  # noqa: BLE001
+        return [f'UNREAD: which of these answers were in the text of a "Who am I now?" sitting could not be read: {" ".join(str(exc).split())[:200]}'], {}
+    versions, under = core.versions(self_dir), {}
+    for a in shown:
+        for r in rows:
+            where = f'in the text of your "Who am I now?" sitting of {r["day"]} (self_now_sitting:{r["run_id"]})'
+            if r["answer_id"] == a.answer_id:
+                # A declined answer never enters that text, so this one was taken back after it.
+                line = f"  this line was {where}" if a.worth != "declined" else f"  you have taken this answer back. Before that it was {where}"
+            elif r["answer_id"] in versions.get((a.day, a.n), ()):
+                line = f"  an earlier version of this answer, {r['answer_id']}, was {where}. You have replaced it since"
+            else:
+                continue
+            under.setdefault(a.answer_id, []).append(line)
+    return ([] if under else ['none of these answers was in the text of a "Who am I now?" sitting']), under
+
+
+def read(day: Optional[date], *, home: Path, today: date, covered: Callable[[], list[dict[str, Any]]],
+         told: Callable[[], list[dict[str, Any]]]) -> tuple[list[str], dict[str, Any]]:
     answers, bad = core.load_answers(home / "self")
     held = core.held_back(home / "self", today)
     kept_back = [a for a in answers if a.act_id in held]
@@ -101,8 +126,9 @@ def read(day: Optional[date], *, home: Path, today: date, covered: Callable[[], 
         shown = [a for d in days for a in answers if a.day == d]
     # A second asking is compared with the answer it was drawn from: the last one from before the marks came back.
     before = {a.answer_id: a for a in core.load_counted(home / "self")[0]}
-    lines = [line for a in shown for line in (*core.answer_lines(a), *(
-        core.pair_lines(before[a.recheck_of], a) if a.recheck_of in before else ()))] or [
+    stood, under = told_lines(shown, home / "self", told) if shown else ([], {})
+    lines = [*stood, *(line for a in shown for line in (*core.answer_lines(a), *under.get(a.answer_id, ()), *(
+        core.pair_lines(before[a.recheck_of], a) if a.recheck_of in before else ())))] or [
         f"no look-back answers {'on ' + day.isoformat() if day else 'yet'}"]
     choices, days_drawn = core.load_choices(home / "self"), core.load_days(home / "self")
     waiting = core.waiting_choice(choices, days_drawn)
@@ -123,7 +149,7 @@ def read(day: Optional[date], *, home: Path, today: date, covered: Callable[[], 
         lines += covered_lines(covered)
     if bad:
         lines.append(f"({bad} line(s) of the answers file could not be read)")
-    return lines, {"answers": [a.model_dump() for a in shown]}
+    return lines, {"answers": [a.model_dump() for a in shown], "sittings": [*stood, *(x for said in under.values() for x in said)]}
 
 
 def is_day(text: str) -> bool:

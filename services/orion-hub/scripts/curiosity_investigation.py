@@ -91,7 +91,7 @@ from uuid import NAMESPACE_URL, UUID, uuid4, uuid5
 from orion.core.bus.bus_schemas import BaseEnvelope, LLMMessage, ServiceRef
 from orion.core.bus.resilience import run_subscription
 
-from .endogenous_outreach import in_quiet_hours
+from orion.quiet_hours import in_quiet_hours
 from orion.regulation.arousal_view import (
     AROUSAL_ENGAGED_COOLDOWN_REASON,
     AROUSAL_ENGAGED_REASON,
@@ -782,8 +782,8 @@ def window_is_configured(start_hour: int, end_hour: int) -> bool:
     """Is a waking window actually in force?
 
     `start == end` disables it, and so does EITHER BEING NEGATIVE -- matching
-    `endogenous_outreach.in_quiet_hours`, the sibling hour-pair setting in this
-    same service whose `.env_example` documents "equal values or -1 disable it".
+    `orion.quiet_hours.in_quiet_hours`, the rule of the sibling hour-pair setting in
+    this same service whose `.env_example` documents "equal values or -1 disable it".
     Two hour-pair configs of opposite polarity now sit in the same `.env`; an
     operator copying the adjacent convention must not get a live, wrong window.
     """
@@ -807,9 +807,8 @@ def window_seconds(start_hour: int, end_hour: int) -> int:
 def in_window(hour: int, start_hour: int, end_hour: int) -> bool:
     """Is `hour` inside [start, end)? A disabled window admits every hour.
 
-    DELEGATES THE SHAPE to `endogenous_outreach.in_quiet_hours`, which is the
-    identical half-open wrap-midnight computation, in this same service, and
-    already had the negative-hour guard this one had dropped. Only the polarity
+    DELEGATES THE SHAPE to `orion.quiet_hours.in_quiet_hours`, which is the
+    identical half-open wrap-midnight computation, and already had the negative-hour guard this one had dropped. Only the polarity
     differs -- that one names hours to avoid, this one names hours to use -- so
     the disable case is handled here and the arithmetic is not written twice.
 
@@ -5138,13 +5137,14 @@ class CuriosityInvestigation:
         logger.info("curiosity_self_now_skipped reason=%s", reason)
         return others
 
-    async def _looked_back_lines(self, since: datetime, until: datetime) -> list[dict[str, Any]]:
-        """The look-back answers between two times, from orion-durable-runs, which holds them. A failed read is said in the text."""
+    async def _looked_back_lines(self, since: datetime, until: datetime) -> dict[str, Any]:
+        """The look-back answers between two times, from orion-durable-runs, which holds them and takes quoted chat out: ``lines``, and
+        ``left_out``, how many could not be cleaned. A failed read is said in the text."""
         root = str(self.durable_runs_url or "").strip().rstrip("/")
-        async with httpx.AsyncClient(timeout=10.0) as client:
+        async with httpx.AsyncClient(timeout=20.0) as client:
             resp = await client.get(f"{root}/look-back/story", params={"since": since.isoformat(), "until": until.isoformat()})
         resp.raise_for_status()
-        return list(resp.json()["lines"])
+        return dict(resp.json())
 
     async def _self_now_sit(
         self, picked, *, now: datetime, run_id: str, correlation_id: str, done_today: int

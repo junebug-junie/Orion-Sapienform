@@ -56,6 +56,7 @@ from .walkway_forecast import (
     NIGHT_RECORD_ACTION,
     NIGHT_RECORDS_FILENAME,
     collect_walkway_jobs,
+    MAX_READ_ATTEMPTS as WALKWAY_MAX_READ_ATTEMPTS,
     grade_seed_note,
     guard_walkway_draft,
     run_walkway_schedule,
@@ -1425,6 +1426,8 @@ async def lifespan(app: FastAPI):
         if not orch_payload.get("ok", False):
             raise RuntimeError(f"journal_compose_failed:{orch_payload.get('error') or orch_payload.get('status')}")
         draft = draft_from_cortex_result(orch_payload)
+        if not str(draft.body or "").strip():  # a blank entry would close the act as done, with no new try
+            raise RuntimeError("journal_compose_failed:empty_body")
         # Walkway entries may phrase the rollup, never invent numbers (walkway_forecast.py).
         draft, _walkway_unsupported = guard_walkway_draft(draft, trigger)
         write = build_write_payload(
@@ -2370,6 +2373,7 @@ async def lifespan(app: FastAPI):
                 min_support_days=settings.actions_walkway_forecast_min_support_days,
                 node=settings.node_name,
                 night=night,
+                last_read_try=walkway_read_attempts.get(night.isoformat(), 0) >= WALKWAY_MAX_READ_ATTEMPTS - 1,
             )
 
         async def _walkway_dispatch(job) -> DailyAttemptResult:

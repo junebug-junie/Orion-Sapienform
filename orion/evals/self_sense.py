@@ -246,10 +246,11 @@ class GroundedRecords:
 # `feeling_transition` (Orion reads them through the `orion_scope` view), and
 # `feeling_daily_rollup` holds one row per day. Neither is in
 # SELF_INQUIRY_PG_TABLE_NAMES, which gates a self-inquiry run on its read grants.
-# Counted for this key only, so the other questions' series do not move.
+# `feeling_noticed` rows are the changes Orion met while they went on. Named in this key's notes only, and never counted: a feeling is not scored.
 FELT_QUESTION_KEY = "what_felt_different"
 _FELT_LANE_RES: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("feeling_transition", re.compile(r"\bfeeling[ _]transitions?\b", re.IGNORECASE)),
+    ("feeling_noticed", re.compile(r"\bfeeling[ _]noticed\b", re.IGNORECASE)),
     ("feeling_daily_rollup", re.compile(r"\bfeeling_daily_rollup\b|\bfeeling (?:daily )?rollup\b", re.IGNORECASE)),
 )
 
@@ -261,14 +262,13 @@ def felt_lane_records(text: str) -> tuple[str, ...]:
     return tuple(name for name, pattern in _FELT_LANE_RES if pattern.search(text or ""))
 
 
-def grounded_records(text: str, *, felt_lane: bool = False) -> GroundedRecords:
+def grounded_records(text: str) -> GroundedRecords:
     """Distinct real records named in `text`; see module docstring for the
     four kinds. Returns both the count and the canonical record keys so the
-    persisted row can say WHAT was counted, not just how many. `felt_lane`
-    also counts the felt-lane records (the feeling question only)."""
+    persisted row can say WHAT was counted, not just how many."""
     if not text:
         return GroundedRecords(0, ())
-    found: set[str] = {f"felt:{name}" for name in felt_lane_records(text)} if felt_lane else set()
+    found: set[str] = set()
 
     for m in _TABLE_RE.findall(text):
         key = m.lower()

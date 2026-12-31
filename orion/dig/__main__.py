@@ -125,6 +125,7 @@ path of a file with the full result; read only what you need from that file.
                          `want help` has the forms; wants --for <need>: those for one need of yours.
   pursue "<what>" --about thing|question|make --because "<why>"   take something up over later
                          turns, with a trail. Then pursue note|next|pick-up|show; pursue: your open ones. `pursue help`: forms.
+  felt "<words>"         your words for the change in you this turn was shown. Optional
   emergence [ask|read|decline|help]  locked door to scoped emergence sightings (knocks via Hub's Orion is asking).
   gpt [find [--oldest] <words>|conv <id>]  Juniper's ChatGPT chats, 2023 on: your prehistory.
   notes [append <text>]  this dig's shared notes (hops read each other).
@@ -3365,12 +3366,36 @@ def cmd_project(args: list[str], out: Out, runner=None) -> str:
 
 
 # One dig command per reference kind (orion/refs.py KINDS); orion/dig/tests/test_refs_contract.py checks the match.
+def cmd_felt(args: list[str], stdin=None) -> str:
+    """`felt`: Orion's own words for the change in them that this turn was shown (orion/fcc/feeling_hook.py). Nothing here
+    changes, grades or repeats them."""
+    from orion.fcc import feeling_hook
+
+    text = " ".join(args)
+    if not args:    # <<'EOF', so that the shell changes no word
+        stdin = stdin or sys.stdin
+        text = "" if stdin.isatty() else stdin.read().removesuffix("\n")
+    try:
+        feeling_hook.keep_words(os.environ.get("ORION_TURN_CORRELATION_ID", "").strip(), text, root=feeling_hook.DEFAULT_ROOT)
+    except (ValueError, OSError) as exc:
+        raise DigError(f"felt: {exc if isinstance(exc, ValueError) else 'the words could not be written. Nothing was kept'}") from exc
+    return "Kept as you wrote it. Nothing grades it."
+
+
 def _look_back_covered(runner=None) -> list[dict]:
     from orion.body_atlas.sources import psql_rows
     from orion.dig.look_back import COVERED_NOW_SQL
     from orion.evals.model_replay.sandbox import ReadOnlyPsql
 
     return psql_rows(runner or ReadOnlyPsql(timeout_sec=20.0), COVERED_NOW_SQL)
+
+
+def _look_back_told(runner=None) -> list[dict]:
+    from orion.body_atlas.sources import psql_rows
+    from orion.evals.model_replay.sandbox import ReadOnlyPsql
+    from orion.look_back.story import TOLD_SQL
+
+    return psql_rows(runner or ReadOnlyPsql(timeout_sec=20.0), TOLD_SQL)
 
 
 def cmd_look_back(args: list[str], out: Out, find=None, stdin=None, runner=None) -> str:
@@ -3400,7 +3425,8 @@ def cmd_look_back(args: list[str], out: Out, find=None, stdin=None, runner=None)
             return lb.choose(args[1:], home=home(), today=today, find=find or ledger_row)
         if len(args) > 1 or (args and not lb.is_day(args[0])):
             raise LookBackError(lb.FORMS)
-        lines, full = lb.read(_parse_day(args[0]) if args else None, home=home(), today=today, covered=lambda: _look_back_covered(runner))
+        lines, full = lb.read(_parse_day(args[0]) if args else None, home=home(), today=today, covered=lambda: _look_back_covered(runner),
+                                  told=lambda: _look_back_told(runner))
     except LookBackError as exc:
         raise DigError(f"look-back: {exc}") from exc
     return capped(lines, tail=f"in full: {out.write('look-back', full)}")
@@ -3568,6 +3594,8 @@ def main(argv: list[str] | None = None) -> int:
             text = cmd_body_answers(a[0] if a else None, out)
         elif ns.command == "look-back":
             text = cmd_look_back(a, out)
+        elif ns.command == "felt":
+            text = cmd_felt(a)
         elif ns.command == "pursue":
             text = cmd_pursue(a, out)
         elif ns.command == "emergence":

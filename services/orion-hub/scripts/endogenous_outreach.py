@@ -295,6 +295,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from orion.cognition.cortex_payload_extract import looks_like_error_text
 from orion.temporal_self.attach_states import LEFT_OUT_STATES, UNSHOWN_RECORD_STATES
 from orion.core.bus.bus_schemas import BaseEnvelope, ServiceRef
+from orion.quiet_hours import in_quiet_hours
 from orion.rest_mode.state import LLM_HOST
 from orion.rest_mode.store import RestReader
 from orion.schemas.notify import HubNotificationEvent
@@ -510,16 +511,6 @@ _TICK_ECONOMY: "contextvars.ContextVar[Optional[Dict[str, Any]]]" = contextvars.
 # Body economy shadow bids: a strain-held tick re-bids at most once per this many seconds (or per
 # the outreach cooldown, if longer). See EndogenousOutreach._strain_shadow_bid_due.
 STRAIN_SHADOW_BID_MIN_WINDOW_SEC = 600.0
-
-
-def in_quiet_hours(local_hour: int, start_hour: int, end_hour: int) -> bool:
-    """True inside [start, end). ``start == end`` or either < 0 disables."""
-    if start_hour < 0 or end_hour < 0 or start_hour == end_hour:
-        return False
-    if start_hour < end_hour:
-        return start_hour <= local_hour < end_hour
-    # Wraps midnight, e.g. 23 -> 8.
-    return local_hour >= start_hour or local_hour < end_hour
 
 
 # Quiet hours / daily cap / cooldown bound the *background* endogenous tick.

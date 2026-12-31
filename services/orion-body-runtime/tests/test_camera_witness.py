@@ -130,6 +130,23 @@ def test_uncalibrated_pair_attaches_numbers_and_null(rig):
     assert datetime.fromisoformat(out["observed_at"]).timestamp() == pytest.approx(body["ended_at"])
 
 
+def test_the_pair_sent_to_retina_is_all_past_never_a_planned_end(rig):
+    """Retina's clock guard (PR #6083) compares these two stamps against its own frame
+    clock, so both must stamp things that had already happened when /witness went out. A
+    planned end — applied_at + ttl_ms — would sit in the future, prove a lagging Retina
+    that does not exist, and refuse a drive that really moved."""
+    clock, tr, pub, rt, fake, link = rig
+    drive(clock, rt, ttl_ms=300)
+    (_, _, body), = fake.witness_calls()
+    assert body["applied_at"] < body["ended_at"] <= clock.wall()
+    assert clock.wall() - body["applied_at"] <= 1.5, "both stamps are this drive, not a plan for one"
+    # This drive runs under a hub lease, and only an Orion-sourced move pins its before
+    # frame (`if pd.req.source == "orion"`, runtime.py:322), so no /witness/pin goes out
+    # here: Retina takes the before frame from the ring. That is the drive with no estimate
+    # of its own — the one the guard answers `late_pair` / `missing=no_estimate` for.
+    assert [c for c in fake.calls if c[1].endswith("/witness/pin")] == []
+
+
 def test_witnessed_true_is_attached(rig):
     clock, tr, pub, rt, fake, link = rig
     fake.answer = {"witness_reason": "witnessed", "motion_observed": True, "peak_dx": 4, "peak_dy": 0,

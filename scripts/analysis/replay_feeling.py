@@ -58,6 +58,7 @@ from orion.feeling import (  # noqa: E402
 )
 from orion.feeling import appraisal as feeling_appraisal_mod  # noqa: E402
 from orion.feeling import classify_region  # noqa: E402
+from orion.feeling.noticed import StoredChange, offer_decision  # noqa: E402
 from orion.feeling import news as feeling_news_mod  # noqa: E402
 from orion.feeling.baselines import DEFAULT_STAGNATION_FLOOR, utc  # noqa: E402
 from orion.feeling.evidence import (  # noqa: E402
@@ -694,6 +695,7 @@ def run_replay(
     region_counts: Counter[str] = Counter()
     tx_kind_counts: Counter[str] = Counter()
     tx_by_day: Counter[str] = Counter()
+    transitions: list[Any] = []
     valences: list[float] = []
     activations: list[float] = []
     frames_out: list[FeelingFrameV1] = []
@@ -830,6 +832,7 @@ def run_replay(
         if tx is not None:
             tx_kind_counts[tx.kind] += 1
             tx_by_day[tx.at.astimezone(tz).date().isoformat()] += 1
+            transitions.append(tx)
 
         # Track genuine 4-hour continuous valence <= -0.20 spells independently of budget/episode state.
         if r.status != "unknown" and r.valence is not None and r.valence <= feeling_news_mod.NEGATIVE_ESCALATION_FLOOR:
@@ -931,7 +934,8 @@ def run_replay(
         "news_total": sum(tx_kind_counts.values()),
         "news_by_kind": dict(tx_kind_counts),
         "news_max_per_local_day": max_day_events,
-        "news_budget_ok": max_day_events <= MAX_EVENTS_PER_DAY,
+        "_transitions": transitions,
+        "news_budget_ok": feeling_news_mod.MAX_EVENTS_PER_DAY is None or max_day_events <= MAX_EVENTS_PER_DAY,
         "news_suppressed_by_gap": news_state.suppressed_by_gap,
         "news_suppressed_by_cap": news_state.suppressed_by_cap,
         "news_suppressed_gap_events": news_state.suppressed_gap_events,
@@ -961,6 +965,23 @@ def run_replay(
     if collect_frames:
         out["_frames"] = frames_out
     return out
+
+
+def offers_by_day(transitions: Sequence[Any], tz: ZoneInfo) -> dict[str, Any]:
+    """Stored and offered changes per local day, by the rule the service uses. The first days have few earlier changes to
+    compare with, and with fewer than 5 of a kind none is held back for size: they show more offers than a later day would."""
+    seen: list[StoredChange] = []
+    reasons: Counter[str] = Counter()
+    days: dict[str, dict[str, int]] = {}
+    for tx in transitions:
+        change = StoredChange(tx.at, tx.kind, tx.valence, tx.activation)
+        decision = offer_decision(change, tx.causes, seen)
+        seen.append(change)
+        reasons[decision.reason] += 1
+        day = days.setdefault(tx.at.astimezone(tz).date().isoformat(), {"stored": 0, "offered": 0})
+        day["stored"] += 1
+        day["offered"] += int(decision.offered)
+    return {"days": days, "reasons": dict(reasons)}
 
 
 def run_news_sensitivity(frames: Sequence[FeelingFrameV1], tz: ZoneInfo) -> list[dict[str, Any]]:
@@ -1076,7 +1097,11 @@ def main(argv: Optional[list[str]] = None) -> int:
         help="Age of the arousal reading at each tick (module docstring). The other one is printed beside it.",
     )
     parser.add_argument("--split-half", action="store_true", help="Run split-half temporal stability check.")
+    parser.add_argument("--no-daily-limit", action="store_true",
+                        help="Store without the daily limit, as with FEELING_NOTICED_ENABLED, and show what is offered per day.")
     args = parser.parse_args(argv)
+    if args.no_daily_limit:
+        feeling_news_mod.MAX_EVENTS_PER_DAY = None
 
     days = validate_days(args.days)
     tz = ZoneInfo(args.tz)
@@ -1102,6 +1127,8 @@ def main(argv: Optional[list[str]] = None) -> int:
             run_replay(data, days=days, tz=tz, include_learning=False, window_start=needs_ticks[0],
                        arousal_age=args.arousal_age)
         )
+    offers = offers_by_day(default_res.pop("_transitions", ()), tz)
+    diag_res.pop("_transitions", None)
     default_items = default_res.pop("_items", {})
     census = ref_census(default_items)
     items = {**diag_res.pop("_items", {}), **default_items}
@@ -1156,6 +1183,7 @@ def main(argv: Optional[list[str]] = None) -> int:
         "evidence_ref_census": census,
         "region_sensitivity": region_sensitivity,
         "sensitivity": sensitivity,
+        "offers": offers,
         "split_half_stability": split_half,
         "input_counts": {k: len(v) for k, v in data.items()},
     }
@@ -1201,6 +1229,15 @@ def main(argv: Optional[list[str]] = None) -> int:
                 f"nonzero_val={dc['nonzero_valence_ticks']} ({dc['nonzero_valence_pct']}%) "
                 f"nonzero_mob={dc['nonzero_mob_ticks']} mean_|pol|={dc['mean_abs_polarity_when_active']}"
             )
+
+    stored_days = [d["stored"] for d in offers["days"].values()]
+    offered_days = [d["offered"] for d in offers["days"].values()]
+    print(f"\nStored and offered per local day ({'no daily limit' if args.no_daily_limit else 'with the daily limit'}):")
+    for day, d in sorted(offers["days"].items()):
+        print(f"  {day}: stored={d['stored']} offered={d['offered']}")
+    print(f"  stored: total={sum(stored_days)} max={max(stored_days, default=0)} mean={sum(stored_days) / max(1, days):.1f} a day; "
+          f"offered: total={sum(offered_days)} max={max(offered_days, default=0)} mean={sum(offered_days) / max(1, days):.1f} a day; "
+          f"reasons={offers['reasons']}")
 
     print("\nComparisons (learning excluded):")
     for label, brief in comparisons.items():

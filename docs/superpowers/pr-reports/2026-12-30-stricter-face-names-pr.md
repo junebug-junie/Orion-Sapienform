@@ -36,7 +36,7 @@ None. Juniper said yes to both parts on 2026-12-30.
 ## Summary
 
 - `services/orion-sql-writer/app/vision_belief.py`: `FEW, FEW_MIN_PX = 3, 60.0` in `decide`; `MODEL_VERSION` is `face-belief-v2`.
-- `orion/understanding/evidence.py`: `name_told`, `name_correction`, `who_told` move from excluded to allowed (44 allowed, 21 excluded). `withdrawn_at` makes one unreadable.
+- `orion/understanding/evidence.py`: `name_told`, `name_correction`, `who_told` move from excluded to allowed (44 allowed, 22 excluded). `withdrawn_at` makes one unreadable.
 - `orion/understanding/gather.py`: a `name_told` that a standing correction names (`told_event_id`) takes no seat.
 - `services/orion-hub/scripts/sitting_routes.py`: with no check yet the page says "0 of 60 checks count", not nothing. `could` and `could_people` say where the visits there are can bring it. The running rule is `FACE_RULE` in `orion/vision/belief_gate.py`, no longer the version of the newest row.
 - `evals/face_model_trial/few_small_faces.py` (new): the replay below.

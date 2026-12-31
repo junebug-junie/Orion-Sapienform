@@ -120,6 +120,7 @@ EXCLUDED_KINDS: frozenset[str] = frozenset({
     "understanding_version",  # an earlier picture is never evidence for a later one (design rule 5)
     "wonder_sitting",  # a sitting is not evidence for a later picture of what is going on
     "look_back_day",  # what Orion said of an act is read by nothing (spec 2026-12-24), and the row holds only that they looked
+    "feeling_noticed",  # the change behind it is the evidence, and Orion's words about it are not for judging
     "reverie_chain", "expectation_verdict",  # retired
 })
 

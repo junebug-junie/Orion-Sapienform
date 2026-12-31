@@ -35,6 +35,7 @@ from app.finding_bets import FindingBets
 from app import house_map
 from app.reachable import Reachable
 from app.scouts.schedule import Scouts
+from app.street_bands import TABLES as STREET_BAND_TABLES, StreetBands
 from app.street_rhythm import StreetRhythmLive
 from app.act_chain import ActChain
 from app.bill_forecast import BillForecast
@@ -86,6 +87,8 @@ _blas_limit: list[Any] = []   # keeps the process-wide BLAS thread limit object 
 _last_family_a: dict[str, Any] = {"at": None, "ok": None, "error": None}
 street_rhythm: StreetRhythmLive | None = None   # app/street_rhythm.py, read-only
 _last_street_rhythm: dict[str, Any] = {"at": None, "ok": None, "error": None}
+street_bands: StreetBands | None = None   # app/street_bands.py: the walkway by parts of the day
+_last_street_bands: dict[str, Any] = {"at": None, "ok": None, "error": None}
 scouts: Scouts | None = None   # organ sentinels (app/scouts/, issue #5157)
 _last_scout: dict[str, Any] = {"at": None, "ok": None, "error": None, "presence": None, "last_look": None}
 _presence_moved = asyncio.Event()
@@ -208,16 +211,43 @@ async def _publish_street_rhythm() -> int:
     return sent
 
 
+async def _start_street_bands() -> None:
+    """A missing table stops the bands only (logged, in /health), never the service. Tried again every pass."""
+    global street_bands
+    try:
+        await asyncio.to_thread(_store.check_schema, STREET_BAND_TABLES)
+    except Exception as exc:  # noqa: BLE001
+        error = f"not started: {type(exc).__name__}: {exc}"[:300]
+        if _last_street_bands["error"] != error:   # once, not every pass
+            logger.error("street_bands_not_started %s: %s", type(exc).__name__, exc)
+        _last_street_bands.update(at=datetime.now(timezone.utc), ok=False, error=error)
+        return
+    street_bands = StreetBands(_store)
+    if street_rhythm is not None:
+        street_rhythm.bands = True
+
+
 async def _street_rhythm_forever() -> None:
     while not _stop.is_set():
-        try:
-            await asyncio.to_thread(street_rhythm.tick)
-            _last_street_rhythm.update(at=datetime.now(timezone.utc), ok=True, error=None)
-            await _publish_street_rhythm()
-        except Exception as exc:  # noqa: BLE001 -- one bad pass must not stop the loop
-            _last_street_rhythm.update(at=datetime.now(timezone.utc), ok=False,
-                                       error=f"{type(exc).__name__}: {exc}"[:300])
-            logger.exception("street_rhythm_tick_failed")
+        if street_bands is None and _settings.street_bands_enabled:
+            await _start_street_bands()
+        if street_bands is not None:   # first, so a band graded in this pass is published in this pass
+            try:
+                await asyncio.to_thread(street_bands.tick)
+                _last_street_bands.update(at=datetime.now(timezone.utc), ok=True, error=None)
+            except Exception as exc:  # noqa: BLE001 -- never costs the surprise below, nor the reverse
+                _last_street_bands.update(at=datetime.now(timezone.utc), ok=False,
+                                          error=f"{type(exc).__name__}: {exc}"[:300])
+                logger.exception("street_bands_tick_failed")
+        if street_rhythm is not None:
+            try:
+                await asyncio.to_thread(street_rhythm.tick)
+                _last_street_rhythm.update(at=datetime.now(timezone.utc), ok=True, error=None)
+                await _publish_street_rhythm()
+            except Exception as exc:  # noqa: BLE001 -- one bad pass must not stop the loop
+                _last_street_rhythm.update(at=datetime.now(timezone.utc), ok=False,
+                                           error=f"{type(exc).__name__}: {exc}"[:300])
+                logger.exception("street_rhythm_tick_failed")
         try:
             await asyncio.wait_for(_stop.wait(), timeout=_settings.street_rhythm_tick_sec)
         except asyncio.TimeoutError:
@@ -546,6 +576,7 @@ async def lifespan(app: FastAPI):
         _tasks.append(asyncio.create_task(_mind_expectations_forever()))
     if _settings.street_rhythm_events_enabled:
         street_rhythm = StreetRhythmLive(_store)
+    if street_rhythm is not None or _settings.street_bands_enabled:
         _tasks.append(asyncio.create_task(_street_rhythm_forever()))
     try:
         yield
@@ -657,6 +688,8 @@ async def health() -> dict[str, Any]:
             "street_rhythm": {"enabled": _settings.street_rhythm_events_enabled, **_jsonable(_last_street_rhythm),
                               "counts": dict(street_rhythm.counts) if street_rhythm else {},
                               "last_pass": street_rhythm.last if street_rhythm else {}},
+            "street_bands": {"enabled": _settings.street_bands_enabled, "running": street_bands is not None,
+                             **_jsonable(_last_street_bands), "last_change": street_bands.last if street_bands else {}},
             "experiment_runner": runner.status() if runner else {"enabled": False},
             "experiment_queue": {"enabled": _settings.experiment_queue_enabled, "error": _queue_error,
                                  **(_jsonable({"last": experiment_queue.last}) if experiment_queue else {})},

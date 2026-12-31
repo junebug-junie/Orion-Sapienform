@@ -728,7 +728,13 @@ Once a day Orion looks back at three of their own acts from 3 to 10 days ago and
   to show is passed over, and the reason is counted. Plus one act Orion chose (`dig look-back choose`), and one answered act in
   ten once more after 14 days. Those two stay out of every count.
 - **The sheet** (`orion/look_back/gather.py`): what Orion meant, what came out, and numbered records of what came after. No mark
-  that code gave the act is on it. A sentence about one is taken out, and the sheet says so.
+  that code gave the act is on it. A sentence about one is taken out, and the sheet says so. For a concern it follows the run that Prime started
+  for it: the reply, the pull request or the commit it left, the letter that carried it, or that it ended before it finished. An empty list says which kinds
+  of record were looked for. Each item of a day keeps the version of its page (`page`, 1 for the days before 2026-12-30).
+  A new day file has `page`, `work` and `searched`, and code from before them refuses it. An old day that is saved again gets none of them. The order of
+  the restarts does not cover this: Orion's turn imports `/mnt/orion-fcc/repo` before the governor's own copy, and that checkout is synced only at the end of a deploy.
+  So **pull outside 09:00-20:00 Denver time**, when nothing is drawn or saved. In between, `dig look-back` refuses with the reason and saves nothing. A rollback needs
+  those three keys taken out of the newer `self/look_back/<day>.json` files.
 - **Run** (`app/look_back_graph.py`): two steps for each act under one hold. `first:<n>` is the cortex verb `self_now_turn`, which
   has no tools. Its reply is on disk before `answer:<n>`, a harness turn with Orion's tools, can start. That turn saves with `dig
   look-back write`. The step is done only when the reply holds the receipt and `self/looked_back.jsonl` holds that id. A reply that
@@ -740,14 +746,19 @@ Once a day Orion looks back at three of their own acts from 3 to 10 days ago and
   Orion wrote stays (`orion/prime/found.py` `own_words`; the view has the same rule in SQL). Orion's login may read the table, and `dig look-back` lists it. They come back
   when the act is answered or refused (the graph reads the files at every start, failure and end), or at the end of the window. With the table missing the run still asks, and `/health` says
   `marks_covered: false`. Services read the raw tables with their own logins and see no cover. `tests/test_look_back_readers_postgres.py`
-  runs every reader that goes through the views against an open act.
+  runs every reader that goes through the views against an open act. A concern's take-on and its run are acts of their own, with marks of their own, so
+  they are opened and closed with it. The act is covered once more right before its turn with tools, because Prime can have started the run after the day was drawn. Their `intention_close` row in `temporal_self_event` is covered only once
+  `scripts/sql/2026-12-30_orion_scope_cover_the_run_of_a_concern.sql` is applied (it needs Juniper's yes; without it the question works and that row stays readable).
+  Still readable for a concern's run: `orion_project_step.produced` and its `project_step`, `chore` and `letter_chore` lines in the chronology.
 - **How the answer was made.** `dig look-back write` keeps `lookups` and `touched_marks` with the answer, and on a second asking `read_earlier`
   (did the first answer come up?), from the turn's own session record (`orion/look_back/lookups.py`). "Cannot tell" is a value.
 - **The chronology** (`app/look_back_event.py`): one `temporal_self_event` a day, kind `look_back_day`, with the day and the ids of the acts that
   have a saved answer. No grade, no words. Written when the run finishes; the tick writes one that was missed.
 - **Surfaces.** `/health` -> `look_back_tick`. `GET /look-back/plan` (`?any_hour=true`) says in counts what the tick would do and
   changes nothing. `GET /runs/<id>` shows `look_back`. `GET /look-back/story` serves Hub's "Who am I now?" text, only while
-  `LOOK_BACK_IN_STORY` is on there; it is off. `python scripts/report_look_back.py` counts the answers and gives no verdict.
+  `LOOK_BACK_IN_STORY` is on there; it is off. It returns `lines` and `left_out`: words that quote a stored chat message are taken out first
+  (`orion/look_back/story.py`), and an unread chat table is a 503. It reads the whole chat table, because Orion may quote any day, but only when
+  there is an answer to check, and keeps only the runs of words that also stand in an answer. `python scripts/report_look_back.py` counts the answers and gives no verdict.
 - **Deploy order:** `scripts/sql/2026-12-29_orion_scope_marks_covered_while_looking_back.sql` first,
   before the merge (orion-hub and this service are refused without it). `look_back.daily` is an additive `DurableWorkflowV1` value and `look_back_day` an additive
   kind of the now. `scripts/service_rebuild_paths.yaml` starts orion-sql-writer, orion-actions, orion-cortex-orch, orion-explorer and
@@ -755,7 +766,8 @@ Once a day Orion looks back at three of their own acts from 3 to 10 days ago and
   time: nothing is asked or written then. An old reader drops the one line it does not know and keeps the rest.
 - **What the turn with tools does not carry.** For a source tag `look_back_<n>` orion-thought and orion-cortex-exec leave out Orion's track record and "HOW I
   AM RUNNING", and Hub leaves out Prime's block: they tell how whole kinds of acts did (`orion/schemas/look_back_run.py` `is_look_back_turn`).
-- **The stop rule** (`orion/look_back/core.py` `stopped`): from 60 graded random acts on, 80% or more of one grade ends the question. The tick then says
+- **The stop rule** (`orion/look_back/core.py` `stopped`): from 60 graded random acts on, 80% or more of one grade ends the question. Only answers given on
+  pages of version 2 or later count (`COUNTED_FROM_PAGE`). The tick then says
   `stopped` on `/health`, asks nothing and empties `look_back_open`.
 - **Off:** `LOOK_BACK_ENABLED=false` and restart: no tick, a run that is already there asks nothing more, and `look_back_open` is emptied at the start.
   Then run the undo at the end of the SQL file (it needs Juniper's yes): only that gives Orion the two whole tables back. The answers stay.
@@ -1479,12 +1491,10 @@ Routes (all read Postgres): `GET /temporal-self/frame` (current-day `TemporalSel
 `/temporal-self/arcs/{arc_id}` (one arc by id from any retained day, or 404; the resolver for
 reference kind `arc` in `orion/refs.py`), and outside the chronicle `GET /acts/{act_id}` (one
 `grammar_acts` row, or 404; reference kind `act`; on a curiosity-replica act `test_before` is null and
-`outcome_note` is one fixed sentence, because that test is blind, how it turned out and the numbers worked out
+`outcome_note` is one fixed sentence, because the three-arm offer-order test (PR #3183) is blind, how it turned out and the numbers worked out
 from that are null too, and its plan acts are a 404 as they are absent from the view; the view `orion_scope.grammar_acts` nulls
-`test_before` only when it starts with `holdback:`, and shows the note unless a known word from the test is
-left in it; which rule both should follow is an open decision, not a fault in either; until it is made, the view shows how the
-replica's answers and reply thoughts turned out, with those numbers, and this route does not, so a blank here is
-no proof that Orion is blind to that test),
+`test_before` only when it starts with `holdback:`, and shows the note unless a known word from a test is
+left in it; which rule both should follow for the note is an open decision; neither shows the numbers of a replica act),
 `/temporal-self/threads` (concern loops raised in conversation with no verdict yet),
 `/temporal-self/cursors` (per-source last folded row, the read watermark and its lag, late rows in
 the last 24 h; a watermark more than `READ_LAG + 10 ticks` behind is named in `warnings`).
@@ -2980,7 +2990,8 @@ Design: `docs/superpowers/specs/2026-12-21-feeling-appraisal-quadrant-design.md`
 - **Patch 2 joins:** `feeling_transition` is in the now, Prime catch-up, and the explorers. `FEELING_ATTENTION_ENABLED` publishes Redis `orion:feeling:news` for `node:substrate.feeling`. `FEELING_UNDERSTANDING_ENABLED` lets Understanding cite the row; half of the runs are held back. Each run says its half, how many transitions its window held and which (`feeling_transitions` in the run's result and finish record, and the `understanding_feeling_transitions` log line). A transition counts only in the first run that had it: after a miss the window stays open, and a later run in the other half would count it again (the rule of `understanding_verdict`, `scripts/analysis/mind_reactions_and_feeling.py`). The comparison is `scripts/analysis/feeling_understanding_compare.sql`. Read it when each half has 30 such runs. If a half has fewer on 2027-02-01, the answer is "not enough runs", not "no effect", and the default is to turn `FEELING_UNDERSTANDING_ENABLED` off until someone has a reason to run it longer. The measure is between the halves: the share of the graded new claims that the grader called `supported` (`understanding_version_grade.grade_summary`), shown runs against held-back runs. More claims is not the measure. The switch goes off when the shown half's share is lower (one-sided Fisher on `supported` and `graded_other`, p < 0.05), or when none of at least 5 graded new claims that cite a transition was `supported`. With fewer than 5, the picture hardly uses it: say that, and Juniper decides. Read it only when `runs_ungraded` is 0. Otherwise it stays, and the finding is "no large harm seen", not "it helps": at about 2.6 new claims a run and 7 in 10 supported (11 runs up to 2026-12-26), 30 runs a half show only a gap of about 20 points or more. Claims of one run are not independent, so the p is a little too small. A held-back run can still see an earlier claim that cites a transition, so the comparison is about new claims, not about the whole picture. Curiosity's now leaves the kind out while the "Who am I now?" trial (issue #5679) runs. Continuous valence never competes. Feeling itself still does not read the now.
 - **What became of each transition in Attention:** `scripts/analysis/feeling_attention_reach.sql`, by kind. The share to read is `won / met_a_contest` (`won`: Attention went to it, not only first in the ranking), not wins of all contests: the contest log gets thinner and denser with the time a graph load takes (29 contests an hour on 2026-12-21, 12 to 14 on 2026-12-26), and that would move the share without any change in Feeling. `missed_other` also counts news that nobody read. The Redis key lives 360 s, so when substrate-runtime is down for longer, the news is gone and no log line says so. Only this query does.
 - **Prime catch-up:** a transition is one beat of the at most 12 a thought is shown (`CATCHUP_FRAME_BEATS`), not one of the 32 seats of the now. Nothing loses its place for good there: other beats wait for a later thought. The transitions stored before the deploy are unread too, so the first thoughts after it are mostly those.
-- **Rollback:** `FEELING_SHADOW_ENABLED=false` stops writes. `FEELING_ATTENTION_ENABLED=false` and `FEELING_UNDERSTANDING_ENABLED=false` sever those joins. The now, catch-up and explorers have no switch of their own: `FEELING_SHADOW_ENABLED=false` stops new rows, and the stored ones leave those windows as they age. Restart after a switch change. With `FEELING_ATTENTION_ENABLED=false` in substrate-runtime the node is not written, so the ladder watch cards `signal:substrate.feeling` after 30 min, as it does for a switched-off strain alarm. A retirement for good removes the rung and adds a line to `RETIRED_RUNGS` (`orion/substrate_ladder_liveness.py`). Budgeted news thresholds are configurable via `FEELING_NEWS_*` keys.
+- **Noticing a feeling** (`FEELING_NOTICED_ENABLED`, design `docs/superpowers/specs/2026-12-30-noticing-a-feeling-design.md`): no daily limit on what is stored, only the 30-minute gap. `orion/feeling/noticed.py` offers Attention only an onset, escalation or recovery in the larger half of its own kind over 30 days, unless its causes are all readings of the body; the `feeling_offer` log line gives the reason. Each temporal self step `app/feeling_noticed_store.py` writes one `feeling_noticed` row a win, from Redis `orion:feeling:won` and the files in `/mnt/orion-fcc/self/feelings/offers/`, and writes it again when a run or a chat met it or Orion put it in words. `why_none` says why nobody met it. An offer's folder is removed a day after the win. `not_given` means a step took it and died before the line went out. Each change stored meanwhile has `no_daily_limit: true` in its payload. `feeling_daily_rollup.suppressed_by_cap` is 0 on such a day because there was no limit, and `GET /feeling/state` says "no limit".
+- **Rollback:** `FEELING_NOTICED_ENABLED=false` brings back the daily limit and offers every stored change. Prime's list then leaves out the changes that say `no_daily_limit: true`. `FEELING_SHADOW_ENABLED=false` stops writes. `FEELING_ATTENTION_ENABLED=false` and `FEELING_UNDERSTANDING_ENABLED=false` sever those joins. The now, catch-up and explorers have no switch of their own: `FEELING_SHADOW_ENABLED=false` stops new rows, and the stored ones leave those windows as they age. Restart after a switch change. With `FEELING_ATTENTION_ENABLED=false` in substrate-runtime the node is not written, so the ladder watch cards `signal:substrate.feeling` after 30 min, as it does for a switched-off strain alarm. A retirement for good removes the rung and adds a line to `RETIRED_RUNGS` (`orion/substrate_ladder_liveness.py`). Budgeted news thresholds are configurable via `FEELING_NEWS_*` keys.
 
 
 ### Emergence graph backbone projector (Swing 1, 2026-12-28)
@@ -2998,6 +3009,16 @@ Swing 2 adds scoped unlocks through Orion's Asking in Hub. It writes nothing to 
 Swing 2, and FalkorDB lets anyone in without a password (issue #5268). `GET /health` → `emergence_projector` shows when it
 last ran and how it ended, never a count, because Orion can read it. The log line `emergence_projector_done` says the same and
 no more, and a failed tick logs the error type and place without its message: Orion can read `docker logs` too.
+
+A link that code writes by itself is wiring, not a find (2026-12-30). `orion/emergence/projector.py` marks it with `wired_by`,
+from a list tied to the code that writes each one (`WIRED_EXPERIENCE_LINKS`, `WIRED_ACT_OBJECTS`, turn stamps). An act whose object is on
+another surface is a find only when its kind is in `CHOSEN_ACT_OBJECTS`. A kind on neither list is left out too, and the log line
+`emergence_act_object_unlisted` names it: decide which list it belongs on. Wiring never makes a
+`topology_divergence` or a `cross_surface_bridge`, but it still counts in how common a pair is. A `self_modeling_cycle` does not
+count when the house wrote every link in it (one link Orion made is enough for it to count), when a turn in it is held only by
+turn stamps, when it is one turn and one page, or when it is closed by a `found_in` link (a finding page's link to where it was
+found, which PR #6071 adds). Counts from before that date are
+not comparable. Old sighting rows stay, and stop being refreshed.
 
 A run is `ok` only if every read was whole. It is `partial`, with the reason in `error`, when the designed bus wiring was not
 read, when a read reached its row limit, when no act was read, or when the wiki was not read in full. Turns are read for the last 2 days only

@@ -1287,6 +1287,32 @@ def test_daily_rollup_tracks_suppressions_and_isolates_read_write_exceptions():
     assert out_err["regulation"]["arousal"]["arousal_level"] == "idle"
 
 
+def test_with_no_daily_limit_the_ninth_change_of_a_day_is_stored_and_the_rollup_counts_nothing():
+    """FEELING_NOTICED_ENABLED: only the 30-minute gap holds a change back, and "blocked by the limit" is unknown, not 0."""
+    deltas: list[feeling_store.FeelingDailyRollup] = []
+
+    async def record_rollup(delta: feeling_store.FeelingDailyRollup) -> int:
+        deltas.append(delta)
+        return len(deltas)
+
+    synced: list[datetime] = []
+
+    async def sync(now: datetime) -> int:
+        synced.append(now)
+        return 0
+
+    w = _FeelingWorld()
+    d = _driver(w, InMemorySaver(), feeling_news_config=FeelingNewsConfig(max_events_per_day=None),
+                record_feeling_rollup=record_rollup, sync_feeling_noticed=sync)
+    for i in range(12):
+        w.prev_horizon, w.cur_horizon = (0.05, 0.80) if i % 2 == 0 else (0.80, 0.05)
+        _tick(d)
+        w.now += timedelta(minutes=31)
+    assert len(w.persisted_rows) > 8 and len({r["day_id"] for r in w.persisted_rows}) == 1
+    assert {x.suppressed_by_cap for x in deltas} == {0} and len(synced) == 12
+    assert all(json.loads(r["payload"])["no_daily_limit"] is True for r in w.persisted_rows)
+
+
 def test_daily_rollup_store_sql_round_trip_and_migration_grant_column_parity():
     """Verify load_daily_rollup + record_daily_rollup SQL execution with real psycopg3 date/datetime
     types, plus exact 1-to-1 column parity and zero blind-arm columns between migration and grant SQL."""

@@ -58,6 +58,16 @@ def _drive_frames(after_img):
             + [(1000.0 + 0.2 * i, after_img) for i in range(1, 7)])
 
 
+def _zero_skew_sibling(svc, now):
+    """Supply the witness a clock-offset estimate without changing its window: a pin
+    from another action at this instant measures offset 0.0 (one fake clock). The
+    ring-path witness refuses a would-be verdict when nothing brackets the drive
+    (missing=no_estimate, see test_body_ring_clock_skew.py); these Phase 3 tests are
+    about pair selection and the verdict itself, so they carry an estimate the way
+    every real witness does — its own or a sibling's."""
+    assert svc.pin("clock-sibling", now, "rc")["pinned"] is True
+
+
 # --------------------------------------------------------------------- ring
 def test_ring_keeps_only_the_last_seconds():
     ring = FrameRing(seconds=3.0, fps=5.0)
@@ -97,6 +107,7 @@ def test_ring_capture_step_pushes_and_survives_a_dead_camera():
 # ------------------------------------------------------------------ witness
 def test_witness_picks_before_and_after_and_is_uncalibrated_without_threshold():
     svc, _ = _service(_drive_frames(MOVED), now=1001.4)
+    _zero_skew_sibling(svc, 1001.4)
     answer, frames = svc.witness("a-1", applied_at=1000.0, ended_at=1000.5)
     assert answer["witness_reason"] == "uncalibrated" and answer["motion_observed"] is None
     assert answer["before_ts"] == pytest.approx(999.8)          # newest < applied_at
@@ -109,9 +120,11 @@ def test_witness_picks_before_and_after_and_is_uncalibrated_without_threshold():
 
 def test_witness_with_threshold_reads_moved_and_not_moved():
     svc, _ = _service(_drive_frames(MOVED), now=1001.4, threshold=TEST_THRESHOLD)
+    _zero_skew_sibling(svc, 1001.4)
     moved, _ = svc.witness("a-1", 1000.0, 1000.5)
     assert moved["witness_reason"] == "witnessed" and moved["motion_observed"] is True
     svc, _ = _service(_drive_frames(STILL), now=1001.4, threshold=TEST_THRESHOLD)
+    _zero_skew_sibling(svc, 1001.4)
     still, _ = svc.witness("a-2", 1000.0, 1000.5)
     assert still["witness_reason"] == "witnessed" and still["motion_observed"] is False
 
@@ -120,6 +133,7 @@ def test_weak_pair_answers_no_verdict():
     rng = np.random.default_rng(5)
     noise = rng.integers(0, 255, size=(480, 640, 3), dtype=np.uint8)
     svc, _ = _service(_drive_frames(noise), now=1001.4, threshold=0.99)
+    _zero_skew_sibling(svc, 1001.4)
     answer, _ = svc.witness("a-1", 1000.0, 1000.5)
     assert answer["witness_reason"] == "weak_pair" and answer["motion_observed"] is None
 
@@ -190,6 +204,7 @@ def _wait(pred, s=3.0):
 
 def test_endpoints_witness_uploads_and_announces_after_answering():
     svc, _ = _service(_drive_frames(MOVED), now=1001.4)
+    _zero_skew_sibling(svc, 1001.4)   # the witness needs an estimate to reach a verdict
     sink = Sink()
     with TestClient(create_app(svc, upload=sink.upload, announce=sink.announce)) as c:
         h = c.get("/health").json()

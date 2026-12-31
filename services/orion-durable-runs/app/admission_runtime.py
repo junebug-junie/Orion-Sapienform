@@ -427,6 +427,7 @@ class AdmissionRuntime:
             LOOK_BACK_WORKFLOW: build_look_back_graph(
                 lambda request: runner._run_turn(request), lambda *args, **kwargs: runner._call_verb_reply(*args, **kwargs),
                 admission_deps, runner._checkpointer, store=LookBackStore(getattr(settings, "look_back_ledger_dir", "/mnt/orion-fcc/self")),
+                cover=lambda act_ids, until: look_back_marks.cover(self.pool, act_ids, until),
                 uncover=lambda act_ids: look_back_marks.uncover(self.pool, act_ids),
                 enabled=lambda: bool(getattr(settings, "look_back_enabled", True)),
                 chronicle=lambda day: look_back_event.store_day(

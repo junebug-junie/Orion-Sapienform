@@ -45,6 +45,6 @@ class Life:
         if sql == g.MESSAGE_SQL:
             return [{"created_at": (NOW - timedelta(days=5)).replace(tzinfo=None), "response": "The seedlings are up."}]
         if sql == g.PICTURE_SQL:
-            return [{"chain_id": f"v-{p['corr']}", "created_at": NOW - timedelta(days=5), "prompt": "a lit window", "memory_text": None,
+            return [{"chain_id": f"v-{p['corr']}", "created_at": NOW - timedelta(days=5), "prompt": "a lit window", "memory_text": None, "sha256": None,
                      "description": "A small house at night with one lit window.", "event_id": f"e-{p['corr']}"}]
         return []

@@ -102,6 +102,7 @@ ENERGY_BILL_COLS = ("source", "usage_point_id", "billing_period_start", "billing
                     "energy_charge", "customer_charge", "adjustments", "fees", "taxes", "credits", "current_charges",
                     "amount_due", "due_date", "statement_artifact_id", "retrieved_at", "source_file")
 ENERGY_READ_TIMEOUT_MS = 10_000
+STREET_BANDS_READ_TIMEOUT_MS = 60_000    # app/street_bands.py, 28 days of vision_scene_inventory
 STREET_RHYTHM_READ_TIMEOUT_MS = 10_000   # app/street_rhythm.py, vision_percept_expectation
 
 
@@ -1237,6 +1238,71 @@ class PostgresStore:
         rows = self._all(sql, (never_settled, since, since, since, *args))
         r = rows[0] if rows else {}
         return {k: int(r.get(k) or 0) for k in ("open", "never_settled", "void", "settled")}
+
+    # --- The walkway by parts of the day (app/street_bands.py) -----------------------------------------
+    def street_arrivals(self, stream_id: str, label: str, since: datetime, until: datetime,
+                        gap_sec: float) -> list[datetime]:
+        """First moments ``label`` is in view after ``gap_sec`` without it. The read starts one gap early, so
+        something already in view at ``since`` is not an arrival. The detector sometimes joins two names into one
+        key ("vehicle mail truck"), so ``label`` counts when its words are in the key."""
+        rows = self._read_only(
+            "SELECT observed_at FROM (SELECT observed_at, lag(observed_at) OVER (ORDER BY observed_at) AS prev "
+            "FROM vision_scene_inventory WHERE stream_id = %s AND observed_at >= %s AND observed_at < %s "
+            "AND EXISTS (SELECT 1 FROM jsonb_each_text(counts) c WHERE strpos(' ' || c.key || ' ', ' ' || %s || ' ') > 0 "
+            "AND c.value::numeric > 0)) q "
+            "WHERE observed_at >= %s AND (prev IS NULL OR observed_at - prev > make_interval(secs => %s)) "
+            "ORDER BY observed_at",
+            (stream_id, since - timedelta(seconds=gap_sec), until, label, since, gap_sec), STREET_BANDS_READ_TIMEOUT_MS)
+        return [r["observed_at"] for r in rows]
+
+    def street_watch_minutes(self, stream_id: str, since: datetime, until: datetime) -> dict[datetime, int]:
+        """UTC hour -> minutes in it with at least one frame."""
+        rows = self._read_only(
+            "SELECT date_trunc('hour', m) AS hour, count(*) AS minutes FROM (SELECT DISTINCT "
+            "date_trunc('minute', observed_at AT TIME ZONE 'UTC') AS m FROM vision_scene_inventory "
+            "WHERE stream_id = %s AND observed_at >= %s AND observed_at < %s AND frame_count > 0) q GROUP BY 1",
+            (stream_id, since, until), STREET_BANDS_READ_TIMEOUT_MS)
+        return {r["hour"].replace(tzinfo=timezone.utc): int(r["minutes"]) for r in rows}
+
+    def street_bands_stated(self, stream_id: str, day: Any) -> set[tuple[str, int]]:
+        return {(r["subject"], r["band_start"]) for r in self._all(
+            "SELECT subject, band_start FROM street_band_forecast WHERE stream_id = %s AND local_date = %s",
+            (stream_id, day))}
+
+    def put_street_bands(self, rows: list[dict]) -> int:
+        """Written once: a row that is already there keeps its first statement."""
+        n = 0
+        for r in rows:
+            n += len(self._all(
+                f"INSERT INTO street_band_forecast ({', '.join(r)}) VALUES ({', '.join(['%s'] * len(r))}) "
+                "ON CONFLICT (forecast_id) DO NOTHING RETURNING forecast_id", list(r.values())))
+        return n
+
+    def street_bands_due(self, ended_by: datetime) -> list[dict]:
+        return self._all("SELECT forecast_id, subject, window_start, window_end, p, count_low, count_high "
+                         "FROM street_band_forecast WHERE status = 'open' AND window_end <= %s "
+                         "ORDER BY window_end, subject LIMIT 500", (ended_by,))
+
+    def score_street_band(self, forecast_id: str, *, status: str, actual_count: int, coverage: float,
+                          in_range: bool | None, scored_at: datetime) -> bool:
+        return bool(self._all(
+            "UPDATE street_band_forecast SET status = %s, actual_count = %s, coverage = %s, in_range = %s, "
+            "scored_at = %s WHERE forecast_id = %s AND status = 'open' RETURNING forecast_id",
+            (status, actual_count, coverage, in_range, scored_at, forecast_id)))
+
+    def street_band_outcomes(self, since: datetime, until: datetime | None = None,
+                             stream_id: str = "walkway") -> list[dict]:
+        """Graded bands in the shape of ``street_rhythm_outcomes``, for the same surprise."""
+        sql = ("SELECT 'street_band_forecast:' || forecast_id AS expectation_id, stream_id, 'band:' || subject AS "
+               "subject_key, window_start, window_end, p AS confidence, status, scored_at, "
+               "NULL::timestamptz AS last_seen_before, NULL::timestamptz AS first_seen_before "
+               "FROM street_band_forecast WHERE stream_id = %s AND status IN ('met', 'missed', 'unscorable') "
+               "AND scored_at >= %s")
+        args: list = [stream_id, since]
+        if until is not None:
+            sql += " AND scored_at < %s"
+            args.append(until)
+        return self._read_only(sql + " ORDER BY scored_at, forecast_id", args, STREET_RHYTHM_READ_TIMEOUT_MS)
 
     # --- Street rhythm surprise (app/street_rhythm.py; read-only, vision_* are orion-sql-writer's) -----
     # Kept in its own block, apart from the Juniper-reachable reads.

@@ -255,6 +255,12 @@ def test_the_cooling_arm_can_still_be_worked_out_from_a_want_id():
     assert "want_ledger" in reg.known_arms()["cooling_act"]
 
 
+def test_closing_the_replica_answer_test_opened_nothing_of_the_three_arm_test():
+    """The replica's hidden plan acts sit in the same table and columns the closed answer test had listed."""
+    assert "curiosity_replica_answers" not in {e.name for e in reg.EXPERIMENTS}
+    assert {"test_before", "outcome_note"} <= set(reg.closed_columns()["grammar_acts"])
+
+
 def test_a_draw_is_listed_once():
     sites = [s for e in (*reg.EXPERIMENTS, *reg.OPEN_EXPERIMENTS) for s in e.drawn_by]
     sites += [s for v in reg.NOT_EXPERIMENTS.values() for s in v]

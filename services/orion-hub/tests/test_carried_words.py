@@ -220,7 +220,9 @@ def test_a_later_turn_never_reads_the_parts_as_the_house_or_without_her_message(
     text = "\n".join(format_recent_turns([TurnWindowMessageV1(role=m["role"], content=m["content"]) for m in whole]))
     assert "Other people's words, brought by Juniper" in text and "System" not in text
     # A cut takes the parts with her message.
-    assert [m.role for m in build_turn_window(whole, max_turns=1)] == ["assistant"]
+    assert [m.role for m in build_turn_window(whole, max_turns=2)] == ["assistant"]
+    cut = build(history=history, latest_user_prompt="", turns=1, keep_timestamps=True)
+    assert [m["role"] for m in cut] == ["assistant"]
 
 
 @pytest.mark.asyncio

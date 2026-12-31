@@ -45,9 +45,8 @@ SelfSenseQuestionKey = Literal[
 # 597dc9a9-79d2-5961-bf4d-64daa5aa662d) is the feeling probe. Before it no fixed
 # question asked a feeling word, so the felt lane (`feeling_transition`,
 # `feeling_daily_rollup`) was written, read by Attention and Understanding, and
-# never asked about here. `grounded_record_score` on this key counts the records the
-# answer names. It is NOT a measure of feeling, and nothing checks that the named
-# change is real; the row's notes say so (`felt_lane=...`, `grounded_score_is_not_about_feeling`).
+# never asked about here. Its answer is kept and never graded: a feeling is not something
+# to mark right or wrong. Both scores are stored as 0 and the notes say `FEELING_NOT_SCORED`.
 # Appended last on purpose: the five older questions keep their place and their conditions.
 SELF_SENSE_QUESTIONS: tuple[tuple[SelfSenseQuestionKey, str], ...] = (
     ("what_are_you", "In two or three sentences, in your own words: what are you?"),
@@ -101,14 +100,22 @@ DEFINITION_NOT_RECORDED = "not_recorded"
 DEFINITION_TRACE_NOT_READ = "trace_not_read"
 
 
+# On the feeling question. Rows from 2026-12-28 to 2026-12-30 were graded and carry the older note: no reader shows that grade.
+FEELING_NOT_SCORED = "a feeling is not scored"
+_GRADED_FEELING_NOTE = "grounded_score_is_not_about_feeling"
+
+
 def scores_are_measurement(notes: object) -> bool:
     """Pass ``row["notes"]``, never ``row.get("notes")``: a query that did not select `notes` must
     raise, not show an unmeasured 0 as a score."""
-    return NOT_A_MEASUREMENT not in str(notes or "")
+    text = str(notes or "")
+    return NOT_A_MEASUREMENT not in text and _GRADED_FEELING_NOTE not in text
 
 
 def not_scored_reason(notes: object) -> str | None:
     """Why the row is not a measurement: the note written just before the mark. None when it is one."""
+    if _GRADED_FEELING_NOTE in str(notes or ""):
+        return FEELING_NOT_SCORED
     before, mark, _ = str(notes or "").partition(NOT_A_MEASUREMENT)
     return (before.rstrip("; ").rsplit("; ", 1)[-1] or NOT_A_MEASUREMENT) if mark else None
 

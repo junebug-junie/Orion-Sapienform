@@ -492,6 +492,13 @@ _LATEST_REVIEW_PER_PR = f"""
               > ({_REVIEW_ROUND}, e.occurred_at, e.event_id)
       )
     )"""
+# A feeling is shown once: as the noticed feeling when it reached a run or a chat, else as the change itself. A reader that is not
+# shown noticed feelings (%(own)s: held, its own, or the switch is off) sees the change as before.
+_ONE_LINE_A_FEELING = """
+    AND NOT (e.source_kind = 'feeling_noticed' AND NOT COALESCE(e.payload_json->'reached' @> '[{}]', false))
+    AND NOT (e.source_kind = 'feeling_transition' AND 'feeling_noticed' <> ALL(%(own)s) AND EXISTS (
+      SELECT 1 FROM temporal_self_event f WHERE f.event_id = 'feeling_noticed:' || e.source_ref
+        AND f.payload_json->'reached' @> '[{}]'))"""
 NOW_CANDIDATES_SQL = f"""
 SELECT event_id, source_kind, occurred_at, label, verdict, related_refs, payload_json, salience, surprise_nats,
   source_ref, correlation_id, subject_ref, kind_total, ranked_at
@@ -507,12 +514,12 @@ FROM (
   CROSS JOIN LATERAL (SELECT CASE WHEN e.payload_json->'supersedes' IS NOT NULL
                                   THEN GREATEST(e.occurred_at, e.ingested_at) ELSE e.occurred_at END AS ranked_at) r
   WHERE e.ingested_at > %(since)s AND e.ingested_at <= %(as_of)s AND e.source_kind <> ALL(%(own)s)
-  {_LATEST_REVIEW_PER_PR}
+  {_LATEST_REVIEW_PER_PR}{_ONE_LINE_A_FEELING}
 ) x WHERE rk <= %(per_kind)s
 """
 # Held-concern rows (#3783): other organs' rows in (lo, as_of] whose own ids equal one of the reader's held keys
 # (orion.temporal_self.now.held_lookup), newest first. Exact equality only; build_now re-checks which ref matched.
-NOW_HELD_SQL = """
+NOW_HELD_SQL = f"""
 SELECT e.event_id, e.source_kind, e.occurred_at, e.label, e.verdict, e.related_refs, e.payload_json,
   e.salience, e.surprise_nats, e.source_ref, e.correlation_id, e.subject_ref,
   e.ingested_at <= %(window_lo)s AS before_window
@@ -520,6 +527,7 @@ FROM temporal_self_event e
 WHERE e.ingested_at > %(lo)s AND e.ingested_at <= %(as_of)s AND e.source_kind <> ALL(%(own)s)
   AND (e.event_id = ANY(%(keys)s) OR e.source_ref = ANY(%(keys)s) OR e.correlation_id = ANY(%(keys)s)
        OR e.subject_ref = ANY(%(keys)s) OR e.related_refs && %(keys)s::text[])
+  {_ONE_LINE_A_FEELING}
 ORDER BY e.occurred_at DESC, e.event_id
 LIMIT %(limit)s
 """
@@ -613,11 +621,12 @@ _CATCHUP_CLOSED = """closed AS (
 # rounds of one pull request over read and unread together. lived_shown: the latest lived time already shown.
 CATCHUP_ROWS_SQL = f"""
 WITH {_CATCHUP_CLOSED}
-SELECT event_id, source_kind, occurred_at, ingested_at, n_moved, n_formed, pr_number, round_index, closed, lived_shown
+SELECT event_id, source_kind, occurred_at, ingested_at, n_moved, n_formed, pr_number, round_index, reached, no_daily_limit, closed, lived_shown
 FROM (
   SELECT e.event_id, e.source_kind, e.occurred_at, e.ingested_at,
     e.payload_json->'n_moved' AS n_moved, e.payload_json->'n_formed' AS n_formed,
     e.payload_json->'pr_number' AS pr_number, e.payload_json->'round_index' AS round_index,
+    e.payload_json->'reached' AS reached, e.payload_json->'no_daily_limit' AS no_daily_limit,
     (c.at IS NOT NULL AND e.ingested_at <= c.at) AS closed,
     max(e.occurred_at) FILTER (WHERE c.at IS NOT NULL) OVER () AS lived_shown
   FROM temporal_self_event e LEFT JOIN closed c ON c.id = e.event_id
@@ -805,7 +814,7 @@ class ExperienceStore:
                     "reader": CATCHUP_READER_KEY, "lo": lo, "as_of": as_of, "kinds": sorted(kinds)})).fetchall()
         out = [{"event_id": r["event_id"], "source_kind": r["source_kind"], "occurred_at": r["occurred_at"],
                 "ingested_at": r["ingested_at"], "closed": bool(r["closed"]),
-                "payload": {k: r[k] for k in ("n_moved", "n_formed", "pr_number", "round_index")}} for r in rows]
+                "payload": {k: r[k] for k in ("n_moved", "n_formed", "pr_number", "round_index", "reached", "no_daily_limit")}} for r in rows]
         return out, (rows[0]["lived_shown"] if rows else None)
 
     async def catchup_gaps(self, spans: list[tuple[datetime, datetime]], *, lo: datetime, as_of: datetime,

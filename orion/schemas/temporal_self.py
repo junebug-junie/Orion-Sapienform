@@ -304,6 +304,11 @@ TemporalSourceKind = Literal[
     # only, no magnitude: salience NULL. Not on Prime's catch-up. ADDITIVE on TemporalNowItemV1 (forbid): deploy the now's readers
     # (orion-thought, orion-hub, orion-mind, orion-prediction) before orion-durable-runs writes one. An older reader drops the item.
     "autopilot_turn",
+    # A feeling change that won Orion's attention (docs/superpowers/specs/2026-12-30-noticing-a-feeling-design.md): the change, the run or
+    # chat it reached, and Orion's own words if they gave any. orion-durable-runs writes one row a win (source_table feeling). Experience
+    # only, no magnitude: salience NULL. No row while FEELING_NOTICED_ENABLED is off. ADDITIVE on TemporalNowItemV1 (forbid): an older
+    # reader of the now drops the item and keeps the rest, and Prime's catch-up holds it back (ASKED_FOR_KINDS).
+    "feeling_noticed",
 ]
 
 ArcKind = Literal[

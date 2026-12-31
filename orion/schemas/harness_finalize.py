@@ -442,6 +442,11 @@ class HarnessRunRequestV1(BaseModel):
     # failures can be split by kind (#3255). None from an older Hub build means unknown. This
     # model ignores unknown keys, so an older governor drops it silently.
     workflow: str | None = None
+    # Hub was asked to keep nothing of this turn (``no_write`` in the payload). A chat turn with it is an eval or a smoke
+    # test, not Juniper: every eval that posts to /api/chat is labelled "chat". The governor shows it no noticed feeling.
+    # Outreach and the curiosity runs set it too, because they store their own words, so it means "eval" for chat only.
+    # This model ignores unknown keys, so an older governor drops it.
+    no_write: bool = False
     # The chat message this durable attempt answers (issue #5655); its own correlation_id changes with every attempt.
     # Copied onto HarnessRunV1 like ``workflow``. None for live chat, whose turn id is the message id.
     chat_correlation_id: str | None = None

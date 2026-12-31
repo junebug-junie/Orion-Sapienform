@@ -2062,6 +2062,7 @@ async def _execute_unified_turn_body(
         mode=mode_tag,
         utterance_origin=utterance_origin,
         workflow=turn_workflow_label(payload, reading_only=reading_only, utterance_origin=utterance_origin),
+        no_write=bool(payload.get("no_write") or payload.get("x_no_write")),
         chat_correlation_id=persist_correlation_id,
         heard_message=stored_user_message,
         first_reply=first_reply,

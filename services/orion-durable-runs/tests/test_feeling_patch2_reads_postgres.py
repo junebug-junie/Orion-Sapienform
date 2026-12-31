@@ -135,3 +135,18 @@ def test_compare_counts_a_transition_once_and_only_new_graded_claims():
         [held] = [r for r in await rows(pool, COMPARE) if r["arm"] == "held_back"]
         assert held["runs"] == 30 and held["enough"] and held["graded_other"] == 29
     asyncio.run(with_database(scenario))
+
+
+def test_a_feeling_win_reads_the_change_it_names_not_a_newer_one():
+    async def scenario(pool, saver, store):
+        from app import attention_win_evidence as ev
+
+        now = now_utc()
+        await make_tables(pool)
+        await add_event(pool, "feeling_transition:tx1", "feeling_transition", at=now - 40 * MINUTE, label="the one that won")
+        await add_event(pool, "feeling_transition:tx2", "feeling_transition", at=now - MINUTE, label="a small one, never offered")
+        async with pool.connection() as conn:
+            assert (await ev.find(conn, FEELING, now, "tx1")).text == "the one that won"
+            assert await ev.find(conn, FEELING, now) is None and await ev.find(conn, FEELING, now, "gone") is None
+
+    asyncio.run(with_database(scenario))

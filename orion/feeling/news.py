@@ -4,6 +4,7 @@ Modeled directly on ``orion.regulation.strain_news`` so continuous Feeling state
 Attention. Only meaningful state transitions emit ``FeelingTransitionV1`` events, subject to:
 
 1. ``MIN_GAP`` (30 min) between any two emitted transitions.
+   With ``max_events_per_day=None`` this gap is the only limit, and rule 2 and the cap half of rule 3 do not apply.
 2. ``MAX_EVENTS_PER_DAY`` (8) per local day (``tz``), with ``RESERVED_FOR_NEWS`` (2) slots held
    for acute shifts (``onset``, ``escalation``, ``valence_shift``, ``valence_up``) — chronic
    ``stagnation`` reminders and ``recovered`` notices cannot spend the last 2 slots (deliberate
@@ -75,7 +76,8 @@ class FeelingNewsConfig:
     """
 
     min_gap: timedelta = MIN_GAP
-    max_events_per_day: int = MAX_EVENTS_PER_DAY
+    # None: no daily limit (FEELING_NOTICED_ENABLED). What is offered to attention is then decided in noticed.py.
+    max_events_per_day: Optional[int] = MAX_EVENTS_PER_DAY
     reserved_for_news: int = RESERVED_FOR_NEWS
     recovery_hold: timedelta = RECOVERY_HOLD
     stagnation_reminder_interval: timedelta = STAGNATION_REMINDER_INTERVAL
@@ -179,6 +181,8 @@ def _budget_check(
     """Returns None if allowed, or 'gap' / 'cap' naming why the transition was suppressed."""
     if state.last_event_at is not None and (now_utc - state.last_event_at) < cfg.min_gap:
         return "gap"
+    if cfg.max_events_per_day is None:
+        return None
     low_cap = max(0, cfg.max_events_per_day - cfg.reserved_for_news)
     cap = cfg.max_events_per_day if kind in HIGH_PRIORITY_KINDS else low_cap
     if state.events_today >= cap:
@@ -338,6 +342,7 @@ def feeling_news(
         prev_activation=state.announced_activation if state.in_episode else state.last_activation,
         mixed=r.mixed,
         events_today=new_count,
+        no_daily_limit=cfg.max_events_per_day is None,
         causes=causes,
         evidence_refs=list(frame.evidence_refs[:10]),
         domain_statuses={fam: dom.status for fam, dom in frame.appraisal.by_family().items()},

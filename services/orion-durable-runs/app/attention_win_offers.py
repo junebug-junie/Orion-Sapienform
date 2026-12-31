@@ -121,10 +121,12 @@ class AttentionWinOffers:
     """``pool_getter``/``market_getter`` return the process's database pool and Market (or None)."""
 
     def __init__(self, *, test_id: str, expects: Sequence[str], tick_sec: float, pool_getter: Callable[[], Any], market_getter: Callable[[], Any], is_open: bool = True,
+                 feelings_noticed: bool = True,
                  clock: Optional[Callable[[], datetime]] = None, draw: Callable[[], str] = wo.draw_arm) -> None:
         self._test_id, self._tick_sec = test_id, float(tick_sec)
         self._expects = set(expects)  # what Prime reads in this test (config/attention_win_test.json)
         self._open = is_open  # False: closed by hand before it ended. No win is judged and no coin is flipped.
+        self._feelings_noticed = feelings_noticed  # FEELING_NOTICED_ENABLED: a feeling win carries the id of its change
         self._not_ready = False
         self._pool, self._market = pool_getter, market_getter
         self._clock = clock or (lambda: datetime.now(timezone.utc))
@@ -286,7 +288,8 @@ class AttentionWinOffers:
                      late: bool = False) -> None:
         failed = False
         try:
-            found = None if late or win.source in wo.OWN_PATH else await ev.find(conn, win.source, win.won_at)
+            found = None if late or win.source in wo.OWN_PATH else await ev.find(
+                conn, win.source, win.won_at, win.transition_id, feelings_noticed=self._feelings_noticed)
         except Exception as exc:  # noqa: BLE001 -- a broken lookup costs this win, not the reader
             self._error("lookup", exc)
             found, failed = None, True

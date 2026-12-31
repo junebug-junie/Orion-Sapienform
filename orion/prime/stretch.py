@@ -28,7 +28,7 @@ read it before and its record changed. An [experience:<id>] there is cited in th
 cites in all."""
 
 _SENSING_WORDS = {"vision_percept": "camera", "hub_browse": "Hub browsing", "gpu_wait": "GPU wait",
-                  "action_outcome": "act outcome", "attention_row": "attention"}
+                  "action_outcome": "act outcome", "attention_row": "attention", "feeling_transition": "feeling change"}
 
 
 def episode_ids(page: Optional[TemporalCatchupV1]) -> list[str]:

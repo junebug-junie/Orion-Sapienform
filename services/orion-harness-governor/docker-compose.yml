@@ -112,6 +112,11 @@ services:
       - ORION_DIG_WIKI_ENABLED=${ORION_DIG_WIKI_ENABLED:-true}
       - ORION_WAYS_ENABLED=${ORION_WAYS_ENABLED:-true}
       - ORION_MAP_REMINDER_ENABLED=${ORION_MAP_REMINDER_ENABLED:-true}
+      # A feeling that won Orion's attention reaches the run or chat they are in (app/feeling_offers.py), in chat not in Hub's quiet hours.
+      - FEELING_NOTICED_ENABLED=${FEELING_NOTICED_ENABLED:-true}
+      - HUB_ENDOGENOUS_OUTREACH_QUIET_START_HOUR=${HUB_ENDOGENOUS_OUTREACH_QUIET_START_HOUR:-23}
+      - HUB_ENDOGENOUS_OUTREACH_QUIET_END_HOUR=${HUB_ENDOGENOUS_OUTREACH_QUIET_END_HOUR:-8}
+      - HUB_ENDOGENOUS_OUTREACH_TZ=${HUB_ENDOGENOUS_OUTREACH_TZ:-America/Denver}
       - ORION_WIKI_CLEARS_FILE=${ORION_WIKI_CLEARS_FILE:-/var/lib/orion/wiki-clears/clears.jsonl}
       # Scratch wiki daily archive pass (Swing 3, app/wiki_archive_loop.py). Ships false until Swing 1 has live opens.
       - ORION_WIKI_ARCHIVE_ENABLED=${ORION_WIKI_ARCHIVE_ENABLED:-false}

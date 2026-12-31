@@ -9,7 +9,8 @@ per thought, with the time between them and what Orion's senses recorded in that
 Every ``TemporalSourceKind`` is in exactly one of three sets: EPISODE_KINDS (one row is one beat), SENSING_KINDS
 (counted inside the gap it falls in, never listed) and EXCLUDED_KINDS (neither). tests/test_catchup.py fails on a kind
 in none or in two, so a new kind is never quietly turned into a number. ``curiosity_run`` is the one split: a run that
-moved or formed something is a beat, any other run is sensing (``is_episode``).
+moved or formed something is a beat, any other run is sensing (``is_episode``). The feeling kinds depend on a switch
+(``kinds_for``, ``sensing_for``).
 
 What is unread is decided by event id, never by time: orion-durable-runs marks a row ``closed`` when a closed
 ``prime_catchup`` read listed it and the row has not been rewritten since. Closing 12 beats never skips the 13th.
@@ -70,6 +71,8 @@ EPISODE_KINDS: frozenset[str] = frozenset({
     "wonder_sitting",
     # A day on which Orion looked back at things they did. That they did, never what they said.
     "look_back_day",
+    # A feeling change that won attention and reached a run or a chat (``is_episode``). Only while noticing is on (``kinds_for``).
+    "feeling_noticed",
 })
 SENSING_KINDS: frozenset[str] = frozenset({
     "vision_percept", "attention_row", "attention_loop_raised", "attention_loop_verdict", "body_binding",
@@ -86,21 +89,35 @@ EXCLUDED_KINDS: frozenset[str] = frozenset({
 # Kinds a reader must say it knows (``?knows=``) before they are on its page. The page is validated as a whole, so one kind an older
 # orion-mind does not know would cost Prime the whole catch-up. Held back, it stays unread (unread is by event id) and comes once the
 # reader is new. A new episode kind goes in here too.
-ASKED_FOR_KINDS: frozenset[str] = frozenset({"who_told"})
+ASKED_FOR_KINDS: frozenset[str] = frozenset({"who_told", "feeling_noticed"})
+
+# FEELING_NOTICED_ENABLED, which orion-durable-runs passes in as ``feelings_noticed``. On: the noticed feeling is the line, and the change
+# behind it is only counted in the gap. Off: the change is the line, as before, and no noticed feeling is listed.
+FEELING_CHANGE, FEELING_NOTICED = "feeling_transition", "feeling_noticed"
 
 SPLIT_KIND = "curiosity_run"
 MIN_GAP_SEC = 1
 
 
-def kinds_for(knows: Optional[str]) -> frozenset[str]:
+def kinds_for(knows: Optional[str], *, feelings_noticed: bool = False) -> frozenset[str]:
     """The episode kinds on the page of a reader that says it knows ``knows`` (comma-separated; None: an older reader)."""
-    return EPISODE_KINDS - (ASKED_FOR_KINDS - {k.strip() for k in (knows or "").split(",")})
+    left_out = FEELING_CHANGE if feelings_noticed else FEELING_NOTICED
+    return EPISODE_KINDS - (ASKED_FOR_KINDS - {k.strip() for k in (knows or "").split(",")}) - {left_out}
+
+
+def sensing_for(*, feelings_noticed: bool = False) -> frozenset[str]:
+    """The kinds counted in the gaps."""
+    return SENSING_KINDS | {FEELING_CHANGE} if feelings_noticed else SENSING_KINDS
 
 
 def is_episode(row: Mapping[str, Any]) -> bool:
     kind = str(row.get("source_kind") or "")
     if kind not in EPISODE_KINDS:
         return False
+    if kind == FEELING_NOTICED:  # a win that nobody met is stored and never listed
+        return bool((row.get("payload") or {}).get("reached"))
+    if kind == FEELING_CHANGE:  # stored without a daily limit, to be counted. Noticing can be off again: a month of them would fill the list
+        return (row.get("payload") or {}).get("no_daily_limit") is not True
     return kind != SPLIT_KIND or (magnitude("curiosity_moved_formed", row) or 0.0) > 0
 
 
@@ -118,7 +135,7 @@ class StretchPlan:
 def plan_stretch(rows: Sequence[Mapping[str, Any]], *, lived_shown: Optional[datetime] = None,
                  limit: int = CATCHUP_FRAME_BEATS) -> StretchPlan:
     """``rows``: event_id, source_kind, occurred_at, ingested_at, ``closed``, and a ``payload`` with at least n_moved,
-    n_formed, pr_number and round_index. Review rows must include the closed ones: rounds of one pull request collapse
+    n_formed, pr_number, round_index, reached and no_daily_limit. Review rows must include the closed ones: rounds of one pull request collapse
     to the latest over read and unread together, so an earlier round never surfaces once a later one was shown."""
     kept = keep_latest_review_per_pr([r for r in rows if is_episode(r)])
     unread = sorted((r for r in kept if not r.get("closed")), key=lambda r: (r["occurred_at"], str(r["event_id"])))
@@ -214,4 +231,5 @@ __all__ = [
     "is_episode",
     "kinds_for",
     "plan_stretch",
+    "sensing_for",
 ]

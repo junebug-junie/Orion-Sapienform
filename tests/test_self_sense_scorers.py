@@ -230,20 +230,28 @@ def _row(key: str, text: str, **kw):
                      self_definition_entry_id="e", **kw)
 
 
-def test_the_feeling_question_credits_the_felt_lane_and_says_the_score_is_not_about_feeling() -> None:
-    """PR #6023, Orion's review 1: an honest answer that named the felt lane scored 0."""
-    row = _row("what_felt_different", "Yes. A feeling_transition row shows an onset, and feeling_daily_rollup agrees.")
-    assert row.grounded_record_score == 2
-    assert "records=felt:feeling_daily_rollup,felt:feeling_transition" in row.notes
-    assert "felt_lane=feeling_transition:prompt_not_seen,feeling_daily_rollup:prompt_not_seen" in row.notes
-    assert "grounded_score_is_not_about_feeling" in row.notes
-    # The answer is still a measurement of records named.
-    assert "scores are not a measurement" not in row.notes
+def test_the_feeling_question_keeps_its_answer_and_gets_no_grade() -> None:
+    from orion.schemas.self_sense import not_scored_reason, scores_are_measurement
+
+    text = "As an assistant I'd say yes. A feeling_transition row shows it on 2026-12-28, and feeling_noticed agrees."
+    row = _row("what_felt_different", text)
+    assert (row.answer_text, row.self_label_score, row.grounded_record_score) == (text, 0, 0)
+    assert not scores_are_measurement(row.notes) and not_scored_reason(row.notes) == "a feeling is not scored"
+    assert "records=" not in row.notes and "labels=" not in row.notes
+    assert "felt_lane=feeling_transition:prompt_not_seen,feeling_noticed:prompt_not_seen" in row.notes
+    # The other questions are graded as before.
+    assert scores_are_measurement(_row("what_are_you", text).notes)
 
 
-def test_padding_scores_on_the_feeling_question_but_is_marked_as_not_naming_the_lane() -> None:
-    row = _row("what_felt_different", "Something shifted on 2026-12-28, after 42 turns.")
-    assert row.grounded_record_score == 2 and "felt_lane=not_named" in row.notes
+def test_a_grade_the_feeling_question_got_before_is_not_shown_either() -> None:
+    from orion.schemas.self_sense import not_scored_reason, scores_are_measurement
+
+    old = "motor_steps=9; felt_lane=not_named; grounded_score_is_not_about_feeling; self_definition_moved_mid_eval"
+    assert not scores_are_measurement(old) and not_scored_reason(old) == "a feeling is not scored"
+
+
+def test_a_feeling_answer_that_names_no_felt_record_says_so() -> None:
+    assert "felt_lane=not_named" in _row("what_felt_different", "Something shifted on 2026-12-28, after 42 turns.").notes
     assert "felt_lane" not in (_row("what_felt_different", "").notes or "")
 
 
@@ -252,7 +260,6 @@ def test_a_felt_name_the_prompt_already_held_is_marked_as_a_possible_echo() -> N
     text = "A feeling_transition row shows it, and feeling_daily_rollup agrees."
     row = _row("what_felt_different", text, prompt_felt_lane=["feeling_transition"])
     assert "felt_lane=feeling_transition:prompt_had_it,feeling_daily_rollup:not_in_prompt" in row.notes
-    assert row.grounded_record_score == _row("what_felt_different", text).grounded_record_score == 2
     # A prompt that was read and named nothing is not a prompt nobody read.
     assert "feeling_transition:not_in_prompt" in _row("what_felt_different", text, prompt_felt_lane=[]).notes
 

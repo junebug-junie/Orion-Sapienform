@@ -47,6 +47,21 @@ def decide_listener(*, speaker: Optional[str], hearers: Iterable[Optional[str]] 
     return ListenerV1(kind="someone" if len(there) == 1 else "several", people=sorted(there))
 
 
+class SpokenNameV1(BaseModel):
+    """What the stance heard a person say about who they are: the name, and the exact words. A claim only: code takes it when
+    those words are in what was said (orion/common_ground/spoken_name.py)."""
+    name: str = Field(min_length=1, max_length=80)
+    words: str = Field(min_length=1, max_length=300)
+
+
+class AtTheDoorV1(BaseModel):
+    """What Orion is told about the person at a door that knows them only by what was said there (the car)."""
+    speaker: str                        # "unknown", "juniper" (said, not checked), or "car:<name>"
+    name: Optional[str] = Field(default=None, max_length=80)
+    own_line: bool = False              # nobody said anything: Orion speaks first
+    tell_not_hidden: bool = False       # nobody told this person yet that what they say is not hidden from Juniper
+
+
 def juniper_alone() -> ListenerV1:
     return ListenerV1(kind="juniper", people=[SPEAKER_JUNIPER])
 
@@ -57,4 +72,5 @@ def is_fenced(listener: Optional[ListenerV1]) -> bool:
     return listener is not None and listener.kind != "juniper"
 
 
-__all__ = ["LISTENERS_BUT_JUNIPER", "ListenerKind", "ListenerV1", "decide_listener", "is_fenced", "is_known_person", "juniper_alone"]
+__all__ = ["AtTheDoorV1", "LISTENERS_BUT_JUNIPER", "ListenerKind", "ListenerV1", "SpokenNameV1", "decide_listener", "is_fenced",
+           "is_known_person", "juniper_alone"]

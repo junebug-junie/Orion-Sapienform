@@ -365,7 +365,7 @@ class HarnessAttachmentV1(BaseModel):
 
 from orion.schemas.reading import ReadingToolBindingV1
 from orion.schemas.gpu_pool import GpuLeaseRefV1
-from orion.schemas.listener import ListenerV1
+from orion.schemas.listener import AtTheDoorV1, ListenerV1
 from orion.schemas.curiosity_focus import CuriosityFocusAnchorV1
 
 
@@ -544,6 +544,11 @@ class HarnessRunRequestV1(BaseModel):
     # producers orion/common_ground/producers.py lists for that listener. Set by Hub only (HUB_LISTENER_FENCE_ENABLED). An older
     # governor drops the key and gives the turn everything: deploy the governor before Hub sets it.
     listener: ListenerV1 | None = None
+    # The person at the car, as far as Hub knows (services/orion-hub/scripts/car_door.py). Read only when ``listener`` fences the turn.
+    at_the_door: AtTheDoorV1 | None = None
+    # Nothing of this turn's words may be stored: no run record with text, no step record, no closure excerpt. ``no_write`` stops the
+    # chat rows only.
+    keep_nothing: bool = False
 
 
 class HarnessRunCancelV1(BaseModel):

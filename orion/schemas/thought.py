@@ -8,7 +8,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_serializer
 from orion.schemas.attention_frame import AttentionBroadcastProjectionV1
 from orion.schemas.pre_turn_appraisal import TurnAppraisalBundleV1
 from orion.schemas.gpu_pool import GpuLeaseRefV1
-from orion.schemas.listener import ListenerV1
+from orion.schemas.listener import ListenerV1, SpokenNameV1
 from orion.schemas.temporal_self import DayCitationCheckV1
 
 
@@ -347,6 +347,9 @@ class ThoughtEventV1(BaseModel):
     # parse_stance_react_payload (clamped, never defaulted). Must never reach the motor or
     # judge prompt -- see TurnSelfPredictionV1 and finalize.py's thought_event dump.
     self_prediction: TurnSelfPrediction | None = None
+    # Only when the request asked (StanceReactRequestV1.asks_who_speaks): the person said who they are. Hub checks it against the
+    # words, uses it and takes it off (orion/hub/turn_orchestrator.py).
+    spoken_name: SpokenNameV1 | None = None
 
     llm_profile: str = "brain"
     producer: str = "stance_react_v1"
@@ -451,6 +454,11 @@ class StanceReactRequestV1(BaseModel):
     # cortex-exec leave out every producer orion/common_ground/producers.py does not list for that listener. Set by Hub only
     # (HUB_LISTENER_FENCE_ENABLED). An older consumer drops the key and loads everything: deploy cortex-exec and orion-thought first.
     listener: ListenerV1 | None = None
+    # The message came through a door that does not know who speaks (the car). The stance then also says whether the person said who
+    # they are (ThoughtEventV1.spoken_name).
+    asks_who_speaks: bool = False
+    # Nothing of this turn's words may be stored (the Talk panel's "Don't keep what is said"): no decision row, no trace, no step record.
+    keep_nothing: bool = False
 
 
 def __getattr__(name: str) -> object:

@@ -26,13 +26,15 @@ The body car arc: `docs/superpowers/specs/2026-12-05-orion-physical-embodiment-a
 
 - It does not stop a roam from starting with a dead sensor. Such a roam runs at the slow pace, as today. So Orion could start again right after this kind of end.
 - It does not touch the blurred looks already in the map. Of the seven from 2026-12-30, six joined one real place and one made its own. Whether to forget those is Orion's choice.
-- The map's own counts ("driven this way 3 times, trouble 1") leave out a step that ends at a blur, because it leads to no place. So the map can make a way look a little safer than it was. The forecast does count that step.
+- The Hub's picture of the routes does not show a step that ends at a blur, because it leads to no place. The counts that the planner's model reads ("driven this way 3 times, trouble 1") and the forecast both include it.
 - 2.5 seconds is chosen, not measured.
 
 ## Summary
 
 - New `RoamEndReason`: `eyes_lost`. It counts as a roam that was cut short, like `camera_blind`, so the act is void and not a failure of Orion's.
 - `roam.py`: `EYES_END_S = 2.0`, counted from the moment the sensor is called lost (0.5 s after its last reading). A reading starts the count again.
+- A step from a known place that ends at a blur counts as a try of that way, with its trouble (`Routes.into_blur`), live and when the map is worked out again from the stored rows.
+- New command in the sql-writer image: `python -m app.roam_segment_replay` puts refused roam segments back. Without `--apply` it only says what it would do.
 - A bet on a step that ends at a blur still settles: it is about the way and its trouble, not about where it led.
 - `planner.py`: a look with `close_up` is first compared with Orion's refusals, then takes the no-place path.
 - `check_body_roam_ready.py` checks that sql-writer, the planner and Hub know `eyes_lost`.
@@ -56,6 +58,8 @@ The Pi drives and ends roams by itself. The planner on athena looks at one frame
 - `services/orion-body-roam/app/planner.py`, `app/map_keeper.py`: blurred looks have no place
 - `services/orion-body-roam/evals/house_map_replay.py`: counts blurred looks by name; `evals/close_up_replay.py`: says what it can no longer see
 - `services/orion-hub/static/js/embodiment-panel.js`: words for the new end
+- `orion/embodiment/roam/house_map.py`, `options.py`, `services/orion-body-roam/app/map_store.py`, `app/main.py`: the way into a blur counts as a try
+- `services/orion-sql-writer/app/roam_segment_replay.py`: puts refused segments back
 - `scripts/check_body_roam_ready.py`, READMEs and tests
 
 ## Schema / bus / API changes
@@ -64,7 +68,7 @@ The Pi drives and ends roams by itself. The planner on athena looks at one frame
 - Removed: none
 - Renamed: none
 - Behavior changed: a decision row for a blurred look has no place, caption, things, picture address or embedding
-- Compatibility notes: **athena first, then the car.** An older sql-writer refuses a last segment that says `eyes_lost`. It keeps the whole message in `bus_fallback_log` with the reason, and tells the car not to send it again, so the segment is missing from the roam until someone replays it. A new athena with an old car is safe.
+- Compatibility notes: **athena first, then the car.** An older sql-writer refuses a last segment that says `eyes_lost`. It keeps the whole message in `bus_fallback_log` with the reason, and tells the car not to send it again, so the segment is missing from the roam until someone replays it: `docker exec orion-athena-sql-writer python -m app.roam_segment_replay --apply`, once the new sql-writer runs. A new athena with an old car is safe.
 
 ## Env/config changes
 
@@ -74,14 +78,14 @@ None.
 
 ```text
 orion-body-runtime: 524 passed
-orion-body-roam: 194 passed, 6 skipped (they need a Postgres)
+orion-body-roam: 200 passed, 6 skipped (they need a Postgres)
 roam contract, readiness check, embodiment: 466 passed
-orion-sql-writer roam tests: 32 passed, 13 skipped (they need a Postgres)
+orion-sql-writer roam tests: 35 passed, 13 skipped (they need a Postgres)
 orion-hub embodiment panel routes: 63 passed
 orion-hub embodiment panel JS: 15 passed, 18 skipped (jsdom not installed here)
 ```
 
-Eight rules were broken on purpose, one at a time (seven before the review fix, the bet rule after it). Each time at least one test failed.
+Eleven rules were broken on purpose, one at a time. Each time at least one test failed.
 
 ## Evals run
 
@@ -102,7 +106,16 @@ Not run. No dependency, port or compose change.
   - Fix: such a bet now settles by the way driven and its trouble.
   - Evidence: `test_a_step_that_ends_at_a_blurred_surface_still_settles_its_bet`
 - Finding (Orion, first round): this report said a refused segment is lost. It is refused and kept elsewhere. Corrected.
-- Noted, not changed: a look whose embedding came back broken has the same gap (caption kept, no place). It is older than this change and rare.
+- Finding (Orion, second round): the map's counts left out steps into a blur while the forecast counted them, so the two could drift apart.
+  - Fix: both count them.
+  - Evidence: `test_kev_reads_the_trouble_of_a_step_that_ended_at_a_blur`
+- Finding (Orion, second round): no way to put a refused segment back.
+  - Fix: the replay command. It has not been run against the live database: no segment was ever refused.
+  - Evidence: `test_roam_segment_replay.py`
+- Finding (second code review): on three rare paths (vision down, a refused place, the map's time running out) the live counts and the rebuilt ones differed.
+  - Fix: they agree, and the planner logs it when they do not.
+  - Evidence: `test_the_counts_of_blurred_looks_are_the_rebuilt_ones_on_every_path`
+- Noted, not changed: a clear look whose embedding came back broken keeps its caption and has no place, so a forget misses it. It is older than this change and rare.
 
 ## Restart required
 

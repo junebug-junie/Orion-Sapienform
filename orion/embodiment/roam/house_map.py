@@ -276,6 +276,8 @@ def looks_of(decisions: Iterable[Mapping[str, Any]]) -> list[LookAt]:
 
 
 def _blurred(d: Mapping[str, Any]) -> bool:
+    if d.get("map_state") == "ended":  # the map no longer counts
+        return False
     if "blurred" in d:  # the planner's own read (map_store.LOOKS_SQL)
         return bool(d["blurred"])
     return any(BLURRED_WORDS in str(o.get("summary") or "") for o in d.get("options") or [] if isinstance(o, Mapping))

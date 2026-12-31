@@ -368,9 +368,9 @@ class Planner:
                 self._target_term(roam, intent))
         except StageError as exc:
             logger.warning("roam_step_vision_down roam_id=%s err=%s", roam.roam_id, str(exc)[:200])
-            self.keeper.no_place(decision_id, frame.taken_at)
+            self.keeper.no_place(decision_id, frame.taken_at, blurred=nav.close_up)
             # Nobody compared this look with the refusals. While there is one, its row keeps no picture address.
-            sha = sha if self.keeper.unchecked_look_may_be_named else None
+            sha = sha if self.keeper.unchecked_look_may_be_named and not nav.close_up else None
             return StepResult(self._decision(roam, decision_id=decision_id, intent=intent, options=nav_only, outcome="vision_down",
                                              timings=timings, look_sha=sha, look_taken_at=frame.taken_at), None)
 
@@ -384,13 +384,13 @@ class Planner:
         except ValueError as exc:
             logger.warning("roam_step_bad_embedding roam_id=%s err=%s", roam.roam_id, str(exc)[:200])
             timings.pop("embed", None)
-            self.keeper.no_place(decision_id, frame.taken_at)
-            clear = self.keeper.unchecked_look_may_be_named
+            self.keeper.no_place(decision_id, frame.taken_at, blurred=nav.close_up)
+            clear = self.keeper.unchecked_look_may_be_named and not nav.close_up
             return StepResult(self._decision(roam, decision_id=decision_id, intent=intent, options=nav_only, outcome="vision_down",
                                              timings=timings, look_sha=sha if clear else None, look_taken_at=frame.taken_at,
                                              caption=caption if clear else None), None)
         if refused is not False:
-            self.keeper.no_place(decision_id, frame.taken_at)
+            self.keeper.no_place(decision_id, frame.taken_at, blurred=nav.close_up)
             if refused:
                 if self.deps.drop_percept is not None:
                     self._picture("dropped", lambda: self.deps.drop_percept(sha), DROP_AGAIN_S)

@@ -36,7 +36,7 @@ REFUSED_SQL = "SELECT refusal_id, embedding, embedding_model FROM body_place_ref
 # Only roams the map wrote in. Never the embeddings: the routes do not need them.
 MAP_ROAMS = "(SELECT DISTINCT roam_id FROM body_roam_decision WHERE place_sure IS NOT NULL)"
 LOOKS_SQL = ("SELECT decision_id, roam_id, look_taken_at, place_id, place_sure, "
-             f"position('{BLURRED_WORDS}' IN CAST(options AS text)) > 0 AS blurred FROM body_roam_decision "
+             f"position('{BLURRED_WORDS}' IN CAST(options AS text)) > 0 AS blurred, map_state FROM body_roam_decision "
              f"WHERE look_taken_at IS NOT NULL AND roam_id IN {MAP_ROAMS} ORDER BY decided_at, decision_id")
 SEGMENTS_SQL = ("SELECT roam_id, started_at, ended_at, trace, events FROM embodied_roam_segment "
                 f"WHERE roam_id IN {MAP_ROAMS} ORDER BY started_at, seq_no")

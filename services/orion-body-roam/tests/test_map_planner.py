@@ -665,3 +665,32 @@ def test_kev_reads_the_trouble_of_a_step_that_ended_at_a_blur():
 
     body = [b for b in run(go()).world.kev_bodies if kev_mod.QUESTION_ID in b["questions"]][-1]
     assert "driven this way from here 1 time, trouble 1" in str(body)
+
+
+@pytest.mark.parametrize("case, counted", [("vision_down", True), ("bad_embedding", True), ("refused", True), ("map_ended", False)])
+def test_the_counts_of_blurred_looks_are_the_rebuilt_ones_on_every_path(case, counted):
+    async def go():
+        rig = MapRig()
+        first = await rig.look(A)
+        blur(rig)
+        if case == "vision_down":
+            async def down(sha):
+                raise StageError("caption: down")
+            rig.svc.planner.deps.caption = down
+        if case == "refused":
+            rig.keeper.refusals["r"] = Refusal("r", tuple(C), MODEL)
+        if case == "map_ended":
+            rig.keeper.minutes = 0.0001
+            rig.clock.t += 60
+        second = await rig.look([0.0, 0.0, 0.0] if case == "bad_embedding" else C if case == "refused" else A)
+        await rig.drive(60, 160, trouble=True)
+        await rig.done()
+        return rig, first, second
+
+    rig, first, second = run(go())
+    again = rebuild(rig.rows(), [s.model_dump(mode="json") for s in rig.segments])
+    want = {(first.place_id, "left"): [1, 1]} if counted else {}
+    assert rig.keeper.routes.into_blur == again.into_blur == want
+    assert (second.look_sha256, second.caption, second.place_id) == (None,) * 3
+    if counted:
+        assert [s[1:3] for s in rig.settled] == [("failure", "trouble")]

@@ -29,6 +29,8 @@ _REFUSED = {"governor_lacks_wonder_binding": "at that check no sitting could sta
 WEEK_SQL = """
 SELECT count(*) AS asked, count(*) FILTER (WHERE started_at IS NOT NULL) AS started,
        count(*) FILTER (WHERE outcome IN ('page', 'stand', 'not_yet', 'declined')) AS finished,
+       round(extract(epoch FROM percentile_cont(0.5) WITHIN GROUP (
+           ORDER BY coalesce(started_at, finished_at, now()) - queued_at)) / 60) AS median_wait_min,
        (SELECT max(queued_at) FROM wonder_sitting) AS last_asked
 FROM wonder_sitting WHERE queued_at > now() - interval '7 days'
 """
@@ -68,7 +70,8 @@ def week_line(week: Optional[Mapping[str, Any]]) -> str:
     if week is None:
         return "sittings in the last 7 days: could not be read"
     return (f"sittings in the last 7 days: {week['finished']} finished ({int(week['finished']) / 7:.1f} a day), {week['started']} started, "
-            f"{week['asked']} asked for; the last was asked for {week['last_asked'] or 'never'}")
+            f"{week['asked']} asked for; half waited over {week.get('median_wait_min') or '?'} minutes to start; "
+            f"the last was asked for {week['last_asked'] or 'never'}")
 
 
 def render(

@@ -203,7 +203,7 @@ def parse_tension_matches(
 ) -> dict[str, TensionItem]:
     """Parse `T1: M2` / `T2: none` lines into {thread_id: TensionItem}. Invalid or `none` entries are omitted."""
     matched: dict[str, TensionItem] = {}
-    for m in re.finditer(r"(?im)^\s*T(\d+)\s*:\s*(none|M(\d+))\s*$", reply or ""):
+    for m in re.finditer(r"(?im)^\s*T(\d+)\s*:\s*(none|M(\d+))\b", reply or ""):
         ti = int(m.group(1))
         if ti < 1 or ti > len(threads):
             continue
@@ -221,7 +221,7 @@ def why_no_match(reply: str) -> str:
     """Why a reply paired nothing: `none` said so for a thread, `unreadable` holds no such line, `no_answer` is empty."""
     if not (reply or "").strip():
         return "no_answer"
-    return "none" if re.search(r"(?im)^\s*T\d+\s*:\s*none\s*$", reply) else "unreadable"
+    return "none" if re.search(r"(?im)^\s*T\d+\s*:\s*none\b", reply) else "unreadable"
 
 
 def select_offers(

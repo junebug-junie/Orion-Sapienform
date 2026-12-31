@@ -822,7 +822,8 @@ async def _run_sitting(
                     "finished_at": datetime.now(timezone.utc),
                     "outcome": "gave_up_waiting",
                     "outcome_reason": why,
-                    "unreadable": {"offers": tensions_unread, "pairing": tries},
+                    # The seat did come. `gave_up_waiting` alone reads as if it had not.
+                    "unreadable": {"offers": tensions_unread, "pairing": tries, "seat": "came"},
                 }
             )
             await store.set_line_state(why, now)

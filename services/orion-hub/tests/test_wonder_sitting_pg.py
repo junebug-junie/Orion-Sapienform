@@ -223,14 +223,15 @@ def test_a_draw_that_pairs_nothing_is_drawn_again_before_the_sitting_gives_up(mo
 
         # No answer of Juniper's here: it would be offered whatever the pairing says.
         await pool.execute("DELETE FROM orion_ask")
-        none = "\n".join(f"T{i}: none" for i in range(1, 13))
+        none = "\n".join(f"T{i}: none of them." for i in range(1, 13))
         ended, row = await sit("d1", none, "nothing of the kind", "")
         assert (ended, row["started_at"], turns) == ("sources_unread", None, []), "three sources have no table in this schema"
         assert json.loads(row["unreadable"])["pairing"] == ["none", "unreadable", "no_answer"]
+        assert json.loads(row["unreadable"])["seat"] == "came", "gave_up_waiting alone reads as if it never got one"
         assert not moments(prompts[0]) & moments(prompts[1]), "a new draw holds new moments"
         assert not moments(prompts[2]) & (moments(prompts[0]) | moments(prompts[1]))
 
-        ended, row = await sit("d2", none, "T1: M1")
+        ended, row = await sit("d2", none, "T1: M1.")
         assert ended == "declined" and len(prompts) == 2 and len(turns) == 1
         assert json.loads(row["unreadable"])["pairing"] == ["none", "some"], "a rescued sitting says it was one"
         [offer] = json.loads(row["offered"])

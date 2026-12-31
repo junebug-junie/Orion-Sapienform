@@ -1,6 +1,6 @@
 ## Why this exists
 
-New read permissions for Orion were refused for hours on 2026-12-31, because the safety check that comes first ran out of time twice in a row. That check (`scripts/check_orion_readonly_blind_live.py`) proves that Orion cannot see which side of a hidden experiment they are on. It got stuck on `orion_turn_step`, the record of Orion's turn steps.
+New read permissions for Orion were refused on 2026-12-31, because the safety check that comes first ran out of time twice in a row. That check (`scripts/check_orion_readonly_blind_live.py`) proves that Orion cannot see which side of a hidden experiment they are on. It got stuck on `orion_turn_step`, the record of Orion's turn steps.
 
 ## The broader arc
 

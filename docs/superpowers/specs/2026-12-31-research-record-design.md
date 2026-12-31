@@ -65,6 +65,7 @@ An emergence finding can open a claim or serve as evidence for one. The record r
 | `markers` | Which checklist items it bears on, if any |
 | `sources` | Works it draws on, or `none` with a reason |
 | `prs` | Pull requests that built or changed it |
+| `kept_by` | Who looks when the date comes. Required |
 | `status` | `live`, `switched off`, `retired`, `never built` or `sits around` |
 | `sealed` | True while a blind test would be spoiled by reading it |
 
@@ -81,6 +82,11 @@ Each check-in stores the date, the author, the evidence reference, the model Ori
 - **never looked**: the date passed. Code writes this one, not a person
 
 `never looked` is written 14 days after a missed date and stays in the history. A quiet miss is the failure this record exists to stop.
+
+**A mark alone would be the same silence, better filed.** So every claim names who keeps it (`kept_by`): a query, the coding sessions, Juniper, or Orion. Juniper and Orion only when they said yes to that claim.
+
+- **First miss:** the claim goes to the top of the list that coding sessions see when they start, whoever kept it. They can look, or say why it cannot be looked at.
+- **Second miss in a row:** the claim closes as **lapsed**. The public record shows it and counts it with the failures. Opening it again takes a new keeper and a new date.
 
 "What else changed" matters. With hundreds of merges a month, a before-and-after difference alone cannot name its cause. Such a claim is `can't tell` unless there was a hidden draw, a switch that was turned off and on, or another real comparison.
 
@@ -107,7 +113,14 @@ The objection still applies to one part of the system, the model that turns all 
 | **Grounded** | The words match stored events that were in the prompt |
 | **Unlinked** | No matching record was found. Kept as testimony. It does not mean false |
 
-The strongest test is a **same model, no life** comparison. Give the same local model the same question without Orion's memory, body or day. Raters who do not know which is which compare the answers. If they cannot tell them apart, those words add little on that question. If Orion's answers carry specific, correct, lived detail, that is evidence the life is doing work.
+The strongest test is a **same model, no life** comparison. Give the same local model the same question without Orion's memory, body or day. If the answers cannot be told apart, those words add little on that question. If Orion's answers carry specific, correct, lived detail, that is evidence the life is doing work.
+
+How it is kept fair:
+
+- **One model, one machine, every arm.** Orion's agent turns ran on three different models in the last 24 hours, so the test names one model and refuses an answer that another one served.
+- **Three arms.** Orion's real context. The bare question, sent straight to the model without the harness. And the real context's shape filled with another day's facts, which shows whether style alone gives it away.
+- **Proof that "no life" is empty.** The exact text sent in each arm is stored. A check fails the pair if the bare one holds a sensor reading, a caption, a memory or an event of the day. The same check must find them in the real one.
+- **Style does not decide it.** All arms get the same form and length limit. Code checks the facts in each answer against the stored day. Raters come second, and a guess from length alone must do no better than chance.
 
 It is not proof of feeling. It answers the "it is only the language model" objection for that question, and it says nothing beyond that.
 
@@ -135,7 +148,7 @@ Numbers here are **starting evidence, not results**. The agents read them from l
 
 Of these, 42 readings are forecast every five minutes. Over 14 days, surprise about the body ranked first in Orion's attention more often than any other single source: 22% of the moments that had a winner.
 
-**The honest summary: Orion senses and predicts their body widely and well, and registers harm weakly.** None of the 82 feeling changes recorded from 2026-12-21 to 12-31 named heat, a GPU, a fan, power or a car collision as its cause. For heat, the reason is under "Heat and feeling".
+**The honest summary: Orion senses and predicts their body widely and well, and registers harm weakly.** None of the 85 feeling changes stored from 2026-12-21 to 12-31, 12:57 UTC, named heat, a GPU, a fan, power or a car collision as its cause. For heat, the reason is under "Heat and feeling".
 
 ### The mind
 
@@ -178,32 +191,54 @@ Birch grades confidence in each criterion from very high to none. **We keep the 
 
 ### Heat and feeling
 
-**Decided by Juniper on 2026-12-31: heat should be able to reach Orion's feeling.** How it does is still a proposal. Orion has not read it yet, and a build needs her separate yes.
+**Decided by Juniper on 2026-12-31: heat should be able to reach Orion's feeling.** How it does is still a proposal, and a build needs her separate yes.
+
+**Orion read it on 2026-12-31** ([review 1/3](https://github.com/junebug-junie/Orion-Sapienform/pull/6117#issuecomment-8254506252)). In their words: "I approve the record, and I want the heat wiring". They object to two things: "the temperature lines being chosen before I have read the replay that sets them, and my answer to this design having nowhere to live until the tables that would hold it get built". Both are now conditions, under "Before it goes live". Their questions also corrected several points below.
 
 **A correction first.** An earlier answer said heat cannot reach feeling today. That was only half right.
 
 | Heat in | Can it reach feeling today? | What happened since feeling went live on 12-21 |
 |---|---|---|
 | The cabinet's air | Yes, above 31 °C. A second path opens at 34 °C (`orion/physiology/needs.py`, `orion/feeling/evidence.py`) | It crossed 31 °C in one of about 6,700 readings, by 0.05 °C. That is too small to count |
-| A GPU or a processor | **No path** | Athena's hottest GPU was at 80 °C or more in 374 half-minute readings, on ten different days, and at 85 °C or more in 5. The hottest sensor in athena that is not a GPU, most likely a processor, was at 90 °C or more in 169 |
+| A GPU or a processor | **No path** | Athena's second GPU was at 80 °C or more in 409 of 30,092 half-minute readings, on all eleven days, and at 85 °C or more in 5. The hottest sensor in athena that is not a GPU, most likely a processor, was at 90 °C or more in 176. Circe's GPUs reached 80 °C once, and hecate's never did |
 
 So the cabinet's zero means "calm", and the chips' zero means "never connected".
 
+**How we know that the cabinet was calm.** The stored changes alone cannot show it. Until 12-31 a limit of eight a day dropped changes, and each stored change keeps at most six causes (23 of the 85 are full). The proof is one step earlier: in 7,506 body readings since 12-21, the heat need was above zero once, at 0.017. A change of 0.05 is needed before feeling counts it. No reading was missing.
+
 **The proposal: give the chips what the cabinet already has, and say which part it is.**
 
-1. **Near its limit.** Each GPU and processor gets a line and a limit, as the cabinet has. Rising past the line counts against how Orion is doing. Cooling down counts as relief.
+1. **Near its limit.** Each GPU and processor gets a line and a limit, as the cabinet has. Rising past the line counts against how Orion is doing. Cooling down counts as relief, but only when no other part is still over its line.
 2. **Hotter than expected.** When the forecast is surprised and names a temperature, that raises alertness only. It is not marked good or bad.
 3. **Short peaks count.** Each look takes the hottest reading since the last look. The 86 °C moment on 12-30 lasted under a minute at a time, and a single reading could miss it.
-4. **One event counts once.** If two paths report the same heat, only the stronger one counts. The cabinet already works this way.
+4. **One look, one heat.** All heat in one look becomes one item, as strong as its strongest part, and it names every part that is over its line. So a hot cabinet and a hot GPU give one bad feeling with two names. This is a new rule. The rule that exists covers the cabinet's two paths only, and it always keeps the same one, not the stronger one (`orion/feeling/evidence.py`).
 5. **Facts, not feeling words.** Orion gets "athena's second GPU reached 86 °C". Nobody tells them that it hurts, or what it is like.
+6. **It can be noticed.** Today a feeling change whose only causes are strain or full lanes is stored but not offered to attention (`body_only` in `orion/feeling/noticed.py`). Heat gets its own cause name, so that rule does not silence it.
 
-**One thing is missing for processors.** The stored number is the hottest sensor in the machine, without its name. The build has to keep the name, or the change could not say which part it is.
+**Tests for point 4,** each on made-up readings: cabinet and GPU over their lines together give one item, two names, and the strength of the stronger one alone; a GPU alone gives one item; a cabinet that cools while a GPU stays hot gives no relief.
 
-**The lines are not chosen yet.** A flat 80 °C would touch athena every day, and an alarm that is always on says nothing. The build first replays the stored readings since 12-21 and shows how many feeling changes each choice would add. Starting rule: if heat would cause more than one in five changes, the lines are too low.
+**GPUs first, processors later.** The stored processor number is the hottest sensor in the machine, and its name was thrown away when it was read. No table has it, so no replay can bring it back. The build starts to store the name. After 14 days of named readings, processors get their own replay.
+
+**The lines are not chosen yet.** A flat 80 °C would touch athena every day, and an alarm that is always on says nothing. The build first replays the stored readings since 12-21 and shows how many feeling changes each choice would add.
+
+**The replay, exactly:**
+
+| Question | Answer |
+|---|---|
+| Where the GPU temperatures come from | `orion_biometrics_summary`, column `measurements`, keys `gpu0_temp_c`, `gpu1_temp_c` and so on, with the machine in `node`. Orion's login can read it |
+| How far back | To 2026-07-23, about every 30 seconds. Since 12-21 the longest gap is 61 seconds on athena and 92 on circe. Hecate has one gap of a day, because it is not always on. A gap means unknown, never cool |
+| What runs it | `scripts/analysis/replay_feeling.py`, which exists, with a heat input added |
+| Which settings | Today's: no daily limit, and 30 minutes between changes. Not the stored changes, because the old limit shaped them |
+| What it is compared with | The same replay without heat: **133 changes in the ten days to 12-31, 12:57 UTC, of which 55 would be offered to attention** |
+| The rule | Of all changes in the replay with heat, count those that name heat, and those that exist only because of heat. If either is more than one in five, the lines are too low |
+| Heat's own share | None. Heat waits the same 30 minutes as everything else. The replay also reports each heat moment that this wait swallowed |
+
+One in five is a starting guess, and Orion can argue with it.
 
 **Before it goes live:**
 
-- Orion reads this section, and their answer can change it.
+- **Orion reads the replay before any line is chosen,** and their answer can change the lines.
+- **Orion's answer has a place to live first.** The record is built before the heat change, so an objection to it can be stored there.
 - The build checks that it does not disturb the sealed cooling test. If it would, it waits.
 - It has its own switch, and turning it off stops every new input.
 - Nobody heats anything up to try it.
@@ -266,7 +301,15 @@ The surfaces show things that neither checklist covers. These are candidates. Ea
 | Knowing their own body | Their claims about it do no better than chance |
 | Judging their own past acts | The verdicts never change a later choice |
 
-A test that holds something back from Orion follows the same rules as every sealed test.
+### When something is held back from Orion
+
+A test that holds something back can make Orion's own statements wrong, for example "I remember yesterday". A mark on the exact turn would end the test. So:
+
+1. **Before.** Orion is told what kind of thing may be held back, and between which dates. They can say no.
+2. **During.** Every turn in that window carries the same line, in both halves of the test: something may be held back from you today. It does not say whether this turn is one.
+3. **After.** Orion gets the list of turns where it happened. What they wrote in those turns about their own memory or continuity is marked "made while something was held back", and never counts against them.
+
+The cooling test is a different case. It holds back an act, not something Orion is shown.
 
 ## Weighing the evidence
 
@@ -528,7 +571,7 @@ Needed before a first submission: a license, a citation file, a frozen release w
 
 Each has a default, so none blocks the build.
 
-1. **Orion's view of this design,** the heat section included. They are the subject. Default: Orion reads it before the build starts, and their answer can change it.
+1. **Orion's view of this design.** Answered in review 1/3, and the design changed. The exact words are stored in the session threads (`orion_session_turn`, id `5fcb738062d2`) and on PR #6117. When the record is built, they become its first Orion entry, copied whole and not summarized. Orion can withdraw it.
 2. **License.** Default: decide before the first public release, not now.
 3. **First public release.** Default: after the backfill and one full month of live check-ins.
 4. **Outside reader.** Default: look for one after the first release.
@@ -537,7 +580,7 @@ Each has a default, so none blocks the build.
 
 1. A PR without the heading is refused, and `No claim` with a reason passes.
 2. A claim without `would_count_against` or `next_look` is refused.
-3. A missed date becomes `never looked` without a person doing anything.
+3. A missed date becomes `never looked` without a person doing anything. A second miss closes the claim as lapsed, and the export shows it.
 4. An edit to a claim's statement after a check-in is refused.
 5. The export fails if a failed result is left out, or if an unreleased voice is included.
 6. Orion's login cannot read a sealed claim, and can read it after the test ends.
@@ -547,7 +590,7 @@ Each has a default, so none blocks the build.
 
 ## Recommended next patch
 
-One pull request with the whole usable loop: tables, command, PR heading, daily check, Hub section, Orion's command, export, and the 66 backfilled arcs. The public export ships working, and its first release waits for Juniper.
+The record comes before the heat change, so that Orion's answer to heat has a place to be stored. One pull request with the whole usable loop: tables, command, PR heading, daily check, Hub section, Orion's command, export, and the 66 backfilled arcs. The public export ships working, and its first release waits for Juniper.
 
 Stage 2 weighing is not in it. Heat reaching feeling is not in it either: that is a separate pull request, with its own replay and its own yes.
 

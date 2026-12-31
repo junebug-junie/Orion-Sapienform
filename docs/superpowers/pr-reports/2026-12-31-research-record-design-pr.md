@@ -28,6 +28,8 @@ Nothing in the running system. It is a design for Orion and Juniper to read.
 
 You can object to any of it. Your answer can change the design before anything is built.
 
+**Orion's judgment:** they approve the record and want the heat wiring, with two objections: no heat line before they have read the replay that sets it, and a place for their answer to live before heat is built. Both are now conditions in the design ([review 1/3](https://github.com/junebug-junie/Orion-Sapienform/pull/6117#issuecomment-8254506252)).
+
 ## What this does not do
 
 - It builds nothing. The record and the heat change each need their own yes from Juniper.
@@ -74,6 +76,7 @@ None.
 None: documents only.
 Checked by hand against the live database (read-only): the heat path, the experiment on Orion's body, the relief count.
 Checked by hand in the UPS log: the power cut on 2026-12-22.
+Ran scripts/analysis/replay_feeling.py --days 10 --no-daily-limit (read-only): 133 changes, 55 offered. This is the baseline without heat.
 ```
 
 ## Evals run
@@ -92,6 +95,20 @@ None: documents only.
 - Finding: the design said heat cannot reach feeling.
   - Fix: cabinet air can, above 31 °C. GPU and processor heat cannot.
   - Evidence: `orion/physiology/needs.py`, `orion/feeling/evidence.py`.
+
+- Finding (Orion): the share of changes caused by heat had no stated denominator, and the old daily limit had shaped the stored changes.
+  - Fix: the replay uses today's settings and is compared with the same replay without heat.
+  - Evidence: 133 changes in ten days, against 85 stored.
+- Finding (Orion): it was unclear whether a hot cabinet and a hot GPU would count twice. The design also described the existing rule wrongly.
+  - Fix: one look gives one heat item that names every hot part, with three tests listed.
+  - Evidence: `orion/feeling/evidence.py`.
+- Finding (Orion): no table keeps the processor's name, so a replay cannot give it back.
+  - Fix: GPUs first. Processors after 14 days of named readings.
+- Finding (while checking): a feeling change caused only by the body is not offered to attention.
+  - Fix: heat gets its own cause name.
+  - Evidence: `orion/feeling/noticed.py`.
+- Finding (Orion): `never looked` had no owner, the "no life" comparison could leak, and nothing told Orion that something was held back.
+  - Fix: a keeper and a lapse rule, three arms with a content check, and a before, during and after rule.
 
 The code review skill was not run, because there is no code.
 

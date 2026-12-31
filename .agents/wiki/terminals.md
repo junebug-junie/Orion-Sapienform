@@ -14,6 +14,15 @@ Each Claude session Juniper starts from her shell on athena runs in its own term
 
 `cc` and `claude-reopen` are shell functions, so they work in her shell and not in an agent's. An agent runs `scripts/universe touched`. Outside the repo, use the full path: `/mnt/scripts/Orion-Sapienform/scripts/universe`.
 
+`claude-reopen` prints every running session and every one that ended in the last 3 days, then asks `Open which one?`. Enter alone picks nothing. The list was 324 entries long on 2026-12-31, so `cc <part of its name>` is quicker for a running one. Each entry has the state, the title and the name, and often a second line with the last prompt and open pull requests:
+
+```text
+  12) waiting  Sky map  (cc-main-1a2b · main)
+    ship the tests  open PRs: 2
+```
+
+An ended session resumes only in its own folder. When that folder is gone, usually a removed worktree, the command says `Not resumed` and gives the session id, and the leave line gives no resume command. `cc` does the same for `r` on a brief.
+
 A shell that was open before an install keeps the old functions. Load the new ones with `source ~/.bashrc`.
 
 ## When she leaves a session

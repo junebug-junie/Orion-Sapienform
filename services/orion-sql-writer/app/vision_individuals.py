@@ -1217,6 +1217,17 @@ class IndividualsConfig:
     split_follow_margin: float = 0.10
     split_max_move_fraction: float = 0.5
     cannot_link_margin: float = 0.10
+    # Walkway album (app/vision_album.py): at fire time, copy the ring frame
+    # behind an attention_worthy event into an album folder and index it. Off
+    # by default: the ring holds a frame only ~307 s (measured 2026-12-30), so
+    # insert time is the one moment both the decision and the image are in hand.
+    album_enabled: bool = False
+    album_dir: str = "/mnt/telemetry/vision/album"
+    # Streams the album keeps (VISION_ALBUM_STREAMS). Retina-named frames only
+    # (walkway -> walkway_walkway_*); None = every stream that matches that.
+    album_streams: Optional[Tuple[str, ...]] = ("walkway",)
+    album_tolerance_ms: int = 3000
+    album_max_frames: int = 500  # 0 = no cap; a growth safety valve only
 
 
 # Columns manual_migration_walkway_privacy_v2.sql adds; the cycle refuses to
@@ -1815,6 +1826,24 @@ def _score_and_maybe_event(conn, s: Sighting, ind: Individual, zone_rare: Dict[s
         {"id": f"attention-{s.sighting_id}", "sid": s.stream_id, "n": narrative, "e": json.dumps([ind.kind]),
          "t": json.dumps(tags), "sc": result.score,
          "ev": json.dumps([f"sighting:{s.sighting_id}", f"individual:{ind.individual_id}"])})
+    if res.rowcount and cfg.album_enabled and (cfg.album_streams is None or s.stream_id in cfg.album_streams):
+        # The frame is only in the ring ~307 s, and this is the moment both it
+        # and the decision are certainly in hand: copy it now (app/vision_album).
+        # Best-effort by construction — the event row is the durable record; an
+        # album failure must never fail the batch or the cycle.
+        try:
+            from app.vision_album import capture_event_frame
+
+            capture_event_frame(
+                album_dir=cfg.album_dir, stream_id=s.stream_id,
+                event_id=f"attention-{s.sighting_id}", event_type="attention_worthy",
+                narrative=narrative, entities=[ind.kind],
+                confidence=result.score, salience=result.score,
+                evidence_refs=[f"sighting:{s.sighting_id}", f"individual:{ind.individual_id}"],
+                tolerance_ms=cfg.album_tolerance_ms, max_frames=cfg.album_max_frames)
+        except Exception as exc:  # noqa: BLE001 — album is a souvenir, not a dependency
+            logger.warning("album_capture_failed stream=%s sighting=%s error=%s",
+                           s.stream_id, s.sighting_id, exc)
     return bool(res.rowcount)
 
 

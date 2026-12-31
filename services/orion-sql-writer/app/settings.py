@@ -687,6 +687,15 @@ class Settings(BaseSettings):
     # Attention score (app/vision_attention_score.py): a sighting at or above
     # this writes one vision_events row event_type='attention_worthy'.
     vision_attention_threshold: float = Field(0.70, alias="VISION_ATTENTION_THRESHOLD")
+    # Walkway album (app/vision_album.py): when enabled, each attention_worthy
+    # insert also copies its ring frame (the ring only holds ~307 s) into
+    # VISION_ALBUM_DIR/frames and indexes it in album.jsonl. Dark by default.
+    vision_album_enabled: bool = Field(False, alias="VISION_ALBUM_ENABLED")
+    vision_album_dir: str = Field("/mnt/telemetry/vision/album", alias="VISION_ALBUM_DIR")
+    # Retina-named streams only (walkway -> walkway_walkway_*) — see app/vision_album.frame_prefix.
+    vision_album_streams: str = Field("walkway", alias="VISION_ALBUM_STREAMS")
+    vision_album_tolerance_ms: int = Field(3000, alias="VISION_ALBUM_TOLERANCE_MS")
+    vision_album_max_frames: int = Field(500, alias="VISION_ALBUM_MAX_FRAMES")  # 0 = no cap
     # Asks: an unlabeled individual seen this often, across this many local
     # days, gets one question to Juniper.
     vision_ask_min_sightings: int = Field(10, alias="VISION_ASK_MIN_SIGHTINGS")

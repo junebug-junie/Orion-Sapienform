@@ -524,7 +524,11 @@ class Coordinator:
             look, off = rules.debt_plan(rows, now, ruled_out=ruled_out)
             if self._named_lost:    # ruled out only because a read failed: enough to leave a start alone, not to end its debt
                 off = [(d, why) for d, why in off if d.ref not in ruled_out]
-            if look or off:    # the list is up to an hour old: another rule may have looked there since
+            look_due = self._debt_look_at is None or now - self._debt_look_at >= rules.DEBT_SPACING
+            off_due = self._debt_off_at is None or now - self._debt_off_at >= rules.DEBT_SPACING
+            # Read only when one of them may go now: between two of them every pass came by here, and paid for both reads. The list is up to an
+            # hour old, and another rule may have looked there since. Until then ``free_now`` counts such a start too.
+            if (look and look_due) or (off and off_due):
                 busy = {ref for ref, kind, _ in await self.store.recent_starts(now - rules.REPEAT_WINDOW) if kind == "explorer"}
                 busy |= await self.store.starts_in_line()
                 look, off = [d for d in look if d.ref not in busy], [(d, why) for d, why in off if d.ref not in busy]
@@ -536,12 +540,12 @@ class Coordinator:
             return None
         self.graph_debt_error = None
         self.graph_debt = {"owing": len(rows), "free_now": len(look), "ruled_out": len(ruled_out), "to_write_off": len(off), **self._debt_share}
-        if off and (self._debt_off_at is None or now - self._debt_off_at >= rules.DEBT_SPACING):     # it starts nothing, so the pass goes on
+        if off and off_due:     # it starts nothing, so the pass goes on
             d, why_not = off[0]
             self._debt_off_at = now
             self._debt = [x for x in self._debt if x.ref != d.ref]
             await self._debt_chain(d, now, why_not)
-        if not look or (self._debt_look_at is not None and now - self._debt_look_at < rules.DEBT_SPACING):
+        if not look or not look_due:
             return None
         d = look[0]
         self._debt = [replace(x, last_ask_at=now) if x.ref == d.ref else x for x in self._debt]

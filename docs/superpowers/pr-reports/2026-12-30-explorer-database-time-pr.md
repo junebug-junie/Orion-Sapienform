@@ -26,7 +26,7 @@ The explorers follow what is joined in Orion's records between Prime's thoughts 
 
 - It does not change what a look may cost, or which look comes next.
 - It does not make one check cheaper.
-- It is not verified on the running system. The live `.env` has 1200, and the container still runs with 600 until its next restart.
+- It is not live. Since the pull of 2026-12-30 23:52Z the container runs with 1200, but on the old code. So the flood came once: 439 looks and 72 findings in about 12 minutes from 23:53Z, 591 s of database time, and then no look for more than an hour. This change prevents that.
 
 ## Summary
 
@@ -69,7 +69,7 @@ Each pass reads and writes the ledger. Its time is billed to the next look. A pa
 - `orion/exploration/rules.py`: how much unused time is kept
 - `services/orion-explorer/app/store.py`: reading and choosing are read apart
 - `services/orion-explorer/README.md`, the design: the numbers
-- `services/orion-explorer/tests/test_coordinator.py`, `orion/exploration/tests/test_rules.py`: tests
+- `services/orion-explorer/tests/test_coordinator.py`, `test_graph_debt.py`, `orion/exploration/tests/test_rules.py`: tests
 
 ## Schema / bus / API changes
 
@@ -82,9 +82,10 @@ Each pass reads and writes the ledger. Its time is billed to the next look. A pa
 ## Tests run
 
 ```text
-pytest services/orion-explorer/tests orion/exploration/tests -> 479 passed, 1 skipped, on a private Postgres 16
+pytest services/orion-explorer/tests orion/exploration/tests -> 480 passed, 1 skipped, on a private Postgres 16
 Each of these makes a new test fail: the loop waits the normal pause; Prime OFF does not count; a day's worth is kept;
-the bill for a quiet stretch is not paid by that stretch; choosing that is not billed yet does not count.
+the bill for a quiet stretch is not paid by that stretch; choosing that is not billed yet does not count;
+the graph repair reads the ledger between two of its looks.
 ```
 
 ## Evals run
@@ -120,14 +121,19 @@ No image was built.
 - Finding (second review): a timing test was too tight for a loaded machine.
   - Fix: wider margins.
 
+- Finding (Orion's second review): is the graph repair (issue #6025) a lasting cost of every idle pass?
+  - Fix: between two of its looks (2 h apart) it no longer reads the ledger twice on each pass.
+  - Evidence: `test_between_two_repair_looks_the_ledger_is_not_read_for_them`
+
 ## Restart required
 
 Only orion-explorer, by the normal pull.
 
 ## Risks / concerns
 
-- Severity: low. After the restart at most 50 s are free at once, so 100 to 200 looks can come quickly. Two bursts of about 200 looks in 3 minutes are on record already.
+- Severity: low. After the restart at most 50 s are free at once, so 40 to 200 looks can come quickly (1.3 s for each in the live burst of 2026-12-30, 0.33 s in earlier ones). Two bursts of about 200 looks in 3 minutes are on record already.
 - Severity: low. What is not used in a quiet night is not saved for the morning.
+- Severity: low. Why some waiting hours cost twice as much a pass as others is not known. It began before the graph repair was deployed, and it comes and goes.
 - Severity: low. Time that comes back is noticed up to 2 minutes late.
 
 ## PR link

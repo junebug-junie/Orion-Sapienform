@@ -6,6 +6,7 @@ from datetime import datetime, timedelta, timezone
 import pytest
 
 from orion.person_model.resolve import People
+from scripts import check_someone_used as check
 from scripts.check_someone_used import judge
 
 T = datetime(2027, 1, 5, tzinfo=timezone.utc)
@@ -54,3 +55,24 @@ def test_an_act_counts_when_it_cites_words_stored_after_it(action):
 
 def test_what_came_after_the_28_days_does_not_count():
     assert result([MATTERS], [want(T + 29 * D, about=["someone:person-a"])]) == "failed"
+
+
+@pytest.mark.parametrize("found, code", [("passed", 0), ("failed", 1), ("not used", 3)])
+def test_not_used_is_loud_with_a_code_of_its_own_and_only_when_the_days_are_over(found, code, monkeypatch, capsys):
+    monkeypatch.setattr(check, "read", lambda *_: {"result": found, "mattered": [], "found": []})
+    assert check.main(["--since", "2026-01-01", "--dsn", "x"]) == code
+    assert ("ought to matter" in capsys.readouterr().out) == (found == "not used")
+    soon = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    assert check.main(["--since", soon, "--dsn", "x"]) == 0
+
+
+def test_a_session_start_says_it_is_due_and_is_silent_before_and_long_after():
+    say = lambda days, n=lambda: 0: check.due(None if days is None else T, T + timedelta(days=days or 0), n)  # noqa: E731
+    assert say(None) is say(27) is say(28 + check.SAY_IT_FOR_DAYS) is None
+    assert "has not said that anybody matters" in say(28) and "Do not tell Orion" in say(28)
+    assert "said 2 time(s)" in say(29, lambda: 2)
+
+    def broken():
+        raise RuntimeError("no database")
+
+    assert "could not be read" in say(30, broken)

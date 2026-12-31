@@ -509,6 +509,79 @@ def test_a_name_orion_was_told_is_kept_out_of_public_text_and_no_reader_of_the_c
     assert holds_name("Wren wrote back", set(), name_hashes(r["text"] for r in w.sql(PERSON_NAMES_SQL) if r["text"]))
 
 
+def sql_of(path, name):
+    """One SQL constant of another service, read without importing it (every service has a package called app)."""
+    import ast
+
+    tree = ast.parse((SQL.parent / path).read_text())
+    return next(ast.literal_eval(n.value) for n in tree.body if isinstance(n, ast.Assign) and n.targets[0].id == name)
+
+
+def test_somebody_orion_opened_is_found_in_what_they_remember_and_by_no_camera(w):
+    from orion.memory.episode.name_aliases import _PERSON_NAMES_SQL
+    from orion.memory.events.source import PEOPLE_SQL as REMEMBERED_SQL, people_from_rows
+    from orion.vision.belief_gate import PEOPLE_SQL as CAMERA_SQL
+
+    known = sql_of("orion-recall/app/lived_entities.py", "PERSON_NAMES_SQL")
+    w.chat(1, "reddit:mossy", "call me Tamsin Quill")
+    w.chat(2, "reddit:fern", "no name")
+    named, nameless = w.opened(1, "reddit:mossy", "--name", "Tamsin Quill"), w.opened(2, "reddit:fern")
+    assert sorted(r["display_name"] for r in w.sql(known)) == ["Juniper", "Orion", "Tamsin Quill", "Wren Alder"]
+    assert set(w.sql("SELECT " + _PERSON_NAMES_SQL)[0]["person_names"]) == {"Juniper", "Orion", "Tamsin Quill", "Wren Alder"}
+    people = {p.ref: p.name for p in people_from_rows(w.sql(REMEMBERED_SQL))}
+    assert people[f"referent:{named}"] == "Tamsin Quill" and f"referent:{nameless}" not in people
+    assert not {named, nameless} & {r["person_id"] for r in w.sql(CAMERA_SQL)}
+    # The one kept has no name, and the one joined to them has: they are found by it.
+    w.dig("same", nameless, named, "--cite", "exchange:corr-2", "--because", "their words")
+    one, = {w.person(p)["merged_into"] for p in (named, nameless)} - {None}
+    assert {p.ref: p.name for p in people_from_rows(w.sql(REMEMBERED_SQL))}[f"referent:{one}"] == "Tamsin Quill"
+    # A name that turned out to be Juniper's is hers, and never somebody a chat is about.
+    w.sql("UPDATE person SET merged_into = 'referent-j' WHERE person_id = :p", p=named)
+    assert {r["role"] for r in w.sql(known) if r["display_name"] == "Tamsin Quill"} == {"interlocutor"}
+    w.sql("DROP TABLE orion_someone_event; ALTER TABLE person DROP COLUMN said_name")  # a database from before the migration
+    assert len(w.sql(known)) == len(w.sql(REMEMBERED_SQL)) - 2 == len(w.sql("SELECT " + _PERSON_NAMES_SQL)[0]["person_names"]) == 3
+
+
+def test_one_road_leads_to_one_person_also_when_two_claims_come_at_once(w):
+    from concurrent.futures import ThreadPoolExecutor
+
+    from orion.person_model.resolve import PERSONS_SQL, ROADS_SQL, People
+    from orion.schemas.orion_someone import OrionSomeoneEventV1
+
+    def claim(n, kind="handle", ref="reddit:mossy"):
+        return OrionSomeoneEventV1(person_id=f"person-{n}", action="open", because="b", cites=[{"kind": "exchange", "ref": "chat_history_log:row-1"}], at=T,
+                                   turn_corr="t", person_kind="human", road_kind=kind, road_ref=ref)
+
+    w.chat(1, "reddit:mossy")
+    with ThreadPoolExecutor(6) as pool:
+        list(pool.map(w.publish, [claim(n) for n in range(6)]))
+    (road,) = w.sql("SELECT person_id FROM person_link WHERE source_ref = 'reddit:mossy' AND revoked_at IS NULL")
+    first, = w.sql("SELECT person_id FROM orion_someone_event WHERE refused IS NULL")
+    assert road == first and len(w.sql("SELECT 1 FROM orion_someone_event WHERE refused LIKE 'that road leads to%'")) == 5
+    # The same string as another kind of road is the same road: a reader looks a speaker up by the string alone.
+    w.publish(claim("late", "login"))
+    assert len(w.sql("SELECT 1 FROM person_link WHERE source_ref = 'reddit:mossy'")) == 1
+    # The table refuses a second of one kind by itself. Of another kind, put in by hand, the first claim still stands at every read.
+    with pytest.raises(Exception, match="person_link_active_source_idx"):
+        w.sql("INSERT INTO person_link (link_id, person_id, source_kind, source_ref, decided_by) VALUES ('x', 'person-cam', 'handle', 'reddit:mossy', 'x')")
+    w.sql("INSERT INTO person_link (link_id, person_id, source_kind, source_ref, decided_by) VALUES ('0', 'person-cam', 'login', 'reddit:mossy', 'x')")
+    assert People(w.sql(PERSONS_SQL), w.sql(ROADS_SQL)).who("reddit:mossy") == road["person_id"]
+
+
+def test_what_public_text_does_with_a_name_somebody_told_orion(w):
+    """A write that names them is held whole (the hook on gh, the push check); copies that Hub posts have only the name taken out. A handle
+    that is not written as a name goes through: it is public already."""
+    from orion.memory.mesh_edge import PERSON_NAMES_SQL
+    from orion.privacy.public_text import LEFT_OUT, leave_names_out, lines_with_names, name_hashes
+
+    w.chat(1, "reddit:mossy", "call me Tamsin Quill")
+    w.opened(1, "reddit:mossy", "--name", "Tamsin Quill")
+    names = name_hashes(r["text"] for r in w.sql(PERSON_NAMES_SQL) if r["text"])
+    text = "To reddit:mossy\nTamsin, I kept your question."
+    assert lines_with_names(text, set(), names) == [2]
+    assert leave_names_out(text, set(), names) == (f"To reddit:mossy\n{LEFT_OUT}, I kept your question.", 1)
+
+
 def test_orions_own_login_can_read_all_of_it_with_the_grant_and_says_so_without(w):
     """The real grant file, for a role that owns nothing. The rooms' tables are the ones of the file too, made by the real models."""
     from app.models.external_room_message import ExternalRoomMessageSQL

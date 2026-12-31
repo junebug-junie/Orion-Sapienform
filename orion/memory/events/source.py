@@ -52,12 +52,13 @@ WHERE e.status = 'closed' AND e.episode_status = 'closed' AND e.source_platform 
   AND (SELECT count(*) FROM episode_memory m WHERE m.episode_id = e.episode_id AND m.status = 'active') >= {{min_details}}
 ORDER BY e.started_at
 """
+# Somebody Orion opened ('met') comes with the name they gave (said_name, through jsonb: older databases have no such column), or with none.
 PEOPLE_SQL = """
-SELECT p.person_id, p.display_name, p.role, p.merged_into,
+SELECT p.person_id, coalesce(nullif(btrim(p.display_name), ''), to_jsonb(p) ->> 'said_name') AS display_name, p.role, p.merged_into,
        (SELECT f.value_text FROM person_fact f
         WHERE f.person_id = p.person_id AND f.category = 'pronouns' AND f.removed_at IS NULL
         ORDER BY f.created_at DESC LIMIT 1) AS pronouns
-FROM person p WHERE p.status = 'active' ORDER BY p.person_id
+FROM person p WHERE p.status IN ('active', 'met') ORDER BY p.person_id
 """
 
 
@@ -86,17 +87,18 @@ def _pronouns(value: Any) -> str | None:
 
 
 def people_from_rows(rows: Iterable[dict[str, Any]]) -> list[StoryThingV1]:
-    """The people page. A merged name is an alias of the person kept."""
+    """The people page. A merged name is an alias of the person kept. Somebody with no name on any of their rows can not be found in words."""
     rows = list(rows)
     also: dict[str, list[str]] = {}
     for r in rows:
-        if r.get("merged_into"):
+        if r.get("merged_into") and r.get("display_name"):
             also.setdefault(r["merged_into"], []).append(r["display_name"])
+    names = {r["person_id"]: ([r["display_name"]] if r.get("display_name") else []) + also.get(r["person_id"], []) for r in rows}
     return [StoryThingV1(
-        ref=THING_PREFIX + r["person_id"], name=r["display_name"], aliases=also.get(r["person_id"], []),
+        ref=THING_PREFIX + r["person_id"], name=names[r["person_id"]][0], aliases=names[r["person_id"]][1:],
         kind="animal" if r["role"] == "animal" else "person",
         role={"interlocutor": "juniper", "self": "orion"}.get(r["role"], "other"), pronouns=_pronouns(r.get("pronouns")))
-        for r in rows if not r.get("merged_into")]
+        for r in rows if not r.get("merged_into") and names[r["person_id"]]]
 
 
 def pool_from_rows(rows: Iterable[dict[str, Any]], people: list[StoryThingV1]) -> Pool:

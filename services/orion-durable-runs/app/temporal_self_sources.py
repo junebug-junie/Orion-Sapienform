@@ -800,6 +800,15 @@ SELECT event_id, want_id, action, words, status, at, turn_corr, supersedes_event
 FROM orion_want_event
 WHERE at >= %(lo)s AND at < %(hi)s
 """, optional_table="orion_want_event"),
+    # What Orion said about somebody they opened: one experience per act that was not refused, read by when it was stored. The name is the one
+    # they were known by when this was read. waits_for_grant: without the migration or the grant only this kind is skipped.
+    SourceQuery("someone_moment", """
+SELECT e.event_id, e.person_id, e.action, e.because, e.at, e.stored_at, e.turn_corr, e.refused,
+  coalesce(nullif(btrim(e.said_name), ''), nullif(btrim(to_jsonb(p) ->> 'said_name'), ''), nullif(btrim(p.display_name), '')) AS name
+FROM orion_someone_event e LEFT JOIN person p ON p.person_id = e.person_id
+WHERE e.stored_at >= %(lo)s AND e.stored_at < %(hi)s AND e.refused IS NULL
+  AND e.action IN ('open', 'matters', 'let_go', 'did_not_survive')
+""", optional_table="orion_someone_event", also_requires=("person",), waits_for_grant=True),
     # Pursuits: one experience per moment (app/pursuit_store.py, this service, insert-only), so the window is exact. The end of a turn
     # counts only for a turn that started by itself: a chat turn is in the diary already, and one chat would make three moments.
     SourceQuery("pursuit_moment", """

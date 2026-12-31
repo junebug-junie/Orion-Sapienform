@@ -208,7 +208,7 @@ def test_pairs_come_from_the_rename_pass_or_a_cited_message_of_hers():
     assert f"n.prompt_version LIKE '{MINTED_BY_PREFIX}%%'" in ALIAS_PAIRS_SQL
     assert "e.source_kind = 'chat_prompt' AND e.verified" in ALIAS_PAIRS_SQL
     assert "c.source IN ('hub_orion', 'hub_ws', 'hub_http')" in ALIAS_PAIRS_SQL
-    assert "FROM person p WHERE p.status = 'active'" in ALIAS_PAIRS_SQL
+    assert "FROM person p WHERE (p.status = 'active' OR (p.status = 'met'" in ALIAS_PAIRS_SQL
 
 
 # Issue #4705: a rename Juniper states herself in chat becomes a rule; "(formerly X)" written on its own does not.

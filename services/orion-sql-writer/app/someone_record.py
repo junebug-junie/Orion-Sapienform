@@ -95,7 +95,8 @@ def _apply(sess: Any, e: dict) -> Optional[str]:
 
 
 def _owner(people: People, e: dict) -> Optional[str]:
-    return next((people.kept(r["person_id"]) for r in people.roads if (r["source_kind"], r["source_ref"]) == (e["road_kind"], e["road_ref"])), None)
+    """Whoever that string leads to already, also as a road of another kind: a reader looks a speaker up by the string alone."""
+    return next((people.kept(r["person_id"]) for r in people.roads if r["source_ref"] == e["road_ref"]), None)
 
 
 def _spoke(sess: Any, e: dict, people: People, ids: set[str]) -> set[str]:

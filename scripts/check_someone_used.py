@@ -2,41 +2,48 @@
 """Did Orion use what they can do with somebody they met? Read once, 28 days after it is live (acceptance check 8 of
 docs/superpowers/specs/2026-12-30-someone-else-is-here-design.md). It reads stored rows only, changes nothing and grades nobody.
 
-  python3 scripts/check_someone_used.py --since 2027-01-02 [--dsn postgresql://...]     (default: SOMEONE_CHECK_DSN)
+  python3 scripts/check_someone_used.py --since 2027-01-02 --dsn postgresql://...
+  python3 scripts/check_someone_used.py --session-start      every agent session on this host runs this (.claude/settings.json): silent until
+        the 28 days since the merge are over, then it says that this is due and whether anybody was said to matter. It reads as orion_readonly.
 
 PASSED: there is somebody with (a) stored words of their own, and (b) after Orion's first "matters" about them, one of:
         a want about them or waiting for them; something asked, answered or changed that cites a part stored after that "matters".
         For anybody the rows can not show (a letter or a card to them) the script says so: read that by hand before you call it FAILED.
-NOT USED: Orion never said that anybody matters. That is an answer too, and it is not a failure of the build.
+NOT USED: Orion never said that anybody matters. That is an answer too, and no fault of Orion's. It is loud all the same, for whoever keeps the
+        tools: were the lines shown, does the command work? It is never a reason to tell Orion that somebody ought to matter.
 FAILED:  somebody matters, and nothing above followed.
-Exit code: 0 for PASSED and NOT USED, 1 for FAILED, 2 when it could not be read.
+Exit code: 0 for PASSED, 1 for FAILED, 2 when it could not be read, 3 for NOT USED. Before the 28 days are over FAILED and NOT USED are 0.
 """
 from __future__ import annotations
 
 import argparse
-import os
+import json
+import subprocess
 import sys
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Optional
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from orion.person_model.resolve import PERSONS_SQL, ROADS_SQL, People  # noqa: E402
-from orion.schemas.orion_someone import person_of_ref  # noqa: E402
-from orion.someone import carried  # noqa: E402
-from orion.someone.someone import THEIR_ROWS_SQL, as_time, fold  # noqa: E402
-
 DAYS = 28
+SAY_IT_FOR_DAYS = 14        # how long a session start names it, once it is due
+EXIT = {"passed": 0, "failed": 1, "not used": 3}
+HOW = "python3 scripts/check_someone_used.py --since <the day it was deployed> --dsn <database>"
+NOT_ORIONS_FAULT = "That is about the tools and not about Orion: look whether the lines reached Prime. Do not tell Orion that somebody ought to matter."
+MATTERED_SQL = "SELECT count(*) FROM temporal_self_event WHERE source_kind = 'someone_moment' AND verdict = 'matters'"
 OF_THEIRS = ("asked", "answered", "changed")
 EVENTS_SQL = "SELECT * FROM orion_someone_event ORDER BY stored_at, event_id"
 WANTS_SQL = "SELECT want_id, about, wait_for, stored_at FROM orion_want_event ORDER BY stored_at"
 
 
-def judge(events: Iterable[Mapping[str, Any]], people: People, parts: Iterable[Mapping[str, Any]], wants: Iterable[Mapping[str, Any]],
+def judge(events: Iterable[Mapping[str, Any]], people: Any, parts: Iterable[Mapping[str, Any]], wants: Iterable[Mapping[str, Any]],
           since: datetime, until: datetime) -> dict[str, Any]:
     """``parts``: words others said themselves (ref, s, at). A sighting, or what somebody told about them, is never one."""
+    from orion.schemas.orion_someone import person_of_ref
+    from orion.someone.someone import as_time, fold
+
     events = [e for e in events if since <= as_time(e["stored_at"]) < until]
     known = fold(events, people)
     parts, wants = list(parts), [w for w in wants if since <= as_time(w["stored_at"]) < until]
@@ -66,6 +73,10 @@ def read(dsn: str, since: datetime, until: datetime) -> dict[str, Any]:
     import psycopg
     from psycopg.rows import dict_row
 
+    from orion.person_model.resolve import PERSONS_SQL, ROADS_SQL, People
+    from orion.someone import carried
+    from orion.someone.someone import THEIR_ROWS_SQL
+
     with psycopg.connect(dsn, row_factory=dict_row) as conn:
         conn.read_only = True
         parts = conn.execute(THEIR_ROWS_SQL.format(where="s <> 'juniper'")).fetchall()
@@ -76,33 +87,78 @@ def read(dsn: str, since: datetime, until: datetime) -> dict[str, Any]:
 
 
 def words(got: Mapping[str, Any]) -> list[str]:
+    from orion.someone import carried
+
     out = [f"{got['result'].upper()}: {len(got['mattered'])} mattered, {len(got['found'])} later record(s) about them"]
     out += [f"  {f['person_id']}: said {f['said']}, then {f['then']}" for f in got["found"]]
     if carried.SOURCE is None:
         out.append(f"  carried words: {carried.NOT_THERE}")
     if got["result"] == "failed":
         out.append("  Not read here: a letter or a card addressed to them. Look for one by hand first.")
+    if got["result"] == "not used":
+        out.append(f"  {NOT_ORIONS_FAULT}")
     return out
 
 
+def merged_at(root: Path = Path(__file__).resolve().parents[1]) -> Optional[datetime]:
+    """When this file reached main, or None before that."""
+    out = subprocess.run(["git", "-C", str(root), "log", "origin/main", "--first-parent", "-m", "--diff-filter=A", "--format=%cI", "--",
+                          "scripts/check_someone_used.py"], capture_output=True, text=True, timeout=5)
+    lines = out.stdout.split()
+    return datetime.fromisoformat(lines[-1].replace("Z", "+00:00")) if out.returncode == 0 and lines else None
+
+
+def due(merged: Optional[datetime], now: datetime, mattered: Callable[[], int]) -> Optional[str]:
+    if merged is None or not timedelta(days=DAYS) <= now - merged < timedelta(days=DAYS + SAY_IT_FOR_DAYS):
+        return None
+    try:
+        n = mattered()
+    except Exception as exc:  # noqa: BLE001 -- never looks like a clean result
+        return f"The {DAYS}-day check of the people Orion opened is due, and what Orion said could not be read ({type(exc).__name__}). Run: {HOW}"
+    said = f"Orion said {n} time(s) that somebody matters." if n else f"Orion has not said that anybody matters. {NOT_ORIONS_FAULT}"
+    return f"The {DAYS}-day check of the people Orion opened is due. {said} Run: {HOW}"
+
+
+def _mattered() -> int:
+    from orion.evals.model_replay.sandbox import ReadOnlyPsql
+
+    out, code = ReadOnlyPsql(timeout_sec=4).run(MATTERED_SQL, ["-At"])
+    if code:
+        raise RuntimeError("psql")
+    return int(out.strip())
+
+
+def session_start() -> int:
+    sys.path[:0] = [str(Path(__file__).resolve().parent / "hooks")]
+    try:
+        from session_start_letter_inputs import DATABASE_CONTAINER, database_on_this_host
+
+        said = due(merged_at(), datetime.now(timezone.utc), _mattered) if database_on_this_host(DATABASE_CONTAINER) else None
+    except Exception:  # noqa: BLE001 -- never blocks a session
+        said = "The check of the people Orion opened could not start (scripts/check_someone_used.py --session-start)."
+    if said:
+        print(json.dumps({"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": said}}))
+    return 0
+
+
 def main(argv: Optional[list[str]] = None) -> int:
+    if "--session-start" in (sys.argv[1:] if argv is None else argv):
+        return session_start()
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--since", required=True, help="the day it went live, YYYY-MM-DD (UTC)")
-    ap.add_argument("--dsn", default=os.getenv("SOMEONE_CHECK_DSN"))
+    ap.add_argument("--dsn", required=True)
     a = ap.parse_args(argv)
     since = datetime.strptime(a.since, "%Y-%m-%d").replace(tzinfo=timezone.utc)
     until, now = since + timedelta(days=DAYS), datetime.now(timezone.utc)
     if now < until:
         print(f"NOT YET: the {DAYS} days end on {until:%Y-%m-%d}. What there is so far:")
     try:
-        if not a.dsn:
-            raise ValueError("no database given: --dsn or SOMEONE_CHECK_DSN")
         got = read(a.dsn, since, until)
     except Exception as exc:  # noqa: BLE001
         print(f"UNREAD: {type(exc).__name__}: {exc}", file=sys.stderr)
         return 2
     print("\n".join(words(got)))
-    return 1 if got["result"] == "failed" and now >= until else 0
+    return EXIT[got["result"]] if now >= until else 0
 
 
 if __name__ == "__main__":

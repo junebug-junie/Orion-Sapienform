@@ -57,7 +57,9 @@ STANCE_KIND = "stance"
 SELF_CONCEPT_KIND = "self_concept_history"
 # A Hub chat turn the episode distiller has not read yet (page:lately).
 CHAT_KIND = "chat_history_log"
-REF_KINDS = (PERSON_FACT_KIND, EPISODE_MEMORY_KIND, STANCE_KIND, SELF_CONCEPT_KIND, CHAT_KIND)
+# What Orion said about somebody they opened, by the id of that experience (page:lately).
+SOMEONE_KIND = "someone_moment"
+REF_KINDS = (PERSON_FACT_KIND, EPISODE_MEMORY_KIND, STANCE_KIND, SELF_CONCEPT_KIND, CHAT_KIND, SOMEONE_KIND)
 
 CURRENT_PAGE_SQL = (
     "SELECT entry_id, version, content, evidence_refs, created_at FROM self_concept_history "

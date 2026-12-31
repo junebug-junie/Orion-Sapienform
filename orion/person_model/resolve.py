@@ -19,7 +19,7 @@ from orion.schemas.said import SPEAKER_JUNIPER, SPEAKER_ORION, SPEAKER_UNKNOWN
 ROLE_OF_SPEAKER = {SPEAKER_JUNIPER: "interlocutor", SPEAKER_ORION: "self"}
 PERSONS_SQL = ("SELECT person_id, display_name, role, status, merged_into, kind, opened_by, opened_from, said_name, created_at FROM person")
 ROADS_SQL = ("SELECT person_id, source_kind, source_ref, decided_by, evidence_ref FROM person_link WHERE revoked_at IS NULL AND source_kind IN ("
-             + ", ".join(f"'{k}'" for k in ROAD_KINDS) + ")")
+             + ", ".join(f"'{k}'" for k in ROAD_KINDS) + ") ORDER BY created_at, link_id")
 
 
 class People:
@@ -28,7 +28,9 @@ class People:
     def __init__(self, persons: Iterable[Mapping[str, Any]], roads: Iterable[Mapping[str, Any]] = ()) -> None:
         self.rows = {str(p["person_id"]): dict(p) for p in persons}
         self.roads = [dict(r) for r in roads if r["source_kind"] in ROAD_KINDS]
-        self._by_road = {str(r["source_ref"]): str(r["person_id"]) for r in self.roads}
+        self._by_road: dict[str, str] = {}
+        for r in self.roads:  # one string is one road, whatever its kind: the first claim stands, and the writer refuses a second
+            self._by_road.setdefault(str(r["source_ref"]), str(r["person_id"]))
 
     def kept(self, person_id: Optional[str]) -> Optional[str]:
         """The person this id is kept as ("same person as"), or None when there is no such person. A circle resolves to nobody."""

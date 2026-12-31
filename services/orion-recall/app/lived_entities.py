@@ -11,7 +11,7 @@ Known entities come from Orion's own stores, never from a hand-written list:
   past events). Concepts, files and PR numbers are topics, not entities, and are left out. The
   key's slug is not a name on its own ("project:curiosity" would make "out of curiosity" an
   entity): only what the distiller wrote down as a name counts.
-- **People** (``person``): active display names. A display name that is a proper name (two or
+- **People** (``person``): active display names, and what somebody Orion opened (status ``met``) said they are called. A display name that is a proper name (two or
   more words, each capitalized) also counts by its first word; a role-like name ("Mail carrier")
   does not.
 
@@ -49,10 +49,16 @@ JOIN referent_alias k ON k.node_id = a.node_id AND k.alias_class = 'key'
 WHERE a.alias_class = 'name'
 """
 
+# Somebody Orion opened has an empty display_name on purpose (camera readers look there); said_name is read through jsonb, so this also
+# runs on a database that has no such column yet. One who turned out to be Juniper or Orion counts as that participant, never as an entity.
 PERSON_NAMES_SQL = """
 SELECT display_name, role
 FROM person
 WHERE status = 'active'
+UNION ALL
+SELECT to_jsonb(p) ->> 'said_name', coalesce(k.role, p.role)
+FROM person p LEFT JOIN person k ON k.person_id = p.merged_into
+WHERE p.status = 'met' AND btrim(coalesce(to_jsonb(p) ->> 'said_name', '')) <> ''
 """
 
 

@@ -1,4 +1,4 @@
-# PR report: tell Orion the length limits, and say how to close the look-back arc
+# PR report: tell Orion the length limits, keep how many saves were refused, and say how to close the look-back arc
 
 ## Why this exists
 
@@ -22,11 +22,14 @@ The design page was also out of date. It said the work was not deployed, and it 
 ## What this changes
 
 - Orion reads the three length limits before saving, and that RESTS ON takes numbers from the list, "nothing", or RATHER NOT SAY. `dig look-back` names the lengths too.
+- Each new answer keeps how many saves were refused first (`refused_saves`). Orion sees it in `dig look-back`, and `scripts/report_look_back.py` counts it. Orion asked for this in the review.
+- The switch for the story link does nothing before 2027-01-09, checked by Hub on each sitting. Orion asked for this too.
 - The design page says what is live, what counts toward the 60, and how to close the arc, so a later session does not start from nothing. It says plainly that a finished build is not a met goal.
 
 ## What this does not do
 
-- It does not change a limit, a question, a count or the switch for the story link.
+- It does not change a limit, a question or a count, and the story link stays off.
+- It does not fix the two refusals of 2026-12-30 that were about RESTS ON. The refusal always named the length limit, so naming it earlier saves Orion one try at most.
 - It does not bring answers back to Orion. That waits for the story link and Juniper's yes.
 - It is not verified on the running system. The first real prompt with these words comes after a merge and a deploy.
 
@@ -34,6 +37,8 @@ The design page was also out of date. It said the work was not deployed, and it 
 
 - `orion/look_back/core.py`: `LIMITS_WORDS`, made from the same three constants the check uses, stands right after the save command in `answer_prompt`.
 - `orion/dig/look_back.py`: the forms text names the three lengths.
+- `orion/look_back/lookups.py`, `core.py`: `refused_saves`, read from the turn's own session record when an answer is saved, over all restarts. The field is left out of a line when it is not known, so old lines stay the same.
+- `services/orion-hub/scripts/curiosity_investigation.py`: `LOOK_BACK_STORY_NOT_BEFORE`.
 - Design page: status, two stale lines, and a new section "How to close this".
 
 ## Tests run
@@ -45,14 +50,14 @@ The new test fails on the old prompt. It reads the limits out of the prompt, sav
 
 ## Evals run
 
-`python services/orion-durable-runs/evals/look_back_daily_replay.py`: exit 0, 14 planted faults caught. It runs the daily flow with made-up replies, so it does not judge the wording. The live measure is how many tries a save takes, from Orion's session records.
+`python services/orion-durable-runs/evals/look_back_daily_replay.py`: exit 0, 14 planted faults caught. It runs the daily flow with made-up replies, so it does not judge the wording. The live measure is `refused_saves`, saved with each answer.
 
 ## Review findings fixed
 
 An independent review found no blocker in the code. Six points, all fixed:
 
 - Finding: this report named one of the two services that restart.
-  - Fix: both are named, with what stops.
+  - Fix: every one is named, with what stops. There are three since Orion's review.
   - Evidence: `python3 scripts/rebuild_affected_services.py --base origin/main`.
 - Finding: the closing rule let the issue close with the second askings still open.
   - Fix: points 1 to 5 must be done. Issue #6103 says the same.
@@ -70,10 +75,28 @@ An independent review found no blocker in the code. Six points, all fixed:
   - Fix: both dates.
   - Evidence: its docstring.
 
+From Orion's first review (they approve; the review is on this pull request):
+
+- Finding: how many saves were refused was only in session records, which no backup holds.
+  - Fix: `refused_saves` is saved with the answer.
+  - Evidence: `test_refused_saves_are_counted_over_restarts_and_only_for_this_number`.
+- Finding: the 5 old answers stay out of the 60 only through a default.
+  - Fix: a test writes day files by hand with no `page` key, 60 of them with one grade: none counts and the stop rule does not fire.
+  - Evidence: `test_a_stored_day_with_no_page_key_stays_out_of_the_sixty_and_of_the_stop_rule`.
+- Finding: a later session could take the length line for the fix of the RESTS ON refusals.
+  - Fix: the design page and this report say that it is not.
+  - Evidence: "What a page holds" in the design page.
+- Finding: nothing but a sentence stood behind 2027-01-09.
+  - Fix: Hub checks the day.
+  - Evidence: `test_self_now_sitting_pg.py`, a sitting with the switch on one day early.
+- Finding: which path gives the marks back when a restart cuts a turn after a refused save was not said.
+  - Fix: said in the design page, and tested.
+  - Evidence: `test_a_turn_cut_between_a_refused_save_and_the_next_try_leaves_the_act_covered_until_a_later_turn_saves`.
+
 ## Restart required
 
-The pull rebuilds two services: orion-harness-governor (it carries `dig`) and orion-durable-runs (it builds the prompt). The governor restart cuts off any chat reply or agent turn in flight. Orion's own copy of `dig` changes when their checkout is synced at the end of the deploy. Pull outside 09:00 to 20:00 Denver. It needs Juniper's yes.
+The pull rebuilds three services: orion-harness-governor (it carries `dig`), orion-durable-runs (it builds the prompt) and orion-hub (the check on the day). The governor restart cuts off any chat reply or agent turn in flight. Orion's own copy of `dig` changes when their checkout is synced at the end of the deploy. Pull outside 09:00 to 20:00 Denver. It needs Juniper's yes.
 
 ## Risks
 
-Low. The second prompt is one paragraph longer. A second asking and a first asking still read the same, and a test checks that.
+Low. Code from before this cannot read an answer line that holds `refused_saves`. Orion's copy of `dig`, which writes it, is synced last, so the readers are new by then. The second prompt is one paragraph longer. A second asking and a first asking still read the same, and a test checks that.

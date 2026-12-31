@@ -198,6 +198,20 @@ def test_a_reply_without_a_true_receipt_is_a_failed_step_and_the_marks_stay_cove
     assert out["status"] == "completed" and w.log.count("first") == 2      # the first answer is not asked for again
 
 
+def test_a_turn_cut_between_a_refused_save_and_the_next_try_leaves_the_act_covered_until_a_later_turn_saves(tmp_path):
+    """A restart of orion-harness-governor in that moment (Orion's review of PR #6108). Nothing is on file, so the act is still open."""
+    w, saver = World(tmp_path), InMemorySaver()
+
+    def cut(n):
+        with pytest.raises(core.LookBackError, match="at most"):
+            core.write_answer(tmp_path, DAY, n, worth="YES", why="x" * (core.WHY_MAX + 1), changed="x", rests="nothing", differently="x")
+        raise ConnectionError("the governor went away")
+    w.turn_replies = [cut]
+    assert asyncio.run(w.start(saver))["status"] == "retrying" and w.uncovered == [] and [ids for ids, _ in w.covered] == [w.acts(1)]
+    assert asyncio.run(w.again(saver))["status"] == "completed" and w.uncovered == w.acts(1, 2)
+    assert [ids for ids, _ in w.covered] == [w.acts(1), w.acts(1), w.acts(2)]
+
+
 def test_an_answer_saved_by_a_turn_that_then_replied_badly_is_not_asked_again(tmp_path):
     w, saver = World(tmp_path), InMemorySaver()
     w.turn_replies = [lambda n: (w.save(n), "done!")[1]]

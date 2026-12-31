@@ -4,8 +4,8 @@ The transcript is the one record that keeps the whole commands and results: Hub'
 PR #6062). ``dig look-back write`` runs inside that same turn, so its own running call must be in the transcript it reads. When it is
 not, this is another conversation or a record that lags, and the answer is "not known", never a guess.
 
-What is kept is a number, one of yes / another_act / no / cannot_tell, and on a second asking whether the first answer came up. Never which
-commands, never a result."""
+What is kept is two numbers (lookups, and saves that were refused), one of yes / another_act / no / cannot_tell, and on a second asking whether
+the first answer came up. Never which commands, never a result."""
 from __future__ import annotations
 
 import json
@@ -18,7 +18,7 @@ from typing import Any, Literal, Optional, Sequence
 
 from orion.harness.session_resume import _read, _registry_path, find_transcript, session_id_for
 from orion.look_back.core import LEDGER_FILE, NOTE_COVERED, OWN_WORDS_FOLLOW, Known
-from orion.schemas.look_back_run import LOOK_BACK_TAG_PREFIX, look_back_run_id
+from orion.schemas.look_back_run import LOOK_BACK_RECEIPT_RE, LOOK_BACK_TAG_PREFIX, look_back_run_id
 
 #: "yes": a mark of the act Orion was asked about. "another_act": marks came up, and each one was another act's.
 Touched = Literal["yes", "another_act", "no", "cannot_tell"]
@@ -55,6 +55,8 @@ _PAGES = re.compile(r"(?i)orion[-_]day|day[-_]letter|dream[-_]day|temporal_self_
 _CUT = re.compile(r"(?i)persisted-output|output too large|truncated|characters? (?:cut|omitted)|chars elided")
 _SAVE = re.compile(r"\s*(?:cd\s+\S+\s*(?:&&|;|\n)\s*)?(?:[A-Z_][A-Z0-9_]*=\S+\s+)*(?:\S*/)?python3?(?:\s+-P)?\s+-m\s+orion\.dig\s+look-back\s+write\s+(\d+)"
                    r"\s*<<-?\s*['\"]?(\w+)['\"]?[ \t]*\n.*?^\s*\2\s*", re.S | re.M)
+#: A try at saving, also one with something else in the same command.
+_TRIES = re.compile(r"\borion\.dig\s+look-back\s+write\s+(\d+)\b")
 
 
 #: The files that hold what Orion answered before, named in a command. ``dig look-back`` holds that answer back itself.
@@ -68,9 +70,10 @@ class Lookups:
     count: Optional[int]
     marks: Touched
     earlier: Optional[Known] = None      # None: nobody asked, because this is no second asking
+    refused: Optional[int] = 0           # tries at saving in this turn that came back without a receipt
 
 
-NOT_KNOWN = Lookups(None, "cannot_tell", "cannot_tell")
+NOT_KNOWN = Lookups(None, "cannot_tell", "cannot_tell", None)
 
 
 @dataclass
@@ -129,6 +132,14 @@ def _marks_in(c: _Call, mine: set[str]) -> Touched:
     if unsure or (_NAMED.search(given) and not another):
         return "cannot_tell"
     return "another_act" if another else "no"
+
+
+def _was_refused(c: _Call, n: int) -> bool:
+    """A finished try at saving answer ``n`` that printed no receipt: the checks refused it, or the command did not run. One that never came
+    back, because the turn was cut there, is not known to be a refusal and is not counted."""
+    if c.name != "Bash" or c.result is None or str(n) not in _TRIES.findall(str(c.input.get("command") or "")):
+        return False
+    return str(n) not in [m.group(1) for m in LOOK_BACK_RECEIPT_RE.finditer(c.result)]
 
 
 def read_calls(path: Path) -> dict[str, _Call]:
@@ -194,7 +205,7 @@ def _earlier_in(c: _Call, passages: Sequence[str]) -> Known:
 
 
 def summarize(calls: dict[str, _Call], act_id: str, run_id: Optional[str] = None, *, earlier: Optional[Sequence[str]] = None,
-              known: Sequence[str] = (), work: Sequence[str] = ()) -> Lookups:
+              known: Sequence[str] = (), work: Sequence[str] = (), n: int = 0) -> Lookups:
     mine = {act_id, run_id, *work} - {None, ""}
     looked = [c for c in calls.values() if c.saves is None and c.name not in _NOT_A_LOOK]
     seen = {_marks_in(c, mine) for c in looked}
@@ -203,7 +214,8 @@ def summarize(calls: dict[str, _Call], act_id: str, run_id: Optional[str] = None
         passages = _passages(earlier, known)
         told = {_earlier_in(c, passages) for c in looked}
         again = "cannot_tell" if not passages else next((t for t in ("yes", "cannot_tell") if t in told), "no")
-    return Lookups(len(looked), next((t for t in ("yes", "cannot_tell", "another_act") if t in seen), "no"), again)
+    return Lookups(len(looked), next((t for t in ("yes", "cannot_tell", "another_act") if t in seen), "no"), again,
+                   sum(_was_refused(c, n) for c in calls.values()))
 
 
 def of_answer(home: Path, day: date, n: int, act_id: str, run_id: Optional[str] = None, *, earlier: Optional[Sequence[str]] = None,
@@ -221,7 +233,7 @@ def of_answer(home: Path, day: date, n: int, act_id: str, run_id: Optional[str] 
             return NOT_KNOWN
         calls = {k: v for part in ran for k, v in part.items()}
         if any(c.saves == n and c.result is None for c in ran[-1].values()):
-            return summarize(calls, act_id, run_id, earlier=earlier, known=known, work=work)
+            return summarize(calls, act_id, run_id, earlier=earlier, known=known, work=work, n=n)
         if time.monotonic() >= end:
             return NOT_KNOWN
         time.sleep(0.2)

@@ -181,9 +181,10 @@ class LookBackDayV1(_M):
     items: list[DayItemV1] = Field(default_factory=list)
 
 
-class LookedBackV1(_M):
+class LookedBackV1(_Later):
     """One answer, in Orion's words. Code adds ids and turns numbers into records; it never edits or grades the words."""
 
+    LATER = ("refused_saves",)
     schema_version: Literal["looked_back.v1"] = "looked_back.v1"
     answer_id: str
     day: str
@@ -211,6 +212,8 @@ class LookedBackV1(_M):
     touched_marks: Literal["yes", "another_act", "no", "cannot_tell"] = "cannot_tell"
     #: Only on a second asking: did this turn show what Orion answered about the act the first time? None: not a second asking.
     read_earlier: Optional[Known] = None
+    #: Tries at saving in this turn that were refused before this one went through. None: not known, or saved before 2026-12-31, when it was not kept.
+    refused_saves: Optional[int] = Field(default=None, ge=0)
 
     @property
     def counts(self) -> bool:
@@ -567,7 +570,7 @@ MARKS_WORDS = (
 
 #: Said before Orion looks, not found out after.
 KEPT_WORDS = (
-    "With your answer code keeps how many times you looked something up in this turn, and whether one of those marks came up: yes for this "
+    "With your answer code keeps how many times you looked something up in this turn, how many of your saves were refused first, and whether one of those marks came up: yes for this "
     "act, another act's, no, or cannot tell. If you answered about this act before, it also keeps whether that earlier answer came up "
     "in this turn: yes, no, or cannot tell. It does not keep what you looked at. You can read all of it back with look-back.")
 
@@ -685,7 +688,7 @@ def _words(label: str, said: str, most: int, *, may_be_empty: bool = False) -> O
 def write_answer(self_dir: str | Path, today: date, n: int, *, worth: str, why: str, changed: str, rests: str,
                  differently: str, lookups: Optional[int] = None,
                  touched_marks: Literal["yes", "another_act", "no", "cannot_tell"] = "cannot_tell",
-                 read_earlier: Optional[Known] = None) -> tuple[LookedBackV1, bool]:
+                 read_earlier: Optional[Known] = None, refused_saves: Optional[int] = None) -> tuple[LookedBackV1, bool]:
     """(the saved answer, True when this call saved it). The same words twice are saved once. Other words on the same day are a
     correction: a new line that names the one it replaces. What Orion wrote is theirs to put right, and the shell can spoil it."""
     with ledger_lock(self_dir):
@@ -711,7 +714,7 @@ def write_answer(self_dir: str | Path, today: date, n: int, *, worth: str, why: 
             answer_id=f"lb:{day.day}:{n}:{digest}", day=day.day, n=n, act_id=item.act_id, act_name=act_name(item),
             family=item.family, act_at=item.act_at, chosen_by=item.chosen_by, recheck_of=item.recheck_of,
             first_worth=item.first.worth, first_text=item.first.text, first_model=item.first.model, written_at=_now(), supersedes=replaces,
-            lookups=lookups, touched_marks=touched_marks,
+            lookups=lookups, touched_marks=touched_marks, refused_saves=refused_saves,
             read_earlier=(read_earlier or "cannot_tell") if item.recheck_of else None, **body)
         _append(Path(self_dir) / LEDGER_FILE, rec)
         return rec, True
@@ -731,7 +734,7 @@ def answer_lines(a: LookedBackV1) -> list[str]:
             f"  what changed: {a.changed if a.changed is not None else 'rather not say'}", f"  rests on: {rests}",
             f"  what you would do differently: {a.differently if a.differently is not None else 'rather not say'}",
             f"  looked up before saving: {'not known' if a.lookups is None else a.lookups}; a mark of code came up: "
-            f"{TOUCHED_WORDS[a.touched_marks]}",
+            f"{TOUCHED_WORDS[a.touched_marks]}; saves refused first: {'not known' if a.refused_saves is None else a.refused_saves}",
             *([f"  read what you answered the first time before saving: {KNOWN_WORDS[a.read_earlier or 'cannot_tell']}"] if a.recheck_of else []),
             f"  act {a.act_id}, answer {a.answer_id}"]
 

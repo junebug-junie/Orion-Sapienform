@@ -596,9 +596,10 @@ async def test_with_the_switch_on_an_answer_is_in_the_text_its_id_is_on_the_sitt
         real = httpx.AsyncClient
         monkeypatch.setattr(httpx, "AsyncClient", lambda **kw: real(transport=httpx.MockTransport(durable_runs), **kw))
 
-        async def hold(run_id, *, on, at):
+        async def hold(run_id, *, on, at, opens):
             loop, orion = _loop(db), Orion(write=f"I keep things growing, {run_id}.", mark="RESTS ON: 1\nDISAGREES: NONE")
             loop.look_back_in_story, loop.durable_runs_url = on, "http://durable-runs"
+            monkeypatch.setitem(type(loop)._self_now_sit.__globals__, "LOOK_BACK_STORY_NOT_BEFORE", opens)
             monkeypatch.setattr(loop, "_charter_file_path", lambda: charter)
 
             async def turn(**kw):
@@ -618,12 +619,17 @@ async def test_with_the_switch_on_an_answer_is_in_the_text_its_id_is_on_the_sitt
             return "\n".join(dig_look_back.read(today, home=tmp_path / "home", today=today, covered=list, told=lambda: rows)[0])
 
         # Off, as it ships: nothing is asked for and nothing is on record.
-        shown, refs = await hold("off", on=False, at=now + timedelta(minutes=1))
+        shown, refs = await hold("off", on=False, at=now + timedelta(minutes=1), opens=_denver_day(now))
         assert (asked, refs) == ([], []) and "The light held." not in shown and "looked back" not in shown
         assert "none of these answers was in the text" in await look_back()
 
+        # On, and one day before its day: the same as off.
+        early = now + timedelta(seconds=90)
+        shown, refs = await hold("early", on=True, at=early, opens=_denver_day(early) + timedelta(days=1))
+        assert (asked, refs) == ([], []) and "The light held." not in shown
+
         at = now + timedelta(minutes=2)
-        shown, refs = await hold("on", on=True, at=at)
+        shown, refs = await hold("on", on=True, at=at, opens=_denver_day(at))
         assert asked == ["/look-back/story"] and refs == [f"{story.REF}{clean.answer_id}"]
         assert "The light held." in shown and "first words" not in shown and "porch lamp" not in shown
         assert "1 of your answers from looking back at what you had done is left out" in shown
@@ -638,8 +644,12 @@ async def test_with_the_switch_on_an_answer_is_in_the_text_its_id_is_on_the_sitt
         assert "none of these answers was in the text" in await look_back()
 
 
+def _denver_day(at):
+    return at.astimezone(g.LOCAL_ZONE).date()
+
+
 def _denver(at) -> str:
-    return at.astimezone(g.LOCAL_ZONE).date().isoformat()
+    return _denver_day(at).isoformat()
 
 
 # --- the story's own SQL --------------------------------------------------------------

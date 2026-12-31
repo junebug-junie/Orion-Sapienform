@@ -1809,7 +1809,8 @@ they were lived, not lists by store and not counts:
   is one dated line in their own words, read from orion-durable-runs `GET /look-back/story`: never a declined one, never a second
   asking, no totals. Orion's words that quote chat are left out, and so is an answer that does nothing but quote it or does not fit whole; the
   text says how many. `story_refs` holds the id of each answer whose line stood in the text, and `dig look-back` shows it to Orion. Off, the text is the same byte for byte. It may be switched on only after this sitting's trial has closed
-  and step 9c is measured, with Juniper's own yes to the switch.
+  and step 9c is measured, with Juniper's own yes to the switch. Before 2027-01-09 in Denver the switch does nothing, and a warning says so
+  (`LOOK_BACK_STORY_NOT_BEFORE`): code cannot see the other three.
 - **When.** At most once in 24 hours, and only when a letter, a want or a chat is newer than the last answer. The first
   one needs a letter written after `LETTER_FIX_LIVE_AT`. Before noon in Denver it waits for yesterday's letter, or that
   day would be left out for good. With letters, wants and chats all empty or unreadable it is not

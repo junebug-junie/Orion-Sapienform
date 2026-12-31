@@ -48,7 +48,16 @@ def test_lookups_are_counted_and_the_save_itself_is_not(tmp_path):
 
 def test_a_save_that_was_refused_and_tried_again_is_no_lookup(tmp_path):
     turn(tmp_path, (SAVE, "look-back: WHY: is empty. Nothing saved."), ("cd /repo && " + SAVE, None))
-    assert of(tmp_path) == Lookups(0, "no")
+    assert of(tmp_path) == Lookups(0, "no", refused=1)
+
+
+def test_refused_saves_are_counted_over_restarts_and_only_for_this_number(tmp_path):
+    no, two = "look-back: WHY: is 876 characters; at most 800. Nothing saved.", core.save_command(2)
+    receipt = "look-back 1 saved lb:2027-03-20:1:0123456789"
+    turn(tmp_path, (SAVE, no), (SAVE, None), generation=0, last=1)             # the second try was cut off: not known to be a refusal
+    turn(tmp_path, (two, no), (SAVE + "\nls", "a guard refused the command"), (SAVE, receipt), (SAVE, None), generation=1)
+    assert of(tmp_path).refused == 2
+    assert NOT_KNOWN.refused is None
 
 
 @pytest.mark.parametrize("command,result,marks", [

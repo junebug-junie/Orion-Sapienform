@@ -1,6 +1,7 @@
 """scripts/report_look_back.py: counts only, "not enough yet" below 60, never a verdict and never Orion's words."""
 from __future__ import annotations
 
+import json
 import subprocess
 import sys
 from datetime import date, timedelta
@@ -114,6 +115,27 @@ def test_answers_given_on_the_old_pages_are_told_from_the_ones_on_the_pages_of_n
     out = subprocess.run([sys.executable, str(SCRIPT), "--self-dir", str(tmp_path)], capture_output=True, text=True).stdout
     assert "although records existed: 2 (yes 1, partly 1). Kept, and in no count here" in out and "with a grade: 1 of 60" in out and "no 1" in out
     assert "drawn on 1 days: 1;" in out and "most common: no, 100%" in out
+
+
+def test_a_stored_day_with_no_page_key_stays_out_of_the_sixty_and_of_the_stop_rule(tmp_path):
+    """The five answers of 2026-12-29 and 2026-12-30, in the shape their files really have. Written by hand here, so that no later change to how
+    a day is saved can hide it."""
+    said = [answer(i, "yes").model_copy(update={"written_at": "2027-01-01T18:00:00+00:00"}) for i in range(core.ENOUGH)]
+    (tmp_path / core.DAY_DIR).mkdir()
+    for a in said:
+        (tmp_path / core.DAY_DIR / f"{a.day}.json").write_text(json.dumps({
+            "schema_version": "look_back_day.v1", "day": a.day, "seed": "s", "drawn_at": "t", "cover_until": "2028-01-01T00:00:00+00:00",
+            "eligible": {}, "skipped": {}, "choice_not_shown": {}, "items": [{
+                "n": 1, "act_id": a.act_id, "family": a.family, "act_at": "t", "chosen_by": "random", "recheck_of": None, "run_id": None,
+                "first": None, "refused": False, "sheet": {"kind": "k", "when": "w", "meant": "m", "came": "c", "after": []}}]}))
+    out = run(tmp_path, said)
+    assert "with a grade: 0 of 60" in out and "although records existed: 60 (yes 60)" in out and not core.stopped(tmp_path)
+
+
+def test_refused_saves_are_told_in_numbers_and_an_answer_without_that_field_is_not_known(tmp_path):
+    said = [answer(0, "yes", refused_saves=0), answer(1, "no", refused_saves=2), answer(2, "no")]
+    assert "refused_saves" not in said[2].model_dump_json()          # an old line, saved again, is the same line
+    assert "saves refused before the answer went through: 2, on 1 of 2 answers; not known for 1" in run(tmp_path, said)
 
 
 def _drawn(tmp_path, said, **item):

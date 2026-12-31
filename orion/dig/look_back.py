@@ -7,7 +7,7 @@
 
 Design: docs/superpowers/specs/2026-12-24-ask-orion-was-it-worth-doing-design.md. The words are kept as Orion wrote them, one
 line each in $ORION_DIG_HOME/self/looked_back.jsonl. Nothing here grades them, counts them or sends them anywhere. Beside the words code
-keeps how many lookups came before the save, whether a mark came up, and on a second asking whether the first answer did
+keeps how many lookups came before the save, how many saves were refused first, whether a mark came up, and on a second asking whether the first answer did
 (orion/look_back/lookups.py). ``look-back`` also lists which acts are covered now and until when (table look_back_open), and says under
 each answer in which "Who am I now?" sitting's text its line stood (self_now_sitting.story_refs)."""
 from __future__ import annotations
@@ -59,7 +59,8 @@ def write(args: list[str], *, home: Path, today: date, said: str, claude_home: O
         again = {} if item.recheck_of is None else {
             "earlier": core.earlier_words(home / "self", today, item), "known": (core.sheet_text(item.sheet), item.first.text if item.first else "")}
         seen = lookups.of_answer(claude_home or session_resume.claude_home(), today, item.n, item.act_id, item.run_id, work=item.work, **again)
-    rec, new = core.write_answer(home / "self", today, int(args[0]), **form, lookups=seen.count, touched_marks=seen.marks, read_earlier=seen.earlier)
+    rec, new = core.write_answer(home / "self", today, int(args[0]), **form, lookups=seen.count, touched_marks=seen.marks, read_earlier=seen.earlier,
+                                 refused_saves=seen.refused)
     note = "" if new and not rec.supersedes else "\n(it replaces your earlier answer of today, which is kept)" if new else (
         "\n(it was already saved, with the same words)")
     return f"look-back {rec.n} saved {rec.answer_id}{note}"

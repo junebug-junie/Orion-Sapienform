@@ -133,6 +133,9 @@ def report(self_dir: Path, now: datetime | None = None) -> list[str]:
     looked = {"none": lambda a: a.lookups == 0, "one or more": lambda a: bool(a.lookups), "not known": lambda a: a.lookups is None}
     out += [f"  looked up before saving, {k}: {_counts(a.worth for a in graded if f(a))}" for k, f in looked.items()]
     out += marks_report(graded)
+    tries = [a.refused_saves for a in graded if a.refused_saves is not None]
+    out.append(f"saves refused before the answer went through: {sum(tries)}, on {sum(t > 0 for t in tries)} of {len(tries)} answers"
+               + (f"; not known for {len(graded) - len(tries)}" if len(tries) < len(graded) else ""))
     out += ends_report(graded, days)
     both = [a for a in graded if a.first_worth is not None]
     out.append(f"saved grade differs from the first one, before anything could be looked up: {sum(a.first_worth != a.worth for a in both)} of {len(both)}"

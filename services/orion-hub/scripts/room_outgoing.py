@@ -52,6 +52,10 @@ def look_request(prompt: str, *, route: str, trace_id: str) -> CortexClientReque
     )
 
 
+class AnswerCutOff(RuntimeError):
+    """The look ran, and its answer has no end. It may have begun to say what is private, so nobody else is asked."""
+
+
 def cortex_asker(bus: Any, *, route: str, source: Any, request_channel: str, result_prefix: str) -> Asker:
     async def ask(prompt: str) -> str:
         corr = uuid4()
@@ -63,18 +67,19 @@ def cortex_asker(bus: Any, *, route: str, source: Any, request_channel: str, res
             reply_channel=reply, timeout_sec=LOOK_TIMEOUT_SEC, require_listener=True)
         decoded = bus.codec.decode(raw.get("data") if isinstance(raw, dict) else raw)
         payload = decoded.envelope.payload if decoded.ok else None
+        if isinstance(payload, dict) and cortex_payload_truncated(payload):
+            raise AnswerCutOff("the answer was cut off")
         if not isinstance(payload, dict) or not payload.get("ok", False):
             raise RuntimeError("no usable reply")
-        if cortex_payload_truncated(payload):
-            raise RuntimeError("the answer was cut off")
         return str(payload.get("final_text") or "")
 
     return ask
 
 
 def with_second_card(first: Asker, second: Asker) -> Asker:
-    """``first``, and from the moment it gave no answer, ``second`` for the rest of this reply. For a turn of the deep lane: its
-    card's work waits while the cabinet is hot (orion/gpu_pool/shed.py), chat's never does, and the reply is written by then."""
+    """``first``, and from the moment it gave no answer, ``second`` for the rest of this reply. For a turn of the deep lane: the
+    pool refuses its card's calls while the cabinet is hot or that machine rests (scheduler.py, D3), and by then the reply is
+    written. A refusal or a silence is no answer. Everything the first did answer stands, an answer that was cut off as well."""
     gone = False
 
     async def ask(prompt: str) -> str:
@@ -82,6 +87,8 @@ def with_second_card(first: Asker, second: Asker) -> Asker:
         if not gone:
             try:
                 return await first(prompt)
+            except AnswerCutOff:
+                raise
             except Exception as exc:  # noqa: BLE001 -- whatever kept it from answering, the other card is asked
                 gone = True
                 logger.warning("room_look_second_card err=%s", type(exc).__name__)
@@ -103,7 +110,9 @@ async def _look(ask: Asker, room: Sequence[Mapping[str, Any]], draft: str) -> Lo
         answer = await ask(prompt)
     except (TimeoutError, asyncio.TimeoutError) as exc:
         raise LookFailed("timeout") from exc
-    except Exception as exc:  # noqa: BLE001 -- refused, cut off, or nobody there
+    except AnswerCutOff as exc:
+        raise LookFailed("unclear_answer") from exc
+    except Exception as exc:  # noqa: BLE001 -- refused, or nobody there
         raise LookFailed("not_run") from exc
     try:
         return parse_look(answer)

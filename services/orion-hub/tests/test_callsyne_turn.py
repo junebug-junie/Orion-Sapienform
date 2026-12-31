@@ -218,7 +218,7 @@ async def test_the_lane_that_wrote_the_reply_looks_at_it(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_a_look_that_cannot_run_on_the_deep_card_runs_on_chats_card(monkeypatch):
-    """The deep card's work waits while the cabinet is hot. The reply is written by then, and would be lost."""
+    """The pool refuses the deep card's calls while the cabinet is hot. The reply is written by then, and would be lost."""
     deep = payload(mode="agent", llm_route="deep.thinker.v1")
     answer, seen = await turn(monkeypatch, body=deep, dead=("deep.thinker.v1",))
     assert seen.looked == ["deep.thinker.v1", "chat"] and answer["outgoing"]["verdict"] == "post" and len(seen.turns) == 1

@@ -33,8 +33,9 @@ plan:
 
 safety_rules: []
 
-# The last step of a turn that already has its slot, on the lane that wrote the reply, once or twice. It never bids, like the
-# turn's other steps. This sets no GPU priority: the route does.
+# The last step of a turn that already has its slot, on the lane that wrote the reply, once or twice. If the deep lane's card
+# gives no answer, chat's card is asked from then on (Hub, room_outgoing.py with_second_card), so three calls at most. It never
+# bids, like the turn's other steps. This sets no GPU priority: the route does.
 physiology:
   tier: 0
   family: turn

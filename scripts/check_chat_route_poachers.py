@@ -96,7 +96,8 @@ ALLOW: dict[str, str] = {
     "services/orion-hub/scripts/callsyne_turn.py:_answer": (
         "the last step of an Orion chat turn that Juniper put on this lane (2026-12-31, the CallSyne spec "
         "docs/superpowers/specs/2026-12-31-callsyne-threads-design.md): the lane that wrote the reply looks at it before it is "
-        "posted. Two short calls at most, right after the turn; a turn on another lane is looked at on that lane"
+        "posted. Two short calls at most, right after the turn. A turn on the deep lane is looked at there, and here only when that "
+        "card gave no answer: the reply is written by then, and is lost if nobody looks"
     ),
     "services/orion-cortex-exec/.env_example:CURRENT_TURN_SIGNAL_PROBE_ROUTE": (
         "Hub-turn step, approved by Juniper 2026-09-28 (PR #2380): the same-turn read runs "

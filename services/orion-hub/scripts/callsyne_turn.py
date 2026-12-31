@@ -151,14 +151,15 @@ async def _answer(
     if not said.strip():
         return {"type": "turn_error", "correlation_id": correlation_id}
 
-    def asker(route: str) -> Any:
+    route = turn_route_for_model_label(_resolve_fcc_model_label(payload, mode)) or "chat"
+
+    def asker(on: str) -> Any:
         return cortex_asker(
-            rpc_bus or bus, route=route,
+            rpc_bus or bus, route=on,
             source=ServiceRef(name=settings.SERVICE_NAME, version=settings.SERVICE_VERSION, node=settings.NODE_NAME),
             request_channel=settings.CORTEX_ORCH_REQUEST_CHANNEL, result_prefix=settings.CORTEX_ORCH_RESULT_PREFIX)
 
-    # The lane that wrote the reply also looks at it. If the deep one cannot, chat's card does.
-    route = turn_route_for_model_label(_resolve_fcc_model_label(payload, mode)) or "chat"
+    # The lane that wrote the reply also looks at it. If the deep one gives no answer, chat's card does.
     ask = asker(route) if route == "chat" else with_second_card(asker(route), asker("chat"))
 
     async def gate(text: str) -> Dict[str, str]:

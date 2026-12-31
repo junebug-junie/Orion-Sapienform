@@ -11,7 +11,7 @@ import pytest
 from orion.memory.mesh_edge import MeshEdgeGuard, MeshEdgeUnavailable, chat_guard
 from orion.hub.room_reply_look import KINDS, look_prompt, parse_look
 from scripts import room_outgoing
-from scripts.room_outgoing import check_reply, cortex_asker, look_request, with_second_card
+from scripts.room_outgoing import AnswerCutOff, check_reply, cortex_asker, look_request, with_second_card
 
 PRIVATE = "Robin told me the blue kite got stuck in the old oak tree."
 SAID_IN_ROOM = "I think the green lantern on the pier never goes out at night."
@@ -184,8 +184,39 @@ async def test_the_look_goes_over_cortex_on_the_given_lane_with_nothing_added():
         return {"data": {"ok": True, "final_text": POST, "steps": [{"result": {"LLMGatewayService": {"finish_reason": "length"}}}]}}
 
     bus.rpc_request = cut_off
-    with pytest.raises(RuntimeError):
+    with pytest.raises(AnswerCutOff):
         await ask("P")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("deep, asked, out", [
+    # What the gateway says for a refused lease: the other card looks.
+    ({"ok": False, "status": "fail", "final_text": "", "error": {"message": "shed:cabinet_hot"}}, ["deep.thinker.v1", "chat"],
+     {"verdict": "post", "text": "A plain reply.", "reason": ""}),
+    # It had begun to name something private when it was cut off. The other card's "post" must not be asked for.
+    ({"ok": True, "final_text": '{"verdict": "rewrite", "kinds": ["juniper"], "text": "A',
+      "steps": [{"result": {"LLMGatewayService": {"finish_reason": "length"}}}]}, ["deep.thinker.v1"],
+     {"verdict": "hold", "text": "", "reason": "look_failed:unclear_answer"}),
+    ({"ok": False, "final_text": '{"verdict": "rewrite", "kinds": ["juniper"], "text": "A',
+      "steps": [{"result": {"LLMGatewayService": {"finish_reason": "length"}}}]}, ["deep.thinker.v1"],
+     {"verdict": "hold", "text": "", "reason": "look_failed:unclear_answer"}),
+])
+async def test_a_refused_deep_card_is_replaced_and_a_cut_off_answer_is_not(deep, asked, out, monkeypatch):
+    from orion.core.bus.bus_schemas import ServiceRef
+
+    monkeypatch.setattr(room_outgoing, "load_guard", guard)
+    routes = []
+
+    async def rpc_request(channel, envelope, **kw):
+        routes.append(envelope.payload["options"]["llm_route"])
+        return {"data": deep if routes[-1] != "chat" else {"ok": True, "final_text": POST}}
+
+    bus = SimpleNamespace(rpc_request=rpc_request, codec=SimpleNamespace(
+        decode=lambda raw: SimpleNamespace(ok=True, envelope=SimpleNamespace(payload=raw))))
+    on = [cortex_asker(bus, route=route, source=ServiceRef(name="hub", version="0", node="t"), request_channel="req", result_prefix="res")
+          for route in ("deep.thinker.v1", "chat")]
+    assert await check_reply("A plain reply.", room=ROOM, ask=with_second_card(*on), correlation_id="c") == out
+    assert routes == asked
 
 
 @pytest.mark.asyncio
@@ -200,6 +231,8 @@ async def test_the_second_card_is_asked_only_when_the_first_gave_no_answer(monke
                            ("Looks fine to me!", "look_failed:unclear_answer")):
         first, second = Asker(answer), Asker(POST)
         assert (await look(first, second))["reason"] == reason and not second.prompts
+    first, second = Asker(AnswerCutOff("cut")), Asker(POST)
+    assert (await look(first, second))["reason"] == "look_failed:unclear_answer" and not second.prompts
     # Once the first did not run, it is not waited for again: the look at the rewritten text goes straight to the second.
     rewrite = json.dumps({"verdict": "rewrite", "kinds": ["who_is_home"], "text": "I like quiet evenings."})
     first, second = Asker(RuntimeError("no card")), Asker(rewrite, POST)

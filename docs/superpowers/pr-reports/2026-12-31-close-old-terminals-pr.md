@@ -1,0 +1,140 @@
+## Why this exists
+
+Juniper wants to keep track of terminals she left behind. PR #6077 lists them, but she still has to close them one at a time. On 2026-12-31 there were 236 that she had not typed in for 5 days. She said yes to building this and to one draft pull request.
+
+## The broader arc
+
+The Claude universe (`docs/superpowers/specs/2026-12-02-claude-prime-universe-design.md`): how one person works with many Claude Code sessions at once.
+
+## What came before
+
+- PR #6077 added `scripts/universe touched`, which lists terminals by when she last typed in them.
+- PR #6092 added the wiki page, and made a resume refuse when the session's folder is gone. Its report left two things open: `claude-reopen` printed 324 rows, and a refused resume was not an error. Both are fixed here.
+
+## Related tickets
+
+None. Juniper asked for it directly.
+
+## What this changes
+
+- `scripts/universe close-old` lists the old terminals that look safe to close, and gives the reason for each one that stays open. It closes nothing. `--yes <code>` closes that list and nothing else.
+- `claude-reopen` shows the 20 newest sessions. `claude-reopen <words>` searches all of them by title, name, folder and last prompt. It takes about 7 seconds. It took 27 with the listing as it was, and longer before that.
+- The line an SSH login prints about waiting sessions needed two slow listings. It now needs one fast one: 3 seconds instead of 20 each.
+- When a resume is refused, the shell reports an error, not the old session's result.
+
+## What this does not do
+
+- It closes nothing by itself, and nothing runs it on a timer.
+- It does not delete a conversation, a file or a worktree.
+- It cannot see a prompt that was typed but not sent.
+- It does not touch Orion's runtime, memory or voice.
+
+## Summary
+
+- New `orion/dev_universe/close_old.py` and the `close-old` command.
+- One helper process labels the whole `claude-reopen` list. The old one-per-row helper (`list-label`) is removed.
+- `__orion_cc_list` asks 16 tmux servers at a time.
+
+## Outcome moved
+
+On athena, 2026-12-31, for 5 days: 167 terminals look safe to close and 69 stay open with a reason. None has been closed.
+
+## Current architecture
+
+`touched` only listed. The wiki told agents never to close one without her word, and gave them no way to tell which were safe.
+
+## Architecture touched
+
+The `scripts/universe` command line, and the shell block that `scripts/install_claude_tmux.sh` installs. No service.
+
+## Files changed
+
+- `orion/dev_universe/close_old.py`: judges, lists and closes
+- `orion/dev_universe/control/cli.py`, `scripts/universe`: the command
+- `orion/dev_universe/touched.py`: rows carry the process and every session id; the list names the new command
+- `orion/dev_universe/session_brief.py`: `choices` replaces `list-label`
+- `scripts/claude_tmux.bash`: search, speed, the error after a refusal
+- `orion/dev_universe/README.md`, `.agents/wiki/terminals.md`, `.agents/rules.md`: how to use it
+- tests beside each
+
+## Schema / bus / API changes
+
+None.
+
+## Env/config changes
+
+None.
+
+## Tests run
+
+```text
+PYTHONPATH=. pytest -q orion/dev_universe/tests tests/test_agents_wiki.py
+497 passed in 49.76s
+```
+
+## Evals run
+
+No eval harness covers this. The list was run on athena's real terminals instead, and it closed nothing. An independent look at the processes of the first 182 it called safe found nothing running under any of them; the same look found programs under two of four busy ones.
+
+## Docker/build/smoke checks
+
+No container is involved. One test closes a real tmux server in a private folder. The new listing gave the same 335 rows as the old one on athena. UNVERIFIED: `--yes` on a real Claude terminal. That waits for Juniper's yes to a list.
+
+## Review findings fixed
+
+A code review in a separate session found 11 problems. All are fixed, each with a test unless it says otherwise.
+
+- Finding: the whole list was judged once and then closed one by one, so a prompt typed meanwhile was lost.
+  - Fix: look again right before each one.
+  - Evidence: `test_a_prompt_while_the_others_are_closing_saves_the_terminal`
+- Finding: after a `/clear`, an older session of the terminal could be judged, not the one running now.
+  - Fix: judge every session tied to the terminal, and save the newest one for a resume.
+  - Evidence: `test_the_session_running_now_is_judged_and_not_only_the_one_she_typed_in`
+- Finding: a tmux that did not answer was reported as closed.
+  - Fix: closed means tmux said the server is gone.
+  - Evidence: `test_no_answer_from_tmux_is_not_closed`
+- Finding: work by subagents, and folders named only in commands, were not seen. 15 terminals moved from safe to kept.
+  - Fix: read both.
+  - Evidence: `test_a_subagents_work_counts`, `test_unsaved_work_where_it_worked_keeps_it`
+- Finding: a terminal that had ended days ago could not be found by `claude-reopen` after closing.
+  - Fix: renew the saved row's date.
+  - Evidence: `test_a_terminal_that_had_ended_long_ago_stays_in_claude_reopen`
+- Finding: a terminal showing in a window could be closed, and a safe pane could close a busy one beside it.
+  - Fix: both stay open.
+  - Evidence: `test_a_terminal_a_window_shows_is_never_closed`, `test_one_busy_pane_keeps_the_whole_server`
+- Finding: when the label helper failed, `claude-reopen` started one process per row, and matched the words as one phrase.
+  - Fix: names and folders with no helper, each word matched.
+  - Evidence: `test_reopen_without_a_working_helper_still_finds_names_and_folders`
+- Finding: a damaged Prime seat file removed that terminal's protection.
+  - Fix: the command stops.
+  - Evidence: `test_a_damaged_prime_file_stops_the_judgment`
+- Finding: unsaved work in another repo was not checked.
+  - Fix: it is.
+  - Evidence: `test_unsaved_work_in_another_repo_keeps_it`
+- Finding: a search word that starts with a dash broke the helper.
+  - Fix: passed as one argument.
+  - Evidence: `test_reopen_takes_a_word_that_starts_with_a_dash`
+
+Found while testing the fixes: right after a stop, tmux sometimes says "server exited unexpectedly" (11 of 300 under load), which read as not closed. It is asked again now: `test_a_server_that_is_still_stopping_is_asked_again`.
+
+## Restart required
+
+No restart required. After the pull, once, on athena:
+
+```bash
+scripts/install_claude_tmux.sh
+```
+
+It backs up `~/.bashrc` first. Between the pull and that run, `claude-reopen` in shells with the old functions shows names and folders without titles.
+
+## Risks / concerns
+
+- Severity: medium
+- Concern: a terminal she still wants is called safe. A half-typed prompt is invisible to it.
+- Mitigation: it needs her yes to a list she has seen, looks again before each close, and keeps the conversation.
+
+## PR link
+
+PR_LINK
+
+🤖 Generated with [Claude Code](https://claude.com/claude-code)

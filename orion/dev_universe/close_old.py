@@ -7,15 +7,17 @@ can be hours old. So her yes covers the names she saw, and never a terminal that
 A terminal is safe only when every check could be made and none found a reason to keep it. What
 could not be read keeps it open, with that as the reason.
 
-Activity is the newest dated line of the session's own transcript, not her typing: a handoff
-successor works for days with no prompt from her. This also covers a /clear nobody tracked: one
-inside the window leaves a newer transcript, or none, and both keep the terminal open.
+Activity is the newest dated line of every transcript tied to the terminal, its subagents' too, not
+her typing: a handoff successor works for days with no prompt from her. This also covers a /clear
+nobody tracked: one inside the window leaves a newer transcript, or none, and both keep the
+terminal open.
 """
 
 from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 import subprocess
 import time
@@ -32,6 +34,7 @@ REPO = Path(__file__).resolve().parents[2]
 PLAN = "close-plan.json"
 _AT = re.compile(rb'"timestamp":"([^"]+)"')
 _PULL = re.compile(rb"/pull/(\d+)")
+_PATH = re.compile(rb"/[A-Za-z0-9_][A-Za-z0-9_./-]*")
 _CWD = re.compile(rb'"cwd":"([^"]+)"')
 _STATE_WHY = {"busy": "working now", "waiting": "waiting for an answer", "shell": "a command it started is still running",
               "unknown": "its state could not be read"}
@@ -55,10 +58,20 @@ def open_prs() -> set[int]:
 
 
 def worktrees() -> list[str]:
-    """Every linked worktree. The primary checkout comes first in git's list and is left out:
-    it is shared, so what is unsaved there says nothing about one session."""
-    out = [ln[9:] for ln in _git(str(REPO), "worktree", "list", "--porcelain").splitlines() if ln.startswith("worktree ")]
-    return out[1:]
+    """Every checkout of this repo, the primary one first."""
+    return [ln[9:] for ln in _git(str(REPO), "worktree", "list", "--porcelain").splitlines() if ln.startswith("worktree ")]
+
+
+def repo_of(folder: str) -> str | None:
+    """The checkout this folder is in, or None when it is in none or is gone."""
+    if not Path(folder).is_dir():
+        return None
+    try:
+        return _git(folder, "rev-parse", "--show-toplevel").strip()
+    except RuntimeError as exc:
+        if "not a git repository" in str(exc):
+            return None
+        raise
 
 
 def unsaved(folder: str) -> str | None:
@@ -70,72 +83,113 @@ def unsaved(folder: str) -> str | None:
     return f"{ahead} commits not pushed in {Path(folder).name}" if ahead else None
 
 
-def read_transcript(path: Path) -> dict[str, Any]:
-    """{last_at, pulls, folders}: the newest dated line, the pull requests it links to, and the
-    folders it worked in (its own folder at each line, and files it wrote)."""
-    last, pulls, folders = None, set(), set()
-    with open(path, "rb") as fh:
-        for line in fh:
-            m = _AT.search(line)
-            if m:
-                try:
-                    at = datetime.fromisoformat(m.group(1).decode().replace("Z", "+00:00")).timestamp()
-                    last = at if last is None or at > last else last
-                except ValueError:
-                    pass
-            pulls.update(int(n) for n in _PULL.findall(line))
-            folders.update(f.decode("utf-8", "replace") for f in _CWD.findall(line))
-            if b'"file_path"' in line and (b'"Edit"' in line or b'"Write"' in line):
-                try:
-                    parts = json.loads(line)["message"]["content"]
-                    folders.update(p["input"]["file_path"] for p in parts if isinstance(p, dict)
-                                   and p.get("type") == "tool_use" and p.get("name") in ("Edit", "Write"))
-                except (ValueError, KeyError, TypeError):
-                    pass
-    return {"last_at": last, "pulls": pulls, "folders": folders}
+def transcripts(main: Path) -> list[Path]:
+    """A session's own transcript and those of its subagents."""
+    return [main, *sorted((main.parent / main.stem).glob("subagents/**/*.jsonl"))]
 
 
-def judge(row: dict[str, Any], *, cut: float, transcript: Path | None, prs: set[int], trees: list[str],
-          unsaved_of: Callable[[str], str | None], keep: dict[str, str]) -> str | None:
-    """Why this terminal stays open, or None when it is safe to close."""
+def read_transcripts(paths: list[Path]) -> dict[str, Any]:
+    """{last_at, pulls, cwds, paths}: the newest dated line, the pull requests linked to, the folders
+    it ran in, and every path in a line that calls a tool. A path in a command can be one it
+    only looked at. That keeps a terminal open for nothing now and then, which is the safe mistake."""
+    last, pulls, cwds, named = None, set(), set(), set()
+    for path in paths:
+        with open(path, "rb") as fh:
+            for line in fh:
+                m = _AT.search(line)
+                if m:
+                    try:
+                        at = datetime.fromisoformat(m.group(1).decode().replace("Z", "+00:00")).timestamp()
+                        last = at if last is None or at > last else last
+                    except ValueError:
+                        pass
+                pulls.update(int(n) for n in _PULL.findall(line))
+                cwds.update(f.decode("utf-8", "replace") for f in _CWD.findall(line))
+                if b'"tool_use"' in line:
+                    named.update(f.decode().rstrip("./") for f in _PATH.findall(line))
+    return {"last_at": last, "pulls": pulls, "cwds": cwds, "paths": named}
+
+
+def _within(paths: set[str], trees: list[str]) -> set[str]:
+    """The checkouts that hold any of these paths."""
+    known = set(trees)
+    return {next(t for t in (p, *map(str, Path(p).parents)) if t in known)
+            for p in paths if any(t in known for t in (p, *map(str, Path(p).parents)))}
+
+
+def judge(row: dict[str, Any], *, cut: float, found: dict[str, Path], prs: set[int], trees: list[str],
+          unsaved_of: Callable[[str], str | None], repo_of: Callable[[str], str | None],
+          keep: dict[str, str]) -> str | None:
+    """Why this terminal stays open, or None when it is safe to close. trees: the primary checkout
+    first. That one is shared, so what is unsaved there says nothing about one session."""
     if row["tmux"] in keep:
         return keep[row["tmux"]]
+    if row["attached"]:
+        return "a window is showing it"
     if not row["session_id"]:
         return "its session could not be told, so look inside first"
-    if row["same_session"]:
-        return f"the same session is open in {', '.join(row['same_session'])}"
+    if row["shares"]:
+        return f"the same session is open in {', '.join(row['shares'])}"
     if row["touched_at"] is not None and row["touched_at"] >= cut:
         return "typed in since"
     if row["state"] not in ("idle", "ended"):
         return _STATE_WHY.get(row["state"], f"its state is {row['state']}")
-    if transcript is None:
-        return "its transcript was not found"
-    try:
-        t = read_transcript(transcript)
-    except OSError as exc:
-        return f"its transcript could not be read ({exc.strerror})"
-    if t["last_at"] is None:
-        return "its transcript has no dates"
-    if t["last_at"] >= cut:
+    if any(i not in found for i in row["ids"]):  # one can be the session it runs now, after a /clear
+        return "a transcript of it was not found"
+    newest, folders, pulls = {}, set(), set()
+    for i in row["ids"]:
+        try:
+            t = read_transcripts(transcripts(found[i]))
+        except OSError as exc:
+            return f"its transcript could not be read ({exc.strerror})"
+        if t["last_at"] is None:
+            return "its transcript has no dates"
+        newest[i] = t["last_at"]
+        pulls |= t["pulls"]
+        folders |= _within(t["cwds"] | t["paths"], trees)
+        try:  # work in a checkout of some other repo
+            folders |= {r for r in map(repo_of, sorted(c for c in t["cwds"] if not _within({c}, trees))) if r}
+        except (OSError, RuntimeError, subprocess.TimeoutExpired) as exc:
+            return f"git could not read a folder it ran in ({str(exc)[:80]})"
+    if max(newest.values()) >= cut:
         return "it was active in this time without you"
-    mine = sorted(t["pulls"] & prs)
+    row["last_id"] = max(newest, key=lambda i: newest[i])  # the one to resume
+    mine = sorted(pulls & prs)
     if mine:
         return "it links to open " + ", ".join(f"PR #{n}" for n in mine[:4]) + (" and more" if len(mine) > 4 else "")
-    for tree in trees:
-        if any(f == tree or f.startswith(tree + "/") for f in t["folders"]):
-            try:
-                left = unsaved_of(tree)
-            except (OSError, RuntimeError, ValueError, subprocess.TimeoutExpired) as exc:
-                return f"git could not read {Path(tree).name} ({str(exc)[:80]})"
-            if left:
-                return left
+    for tree in sorted(folders - set(trees[:1])):
+        try:
+            left = unsaved_of(tree)
+        except (OSError, RuntimeError, ValueError, subprocess.TimeoutExpired) as exc:
+            return f"git could not read {Path(tree).name} ({str(exc)[:80]})"
+        if left:
+            return left
     return None
+
+
+def _mark(row: dict[str, Any], found: dict[str, Path], sessions_dir: Path) -> list[Any]:
+    """What changes when anything happens in this terminal: its transcripts, and the session and
+    state in Claude's own file."""
+    out: list[Any] = []
+    for i in row["ids"]:
+        for p in transcripts(found[i]):
+            try:
+                st = p.stat()
+                out.append([str(p), st.st_size, st.st_mtime_ns])
+            except OSError:
+                out.append([str(p), None, None])
+    try:
+        d = json.loads((sessions_dir / f"{row['pid']}.json").read_text())
+        out.append([d.get(k) for k in ("sessionId", "parkedJobId", "status")])
+    except (OSError, ValueError, AttributeError):
+        out.append(None)
+    return out
 
 
 def survey(state: Path, days: float, *, now: float, me: str | None = None, history: Path | None = None,
            run=live_mod._run, socket_dir: Path | None = None, sessions_dir: Path | None = None,
            args_of=touched_mod.launch_args, projects: Path | None = None, prs_of=open_prs, trees_of=worktrees,
-           unsaved_of=unsaved, only: set[str] | None = None) -> dict[str, Any]:
+           unsaved_of=unsaved, repo_of=repo_of, only: set[str] | None = None) -> dict[str, Any]:
     """{safe, kept, recent, not_answering}. only: judge just these terminals. Raises when a list
     that every judgment needs (her prompts, Claude's sessions, open PRs, worktrees) is missing."""
     got = json.loads(touched_mod.report(state, days, as_json=True, history=history, run=run, socket_dir=socket_dir,
@@ -145,15 +199,20 @@ def survey(state: Path, days: float, *, now: float, me: str | None = None, histo
     if got["ledger"]["unreadable"] > 1:
         raise RuntimeError(f"{got['ledger']['unreadable']} lines of the prompt record could not be read, "
                            "so a terminal can look untouched when it is not")
-    rows = [r for g in ("old", "never", "unsure", "recent") for r in got[g] if g != "recent" or only]
+    every = [r for g in ("old", "never", "unsure", "recent") for r in got[g]]
+    for r in every:  # any id in common, not only the newest one
+        r["shares"] = sorted({o["tmux"] for o in every if o is not r and set(o["ids"]) & set(r["ids"])})
+    rows = [r for r in every if only or r not in got["recent"]]
     rows = [r for r in rows if only is None or r["tmux"] in only]
     prs, trees = prs_of(), trees_of()
     keep = {r["tmux"]: "this command is running in it" for r in rows if me and r["session_id"] == me}
     try:
         keep[json.loads((state / "prime.json").read_text())["tmux"]] = "it is the Prime seat"
-    except (OSError, ValueError, KeyError, TypeError):
+    except FileNotFoundError:
         pass  # no Prime seat
-    paths = {p.stem: p for p in (projects or PROJECTS).glob("*/*.jsonl")}
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        raise RuntimeError(f"which terminal is the Prime seat could not be read ({exc})") from None
+    found = {p.stem: p for p in (projects or PROJECTS).glob("*/*.jsonl")}
     left: dict[str, str | None] = {}
 
     def once(tree: str) -> str | None:  # many sessions share a worktree
@@ -161,12 +220,19 @@ def survey(state: Path, days: float, *, now: float, me: str | None = None, histo
             left[tree] = unsaved_of(tree)
         return left[tree]
 
+    def one(r: dict[str, Any]) -> str | None:
+        if all(i in found for i in r["ids"]):  # before the reading, so nothing slips in between
+            r["mark"] = _mark(r, found, sessions_dir or touched_mod.SESSIONS_DIR)
+        return judge(r, cut=now - days * touched_mod.DAY, prs=prs, trees=trees, keep=keep, found=found,
+                     unsaved_of=once, repo_of=repo_of)
+
     with ThreadPoolExecutor(max_workers=8) as pool:
-        whys = list(pool.map(lambda r: judge(r, cut=now - days * touched_mod.DAY, prs=prs, trees=trees, keep=keep,
-                                             transcript=paths.get(r["session_id"] or ""), unsaved_of=once), rows))
+        whys = list(pool.map(one, rows))
+    stays = {r["tmux"] for r, w in zip(rows, whys) if w}  # stopping a server stops all its panes
+    whys = [w or ("another pane in it stays open" if r["tmux"] in stays else None) for r, w in zip(rows, whys)]
     return {"safe": [r for r, w in zip(rows, whys) if w is None],
             "kept": [{**r, "why": w} for r, w in zip(rows, whys) if w is not None],
-            "recent": len(got["recent"]), "not_answering": got["not_answering"]}
+            "found": found, "recent": len(got["recent"]), "not_answering": got["not_answering"]}
 
 
 def plan(state: Path, days: float, *, now: float | None = None, me: str | None = None, **kw: Any) -> str:
@@ -179,11 +245,14 @@ def plan(state: Path, days: float, *, now: float | None = None, me: str | None =
                    + ", ".join(sorted(got["not_answering"])))
     out.append(f"{len(got['kept'])} terminals not typed in for {d} days that stay open, and why:")
     out += [f"{touched_mod._line(r, now)}\n             {r['why']}" for r in sorted(got["kept"], key=lambda r: r["why"])]
-    out.append(f"{len(got['safe'])} look safe to close: no typing and no activity for {d} days, no unsaved work, no open PR:")
+    out.append(f"{len(got['safe'])} look safe to close: no typing and no activity for {d} days, and no unsaved work or open PR was found:")
     out += [touched_mod._line(r, now) for r in got["safe"]]
     out.append(f"{got['recent']} you typed in during the last {d} days are not judged. Nothing has been closed.")
     if got["safe"]:
-        names = [{"tmux": r["tmux"], "session_id": r["session_id"]} for r in got["safe"]]
+        ids: dict[str, list[str]] = {}
+        for r in got["safe"]:
+            ids.setdefault(r["tmux"], []).extend(r["ids"])
+        names = [{"tmux": n, "ids": i} for n, i in ids.items()]
         code = hashlib.sha256(json.dumps([names, now]).encode()).hexdigest()[:6]
         tmp = state / (PLAN + ".tmp")
         tmp.write_text(json.dumps({"code": code, "at": now, "days": days, "terminals": names}))
@@ -206,7 +275,8 @@ def _save_ended(ended: Path, name: str, sid: str, lines: list[str], now: float) 
     whole server is stopped. status is not a number, so the shell does not report it as Claude's
     exit status."""
     row = ended / f"{name}.txt"
-    if row.exists():
+    if row.exists():  # Claude had ended before. claude-reopen lists 3 days by the file's date
+        os.utime(row)
         return
     at = datetime.fromtimestamp(now, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     ended.mkdir(parents=True, exist_ok=True)
@@ -215,8 +285,22 @@ def _save_ended(ended: Path, name: str, sid: str, lines: list[str], now: float) 
     tmp.replace(row)
 
 
+def _gone(name: str, run: live_mod.Runner) -> bool:
+    """Whether tmux says there is no such server. No answer is not that."""
+    for _ in range(10):  # a server can answer for a moment after it was told to stop
+        try:
+            run(["tmux", "-L", name, "has-session"])
+        except subprocess.TimeoutExpired:
+            return False
+        except (OSError, RuntimeError) as exc:  # while it stops, tmux can say something else first
+            if any(m in str(exc) for m in live_mod._NO_SERVER):
+                return True
+        time.sleep(0.1)
+    return False
+
+
 def close(state: Path, code: str, *, now: float | None = None, me: str | None = None, run=live_mod._run,
-          socket_dir: Path | None = None, **kw: Any) -> tuple[str, bool]:
+          socket_dir: Path | None = None, sessions_dir: Path | None = None, **kw: Any) -> tuple[str, bool]:
     """(what happened, whether every terminal in the plan is closed)."""
     now = time.time() if now is None else now
     try:
@@ -225,33 +309,48 @@ def close(state: Path, code: str, *, now: float | None = None, me: str | None = 
         raise RuntimeError("there is no list to close. Run scripts/universe close-old first") from None
     if saved.get("code") != code:
         raise RuntimeError(f"{code} is not the newest list. Run scripts/universe close-old again")
-    want = {t["tmux"]: t["session_id"] for t in saved["terminals"]}
-    got = survey(state, saved["days"], now=now, me=me, run=run, socket_dir=socket_dir, only=set(want), **kw)
+    want = {t["tmux"]: t["ids"] for t in saved["terminals"]}
+    got = survey(state, saved["days"], now=now, me=me, run=run, socket_dir=socket_dir, sessions_dir=sessions_dir,
+                 only=set(want), **kw)
     skipped = {r["tmux"]: r["why"] for r in got["kept"]}
     skipped.update({n: "it did not answer" for n in got["not_answering"] if n in want})
-    done = []
+    by_name: dict[str, list[dict[str, Any]]] = {}
     for r in got["safe"]:
-        name = r["tmux"]
-        if r["session_id"] != want[name]:
+        by_name.setdefault(r["tmux"], []).append(r)
+    done = []
+    for name, rows in by_name.items():
+        if sorted(i for r in rows for i in r["ids"]) != sorted(want[name]):
             skipped[name] = "it holds another session now"
             continue
-        lines = _saved_lines(state / "ended", name, r["cwd"])  # read before the tracker cleans up
+        # The judging of the whole list was a while ago, and closing it takes time too: look again now.
+        try:
+            windows = run(["tmux", "-L", name, "list-panes", "-a", "-F", "#{session_attached}"]).split()
+        except (OSError, RuntimeError, subprocess.TimeoutExpired):
+            skipped[name] = "it did not answer"
+            continue
+        if any(w != "0" for w in windows):
+            skipped[name] = "a window is showing it"
+            continue
+        if any(_mark(r, got["found"], sessions_dir or touched_mod.SESSIONS_DIR) != r["mark"] for r in rows):
+            skipped[name] = "something happened in it just now"
+            continue
+        lines = _saved_lines(state / "ended", name, rows[0]["cwd"])  # read before the tracker cleans up
         try:
             run(["tmux", "-L", name, "kill-server"])
         except (OSError, RuntimeError, subprocess.TimeoutExpired):
             pass  # what counts is whether it is still there
-        if live_mod.tmux_exists(name, run):
-            skipped[name] = "tmux did not stop it"
-        else:
-            _save_ended(state / "ended", name, r["session_id"], lines, now)
+        if _gone(name, run):
+            _save_ended(state / "ended", name, rows[0]["last_id"], lines, now)
             done.append(name)
+        else:
+            skipped[name] = "tmux did not confirm that it stopped, so look at it"
     gone = sorted(set(want) - set(done) - set(skipped))
     out = [f"Closed {len(done)} of {len(want)}."]
     out += [f"  {n}" for n in done]
     if gone:
         out.append(f"{len(gone)} had already closed: " + ", ".join(gone))
     if skipped:
-        out.append(f"{len(skipped)} stay open:")
+        out.append(f"{len(skipped)} were not closed:")
         out += [f"  {n}  {w}" for n, w in sorted(skipped.items())]
     if done:
         out.append("The conversations are kept. For 3 days, claude-reopen <part of the name> gets one back. After that, "

@@ -142,7 +142,7 @@ def terminals(touches: dict[str, dict[str, Any]], live: dict[str, Any], panes: d
         sid = max((i for i in ids if i in touches), key=lambda i: touches[i]["at"], default=ids[0] if ids else None)
         t = touches.get(sid or "") or {}
         started = (s or {}).get("started_at")
-        rows.append({"tmux": pane["tmux"], "session_id": sid, "attached": pane["attached"],
+        rows.append({"tmux": pane["tmux"], "pid": pid, "ids": ids, "session_id": sid, "attached": pane["attached"],
                      "state": (s.get("status") or "running") if s else "ended" if ended else "unknown",
                      "title": (s or {}).get("name"), "cwd": (s or {}).get("cwd"),
                      "started_at": started / 1000 if isinstance(started, (int, float)) else None,

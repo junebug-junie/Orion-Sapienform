@@ -60,11 +60,20 @@ scripts/universe close-old [--days 5]    # lists the ones that look safe to clos
 scripts/universe close-old --yes <code>  # closes that list. The code is printed by the list
 ```
 
-A terminal is safe when she has not typed in it for that long and all of this holds: Claude in it is `idle` or `ended`; its transcript has no dated line inside the window, so nothing worked there without her either; the transcript links to no pull request that is open now (`/pull/<n>`); no linked worktree it ran in or wrote to has uncommitted files or commits that are on no remote; no other terminal holds the same session; and it is not the Prime seat or the terminal running the command. The shared primary checkout is not judged, because what is unsaved there says nothing about one session. A check that cannot be made keeps the terminal open. When her prompts, Claude's own list, GitHub or the worktree list cannot be read, the command stops and judges nothing.
+A terminal is safe when she has not typed in it for that long and all of this holds:
 
-The activity rule also covers the `/clear` gap above: a `/clear` inside the window leaves a newer transcript, or none, and both keep the terminal open.
+- Claude in it is `idle` or `ended`, and no window is showing it.
+- No transcript tied to it, its subagents' included, has a dated line inside the window. So nothing worked there without her either.
+- Those transcripts link to no pull request that is open now (`/pull/<n>`).
+- No checkout it ran in, or named in a tool call, has uncommitted files or commits that are on no remote. The shared primary checkout is not judged, because what is unsaved there says nothing about one session.
+- No other terminal shares a session with it, and every pane in it is safe.
+- It is not the Prime seat or the terminal running the command.
 
-`--yes` takes only the newest list (`~/.orion/dev-universe/close-plan.json`) and judges each terminal in it again first. One that changed since then stays open and is named, and the command exits 1. Closing stops that tmux server. The conversation stays on disk, and a saved row (`status=closed`) keeps it in `claude-reopen` for 3 days. What it cannot see: a prompt typed but not sent, and files written by a shell command outside the folders above.
+A check that cannot be made keeps the terminal open. When her prompts, Claude's own list, GitHub, the worktree list or the Prime seat file cannot be read, the command stops and judges nothing. The activity rule also covers the `/clear` gap above: a `/clear` inside the window leaves a newer transcript, or none, and both keep the terminal open.
+
+`--yes` takes only the newest list (`~/.orion/dev-universe/close-plan.json`) and judges each terminal in it again. Right before it stops each one it looks once more for a window, a changed transcript, or another session. One that changed stays open and is named, and the command exits 1. It counts a terminal as closed only when tmux says the server is gone. The conversation stays on disk, and a saved row keeps it in `claude-reopen` for 3 days, for the session with the newest activity.
+
+What it cannot see: a prompt typed but not sent, and work in a folder that no tool call names by its full path. A folder that was only looked at also counts, so some terminals stay open for nothing.
 
 ## What you see
 

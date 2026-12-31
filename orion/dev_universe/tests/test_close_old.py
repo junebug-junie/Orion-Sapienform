@@ -34,7 +34,7 @@ def _setup(tmp_path, *agents, prompts=(), **over):
         _transcript(tmp_path, s, 9)
     kw = dict(run=run, socket_dir=socks, history=_history(tmp_path / "h", ("gone", 0, "x"), *prompts),
               sessions_dir=tmp_path / "sessions", args_of=lambda pid: (), projects=tmp_path / "projects",
-              prs_of=lambda: {77}, trees_of=lambda: ["/w/tree-a"], unsaved_of=lambda t: None)
+              prs_of=lambda: {77}, trees_of=lambda: ["/r", "/w/tree-a"], unsaved_of=lambda t: None, repo_of=lambda f: None)
     return {**kw, **over}
 
 
@@ -71,7 +71,8 @@ def test_an_open_pr_keeps_it_and_a_merged_one_does_not(tmp_path):
 
 @pytest.mark.parametrize("line", [
     {"cwd": "/w/tree-a/sub"},
-    {"message": {"content": [{"type": "tool_use", "name": "Edit", "input": {"file_path": "/w/tree-a/x.py"}}]}}])
+    {"message": {"content": [{"type": "tool_use", "name": "Edit", "input": {"file_path": "/w/tree-a/x.py"}}]}},
+    {"message": {"content": [{"type": "tool_use", "name": "Bash", "input": {"command": "cd /w/tree-a; make"}}]}}])
 def test_unsaved_work_where_it_worked_keeps_it(tmp_path, line):
     kw = _setup(tmp_path, (A, "idle"), (B, "idle"), unsaved_of=lambda t: "2 uncommitted files in tree-a")
     _transcript(tmp_path, A, 9, json.dumps(line, separators=(",", ":")))
@@ -123,7 +124,7 @@ def _closable(kw):
             return ""
         if cmd[0] == "tmux" and not (kw["socket_dir"] / cmd[2]).exists():
             raise RuntimeError("no server running")
-        return inner(cmd)
+        return "0\n" if cmd[-1] == "#{session_attached}" else inner(cmd)
 
     return {**kw, "run": run}, killed
 
@@ -156,7 +157,7 @@ def test_a_terminal_that_was_not_on_the_list_is_never_closed(tmp_path):
     kw, killed = _closable(_setup(tmp_path, (A, "idle"), (B, "idle")))
     text = close_old.plan(tmp_path, 5, now=NOW, **kw)
     plan = json.loads((tmp_path / close_old.PLAN).read_text())
-    plan["terminals"] = [t for t in plan["terminals"] if t["session_id"] == A]
+    plan["terminals"] = [t for t in plan["terminals"] if t["ids"] == [A]]
     (tmp_path / close_old.PLAN).write_text(json.dumps(plan))
     close_old.close(tmp_path, _code(text), now=NOW, **kw)
     assert killed == ["cc-t-0001"]
@@ -166,7 +167,7 @@ def test_another_session_under_the_same_name_is_not_closed(tmp_path):
     kw, killed = _closable(_setup(tmp_path, (A, "idle")))
     text = close_old.plan(tmp_path, 5, now=NOW, **kw)
     plan = json.loads((tmp_path / close_old.PLAN).read_text())
-    plan["terminals"][0]["session_id"] = B
+    plan["terminals"][0]["ids"] = [B]
     (tmp_path / close_old.PLAN).write_text(json.dumps(plan))
     out, ok = close_old.close(tmp_path, _code(text), now=NOW, **kw)
     assert not ok and killed == [] and "another session" in out
@@ -225,3 +226,132 @@ def test_the_command_says_plainly_that_nothing_was_closed(tmp_path, monkeypatch)
     monkeypatch.setattr(sys, "stderr", err)
     assert cli.run(["close-old", "--yes", "abc123"], env={}, out=StringIO()) != 0
     assert "Nothing was closed" in err.getvalue()
+
+
+def test_a_prompt_while_the_others_are_closing_saves_the_terminal(tmp_path):
+    kw, killed = _closable(_setup(tmp_path, (A, "idle"), (B, "idle")))
+    text, inner = close_old.plan(tmp_path, 5, now=NOW, **kw), kw["run"]
+
+    def run(cmd):
+        if cmd[3:4] == ["kill-server"]:  # she types in the other one at this moment
+            other = B if cmd[2] == "cc-t-0001" else A
+            with open(tmp_path / "projects" / "p" / f"{other}.jsonl", "a") as fh:
+                fh.write('{"new":"prompt"}\n')
+        return inner(cmd)
+
+    out, ok = close_old.close(tmp_path, _code(text), now=NOW, **{**kw, "run": run})
+    assert not ok and len(killed) == 1 and "something happened in it just now" in out
+
+
+@pytest.mark.parametrize("when", ["listing", "closing"])
+def test_a_terminal_a_window_shows_is_never_closed(tmp_path, when):
+    kw, killed = _closable(_setup(tmp_path, (A, "idle")))
+    inner, seen = kw["run"], {"attached": when == "listing"}
+
+    def run(cmd):
+        out = inner(cmd)
+        if seen["attached"] and "list-panes" in cmd:
+            return "1\n" if cmd[-1] == "#{session_attached}" else out.replace("\t0", "\t1")
+        seen["attached"] = seen["attached"] or (seen.get("closing", False) and cmd[0] == "claude")
+        return out
+
+    kw["run"] = run
+    if when == "listing":
+        assert _why(tmp_path, kw) == ({"cc-t-0001": "a window is showing it"}, [])
+        return
+    code = _code(close_old.plan(tmp_path, 5, now=NOW, **kw))
+    seen["closing"] = True  # she opens it after the list was read again and before it is closed
+    out, ok = close_old.close(tmp_path, code, now=NOW, **kw)
+    assert not ok and killed == [] and "a window is showing it" in out
+
+
+def test_the_session_running_now_is_judged_and_not_only_the_one_she_typed_in(tmp_path):
+    kw = _setup(tmp_path, (B, "idle"), prompts=[(A, 9, "yes")])
+    (tmp_path / "ended").mkdir()
+    (tmp_path / "ended" / "cc-t-0001.live").write_text(f"session={B}\nwas={A}\ncwd=/r\n")
+    _transcript(tmp_path, A, 9)
+    _transcript(tmp_path, B, 0.1)
+    assert "active" in _why(tmp_path, kw)[0]["cc-t-0001"]
+    _transcript(tmp_path, B, 8)
+    kw, _ = _closable(kw)
+    close_old.close(tmp_path, _code(close_old.plan(tmp_path, 5, now=NOW, **kw)), now=NOW, **kw)
+    assert f"session={B}" in (tmp_path / "ended" / "cc-t-0001.txt").read_text().splitlines()  # the newer one is resumed
+    (tmp_path / "projects" / "p" / f"{B}.jsonl").unlink()
+
+
+def test_no_answer_from_tmux_is_not_closed(tmp_path):
+    kw, _ = _closable(_setup(tmp_path, (A, "idle")))
+    text, inner = close_old.plan(tmp_path, 5, now=NOW, **kw), kw["run"]
+
+    def run(cmd):
+        if cmd[3:4] in (["kill-server"], ["has-session"]):
+            raise subprocess.TimeoutExpired(cmd, 1)
+        return inner(cmd)
+
+    out, ok = close_old.close(tmp_path, _code(text), now=NOW, **{**kw, "run": run})
+    assert not ok and "Closed 0 of 1" in out and "did not confirm" in out
+    assert not (tmp_path / "ended" / "cc-t-0001.txt").exists()  # that file says Claude has ended
+
+
+def test_a_server_that_is_still_stopping_is_asked_again(monkeypatch):
+    """Real tmux, 11 of 300 closes under load, 2026-12-31."""
+    said = iter(["server exited unexpectedly", "no server running on /x"])
+
+    def run(cmd):
+        raise RuntimeError(next(said))
+
+    monkeypatch.setattr(close_old.time, "sleep", lambda s: None)
+    assert close_old._gone("cc-x", run)
+
+
+def test_a_subagents_work_counts(tmp_path):
+    kw = _setup(tmp_path, (A, "idle"), (B, "idle"), unsaved_of=lambda t: "1 commits not pushed in tree-a")
+    for sid, line in ((A, '{"cwd":"/w/tree-a"}'), (B, json.dumps({"timestamp": datetime.fromtimestamp(
+            NOW - DAY, timezone.utc).isoformat()}, separators=(",", ":")))):
+        d = tmp_path / "projects" / "p" / sid / "subagents"
+        d.mkdir(parents=True)
+        (d / "agent-1.jsonl").write_text(line + "\n")
+    kept, safe = _why(tmp_path, kw)
+    assert not safe and "not pushed" in kept["cc-t-0001"] and "active" in kept["cc-t-0002"]
+
+
+def test_a_terminal_that_had_ended_long_ago_stays_in_claude_reopen(tmp_path):
+    kw, _ = _closable(_setup(tmp_path, ("x", "idle")))
+    inner = kw["run"]
+    kw["run"] = lambda cmd: "[]" if cmd[0] == "claude" else inner(cmd)
+    _transcript(tmp_path, A, 9)
+    row = tmp_path / "ended" / "cc-t-0001.txt"
+    row.parent.mkdir()
+    row.write_text(f"status=0\nsession={A}\ncwd=/r\n")
+    os.utime(row, (1, 1))
+    out, ok = close_old.close(tmp_path, _code(close_old.plan(tmp_path, 5, now=NOW, **kw)), now=NOW, **kw)
+    assert ok and row.stat().st_mtime > 1e9 and "status=0" in row.read_text(), out
+
+
+def test_one_busy_pane_keeps_the_whole_server(tmp_path):
+    kw = _setup(tmp_path, (A, "idle"), (B, "busy"))
+    inner = kw["run"]
+    (kw["socket_dir"] / "cc-t-0002").unlink()
+    kw["run"] = lambda cmd: "1\t0\n2\t0\n" if "list-panes" in cmd else inner(cmd)
+    assert close_old.survey(tmp_path, 5, now=NOW, **kw)["safe"] == []
+
+
+def test_a_damaged_prime_file_stops_the_judgment(tmp_path):
+    (tmp_path / "prime.json").write_text('{"tmux": "cc-')
+    with pytest.raises(RuntimeError, match="Prime seat"):
+        close_old.survey(tmp_path, 5, now=NOW, **_setup(tmp_path, (A, "idle")))
+
+
+def test_unsaved_work_in_another_repo_keeps_it(tmp_path):
+    kw = _setup(tmp_path, (A, "idle"), repo_of=lambda f: "/other/repo" if f.startswith("/other") else None,
+                unsaved_of=lambda t: f"3 uncommitted files in {t}")
+    _transcript(tmp_path, A, 9, '{"cwd":"/other/repo/sub"}')
+    assert _why(tmp_path, kw)[0] == {"cc-t-0001": "3 uncommitted files in /other/repo"}
+
+
+def test_repo_of_a_folder(tmp_path):
+    subprocess.run(["git", "init", "-q", str(tmp_path / "g")], check=True)
+    (tmp_path / "g" / "sub").mkdir()
+    (tmp_path / "plain").mkdir()
+    assert close_old.repo_of(str(tmp_path / "g" / "sub")) == str((tmp_path / "g").resolve())
+    assert close_old.repo_of(str(tmp_path / "plain")) is None and close_old.repo_of(str(tmp_path / "gone")) is None

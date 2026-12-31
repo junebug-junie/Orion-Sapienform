@@ -217,46 +217,11 @@ claude() {
   return $rc
 }
 
-# Best-effort. A missing helper must not break the list or the exit status.
-# The warning is printed by the caller: this function is often inside a
-# redirect, and a flag set in that subshell would not stick.
-__orion_cc_session_brief() {
-  [ -n "${__orion_cc_repo:-}" ] && [ -d "${__orion_cc_repo}/orion" ] || return 1
-  PYTHONPATH="$__orion_cc_repo" timeout 3 python3 -m orion.dev_universe.session_brief "$@"
-}
-
 __orion_cc_warn_missing_brief() {
   [ -n "${__orion_cc_repo:-}" ] && [ -d "${__orion_cc_repo}/orion" ] && return 0
   [ "${__orion_cc_brief_warned:-}" = 1 ] && return 0
   __orion_cc_brief_warned=1
   echo "claude-tmux: session brief helper missing (re-run scripts/install_claude_tmux.sh)" >&2
-}
-
-# One numbered row: helper line 1, then an indented line 2. Falls back to name and folder.
-__orion_cc_print_choice() {
-  local i="$1" name="$2" state="$3" path="$4" sid="$5"
-  local label line1 rest line shown
-  __orion_cc_warn_missing_brief
-  # The list word stays `brief`. The menu says what that pane is.
-  shown="$state"
-  if [ "$state" = brief ]; then
-    shown="ended, brief on screen"
-  fi
-  label=$(__orion_cc_session_brief list-label --session "$sid" --tmux "$name" --cwd "$path" --state "$shown" 2>/dev/null) || label=""
-  if [ -z "$label" ]; then
-    printf '  %s) %s  %s  (%s)\n' "$i" "$shown" "$name" "$path"
-    return 0
-  fi
-  line1=${label%%$'\n'*}
-  printf '  %s) %s\n' "$i" "$line1"
-  rest=${label#"$line1"}
-  rest=${rest#$'\n'}
-  if [ -n "$rest" ]; then
-    while IFS= read -r line || [ -n "$line" ]; do
-      line="${line#"${line%%[![:space:]]*}"}"
-      [ -n "$line" ] && printf '    %s\n' "$line"
-    done <<< "$rest"
-  fi
 }
 
 # The list's line for one cc-* tmux server that answers.
@@ -328,12 +293,13 @@ __orion_cc_detached() {
 
 # claude-reopen: the 20 newest. claude-reopen <words>: the ones with those words in the title, name, folder or last prompt.
 claude-reopen() {
-  local all=() rows=() out=() row i pick name state path sid line1 line2 total match="$*"
+  local all=() rows=() out=() row i pick name state path sid line1 line2 total word match="$*"
   unset __orion_cc_brief_warned
   while IFS= read -r row; do [ -n "$row" ] && all+=("$row"); done < <(__orion_cc_list)
   if [ ${#all[@]} -eq 0 ]; then echo "No Claude sessions to reopen. Map: $__orion_cc_map"; return 0; fi
+  __orion_cc_warn_missing_brief
   if [ -n "${__orion_cc_repo:-}" ] && [ -d "${__orion_cc_repo}/orion" ]; then
-    mapfile -t out < <(printf '%s\n' "${all[@]}" | PYTHONPATH="$__orion_cc_repo" timeout 30 python3 -m orion.dev_universe.session_brief choices --match "$match" 2>/dev/null)
+    mapfile -t out < <(printf '%s\n' "${all[@]}" | PYTHONPATH="$__orion_cc_repo" timeout 30 python3 -m orion.dev_universe.session_brief choices --match="$match" 2>/dev/null)
   fi
   if [[ "${out[0]:-}" =~ ^[0-9]+$ ]]; then
     total="${out[0]}"
@@ -345,14 +311,21 @@ claude-reopen() {
       printf '  %s) %s\n' "$((i + 1))" "${line1##*$'\t'}"
       [ -n "$line2" ] && printf '    %s\n' "$line2"
     done
-  else  # no helper: names and folders only, and nothing left out
+  else  # no helper, or it failed: names and folders only, and nothing left out
+    echo "Titles and prompts could not be read, so this has names and folders only."
     for row in "${all[@]}"; do
-      [[ "${row,,}" == *"${match,,}"* ]] && rows+=("$row")
+      while read -r word; do
+        [[ "${row,,}" == *"${word,,}"* ]] || continue 2
+      done < <(printf '%s\n' "$match" | tr -s ' ' '\n')
+      rows+=("$row")
     done
     total=${#rows[@]}
     for i in "${!rows[@]}"; do
-      IFS=$'\t' read -r name state path sid <<< "${rows[$i]}"
-      __orion_cc_print_choice "$((i + 1))" "$name" "$state" "$path" "$sid"
+      line1="${rows[$i]%$'\t'*}"
+      name="${line1%%$'\t'*}"; line1="${line1#*$'\t'}"
+      state="${line1%%$'\t'*}"
+      [ "$state" = brief ] && state="ended, brief on screen"
+      printf '  %s) %s  %s  (%s)\n' "$((i + 1))" "$state" "$name" "${line1#*$'\t'}"
     done
   fi
   if [ "$total" -eq 0 ]; then echo "No session matches '$match'. claude-reopen alone lists the newest."; return 1; fi

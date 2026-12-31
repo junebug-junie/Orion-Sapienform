@@ -1227,7 +1227,8 @@ class IndividualsConfig:
     # (walkway -> walkway_walkway_*); None = every stream that matches that.
     album_streams: Optional[Tuple[str, ...]] = ("walkway",)
     album_tolerance_ms: int = 3000
-    album_max_frames: int = 500  # 0 = no cap; a growth safety valve only
+    album_max_frames: int = 500  # 0 = no cap; past it the oldest keeps are dropped
+    album_retention_days: float = 14.0  # 0 = keep forever; matches vision_hourly_frames
 
 
 # Columns manual_migration_walkway_privacy_v2.sql adds; the cycle refuses to
@@ -1838,9 +1839,16 @@ def _score_and_maybe_event(conn, s: Sighting, ind: Individual, zone_rare: Dict[s
                 album_dir=cfg.album_dir, stream_id=s.stream_id,
                 event_id=f"attention-{s.sighting_id}", event_type="attention_worthy",
                 narrative=narrative, entities=[ind.kind],
+                # The join is on the SIGHTING's own time, not on this moment: the
+                # loop scores seconds after the frame was captured, and joining on
+                # fire time would index a frame of an empty street under this
+                # event. The individual-id tail goes in the filename; ind.label
+                # (Juniper's typed name) never does, and is never read here.
+                event_at=s.ended_at, individual_id=ind.individual_id,
                 confidence=result.score, salience=result.score,
                 evidence_refs=[f"sighting:{s.sighting_id}", f"individual:{ind.individual_id}"],
-                tolerance_ms=cfg.album_tolerance_ms, max_frames=cfg.album_max_frames)
+                tolerance_ms=cfg.album_tolerance_ms, max_frames=cfg.album_max_frames,
+                retention_days=cfg.album_retention_days)
         except Exception as exc:  # noqa: BLE001 — album is a souvenir, not a dependency
             logger.warning("album_capture_failed stream=%s sighting=%s error=%s",
                            s.stream_id, s.sighting_id, exc)

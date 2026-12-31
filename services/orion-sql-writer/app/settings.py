@@ -696,6 +696,7 @@ class Settings(BaseSettings):
     vision_album_streams: str = Field("walkway", alias="VISION_ALBUM_STREAMS")
     vision_album_tolerance_ms: int = Field(3000, alias="VISION_ALBUM_TOLERANCE_MS")
     vision_album_max_frames: int = Field(500, alias="VISION_ALBUM_MAX_FRAMES")  # 0 = no cap
+    vision_album_retention_days: float = Field(14.0, alias="VISION_ALBUM_RETENTION_DAYS")  # 0 = forever
     # Asks: an unlabeled individual seen this often, across this many local
     # days, gets one question to Juniper.
     vision_ask_min_sightings: int = Field(10, alias="VISION_ASK_MIN_SIGHTINGS")

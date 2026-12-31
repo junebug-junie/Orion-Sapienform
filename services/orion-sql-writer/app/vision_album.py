@@ -10,27 +10,64 @@ Polling cannot do it: 307 s against ~1 turn/81 min is ~16x too sparse. So the
 writer, which already bind-mounts the ring (``docker inspect orion-athena-sql-writer``),
 copies the frame here, at insert time, and the window becomes ~0 s.
 
-Dark by default (``VISION_ALBUM_ENABLED=false``): merged, enabled per deployment.
-When on it writes only under ``VISION_ALBUM_DIR``:
+Dark by default (``VISION_ALBUM_ENABLED=false``, and no mount in the compose
+file — Juniper adds the mount and the env block; an Orion-authored PR may not
+edit a docker-compose file): when on it writes only under ``VISION_ALBUM_DIR``:
 
     <dir>/frames/<slug>-<YYYYMMDDTHHMMSSZ>.jpg
-    <dir>/album.jsonl      one row per kept frame: index + dedupe key
+    <dir>/album.jsonl       one row per kept frame: index + dedupe key
+    <dir>/album_prune.jsonl one row per frame the roll deleted (append-only)
+
+The join is on the EVENT's own time, not the fire moment. The individuals loop
+scores a sighting seconds after the frame was captured, so ``now`` (fire time)
+is the wrong join key: it can land on a frame of an empty street and index it
+under this event's narrative. ``event_at`` (the caller passes the sighting's
+``ended_at``) is what the frame must match; ``tolerance_ms`` is a join-correctness
+gate, not a presence gate — if the loop ran so late that the true frame has
+already aged out of the ring, the join finds nothing and declines.
 
 Album rule (README, Juniper 2026-12-29): an album of places and things, never a
-person-following log — an event whose entities are all people is declined.
-Idempotent by ``event_id``: the index is read before writing, so a re-run, a
-retried batch, or two writers never keep the same frame twice.
+person-following log. The guard declines a keep if ANY entity names a kind this
+service already calls a person — ``vision_person_model.PEOPLE_KINDS`` for the
+people, and ``vision_handoff.subject_kind()`` for the kinds that carry one on
+them (a bicycle, a stroller). This module keeps no person list of its own; if
+either mapping cannot be imported the keep is declined (fail-closed) rather
+than guessed. A person's name cannot enter the album by construction: the
+filename is built from the *kind* and the *individual id* tail, and
+``Individual.label`` — Juniper's typed answer — is never read here, never put
+in a filename, and never written to ``album.jsonl``. To find a keep later,
+search the ``individual_id``: the label lives in the DB and can change, a name
+in a filename cannot.
 
-Two physical guards: the ring writer (orion-vision-host) uses ``cv2.imwrite``,
-which is not atomic, so a frame younger than ``min_age_sec`` may be half-written
-and is skipped; and every copy is sha256-checked against its source before the
-index row is appended. A failure here never fails the batch — the event row is
-the durable record; a kept frame is the souvenir. If the surrounding transaction
-later rolls back, the album row is an orphan (same sighting, same moment), not a
-lie; ``ON CONFLICT`` means the event won't re-fire and double-keep.
+Write integrity follows ``app/vision_hourly_frames._save`` in shape — copy to
+``.jpg.tmp``, gate, then ``os.replace`` — with one deliberate difference: that
+sibling opens the copy with PIL because it needs luma stats. The album keeps
+the ring's bytes unchanged, so its gate is structural and byte-for-byte: a JPEG
+must carry its SOI marker and its EOI marker (a torn ``cv2.imwrite`` is a
+truncated file, which has no EOI) and the copy's sha256 must equal the
+source's. Frames younger than ``min_age_sec`` (measured against fire time) are
+skipped outright for the same reason.
+
+Growth rolls rather than freezes (Juniper 2026-12-31: "an album that freezes
+instead of rolls"): a frame older than ``retention_days`` is deleted, and past
+``max_frames`` the oldest keeps go first. Every deletion is appended to
+``album_prune.jsonl``, so the index is honest about what is no longer on disk.
+
+Idempotent by ``event_id``: the index is read before writing, so a re-run, a
+retried batch, or two writers never keep the same frame twice. A failure here
+never fails the batch — the event row is the durable record; a kept frame is
+the souvenir. If the surrounding transaction later rolls back, the album row is
+an orphan (same sighting, same moment), not a lie.
+
+Cost, measured live 2026-12-31 on a real ring frame (654,507 bytes, machine at
+load average 20.8): sha256 of the source 1.77 ms, copy 0.86 ms, sha256 of the
+copy 1.73 ms — ~4.4 ms inside the insert transaction.
 
 Ported from the standalone writer ``proj_4269e590371d/capture.py`` (tested
 2026-12-30: join deltas 64 ms / 185 ms / 217 ms, dedupe-by-event_id verified).
+NO frame has been kept by this hook yet; the two rows in the live
+``album.jsonl`` (2026-12-31 09:19Z) were written by that standalone script and
+carry ``seeded_from: proj_4269e590371d`` and no ``stream_id`` key.
 """
 
 from __future__ import annotations
@@ -41,7 +78,7 @@ import logging
 import os
 import re
 import shutil
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
 logger = logging.getLogger("sql-writer.vision_album")
@@ -49,13 +86,18 @@ logger = logging.getLogger("sql-writer.vision_album")
 RING_DIR = "/mnt/telemetry/vision/frames"
 ALBUM_INDEX = "album.jsonl"
 FRAMES_SUBDIR = "frames"
+PRUNE_INDEX = "album_prune.jsonl"
+ALBUM_SCHEMA = 2
 
 # Retina naming: <camera>_<stream>_<epochms>_<hex>.jpg (walkway_walkway_...).
 # Streams named differently (cam0's frames are ``frame_*``) need a prefix map
 # before they can have an album — deliberately not guessed here.
 FRAME_RE = re.compile(r"^(\d{10,16})_([0-9a-f]+)\.jpg$")
+# An album keep: <slug>-<YYYYMMDDTHHMMSSZ>.jpg — the stamp is the frame's own time.
+KEEP_RE = re.compile(r"^(.+)-(\d{8}T\d{6}Z)\.jpg$")
 
-PERSON_WORDS = {"person", "people", "human", "pedestrian", "child", "man", "woman"}
+JPEG_SOI = b"\xff\xd8"
+JPEG_EOI = b"\xff\xd9"
 
 
 def iso(z: datetime) -> str:
@@ -66,6 +108,13 @@ def stamp(z: datetime) -> str:
     return z.astimezone(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
 
 
+def as_utc(z: datetime) -> datetime:
+    """Naive DB datetimes are UTC here; treat them as such rather than as local."""
+    if z.tzinfo is None:
+        return z.replace(tzinfo=timezone.utc)
+    return z.astimezone(timezone.utc)
+
+
 def sha256_file(path: str) -> str:
     h = hashlib.sha256()
     with open(path, "rb") as fh:
@@ -74,12 +123,37 @@ def sha256_file(path: str) -> str:
     return h.hexdigest()
 
 
-def slugify(entities: Sequence[str], narrative: str) -> str:
-    """A short name for what I saw — the thing, not the writer's hash."""
+def is_person_subject(kind: str) -> bool:
+    """Does THIS service already call ``kind`` a person? No second list lives here.
+
+    ``vision_person_model.PEOPLE_KINDS`` is the service's own people tuple
+    (person, man, woman, child, kid — wider than the album's original guard,
+    which missed ``kid``); ``vision_handoff.subject_kind()`` is the service's
+    own mapping that a bicycle or a stroller carries a person on it. Imported
+    lazily so this module never grows its own privacy vocabulary, and an import
+    failure means no keep (the caller logs ``album_capture_failed``).
+    """
+    from app.vision_handoff import subject_kind
+    from app.vision_person_model import PEOPLE_KINDS
+
+    k = (kind or "").strip().lower()
+    return k in PEOPLE_KINDS or subject_kind(k) == "person"
+
+
+def id_tail(individual_id: Optional[str]) -> str:
+    """Last 6 chars of the individual id: findable, opaque, never a name."""
+    if not individual_id:
+        return ""
+    tail = re.sub(r"[^0-9a-z]", "", str(individual_id).lower())
+    return tail[-6:]
+
+
+def slugify(entities: Sequence[str], narrative: str, individual_id: Optional[str] = None) -> str:
+    """A short name for what I saw: the kind, what made it notable, and the
+    individual id tail — never a hash of mine, never Juniper's label for it."""
     ents = [str(e).lower() for e in entities]
-    things = [e for e in ents if e not in PERSON_WORDS]
     n = (narrative or "").lower()
-    thing = things[0] if things else (ents[0] if ents else "")
+    thing = ents[0] if ents else ""
     if not thing:  # empty entities: name the noun the caption itself used
         for noun in ("car", "sedan", "truck", "vehicle", "van", "dog", "mail"):
             if noun in n:
@@ -96,7 +170,11 @@ def slugify(entities: Sequence[str], narrative: str) -> str:
         qualifier = "stopped"
     elif "new" in n or "first" in n:
         qualifier = "new"
-    slug = re.sub(r"[^a-z0-9]+", "-", f"{thing}-{qualifier}").strip("-")
+    parts = [thing, qualifier]
+    tail = id_tail(individual_id)
+    if tail:
+        parts.append(tail)
+    slug = re.sub(r"[^a-z0-9]+", "-", "-".join(parts)).strip("-")
     return slug[:40] or "scene"
 
 
@@ -161,6 +239,113 @@ def frame_prefix(stream_id: str) -> str:
     return f"{stream_id}_{stream_id}"
 
 
+def subject_of(kind: str) -> str:
+    """The service's own subject word for a kind, recorded so a later read does
+    not have to re-derive it. Falls back to the kind if the mapping is absent."""
+    try:
+        from app.vision_handoff import subject_kind
+
+        return subject_kind(kind)
+    except Exception:  # noqa: BLE001 — a bookkeeping field must not lose a keep
+        return kind
+
+
+def whole_jpeg(path: str) -> bool:
+    """Is this a whole JPEG? A torn ``cv2.imwrite`` leaves a truncated file: no EOI."""
+    try:
+        size = os.path.getsize(path)
+        if size < 128:
+            return False
+        with open(path, "rb") as fh:
+            if fh.read(2) != JPEG_SOI:
+                return False
+            fh.seek(-2, os.SEEK_END)
+            if fh.read(2) != JPEG_EOI:
+                return False
+    except OSError:
+        return False
+    return True
+
+
+def save_frame_atomic(src: str, dest: str) -> str:
+    """Copy a ring frame into the album the way the sibling does it: via ``.tmp``,
+    gated, then ``os.replace``. Returns the source sha256; raises OSError if the
+    gate fails (and leaves no partial file behind)."""
+    digest = sha256_file(src)
+    tmp = f"{dest}.tmp"
+    os.makedirs(os.path.dirname(dest) or ".", exist_ok=True)
+    try:
+        shutil.copy2(src, tmp)
+    except OSError:
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
+        raise
+    ok = whole_jpeg(src) and whole_jpeg(tmp) and sha256_file(tmp) == digest
+    if not ok:
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
+        raise OSError(f"frame failed the integrity gate: {src}")
+    os.replace(tmp, dest)
+    return digest
+
+
+def prune_album(frames_dir: str, now: datetime, max_frames: int, retention_days: float) -> List[Tuple[str, str]]:
+    """Roll the album: drop frames past ``retention_days``, then the oldest past
+    ``max_frames``. Returns [(name, reason)]; each deletion is logged to
+    ``album_prune.jsonl`` so the index says what is no longer on disk. Only
+    ``<album>/frames/*.jpg`` with a parsable keep-stamp is ever touched."""
+    removed: List[Tuple[str, str]] = []
+    entries: List[Tuple[str, Optional[datetime]]] = []
+    try:
+        for e in os.scandir(frames_dir):
+            if not e.is_file(follow_symlinks=False) or not e.name.endswith(".jpg"):
+                continue
+            m = KEEP_RE.match(e.name)
+            if not m:
+                continue  # not ours (a hand-copied file, a foreign name): leave it
+            try:
+                at = datetime.strptime(m.group(2), "%Y%m%dT%H%M%SZ").replace(tzinfo=timezone.utc)
+            except ValueError:
+                continue
+            entries.append((e.path, at))
+    except OSError:
+        return removed
+
+    entries.sort(key=lambda x: (x[1], x[0]))  # every entry has a parsable stamp
+    if retention_days > 0:
+        cutoff = as_utc(now) - timedelta(days=float(retention_days))
+        for path, at in list(entries):
+            if at < cutoff:
+                try:
+                    os.remove(path)
+                    removed.append((os.path.basename(path), "retention"))
+                    entries.remove((path, at))
+                except OSError as exc:
+                    logger.warning("album_prune_failed path=%s error=%s", path, exc)
+    if max_frames > 0 and len(entries) > max_frames:
+        for path, at in entries[: len(entries) - max_frames]:
+            try:
+                os.remove(path)
+                removed.append((os.path.basename(path), "cap"))
+            except OSError as exc:
+                logger.warning("album_prune_failed path=%s error=%s", path, exc)
+    if removed:
+        try:
+            with open(os.path.join(os.path.dirname(frames_dir.rstrip("/")), PRUNE_INDEX), "a",
+                      encoding="utf-8") as fh:
+                for name, reason in removed:
+                    fh.write(json.dumps({"album_schema": ALBUM_SCHEMA, "frame": name, "reason": reason,
+                                         "pruned_at": iso(now)}) + "\n")
+        except OSError as exc:
+            logger.warning("album_prune_index_unwritable error=%s", exc)
+        logger.info("album_pruned count=%s dir=%s", len(removed), frames_dir)
+    return removed
+
+
 def capture_event_frame(
     *,
     album_dir: str,
@@ -170,88 +355,86 @@ def capture_event_frame(
     narrative: str,
     entities: Iterable[str],
     ring_dir: str = RING_DIR,
+    event_at: Optional[datetime] = None,
+    individual_id: Optional[str] = None,
     confidence: Optional[float] = None,
     salience: Optional[float] = None,
     evidence_refs: Iterable[str] = (),
     tolerance_ms: int = 3000,
     max_frames: int = 0,
+    retention_days: float = 14.0,
     min_age_sec: float = 2.0,
     now: Optional[datetime] = None,
 ) -> Optional[Dict[str, Any]]:
     """Copy the ring frame behind one fired event into the album; index it.
 
-    Returns the kept row, or None with a log line saying why nothing was kept
-    (declined / already kept / frame gone / ring unwritable / album full).
-    Never raises for normal misses; the caller keeps the batch safe regardless.
+    ``event_at`` is the sighting's own time and is what the frame is joined
+    against; ``now`` is the fire moment, used only for the frame's minimum age
+    and for the bookkeeping stamps. Returns the kept row, or None with a log
+    line saying why nothing was kept (declined / already kept / frame gone /
+    ring unreadable / integrity gate). Never raises for a normal miss; the
+    caller keeps the batch safe regardless.
     """
-    now = now or datetime.now(timezone.utc)
+    now = as_utc(now or datetime.now(timezone.utc))
+    want = as_utc(event_at) if event_at is not None else now
     ents = [str(e) for e in entities]
-    ents_l = [e.lower() for e in ents]
+    ents_l = [e.strip().lower() for e in ents]
+
+    if any(is_person_subject(e) for e in ents_l):
+        logger.info("album_declined_person_subject event=%s entities=%s", event_id, ents_l)
+        return None
+
     album_path = os.path.join(album_dir, ALBUM_INDEX)
     frames_dir = os.path.join(album_dir, FRAMES_SUBDIR)
-
-    if ents_l and all(e in PERSON_WORDS for e in ents_l):
-        logger.info("album_declined_person_only event=%s entities=%s", event_id, ents_l)
-        return None
     if event_id in seen_event_ids(album_path):
         return None  # idempotent: already kept
 
-    if max_frames > 0:
-        try:
-            kept_so_far = sum(1 for n in os.listdir(frames_dir) if n.endswith(".jpg"))
-        except OSError:
-            kept_so_far = 0
-        if kept_so_far >= max_frames:
-            logger.warning("album_full dir=%s kept=%s cap=%s event=%s",
-                           frames_dir, kept_so_far, max_frames, event_id)
-            return None
-
-    want_ms = int(now.timestamp() * 1000)
-    cutoff_ms = want_ms - int(min_age_sec * 1000)
-    frames = [(ms, p) for ms, p in ring_frames(ring_dir, frame_prefix(stream_id)) if ms <= cutoff_ms]
+    want_ms = int(want.timestamp() * 1000)
+    mature_ms = int(now.timestamp() * 1000) - int(min_age_sec * 1000)
+    frames = [(ms, p) for ms, p in ring_frames(ring_dir, frame_prefix(stream_id)) if ms <= mature_ms]
     hit = nearest(frames, want_ms, int(tolerance_ms))
     if hit is None:
-        logger.warning("album_frame_gone event=%s ring=%s want=%s tol_ms=%s",
-                       event_id, ring_dir, iso(now), tolerance_ms)
+        logger.warning("album_frame_gone event=%s ring=%s event_at=%s tol_ms=%s",
+                       event_id, ring_dir, iso(want), tolerance_ms)
         return None
 
     src = hit[1]
     frame_at = datetime.fromtimestamp(hit[0] / 1000.0, timezone.utc)
-    name = f"{slugify(ents_l, narrative)}-{stamp(frame_at)}.jpg"
+    name = f"{slugify(ents_l, narrative, individual_id)}-{stamp(frame_at)}.jpg"
     dest = os.path.join(frames_dir, name)
-    digest = sha256_file(src)
-
-    os.makedirs(frames_dir, exist_ok=True)
     try:
-        shutil.copy2(src, dest)
+        digest = save_frame_atomic(src, dest)
     except OSError as exc:
         logger.warning("album_copy_failed event=%s src=%s error=%s", event_id, src, exc)
         return None
-    if sha256_file(dest) != digest:
-        try:
-            os.remove(dest)
-        except OSError:
-            pass
-        logger.warning("album_checksum_mismatch event=%s name=%s", event_id, name)
-        return None
 
     row = {
+        "album_schema": ALBUM_SCHEMA,
         "event_id": event_id,
-        "stream_id": stream_id,
-        "source": src,
-        "sha256": digest,
-        "frame_at": iso(frame_at),
-        "event_at": iso(now),
-        "delta_ms": abs(hit[0] - want_ms),
         "event_type": event_type,
+        "stream_id": stream_id,
+        "individual_id": individual_id,
         "narrative": narrative,
+        "entities": ents,
+        "subject_kinds": [subject_of(e) for e in ents_l],
         "confidence": confidence,
         "salience": salience,
-        "entities": ents,
         "evidence_refs": list(evidence_refs),
+        "source": src,
+        "frame": os.path.join(FRAMES_SUBDIR, name),
+        "sha256": digest,
+        "frame_at": iso(frame_at),
+        "event_at": iso(want),
+        "delta_ms": abs(hit[0] - want_ms),
+        "fire_at": iso(now),
         "kept_at": iso(now),
     }
-    with open(album_path, "a", encoding="utf-8") as fh:
-        fh.write(json.dumps(row, ensure_ascii=False) + "\n")
+    try:
+        with open(album_path, "a", encoding="utf-8") as fh:
+            fh.write(json.dumps(row, ensure_ascii=False) + "\n")
+    except OSError as exc:  # the bytes are kept; the index row is what failed
+        logger.warning("album_index_unwritable event=%s name=%s error=%s", event_id, name, exc)
+        return row
+    prune_album(frames_dir, now, int(max_frames), float(retention_days))
     logger.info("album_kept event=%s name=%s delta_ms=%s", event_id, name, row["delta_ms"])
     return row

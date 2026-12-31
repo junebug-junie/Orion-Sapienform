@@ -81,6 +81,7 @@ def individuals_config(settings: Settings) -> IndividualsConfig:
         album_streams=tuple(x.strip() for x in str(settings.vision_album_streams or "").split(",") if x.strip()) or None,
         album_tolerance_ms=int(settings.vision_album_tolerance_ms),
         album_max_frames=int(settings.vision_album_max_frames),
+        album_retention_days=float(settings.vision_album_retention_days),
     )
 
 

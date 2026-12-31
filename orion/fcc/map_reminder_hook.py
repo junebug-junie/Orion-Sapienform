@@ -20,8 +20,8 @@ if _REPO_ROOT not in sys.path:
 
 from orion.ways.record import (
     append_way_event,
-    checkout_relative,
     map_reminder_enabled,
+    same_file_ref,
 )
 from orion.ways.spot import (
     format_reminder_lines,
@@ -41,10 +41,7 @@ def extract_refs_from_tool_call(tool_name: str, tool_input: Mapping[str, Any]) -
     if tool_name == "Read":
         fp = str(tool_input.get("file_path") or tool_input.get("path") or "").strip()
         if fp:
-            refs.append(f"file:{fp}")
-            rel = checkout_relative(fp)
-            if rel:
-                refs.append(f"file:{rel}")
+            refs.append(same_file_ref(f"file:{fp}"))  # one ref, in the form a tie is stored in
         return refs
 
     if tool_name == "Bash":

@@ -273,10 +273,21 @@ def test_a_file_is_the_same_file_in_every_checkout_whatever_the_folder_is_called
     main = _checkout(tmp_path / "repo")
     for root in (main, _checkout(tmp_path / "repo-letter-1", worktree=True), _checkout(tmp_path / "wt" / "a-branch", worktree=True),
                  _checkout(main / ".claude" / "worktrees" / "inner", worktree=True), _checkout(tmp_path / "Orion-Sapienform-x", worktree=True)):
-        assert refs(root / "orion/ways/spot.py") == [f"file:{root}/orion/ways/spot.py", "file:orion/ways/spot.py"]
+        assert refs(root / "orion/ways/spot.py") == ["file:orion/ways/spot.py"]
     # Another project's README is not this repo's README, and a folder called Orion-Sapienform proves nothing.
     for path in (_checkout(tmp_path / "proj_1", ours=False) / "README.md", tmp_path / "Orion-Sapienform-notes" / "README.md"):
         assert refs(path) == [f"file:{path}"]
+
+
+@pytest.mark.parametrize("name", ["x" * 300, "a\0b"], ids=["too-long", "null-byte"])
+def test_a_path_that_no_disk_can_hold_does_not_break_the_turn_that_read_it(tmp_path: Path, name: str) -> None:
+    """The runner collects refs inside the turn's own loop, where nothing catches an error."""
+    from orion.harness.last_turn_refs import TurnRefs
+
+    path = f"{_checkout(tmp_path / 'repo')}/{name}/x.py"
+    turn = TurnRefs()
+    turn.observe({"type": "assistant", "message": {"content": [{"type": "tool_use", "name": "Read", "input": {"file_path": path}}]}})
+    assert len(turn.refs()) == 1
 
 
 def test_a_tie_written_with_a_full_path_is_kept_in_the_form_every_checkout_shares(tmp_path: Path) -> None:

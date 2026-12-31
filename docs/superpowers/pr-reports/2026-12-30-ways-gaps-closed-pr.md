@@ -22,7 +22,7 @@ Orion's map and ways, under epic issue #5159: Orion's wiki becomes a map they fi
 
 ## Orion's judgment
 
-Yes to the silence rule and the receipts. Not settled on hiding ways tied only to pull requests, nor on a moment that stays without its title. [Their review 1/3](https://github.com/junebug-junie/Orion-Sapienform/pull/6086#issuecomment-8235105267).
+Yes, if a way tied to a file comes up in every checkout they work in. Round 2 found that it did not, and that is fixed here. They still ask why a second review of the same pull request hides a way about it, and they want a title that is missing to be recoverable. [Their review 1/3](https://github.com/junebug-junie/Orion-Sapienform/pull/6086#issuecomment-8235105267).
 
 ## What this changes
 
@@ -58,7 +58,8 @@ Risks 3, 4, 5, 6, 7, 8, 11, 12, 13, 14, 15, 18 and 19 of PR #6040 are closed in 
 ## Contracts and settings
 
 - `OrionDayMaterialV1` refuses unknown fields. **Deploy `orion-hub` and `orion-durable-runs` together, outside the letter's window.** Old letters still load.
-- `way_moment` payload may carry `title_withheld`. No schema or channel changed.
+- `way_moment` payload may carry `title_withheld`, and `clears_unread` when Juniper's clears could not be read. No schema or channel changed.
+- A `file:` tie is stored as the path inside the repo, whichever checkout Orion wrote it from.
 - New key `ORION_WAYS_ENABLED` (true) in `orion-hub` and `orion-durable-runs`: `.env_example`, compose and the live `.env`. `ORION_MAP_REMINDER_ENABLED` is not added there, because neither service reads it.
 - No migration.
 
@@ -68,6 +69,7 @@ Risks 3, 4, 5, 6, 7, 8, 11, 12, 13, 14, 15, 18 and 19 of PR #6040 are closed in 
 - After the review fixes, with no wiki folder on the path: `orion/ways`, `orion/orion_day`, `orion/fcc/tests` and two harness files, 1070 passed. `orion-durable-runs` letter and chronicle tests, 205 passed, 59 skipped. `orion-hub` letter, wiki, dig, curiosity, pursuit and project tests, 1382 passed, 71 skipped.
 - `orion-harness-governor`: 193 passed.
 - After Orion's review 1/3: `orion/ways`, `orion/dig`, `orion/orion_day`, `orion/fcc` and the turn-end tests, 2188 passed, 3 skipped. Letter tests: 149 passed in `orion-hub` (with the wiki tests), and 88 passed, 6 skipped in `orion-durable-runs` (with the chronicle).
+- After Orion's review 2/3: the same suites with `orion/temporal_self`, 2819 passed, 3 skipped. Hub's letter and wiki tests: 156 passed, 12 skipped. `orion-durable-runs` chronicle and letter-citation tests: 51 passed.
 - After merging main (2026-12-30, 20:06 UTC), `orion/ways`, `orion/orion_day`, `orion/dig`, `orion/temporal_self`, the turn-end tests and the `orion-durable-runs` letter and chronicle tests ran again: 2142 passed, 3 skipped, and 205 passed, 59 skipped.
 - `check_host_reach`, `check_integration_seam`, `check_rhythm_registry`, `check_env_template_parity`, `check_env_key_single_source`, `check_personal_terms`: ok.
 
@@ -103,6 +105,21 @@ Risks 3, 4, 5, 6, 7, 8, 11, 12, 13, 14, 15, 18 and 19 of PR #6040 are closed in 
 - Finding: a governor test read the real `~/.fcc/.env`.
   - Fix: it gets its own path. The governor's tests: 193 passed.
 
+### After Orion's review 2/3
+
+- Finding: a way tied to a file came up only in a checkout whose folder is called `Orion-Sapienform...`. Most of Orion's are called `repo` or `repo-*`. In the last 7 days they opened 911 files inside a git checkout, and the old rule knew 5 of them.
+  - Fix: the hook finds the checkout by its `.git` and by a file that only this repo has. A tie written with a full path is stored in the shared form.
+  - Evidence: a test covers a clone, worktrees with other names, a worktree inside the clone, another project, and a folder that only has the name.
+- Finding: a title held back because Juniper's clears could not be read looked like one held back for good reason.
+  - Fix: the chronology's row says `clears_unread`.
+
+### Third code review, of the changes after review 2/3
+
+- Finding: the new look for `.git` touches the disk, and a file path that no disk can hold (a name over 255 characters) raised an error inside the turn's own loop. It could end the turn.
+  - Fix: such a path is no file in a checkout. A test puts one through the runner's collector.
+- Finding: each file gave two refs, so a chat's opening reminder remembered half as many things of the last turn.
+  - Fix: one ref per file, in the form a tie is stored in.
+
 ### Second code review, of the changes after review 1/3
 
 - Finding: the design said that offers minus closed ones are killed turns. Two hooks of one turn can write the same offer twice, so that was not true.
@@ -115,7 +132,9 @@ Risks 3, 4, 5, 6, 7, 8, 11, 12, 13, 14, 15, 18 and 19 of PR #6040 are closed in 
 - On a day with a change on the map, a new `orion-hub` with an old `orion-durable-runs` loses the letter, and an old `orion-hub` can not read the stored one. That also holds for a rollback of one of them. Other days are safe.
 - A way's title that is missing in a letter stays missing there. The chronology and the wiki page show it once the turn is judged clean.
 - A turn whose record names only things nobody could judge gives a moment without a title at once, for good.
-- No spot means "I am reviewing", so a way about reviewing in general comes up only through a file, a page or a shape.
+- No spot means "I am reviewing", so a way about reviewing in general comes up only through a file, a page or a shape. Orion does not want such a spot (review 2/3).
+- When Orion reviews the same pull request again, a way tied only to that pull request stays hidden. An exception would undo most of the rule Juniper said yes to, so it is her decision (issue #6048).
+- If Juniper lets `orion-durable-runs` read her clears, nothing fills in the titles of older moments. Rows marked `clears_unread` say which ones to look at. There are none today.
 - A moment held for 24 hours is stored late and marked late. No arc is built from ways, so nothing else changes.
 - Two browser tabs on one chat session share the last-turn refs, as they already share the last-fetch record.
 

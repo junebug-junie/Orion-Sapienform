@@ -187,9 +187,12 @@ def checkout_relative(path: str) -> str | None:
     if not path.startswith("/"):
         return None
     p = Path(os.path.normpath(path))
-    for folder in p.parents:
-        if (folder / ".git").exists():  # a folder in a clone, a file in a worktree
-            return p.relative_to(folder).as_posix() if (folder / _REPO_MARK).is_file() else None
+    try:
+        for folder in p.parents:
+            if (folder / ".git").exists():  # a folder in a clone, a file in a worktree
+                return p.relative_to(folder).as_posix() if (folder / _REPO_MARK).is_file() else None
+    except (OSError, ValueError):  # a name too long, a null byte: whatever a model put there. This runs inside the turn's own loop.
+        pass
     return None
 
 

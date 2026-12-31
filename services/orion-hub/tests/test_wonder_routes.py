@@ -398,8 +398,16 @@ def test_tick_wonder_skips_cleanly_before_migration_and_recovers_stale_sitting(m
         m.setattr(PostgresWonderStore, "count_started_today", lambda self, now: asyncio.sleep(0, result=0))
         loop._pool_provider = lambda: _DuePool()
         loop._wonder_is_idle = yes
-        loop._dispatch_durable_run = lambda **_k: asyncio.sleep(0, result=False)
+        sent = {}
+
+        async def dispatch(**kw):
+            sent.update(kw)
+            return False
+
+        loop._dispatch_durable_run = dispatch
         assert asyncio.run(loop.tick_wonder(now=T0)) == "dispatch_failed"
+        # A whole second attempt must fit, also when the seat came after four hours (live 2026-12-31: it did not).
+        assert sent["timeout_sec"] + 4 * 3600 < sent["deadline_sec"]
     assert states[-1] == ("wonder_line_state", "dispatch_failed")
 
     # Also verify stale mid-sitting recovery when Hub restarted without an active sitting token.

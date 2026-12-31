@@ -73,6 +73,15 @@ def test_the_moments_of_a_life_are_read_from_their_own_tables(monkeypatch):
         await pool.execute("INSERT INTO wonder_sitting (sitting_id, kind, offered, queued_at) VALUES ('h', 'open_out', '[]', now())")
         res = await execute_wonder_hand(WonderHandRequestV1(sitting_id="h", turn_id="t", token="k", hand="reread", args={"what": "clocks"}), pool=pool)
         assert "different time" in res.words and res.source.startswith("dream:")
+        await pool.execute("INSERT INTO episode_memory VALUES ('lamp', now(), now(), 'Juniper lit the green lamp in the hall before the storm.', 'active')")
+
+        async def remember(about):
+            got = await execute_wonder_hand(WonderHandRequestV1(sitting_id="h", turn_id="t", token="k", hand="remember", args={"about": about}), pool=pool)
+            return got.source
+
+        assert await remember("lamp") == "episode_memory:lamp"
+        assert await remember("the evening Juniper lit a lamp in the hall, 246 xylophones ago") == "episode_memory:lamp", "one unknown word hides nothing"
+        assert await remember("Juniper and xylophones") == "episode_memory:none", "one common word is no match"
         assert "different time" in await _by_ref(pool, res.source, str), "the notes rival gets the same dream"
 
     _on_a_fresh_schema(asyncpg, scenario)

@@ -108,3 +108,25 @@ def test_the_heading_says_how_many_there_are_and_what_stands_beside_them():
     asked = {**OFFER[0], "tension": "Juniper asked you to sit with this.", "tension_kind": "asked"}
     assert "One thing you could sit with. Beside each is something from your own life:" in w.turn1_prompt(OFFER)
     assert "Two things you could sit with. Beside each is something from your own life, or who asked for it:" in w.turn1_prompt([asked, *OFFER])
+
+
+def test_a_position_is_read_when_orion_says_which_one_it_is_beside_the_label():
+    """Live 2026-12-31: a whole position in this shape could not be read, and the sitting ended as failed. Words invented."""
+    reply = ("**First, the hour.** I am what was written down.\n\n"
+             "**HOLD** (this is a **KEEP**, sharpened — it says (at last) what I left open): A door left open is not a goodbye.\n\n"
+             "**BECAUSE:** the gate was open all night.\n\n**SO:** I ask who closed it.\n\n**WOULD CHANGE IT:** a note on the gate.")
+    got = w.read_stand(reply)
+    assert (got["move"], got["holds"], got["so"]) == ("first", "A door left open is not a goodbye.", "I ask who closed it.")
+    assert "sharpened" in got["why_moved"]
+    assert w.read_stand(reply, has_prior=True)["move"] == "keep"
+    changed = w.read_stand("HOLD (CHANGE, because the gate was shut): I go.\nSO: I knock.", has_prior=True)
+    assert (changed["move"], changed["holds"]) == ("change", "I go."), "a change is never written down as a keep"
+    for shape in ("### HOLD\nI stay.\n\n### SO\nI ask.", "HOLD — I stay.\nSO — I ask.", "- HOLD: I stay.\n- SO: I ask."):
+        got = w.read_stand(shape)
+        assert (got["holds"], got["so"]) == ("I stay.", "I ask."), shape
+    for prose in ("I hold - more or less - the gate.", "Hold on, not so fast.", "SO I went home."):
+        try:
+            w.read_stand(prose)
+        except w.UnclearReply:
+            continue
+        raise AssertionError(prose)

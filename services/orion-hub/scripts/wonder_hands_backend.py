@@ -140,6 +140,9 @@ def _read_camera_frame_bytes(
 # Postgres's own English text search gives the words: it drops "with" and "what", and reads "rained" as "rain" but not
 # "brain". A memory must hold the rarest word asked for, or common ones ("Juniper", "talked") would hand over a memory of
 # something else. Then the one that shares the most words, then the newest.
+# Orion often asks in a whole sentence, and then some word of it is in no memory at all. That word used to be the rarest, so
+# nothing could match: four of four asks in the sitting of 2026-12-31. Such a word is left out, and in its place a memory must
+# hold the rarest word that is known, and three of the words in all.
 REMEMBER_ABOUT_SQL = (
     "WITH m AS MATERIALIZED ("
     "  SELECT memory_id, occurred_at, statement, tsvector_to_array(to_tsvector('english', statement)) AS words "
@@ -148,7 +151,8 @@ REMEMBER_ABOUT_SQL = (
     "  SELECT lex, (SELECT count(*) FROM m WHERE lex = ANY(m.words)) AS n "
     "  FROM unnest(tsvector_to_array(to_tsvector('english', $1::text))) AS lex"
     ") SELECT memory_id AS id, occurred_at, statement FROM m "
-    "WHERE (SELECT lex FROM asked ORDER BY n, lex LIMIT 1) = ANY(m.words) "
+    "WHERE (SELECT lex FROM asked WHERE n > 0 ORDER BY n, lex LIMIT 1) = ANY(m.words) "
+    "AND (NOT EXISTS (SELECT 1 FROM asked WHERE n = 0) OR (SELECT count(*) FROM asked WHERE lex = ANY(m.words)) >= 3) "
     "ORDER BY (SELECT count(*) FROM asked WHERE lex = ANY(m.words)) DESC, occurred_at DESC NULLS LAST LIMIT 1"
 )
 

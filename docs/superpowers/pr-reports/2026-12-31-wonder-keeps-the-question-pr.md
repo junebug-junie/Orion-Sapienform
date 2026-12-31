@@ -22,10 +22,14 @@ Orion wonders is a place where Orion can think about hard questions, take a posi
 - A question to Juniper is no longer one of the six reaches. It is still one a sitting.
 - Beside each question Orion now gets stretches of their letters, dreams, and real choices, before old memories. Log lines, raw names and lists of counts are dropped by their shape.
 - A sitting opens with what has been going on in Orion lately: up to two wants of theirs, and up to two lines of what other parts of them lived.
+- A position is read when Orion says beside the label which one it is, as in "HOLD (this is a KEEP, sharpened): ...". On 2026-12-31 the first closing sitting ended as failed over that, and Orion's position was not kept.
+- A sitting gets a second try when the seat came late. It was given curiosity's limit of 2 hours 27 minutes for one attempt, so no retry fitted after 3.5 hours of waiting. It is now one hour.
+- Remembering works with a whole sentence. One word that is in no memory made the search find nothing: 4 of 4 asks in that sitting.
 - Juniper can ask for a question on the wonder page. Orion can ask for one with `dig wonder ask`, or pass on one she asked for in chat. The next opening sitting offers it first, once, and says who asked. Orion can still pick another, or none.
 
 ## What this does not do
 
+- It does not save the position that was lost. Orion's words are still in the row of that turn. Whether they become a position is Juniper's call.
 - It does not touch the position Orion takes in a closing sitting, or open positions to the rest of Orion.
 - It does not rewrite the page that left the question. It stays, and it does not count.
 - It does not take the work-notes index out of sittings.
@@ -53,6 +57,8 @@ Orion wonders is a place where Orion can think about hard questions, take a posi
 
 **What will show this worked.** The first three opening sittings after the deploy: turn 3 as shown holds the question, the page stays with it, and `unreadable.alive_today` is not empty. Then one question Juniper asks for is offered first in the next opening sitting. UNVERIFIED until then.
 
+The new reader was run on the reply that failed, and reads all four parts of it.
+
 ## Tests run
 
 - Shared (curiosity, wonder hands, dig): 2035 passed, 42 skipped.
@@ -63,7 +69,7 @@ Orion wonders is a place where Orion can think about hard questions, take a posi
 
 ## Review
 
-An independent review found three important faults and nine smaller ones. All are fixed, with tests for the ones that change behavior. The three: words Orion wrote before the pick were dropped from the next turn, a closed question asked for again was never offered, and short questions were refused as duplicates. The fixes were not reviewed again.
+An independent review found three important faults and nine smaller ones. All are fixed, with tests for the ones that change behavior. The three: words Orion wrote before the pick were dropped from the next turn, a closed question asked for again was never offered, and short questions were refused as duplicates. The fixes were not reviewed again, nor were the three repairs from the failed closing sitting, which came after it.
 
 ## Restart required
 

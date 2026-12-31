@@ -398,15 +398,21 @@ def page_left_out(reply: str) -> list[dict[str, Any]]:
     return [{"lost": end, "chars": len(gone), "began": _clean(gone)[:120]} for end, gone in lost]
 
 
-_FIELD_BOUNDARY = r"(?:HOLD|BECAUSE|SO|WOULD CHANGE IT)\s*:|(?:KEEP|CHANGE|LET GO)(?:\s*[:\-—]|\s*$)|NOT YET\b"
+# How a line opens a part of a position. With a colon in any case; in capitals also with an aside before the colon, with a dash, or
+# alone on its line. Live 2026-12-31: "HOLD (this is a KEEP, sharpened): ..." was not read, and a whole position was lost.
+def _label(names: str) -> str:
+    return rf"[^\w\n]*(?:(?i:{names})[ \t]*:|(?:{names})[ \t]*(?:\((?P<aside>[^\n]*?)\)[ \t]*)?(?::|[—–]|-(?=\s)|$))"
+
+
+_FIELD_BOUNDARY = _label("HOLD|BECAUSE|SO|WOULD CHANGE IT") + r"|(?:KEEP|CHANGE|LET GO)(?:\s*[:\-—]|\s*$)|NOT YET\b"
 
 
 def _field(reply: str, name: str) -> Optional[str]:
     reply = _unmarked(reply)
-    m = re.search(rf"(?im)^{name}:[ \t]*(.*)$", reply)
+    m = re.search(rf"(?m)^{_label(name)}[ \t]*(?P<rest>.*)$", reply)
     if not m:
         return None
-    parts = [m.group(1).strip()] if m.group(1).strip() else []
+    parts = [m["rest"].strip()] if m["rest"].strip() else []
     for ln in (reply or "")[m.end():].splitlines():
         s = ln.strip()
         if not s:
@@ -443,7 +449,13 @@ def _move_and_reason(text: str, *, has_prior: bool = False) -> tuple[str, Option
                     extra.append(s)
                 reason = " ".join(extra).strip()
             return code, reason or None
-    return "first", None
+    # Said beside the label instead of on a line of its own. The aside is kept, whatever it says.
+    hold = re.search(rf"(?m)^{_label('HOLD')}", _unmarked(text))
+    aside = ((hold["aside"] if hold else "") or "").strip()
+    for word, code in (("LET GO", "let_go"), ("CHANGE", "change"), ("KEEP", "keep")):
+        if (has_prior or code != "keep") and re.search(rf"\b{word}\b", aside):
+            return code, aside
+    return "first", aside or None
 
 
 def read_stand(reply: str, *, has_prior: bool = False) -> dict[str, Any]:

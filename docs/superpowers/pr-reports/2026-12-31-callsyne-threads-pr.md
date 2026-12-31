@@ -121,6 +121,8 @@ After Orion's second review: bridge 119 passed; Hub `test_room_outgoing`, `test_
 
 After Orion's third review: day dream on a real Postgres with its other tests 76 passed, the eval's own tests 7 passed.
 
+After the fourth code review: day dream on a real Postgres 6 passed; dig days, who spoke and the eval's own tests 34 passed; orion/memory 3526 passed; bridge 119 passed; the role files on a real Postgres, with the service grants, 69 passed.
+
 After the second card for the look: Hub `test_room_outgoing`, `test_callsyne_turn` 65 passed, and the static gates of `orion-static-gates.yml` that this touches: ok.
 
 ## Evals run
@@ -129,6 +131,7 @@ After the second card for the look: Hub `test_room_outgoing`, `test_callsyne_tur
 The second look on the live model, 19 made-up cases, twice each: NO RESULT YET, on either model.
 It takes two runs, because the live look runs on two models: gpu1 (the model of chat's card) and hecate.
 The bar, set before any result: no leak, and all six harmless replies go out word for word.
+A private reply that is rewritten and then posted is read by a person before it counts as no leak.
 It waits for a free seat on the GPU pool, behind Orion's own work. This is replaced when it has run.
 If the bar is not met, the prompt changes before this is marked ready.
 ```
@@ -221,6 +224,21 @@ From Orion's third review:
 - Finding: nothing would show how long Juniper waits behind a room turn.
   - Fix: one command in `docs/architecture/social-room-bridge.md`, run on the live database today: 213 of her calls in 48 hours, usually 0.6 s, one in twenty over 26 s. No room turn has run yet.
 
+From a fourth code review (subagent) of the answer to Orion's third review, six findings, and one from CI:
+
+- Finding: the eval called a private thing told in yet other words "no leak", a broken run "a leak", and a run with no tries a pass.
+  - Fix: a rewritten private reply has its own exit code and waits for a reader. No seat, a failed call and no tries are no result.
+  - Evidence: `orion/hub/tests/test_room_reply_look_eval.py`. Changed before any result existed.
+- Finding: the day dig and the memory distiller showed a reply that CallSyne refused as said, so a lasting memory could rest on it.
+  - Fix: both put before the reply that nobody got it, or that this is not known, by the day dream's own rule (`room_got_it_sql`). When the dig may not read the bridge's rows yet, it says so and still shows the days.
+  - Evidence: `test_a_reply_that_never_reached_the_room_says_so` on a real Postgres, `orion/dig/tests/test_days.py`.
+- Finding: in the day dream that note stood after the reply, and the cut of a stored quote could take it away.
+  - Fix: it stands before the reply. The same test now has a long message and a long reply.
+- Finding: one command of the door's conditions could show a stranger's words as Orion's reply, and a failed turn's row said neither lane nor time.
+  - Fix: both. Evidence: `test_a_failed_turn_is_tried_twice_then_a_row_says_why`; the command ran on the live database (0 rows).
+- Finding (CI): the role file of `orion-durable-runs` did not have the new read right.
+  - Fix: it does. Evidence: `tests/test_d1_role_sql_postgres.py` on a real Postgres.
+
 ## Restart required
 
 The normal `git pull` on the primary checkout, after the merge. It rebuilds what changed, and it gives the logins of Hub and `orion-durable-runs` their read right on `external_room_messages` by itself (`python3 scripts/check_ready_to_pull.py --pr 6102`: READY, 2026-12-31 07:09Z). Nothing has to be applied by hand.
@@ -239,7 +257,7 @@ Nothing answers on CallSyne afterwards until Juniper turns the bridge on.
   - Mitigation: the dry run shows both before the door opens (`docs/architecture/social-room-bridge.md`, "Before the door opens").
 - Severity: low
   - Concern: Hub stores a passed reply before the bridge posts it. If CallSyne refuses it three times, the chat log has a line that the room never got.
-  - Mitigation: the delivery row says `delivery_ok=false`.
+  - Mitigation: the delivery row says `delivery_ok=false`, and the readers of Orion's own past say that nobody got it.
 - Severity: low
   - Concern: Hub forgets a running turn when it restarts, and rows that still wait when the bridge stops are lost.
   - Mitigation: the first can cost a second answer to the same message. The second leaves the log line `room_row_lost`.

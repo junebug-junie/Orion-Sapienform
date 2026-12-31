@@ -263,7 +263,13 @@ def test_a_reply_that_never_reached_the_room_says_so():
     services/orion-social-room-bridge/tests/test_answering.py."""
     from app.dream_day_store import resolve_refs
 
+    from types import SimpleNamespace
+
+    from app.admission_runtime import AdmissionRuntime
+    from orion.memory.dream_day import EVIDENCE_CHARS
+
     never, unknown = "nobody in the room got this reply)", "it is not known whether the room got this reply)"
+    asked, reply = "q" * 400, "A lamp. " + "r" * 400        # the note must stand before the cut of a stored quote
     rows = {"arrived": [(True, None)], "refused": [(False, None), (None, "post_failed")],
             "unsure": [(False, None), (None, "post_unconfirmed")], "norow": []}
 
@@ -272,16 +278,23 @@ def test_a_reply_that_never_reached_the_room_says_so():
             for name, said in rows.items():
                 await conn.execute("INSERT INTO harness_turn_trace VALUES (%s, 'callsyne', '2026-12-31 10:00', '{}'::jsonb)", (name,))
                 await conn.execute("INSERT INTO chat_history_log (id, correlation_id, prompt, response, speaker) "
-                                   "VALUES (%s, %s, 'hm', 'A lamp.', 'callsyne:u-7')", (f"row-{name}", name))
+                                   "VALUES (%s, %s, %s, %s, 'callsyne:u-7')", (f"row-{name}", name, asked, reply))
                 await conn.execute("INSERT INTO temporal_self_event (event_id, source_kind, source_ref) VALUES (%s, 'chat_turn', %s)",
                                    (f"chat_turn:{name}", f"row-{name}"))
                 for i, (ok, skip) in enumerate(said):
                     await conn.execute("INSERT INTO external_room_messages VALUES (%s, %s, %s, %s)", (f"{name}-{i}", name, ok, skip))
-        for name, ending in (("arrived", "A lamp."), ("refused", never), ("unsure", unknown), ("norow", unknown)):
+        for name, note in (("arrived", ""), ("refused", never), ("unsure", unknown), ("norow", unknown)):
             refs = [f"harness_turn_trace:{name}", f"chat_turn:{name}", f"experience:chat_turn:{name}"]
             full = await resolve_refs(pool, refs, full=True)
-            assert [full[ref].endswith(ending) for ref in refs] == [True] * 3, (name, full)
-            assert (await resolve_refs(pool, refs[1:2]))[refs[1]].endswith(ending)      # the short text a memory keeps
+            assert [f"{note}: A lamp." in full[ref] for ref in refs] == [True] * 3, (name, full)
+            kept = " ".join((await resolve_refs(pool, refs[1:2]))[refs[1]].split())[:EVIDENCE_CHARS]
+            assert f"{note}: A lamp." in kept and ("the room" in kept) == bool(note)
+        # The distiller reads the same rows, by the real loader.
+        async with pool.connection() as conn:
+            await conn.execute("ALTER TABLE chat_history_log ADD COLUMN created_at timestamp DEFAULT now()")
+        loaded = (await AdmissionRuntime._load_episode(SimpleNamespace(pool=pool), SimpleNamespace(turn_ids=[*rows, "chat-1"])))["turns"]
+        said = {t["correlation_id"]: t["response"] for t in loaded}
+        assert said["arrived"] == reply and f"{never} A lamp." in said["refused"] and f"{unknown} A lamp." in said["unsure"]
         # Juniper's own turn has no such row, and nothing is added to it.
         assert "room" not in (await resolve_refs(pool, ["chat_turn:chat-1"], full=True))["chat_turn:chat-1"]
 

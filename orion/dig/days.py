@@ -28,7 +28,7 @@ from datetime import date, datetime, time as dtime, timedelta, timezone
 from typing import Any, Iterable
 from zoneinfo import ZoneInfo
 
-from orion.schemas.said import SPEAKER_ORION, words_are_junipers_sql
+from orion.schemas.said import CALLSYNE_PLATFORM, SPEAKER_ORION, room_got_it_sql, words_are_junipers_sql
 
 ZONE = ZoneInfo("America/Denver")
 RECORDS_FROM = date(2026, 7, 23)  # == orion.body_atlas.reminiscence.LIVED_RECORDS_FROM (test pins it)
@@ -143,6 +143,18 @@ SELECT id, (created_at AT TIME ZONE 'UTC') AS created_at, coalesce(source, '') A
   FROM chat_history_log
  WHERE created_at >= ('{a}'::timestamptz AT TIME ZONE 'UTC') AND created_at < ('{b}'::timestamptz AT TIME ZONE 'UTC')
  ORDER BY created_at"""
+
+
+def from_a_room(chats: Iterable[dict[str, str]]) -> list[str]:
+    return [c["id"] for c in chats if str(c.get("somebody_else") or "").startswith(f"{CALLSYNE_PLATFORM}:")]
+
+
+def room_got_it_query(chat_ids: Iterable[str]) -> str:
+    """What became of each reply to a CallSyne room. Asked by itself, and only when the days have one: a login that may not read
+    the bridge's rows must still get its days."""
+    ids = [i for i in chat_ids if ID_RE.fullmatch(i)]
+    return (f"SELECT c.id, {room_got_it_sql('c')} AS note FROM chat_history_log c "
+            f"WHERE c.id IN ({', '.join(repr(i) for i in ids)})")
 
 
 def day_sql(kind: str, ref_id: str) -> str:
@@ -260,7 +272,7 @@ def render(r: DaysRead) -> list[str]:
                 said = f"(your own run sent this: {c['own_run']})"
             else:   # nothing in the row says who wrote it, so claim nothing
                 said = "(no question stored, and no writer named)"
-            lines.append(f"  chat:{c['id']} {local(c['created_at'])}: {said} -> {_cut(c['response'], 80)}")
+            lines.append(f"  chat:{c['id']} {local(c['created_at'])}: {said} -> {(c.get('room_note') or '').strip() + ' ' if c.get('room_note') else ''}{_cut(c['response'], 80)}")
         if len(r.chats) > SHOWN_CHATS:
             lines.append(f"  ... {len(r.chats) - SHOWN_CHATS} more in the file")
     samples = [e for e in r.entries if e.kind in HIGH_VOLUME]

@@ -113,6 +113,17 @@ def words_are_junipers_sql(alias: str = "") -> str:
             f"AND COALESCE({p}speaker_basis, 'none') IN ('assumed', 'none')))")
 
 
-__all__ = ["CAR_CLOCK_ORIGIN", "CAR_VOICE_ORIGIN", "Door", "GAME_GUEST_SOURCE", "SPEAKER_JUNIPER", "SPEAKER_ORION",
-           "SPEAKER_UNKNOWN", "SaidV1", "SpeakerBasis", "said_at_door", "somebody_elses_words", "speaker_is_juniper", "speaker_is_juniper_sql",
+def room_got_it_sql(alias: str) -> str:
+    """Words to put before Orion's reply, over chat_history_log: Hub stores a reply to a CallSyne room before the bridge posts it,
+    and the post can fail. The bridge's rows (``external_room_messages``) say what became of it. Empty for a reply that arrived and
+    for every other turn. The reader's login needs SELECT on correlation_id, delivery_ok and skip_reason of that table."""
+    rows = f"SELECT 1 FROM external_room_messages m WHERE m.correlation_id = {alias}.correlation_id AND "
+    return (f"CASE WHEN starts_with({alias}.speaker, '{CALLSYNE_PLATFORM}:') AND NOT EXISTS ({rows}m.delivery_ok) "
+            f"THEN CASE WHEN EXISTS ({rows}m.skip_reason = 'post_failed') "
+            "THEN ' (never posted: CallSyne refused it, and nobody in the room got this reply)' "
+            "ELSE ' (it is not known whether the room got this reply)' END ELSE '' END")
+
+
+__all__ = ["CALLSYNE_PLATFORM", "CAR_CLOCK_ORIGIN", "CAR_VOICE_ORIGIN", "Door", "GAME_GUEST_SOURCE", "SPEAKER_JUNIPER", "SPEAKER_ORION",
+           "SPEAKER_UNKNOWN", "SaidV1", "SpeakerBasis", "room_got_it_sql", "said_at_door", "somebody_elses_words", "speaker_is_juniper", "speaker_is_juniper_sql",
            "words_are_junipers", "words_are_junipers_sql"]

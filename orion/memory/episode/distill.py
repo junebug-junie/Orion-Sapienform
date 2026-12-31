@@ -9,14 +9,15 @@ from __future__ import annotations
 
 import json
 import re
+from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Iterable, Optional
+from typing import Any, Iterable, Mapping, Optional
 from zoneinfo import ZoneInfo
 
 from orion.memory.episode.validate import DEFAULT_TZ, EpisodeTurn
 from orion.schemas.memory_episode import EpisodeDistillationV1
-from orion.schemas.said import SPEAKER_ORION, SPEAKER_UNKNOWN
+from orion.schemas.said import CALLSYNE_PLATFORM, SPEAKER_ORION, SPEAKER_UNKNOWN, room_got_it_sql
 
 PROMPT_PATH = Path(__file__).resolve().parents[2] / "cognition" / "prompts" / "memory_episode_distill.j2"
 # The template states its own version in its first line. Templates from before the marker existed
@@ -48,6 +49,21 @@ FROM chat_history_log
 WHERE correlation_id = ANY(%s)
 ORDER BY created_at ASC
 """
+
+
+# Asked by itself, and only when a turn of the episode came from a CallSyne room.
+ROOM_NOTES_SQL = (f"SELECT c.correlation_id, {room_got_it_sql('c')} AS note FROM chat_history_log c "
+                  "WHERE c.correlation_id = ANY(%s)")
+
+
+def from_a_room(turns: Iterable[EpisodeTurn]) -> list[str]:
+    return [t.correlation_id for t in turns if str(t.speaker or "").startswith(f"{CALLSYNE_PLATFORM}:")]
+
+
+def with_room_notes(turns: Iterable[EpisodeTurn], notes: Mapping[str, str]) -> list[EpisodeTurn]:
+    """A reply that never reached its room must not become a memory of having said it there."""
+    return [replace(t, response=f"{note} {t.response}") if (note := (notes.get(t.correlation_id) or "").strip()) else t
+            for t in turns]
 
 
 def is_workflow_command_reply(response: str | None) -> bool:

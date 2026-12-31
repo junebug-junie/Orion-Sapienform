@@ -220,14 +220,16 @@ class Answerer:
         except Exception as exc:  # noqa: BLE001
             reason = "hub_timeout" if isinstance(exc, (httpx.TimeoutException, TimeoutError)) else "hub_request_failed"
             logger.warning("room_hub_chat_failed thread=%s lane=%s reason=%s error=%r", key, lane, reason, exc)
-            await self._turn_failed(key, taken, lane, reason)
+            await self._turn_failed(key, taken, lane, reason,
+                                    about={"answers": taken.ids, "lane": lane, "turn_sec": round(self._now() - began, 1)})
             return "failed"
         task = asyncio.create_task(self._finish(taken, result if isinstance(result, dict) else {}, lane, self._now() - began))
         self._finishing.add(task)
         task.add_done_callback(self._finishing.discard)
         return await asyncio.shield(task)
 
-    async def _turn_failed(self, key: str, taken: Optional[Taken], lane: Lane, reason: str) -> None:
+    async def _turn_failed(self, key: str, taken: Optional[Taken], lane: Lane, reason: str, *,
+                           about: Optional[Mapping[str, Any]] = None) -> None:
         late = reason == "hub_timeout"
         if lane == "deep" and taken is not None:
             # That lane was at fault. The chat lane may take it now, unless the turn may still be running.
@@ -235,7 +237,7 @@ class Answerer:
             return
         ids = taken.ids if taken is not None else self._ledger.owed_ids(key)
         given_up = self._ledger.failed(key, ids, not_before=self._now() + (HUB_TIMEOUT_REST_SEC if late else RETRY_TURN_SEC))
-        await self._skip_rows(given_up, reason, correlation_id=None)
+        await self._skip_rows(given_up, reason, correlation_id=None, extra=about)
 
     def _count(self, became: str, reason: str) -> None:
         self.became[f"{became}:{reason}" if reason else became] += 1
@@ -258,7 +260,7 @@ class Answerer:
                         key, lane, correlation_id, verdict, reason, len(text))
             if verdict == "failed":
                 self._count("turn_failed", "")
-                await self._turn_failed(key, taken, lane, "turn_failed")
+                await self._turn_failed(key, taken, lane, "turn_failed", about=about)
                 return "failed"
             if verdict == "post" and reason:
                 about["changed"] = reason       # the second look took something out

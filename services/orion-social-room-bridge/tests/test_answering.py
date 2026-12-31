@@ -261,6 +261,8 @@ def test_a_failed_turn_is_tried_twice_then_a_row_says_why():
         now[0] += 61
         assert await svc.answers.chat_round() == 0
         assert [r["skip_reason"] for r in rows(svc, "skipped")] == ["turn_failed"] and len(svc.hub_client.calls) == 2
+        assert {k: rows(svc, "skipped")[0]["metadata"].get(k) for k in ("answers", "lane", "turn_sec")} == {
+            "answers": ["1"], "lane": "chat", "turn_sec": 0.0}      # Juniper's wait behind a failed turn is counted too
     asyncio.run(run())
 
 

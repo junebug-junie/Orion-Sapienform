@@ -1,0 +1,114 @@
+## Why this exists
+
+Hub stops answering for 8 to 19 seconds at a time, and sometimes for minutes. Every page waits, even plain files. Two causes were measured on the running Hub on 2026-12-31.
+
+## The broader arc
+
+No broader arc found. I searched `docs/superpowers/specs/` and the issue list for Hub freezes. It continues the hunt in issue #5131.
+
+## What came before
+
+- PR #6095 made Hub's belief check fast (about 2.5 s down to 0.03 to 0.07 s live) and added the log line that found the first cause here.
+
+## Related tickets
+
+- Hub freezes for 11 to 15 seconds and every request stalls, cause not known: issue #5131. This fixes two causes. The ticket stays open until the running Hub passes its check: no answer slower than 1 s for 10 minutes.
+
+## What this changes
+
+- Python's memory cleanup should no longer stop Hub for many seconds.
+- A request for the Concept Atlas summary no longer holds every other page while the graph reloads. The atlas itself still waits for the reload.
+- A check in CI refuses a graph reload inside a route that runs on the thread that answers every page.
+
+## What this does not do
+
+- It does not make a graph reload faster. A reload still takes minutes, runs in a thread, and can still cause short stalls.
+- It does not explain two busy background threads seen for about 2 minutes after the 08:36 UTC reload on 2026-12-31.
+- It does not shorten Hub's start.
+- It is not verified on the running system. That needs a merge and a Hub deploy.
+
+## Summary
+
+- `gc_pause_log.py`: when a full collection takes 0.25 s or more, its survivors are set aside with `gc.freeze()`, so later collections do not walk them again.
+- `concept_atlas_summary` and `concept_atlas_network` are plain `def` routes, so FastAPI runs them in a thread. The summary takes one snapshot, not two.
+- `check_async_routes_not_blocking.py` flags `store.snapshot()` reached from an async route.
+
+## Outcome moved
+
+Live before: 16 full collections of 8 to 19 s between 07:10 and 08:44 UTC, on a heap of about 13 GB. Each freed at most a few thousand objects. One atlas request held Hub from 08:33:52 to 08:36:35.
+
+Trial on Hub's own image (Python 3.10.12), the real store class, 150,000 made-up concepts, replaced six times:
+
+| | longest pause | memory after round 6 | old graphs still held |
+| --- | --- | --- | --- |
+| before | 1.39 s | 1,451 MB | 0 |
+| after | 0.33 s | 1,450 MB | 0 |
+
+The live heap is far larger than this trial, so the live pause is UNVERIFIED.
+
+## Current architecture
+
+Hub is one process with one event loop. It keeps two whole concept graphs in memory and replaces each one on a reload. A full collection walks every tracked object while all threads wait.
+
+## Architecture touched
+
+Hub only. No contract changed.
+
+## Files changed
+
+- `services/orion-hub/scripts/gc_pause_log.py`: sets survivors aside.
+- `services/orion-hub/scripts/concept_atlas_routes.py`: the two routes.
+- `scripts/check_async_routes_not_blocking.py`: the new rule.
+- `services/orion-hub/tests/`: tests for all three, and one direct caller updated.
+- `services/orion-hub/README.md`: both rules.
+
+## Schema / bus / API changes
+
+None. The two routes answer as before.
+
+## Env/config changes
+
+None.
+
+## Tests run
+
+```text
+services/orion-hub: pytest tests      7,797 passed, 1,048 skipped, 2 failed
+check_async_routes_not_blocking.py    clean
+```
+
+The two failures: `test_the_real_repo_is_clean` uses paths from the repo root and passes when run from there. `test_pdf_fills_fields_and_saves_nothing` also fails in the worktree of PR #6095, without this change.
+
+The new route test fails on the old code for both routes. The new rule flags the old summary route.
+
+## Evals run
+
+None. There is no eval for Hub's response time. The trial above stands in for one.
+
+## Docker/build/smoke checks
+
+The trial ran in throwaway containers from the live Hub image, without network. No image was built.
+
+## Review findings fixed
+
+- Finding: no material issue, from a review by a subagent.
+  - Fix: none needed.
+  - Evidence: it also ran graph reloads on Python 3.10.12 with a freeze in the middle, and replaced graphs were freed.
+
+## Restart required
+
+Hub must be rebuilt and restarted. The post-pull deploy does that. Expect about 5 minutes without Hub, and any reply in progress is cut off.
+
+## Risks / concerns
+
+- Severity: low
+- Concern: a reference cycle that is alive when survivors are set aside is never freed. One known case: a refused graph row keeps its error and one page of nodes (`orion/substrate/falkor_store.py`, `decode_page`).
+- Mitigation: watch Hub's memory for a few days after the deploy. Fixing that case touches a shared file and would restart many services, so it is left out.
+
+- Severity: medium, later
+- Concern: on Python 3.12 the same case held nearly a whole replaced graph.
+- Mitigation: clear those errors before Hub's Python is upgraded.
+
+## PR link
+
+Added after the pull request opens.

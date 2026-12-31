@@ -1571,11 +1571,15 @@ async def _execute_unified_turn_body(
         except Exception:
             logger.debug("emit_observation failed corr=%s", correlation_id, exc_info=True)
 
+    # The page's surface on the first line, and the turn's trace, are read as "Juniper spoke" (orion/regulation/juniper_turns.py, the
+    # chat reducer). Neither is written for somebody else's words.
+    hers = fence is None or utterance_origin == "juniper"
     await _deliver_cockpit_frames(
         begin_cockpit_timeline(
             correlation_id,
             ingress={
-                **_cockpit_ingress_payload(user_message=heard_message, session_id=session_id, payload=payload,
+                **_cockpit_ingress_payload(user_message=heard_message, session_id=session_id,
+                                           payload=payload if hers else {k: v for k, v in payload.items() if k != "surface_context"},
                                            utterance_origin=utterance_origin),
                 # An attempt has its own id and starts later than she sent: the act resolver counts messages, not attempts.
                 **({"chat_correlation_id": persist_correlation_id, "sent_at": user_sent_at}
@@ -1841,6 +1845,8 @@ async def _execute_unified_turn_body(
     async def _record_heard_trace(*, disposition: str, reasons: list[str], boundary_register: bool) -> None:
         """This message's one ``hub.chat`` trace. Published before it is marked, so a killed Hub sends it again; the
         event ids come from the message id, so the second copy is the same rows."""
+        if not hers:
+            return
         if persist_correlation_id and await chat_turn_effect_done(
                 bus, effect=EFFECT_HEARD_TRACE, chat_correlation_id=persist_correlation_id):
             return

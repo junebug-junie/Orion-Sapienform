@@ -666,16 +666,17 @@ class HarnessRunner:
                 )
             except Exception:  # noqa: BLE001 -- chat-start reminder is fail-open
                 logger.warning("chat_start_map_reminder_failed corr=%s", request.correlation_id, exc_info=True)
-        sitting_offered = False
+        sitting_offer = None
         if map_reminder_block is None and wonder_binding is None:
             try:
                 from orion.ways.sitting import build_sitting_offer
                 # In a thread: it reads the marks from the database, and every other turn waits on this loop.
-                map_reminder_block = await asyncio.to_thread(
+                sitting_offer = await asyncio.to_thread(
                     build_sitting_offer, Path(os.environ.get("ORION_DIG_HOME") or "/mnt/orion-fcc") / "wiki",
                     workflow=turn_workflow_label(request), turn_id=str(request.correlation_id or ""),
+                    carries_outside=bool(outside_content.reasons() or outside_content.second_hand()),
                 )
-                sitting_offered = map_reminder_block is not None
+                map_reminder_block = sitting_offer.text if sitting_offer else None
             except Exception:  # noqa: BLE001 -- the weekly offer is fail-open
                 logger.warning("map_sitting_offer_failed corr=%s", request.correlation_id, exc_info=True)
         prompt = build_harness_prompt(
@@ -836,11 +837,11 @@ class HarnessRunner:
                     record_held_offers(held_way_offers)
                 except Exception:  # noqa: BLE001 -- the record is fail-open
                     logger.warning("chat_start_way_offer_not_recorded corr=%s", request.correlation_id, exc_info=True)
-            if sitting_offered:
+            if sitting_offer:
                 try:
                     from orion.ways.sitting import record_sitting_offer
                     record_sitting_offer(Path(os.environ.get("ORION_DIG_HOME") or "/mnt/orion-fcc") / "wiki",
-                                         turn_id=str(request.correlation_id or ""))
+                                         turn_id=str(request.correlation_id or ""), counts=sitting_offer.counts)
                 except Exception:  # noqa: BLE001 -- the record is fail-open
                     logger.warning("map_sitting_offer_not_recorded corr=%s", request.correlation_id, exc_info=True)
             async for event in self.fcc_runner(
@@ -1103,7 +1104,7 @@ class HarnessRunner:
                 and not is_context_overflow_text(draft_text)
             )
             sitting = "not_offered"
-            if sitting_offered:
+            if sitting_offer:
                 try:
                     from orion.ways.sitting import settle_sitting_offer
                     sitting = settle_sitting_offer(

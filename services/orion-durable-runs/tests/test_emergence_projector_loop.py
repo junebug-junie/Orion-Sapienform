@@ -399,3 +399,7 @@ def test_compose_mounts_the_wiki_read_only_and_an_empty_dir_stays_empty() -> Non
     # Juniper's hand clears for the way moments: read-only here, because only Hub writes them.
     assert "${HUB_WIKI_CLEARS_HOST:-/mnt/storage-warm/orion-wiki-clears}:/var/lib/orion/wiki-clears:ro" in text
     assert "ORION_WIKI_CLEARS_FILE=${ORION_WIKI_CLEARS_FILE:-/var/lib/orion/wiki-clears/clears.jsonl}" in text
+    # Hub writes them. A reader on another host folder would see an empty one and say ok.
+    for service in ("orion-hub", "orion-harness-governor"):
+        other = (Path(__file__).resolve().parents[2] / service / "docker-compose.yml").read_text(encoding="utf-8")
+        assert "- ${HUB_WIKI_CLEARS_HOST:-/mnt/storage-warm/orion-wiki-clears}:/var/lib/orion/wiki-clears" in other, service

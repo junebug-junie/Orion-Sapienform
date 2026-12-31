@@ -15,7 +15,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
-from orion.ways.record import cleared_versions, clears_status, way_events, ways_enabled
+from orion.ways.record import cleared_versions, clears_seen, clears_status, way_events, ways_enabled
 
 # A turn is judged when it ends, and the chronicle stores a moment once. So a moment whose turn has no judgment yet waits this
 # long. After it, the moment is given out without a title. LATE_PROBE_OVERRIDES["way_moment"] (26 h) must stay above it.
@@ -192,6 +192,6 @@ def read_way_moments(
 
     if receipt is not None:
         note.update(status="read", way_versions=way_versions, unversioned=_count_unversioned(wiki_root), held=held,
-                    clears=clears_status(wiki_root, environ)[0])
+                    clears=clears_status(wiki_root, environ)[0], clears_seen=clears_seen(wiki_root, environ))
     rows.sort(key=lambda r: (r["at"], r["moment_id"]))
     return rows
